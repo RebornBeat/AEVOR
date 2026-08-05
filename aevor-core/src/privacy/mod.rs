@@ -50,17 +50,60 @@ pub enum PrivacyLevel {
     /// Used for: highly sensitive computations, anti-surveillance protection.
     /// TEE required: Yes (with anti-snooping protection).
     Confidential = 3,
+
+    /// **Secret-shared across parties — no single holder of the plaintext.**
+    ///
+    /// Strictly stronger than [`Confidential`](Self::Confidential): a
+    /// Confidential object's plaintext exists inside *one* enclave, so its
+    /// security rests on that single enclave. A `SecretShared` object's state is
+    /// split across N parties such that **no party — and no single enclave —
+    /// ever holds the whole value**; computation happens across the shares
+    /// without reconstructing the plaintext anywhere.
+    ///
+    /// This is native object-level multi-party computation: the guarantee is a
+    /// property of the object enforced by the protocol, not something each
+    /// application must re-implement. It enables, without a dApp: joint
+    /// treasuries (a balance no co-owner can see), sealed-bid auctions (bids
+    /// secret-shared until reveal), threshold-controlled objects (N-of-M joint
+    /// authorize/compute), and confidential-voting tally objects.
+    ///
+    /// TEE required: Yes (with anti-snooping); additionally requires a share
+    /// set — see [`SecretSharedOwnership`].
+    SecretShared = 4,
 }
 
 impl PrivacyLevel {
     /// Returns `true` if TEE execution is required for this privacy level.
     pub fn requires_tee(&self) -> bool {
-        matches!(self, Self::Private | Self::Confidential)
+        matches!(self, Self::Private | Self::Confidential | Self::SecretShared)
     }
 
     /// Returns `true` if anti-snooping protection is required.
     pub fn requires_anti_snooping(&self) -> bool {
-        matches!(self, Self::Confidential)
+        matches!(self, Self::Confidential | Self::SecretShared)
+    }
+
+    /// Returns `true` if this level requires multi-party secret sharing —
+    /// i.e. no single party may hold the plaintext.
+    ///
+    /// This is the property that distinguishes `SecretShared` from every level
+    /// below it: the others differ in *who may read* the value, this one in
+    /// *whether the whole value exists anywhere at all*.
+    #[must_use]
+    pub fn requires_secret_sharing(&self) -> bool {
+        matches!(self, Self::SecretShared)
+    }
+
+    /// Every privacy level, in increasing order of confidentiality.
+    #[must_use]
+    pub fn all() -> [Self; 5] {
+        [
+            Self::Public,
+            Self::Protected,
+            Self::Private,
+            Self::Confidential,
+            Self::SecretShared,
+        ]
     }
 
     /// Returns `true` if this level is at least as private as `other`.
@@ -81,6 +124,10 @@ impl PrivacyLevel {
             Self::Protected => 2,
             Self::Private => 4,
             Self::Confidential => 8,
+            // Secret-shared state is computed across parties rather than in a
+            // single enclave: the coordination is genuinely more expensive, and
+            // pricing it below Confidential would under-charge the work.
+            Self::SecretShared => 16,
         }
     }
 }
@@ -92,7 +139,107 @@ impl std::fmt::Display for PrivacyLevel {
             Self::Protected => write!(f, "Protected"),
             Self::Private => write!(f, "Private"),
             Self::Confidential => write!(f, "Confidential"),
+            Self::SecretShared => write!(f, "SecretShared"),
         }
+    }
+}
+
+// ============================================================
+// SECRET-SHARED OWNERSHIP (the 5th privacy level's share model)
+// ============================================================
+
+/// Ownership of a [`PrivacyLevel::SecretShared`] object: N parties holding
+/// shares, of which any `threshold` can jointly authorise or compute.
+///
+/// # Why this type exists
+///
+/// Every privacy level below `SecretShared` answers *who may read the value*.
+/// `SecretShared` answers something different: **the whole value does not exist
+/// in any one place.** That requires the object to carry its share set, because
+/// "no single holder" is only meaningful relative to a specific set of parties
+/// and a threshold.
+///
+/// # Fails closed
+///
+/// A share set that cannot express the guarantee is refused at construction
+/// rather than silently degraded:
+/// - a **threshold of 0** would let anyone act alone,
+/// - a **threshold exceeding the party count** could never be met,
+/// - **fewer than 2 parties** is not multi-party at all — a 1-of-1 "secret
+///   share" is just a Confidential object with a misleading label,
+/// - **duplicate parties** would let one holder count twice toward the
+///   threshold, which silently weakens it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretSharedOwnership {
+    parties: Vec<crate::primitives::Address>,
+    threshold: usize,
+}
+
+impl SecretSharedOwnership {
+    /// Create a share set of `parties` requiring `threshold` of them.
+    ///
+    /// Returns `None` if the set cannot express the no-single-holder guarantee
+    /// (see the fails-closed rules on the type).
+    #[must_use]
+    pub fn new(parties: Vec<crate::primitives::Address>, threshold: usize) -> Option<Self> {
+        if parties.len() < 2 {
+            return None;
+        }
+        if threshold == 0 || threshold > parties.len() {
+            return None;
+        }
+        let mut seen = parties.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() != parties.len() {
+            return None;
+        }
+        Some(Self { parties, threshold })
+    }
+
+    /// The parties holding shares.
+    #[must_use]
+    pub fn parties(&self) -> &[crate::primitives::Address] {
+        &self.parties
+    }
+
+    /// How many shares are required to act.
+    #[must_use]
+    pub fn threshold(&self) -> usize {
+        self.threshold
+    }
+
+    /// Total number of share holders.
+    #[must_use]
+    pub fn party_count(&self) -> usize {
+        self.parties.len()
+    }
+
+    /// Whether an address holds a share.
+    #[must_use]
+    pub fn is_party(&self, address: &crate::primitives::Address) -> bool {
+        self.parties.contains(address)
+    }
+
+    /// Whether a set of consenting parties meets the threshold.
+    ///
+    /// Non-parties are ignored and duplicates are collapsed, so a caller cannot
+    /// reach the threshold by repeating one signer or by adding outsiders.
+    #[must_use]
+    pub fn is_authorized(&self, consenting: &[crate::primitives::Address]) -> bool {
+        let mut distinct: Vec<_> = consenting
+            .iter()
+            .filter(|a| self.is_party(a))
+            .collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        distinct.len() >= self.threshold
+    }
+
+    /// Whether a single party could act alone — which must never be true.
+    #[must_use]
+    pub fn any_single_party_suffices(&self) -> bool {
+        self.threshold <= 1
     }
 }
 
@@ -523,6 +670,147 @@ pub enum TeeRequirement {
 
 #[cfg(test)]
 mod tests {
+    // ===== §6.4h — the 5th privacy level `SecretShared` =====
+
+    // (reuses the existing `addr` helper defined later in this test module)
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn there_are_five_privacy_levels() {
+        assert_eq!(super::PrivacyLevel::all().len(), 5);
+        assert_eq!(
+            super::PrivacyLevel::all()[4],
+            super::PrivacyLevel::SecretShared
+        );
+    }
+
+    #[test]
+    fn secret_shared_is_strictly_stronger_than_confidential() {
+        // The ordering is the guarantee: SecretShared must sit above
+        // Confidential, or a subnet privacy baseline of Confidential would
+        // wrongly reject it.
+        assert!(super::PrivacyLevel::SecretShared.at_least(super::PrivacyLevel::Confidential));
+        assert!(!super::PrivacyLevel::Confidential.at_least(super::PrivacyLevel::SecretShared));
+        assert_eq!(
+            super::PrivacyLevel::Confidential.max(super::PrivacyLevel::SecretShared),
+            super::PrivacyLevel::SecretShared
+        );
+    }
+
+    #[test]
+    fn secret_shared_requires_tee_and_anti_snooping_and_sharing() {
+        let l = super::PrivacyLevel::SecretShared;
+        assert!(l.requires_tee());
+        assert!(l.requires_anti_snooping());
+        assert!(l.requires_secret_sharing());
+        // ...and it is the ONLY level that requires secret sharing.
+        for other in [
+            super::PrivacyLevel::Public,
+            super::PrivacyLevel::Protected,
+            super::PrivacyLevel::Private,
+            super::PrivacyLevel::Confidential,
+        ] {
+            assert!(!other.requires_secret_sharing(), "{other} must not require sharing");
+        }
+    }
+
+    #[test]
+    fn secret_shared_is_priced_above_confidential() {
+        assert!(
+            super::PrivacyLevel::SecretShared.gas_multiplier()
+                > super::PrivacyLevel::Confidential.gas_multiplier(),
+            "cross-party computation costs more than single-enclave; pricing it lower would under-charge"
+        );
+    }
+
+    #[test]
+    fn secret_shared_displays_and_round_trips() {
+        assert_eq!(super::PrivacyLevel::SecretShared.to_string(), "SecretShared");
+        let json = serde_json::to_string(&super::PrivacyLevel::SecretShared).expect("ser");
+        let back: super::PrivacyLevel = serde_json::from_str(&json).expect("de");
+        assert_eq!(back, super::PrivacyLevel::SecretShared);
+    }
+
+    #[test]
+    fn a_share_set_records_its_parties_and_threshold() {
+        let o = super::SecretSharedOwnership::new(vec![addr(1), addr(2), addr(3)], 2)
+            .expect("valid share set");
+        assert_eq!(o.party_count(), 3);
+        assert_eq!(o.threshold(), 2);
+        assert!(o.is_party(&addr(1)));
+        assert!(!o.is_party(&addr(9)));
+    }
+
+    #[test]
+    fn threshold_object_authorize() {
+        // e2e h10: any `threshold` parties can jointly act.
+        let o = super::SecretSharedOwnership::new(vec![addr(1), addr(2), addr(3)], 2).expect("set");
+        assert!(o.is_authorized(&[addr(1), addr(2)]));
+        assert!(o.is_authorized(&[addr(2), addr(3)]));
+        assert!(o.is_authorized(&[addr(1), addr(2), addr(3)]));
+    }
+
+    // --- SECURITY / NEGATIVE: no single holder, and the threshold cannot be gamed ---
+
+    #[test]
+    fn no_single_party_can_act_alone() {
+        // e2e h9: the defining guarantee — no single party reads or acts.
+        let o = super::SecretSharedOwnership::new(vec![addr(1), addr(2), addr(3)], 2).expect("set");
+        assert!(!o.any_single_party_suffices());
+        assert!(!o.is_authorized(&[addr(1)]));
+        assert!(!o.is_authorized(&[addr(2)]));
+        assert!(!o.is_authorized(&[addr(3)]));
+    }
+
+    #[test]
+    fn a_party_cannot_reach_the_threshold_by_repeating_itself() {
+        // Duplicates are collapsed: one holder must not count twice.
+        let o = super::SecretSharedOwnership::new(vec![addr(1), addr(2), addr(3)], 2).expect("set");
+        assert!(!o.is_authorized(&[addr(1), addr(1), addr(1)]));
+    }
+
+    #[test]
+    fn outsiders_cannot_help_reach_the_threshold() {
+        let o = super::SecretSharedOwnership::new(vec![addr(1), addr(2), addr(3)], 2).expect("set");
+        assert!(!o.is_authorized(&[addr(1), addr(8), addr(9)]));
+    }
+
+    #[test]
+    fn a_one_of_one_share_set_is_refused() {
+        // A 1-of-1 "secret share" is a Confidential object with a misleading
+        // label — it must not be constructible.
+        assert!(super::SecretSharedOwnership::new(vec![addr(1)], 1).is_none());
+    }
+
+    #[test]
+    fn a_zero_threshold_is_refused() {
+        assert!(super::SecretSharedOwnership::new(vec![addr(1), addr(2)], 0).is_none());
+    }
+
+    #[test]
+    fn an_unreachable_threshold_is_refused() {
+        assert!(super::SecretSharedOwnership::new(vec![addr(1), addr(2)], 3).is_none());
+    }
+
+    #[test]
+    fn duplicate_parties_are_refused_at_construction() {
+        // Otherwise one holder counts twice and silently weakens the threshold.
+        assert!(super::SecretSharedOwnership::new(vec![addr(1), addr(1), addr(2)], 2).is_none());
+    }
+
+    #[test]
+    fn a_privacy_level_cannot_be_silently_downgraded_by_max() {
+        // `max` is the combining rule used when mixing objects: it must never
+        // yield something weaker than either input.
+        for a in super::PrivacyLevel::all() {
+            for b in super::PrivacyLevel::all() {
+                let m = a.max(b);
+                assert!(m.at_least(a) && m.at_least(b), "{m} must not be weaker than {a}/{b}");
+            }
+        }
+    }
+
     use super::*;
     use std::collections::HashMap;
 

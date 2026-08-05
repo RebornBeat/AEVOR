@@ -64,8 +64,15 @@ pub mod tee_integrity;
 /// Security audit: immutable audit trail without user surveillance.
 pub mod audit;
 
-/// Slashing coordination: evidence verification and penalty execution coordination.
-pub mod slashing;
+// REMOVED (§6.4i / WU-01): `slashing` duplicated the wired, evidence-based
+// `aevor_consensus::slashing::GraduatedSlashingPolicy` with a simpler
+// percentage `PenaltyCalculator`. Its ONE unique capability — a per-validator
+// slashing HISTORY (`SlashingCoordinator::record`/`slash_count_for`), which the
+// stateless canonical policy lacked — was MERGED FIRST into
+// `aevor_consensus::slashing::{SlashingHistory, SlashingRecord}` (with
+// `total_slashed_for` and `is_repeat_offender` added), so no capability was
+// dropped by this removal. There is now ONE canonical slasher; `aevor-config`
+// `SlashingConfig` supplies its params.
 
 /// Security metrics: attack frequency, mitigation effectiveness, threat landscape.
 pub mod metrics;
@@ -116,9 +123,11 @@ pub mod prelude {
         SecurityAuditLog, AuditEntry, AuditQuery, ImmutableAuditTrail,
         AuditPrivacyLevel,
     };
-    pub use crate::slashing::{
-        SlashingCoordinator, SlashingEvidence, SlashingDecision,
-        PenaltyCalculator, SlashingRecord,
+    // The canonical slasher lives in aevor-consensus; re-exported so callers of
+    // this prelude reach the one implementation rather than a duplicate.
+    pub use aevor_consensus::slashing::{
+        GraduatedSlashingPolicy, SeverityClassifier, SlashingEvidence, SlashingHistory,
+        SlashingPenalty, SlashingRecord,
     };
     pub use crate::{SecurityError, SecurityResult};
 }

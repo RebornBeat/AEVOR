@@ -50,6 +50,10 @@
 // ============================================================
 
 /// Core PoU consensus engine: round management, proposal, attestation collection.
+/// The Proof-of-Uncorruption gate: only verified, outcome-bound TEE attestation
+/// may contribute weight toward finality.
+pub mod pou;
+
 pub mod engine;
 
 /// Validator set management: membership, weight calculation, rotation.

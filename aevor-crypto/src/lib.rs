@@ -2,8 +2,13 @@
 //!
 //! `aevor-crypto` provides all cryptographic operations for AEVOR with a strict
 //! performance-first design. Every algorithm choice is justified by the needs of
-//! the revolutionary architecture — no academic formalism, no computationally
-//! expensive techniques that would compromise the 200,000+ TPS throughput target.
+//! the architecture — no academic formalism, and no computationally expensive
+//! technique that would sit on the hot path without earning its cost.
+//!
+//! Throughput figures are deliberately **not** asserted here. Representative
+//! numbers require measurement on production multi-core hardware; what this
+//! crate commits to is that its primitives are chosen so that cryptography is
+//! not the bottleneck (see the benchmark suite and `CHECKLIST.md` §6.4x).
 //!
 //! ## Algorithm Selection Rationale
 //!

@@ -1,14 +1,26 @@
 # AEVOR Comprehensive Tokenomics Framework: Economic Architecture for Revolutionary Blockchain Infrastructure
 
-> **Status.** Parts I–IX below are the standing *economic reference* — the design
-> philosophy and the space of service/economic models. The **fee-market and
-> validator-reward core is now finalized and implemented** in code; it is pinned
-> concretely in "Finalized Fee-Market and Reward Mechanism" immediately after the
-> executive summary. Where the prose and that section differ in specificity, the
-> finalized section governs. AEVOR is launched as a **utility network for people
-> to use**, not a funding-first token: there is no design dependence on a sale or
-> speculation, transaction fees (not inflation) fund validators, and permissioned
-> subnets can run entirely feeless.
+> **Status.** Parts I–X below are the standing *economic reference* — the design
+> philosophy and the space of service/economic models. **Part XI** pins the
+> economics of the external protocols AEVOR benefits from (OpenAccord, SparkPool)
+> and the cross-chain TEE engine model. The **fee-market and validator-reward core
+> is finalized and implemented** in code; it is pinned concretely in "Finalized
+> Fee-Market and Reward Mechanism" immediately after the executive summary. Where
+> the prose and that section differ in specificity, the finalized section governs.
+>
+> **What is implemented today (verified against the codebase):** the `GasMeter`
+> `fee = total_gas × base_fee` formula, intrinsic per-byte gas (so post-quantum
+> signatures pay for their own bloat), the congestion-based base-fee controller,
+> per-block validator reward crediting, graduated slashing, and the four subnet fee
+> modes (mainnet formula / custom / flat / feeless). Wallet key custody and
+> transaction signing across all signature schemes — Ed25519, ML-DSA-65
+> (post-quantum), and Hybrid — are implemented in `aevor-wallet`. The measured
+> numbers in "Measured, finalized numbers" come straight through the node.
+>
+> AEVOR is launched as a **utility network for people to use**, not a funding-first
+> token: there is no design dependence on a sale or speculation, transaction fees
+> (not inflation) fund validators, and permissioned subnets can run entirely
+> feeless.
 
 ## Executive Summary: Economic Innovation for Blockchain Trilemma Transcendence
 
@@ -402,11 +414,17 @@ Cross-chain analytics and monitoring services provide economic value through com
 
 Interoperability standards development and maintenance create economic value through technical leadership in cross-chain protocol development while enabling broader blockchain ecosystem advancement and ensuring that interoperability standards serve community interests rather than special interests or proprietary control over cross-chain coordination capabilities.
 
-## Part VIII: Service-Specific Economics and Stack0X Integration
+## Part VIII: Service-Specific Economics and TEE-as-a-Service Integration
+
+> **Naming.** The internal service modules (Compute, Edge, Index, Deploy, Storage)
+> were previously prototyped under the external project name *SuiStack0X*. They are
+> now a native, validator-provided part of AEVOR — **TEE-as-a-Service** — not a
+> separate project and not a dApp. Nobody "deploys" them; validators run them. The
+> economics below describe those internal modules.
 
 ### Compute Service Economics and Serverless Execution
 
-Stack0X Compute services create sustainable business models through serverless execution pricing that reflects actual computational resource consumption while providing significant value through TEE-secured execution environments that enable applications requiring hardware security guarantees without requiring individual infrastructure investment or specialized technical expertise.
+TEE-as-a-Service Compute services create sustainable business models through serverless execution pricing that reflects actual computational resource consumption while providing significant value through TEE-secured execution environments that enable applications requiring hardware security guarantees without requiring individual infrastructure investment or specialized technical expertise.
 
 Serverless function pricing accounts for computational resource consumption, execution time, memory utilization, and security provision through pricing models that enable cost-effective application deployment while providing appropriate compensation for infrastructure providers who maintain TEE-capable hardware and specialized execution environments.
 
@@ -418,7 +436,7 @@ Premium execution tiers provide enhanced capabilities including guaranteed resou
 
 ### Edge Distribution and CDN Economics
 
-Stack0X Edge services provide global content delivery through geographically distributed TEE instances that enable CDN capabilities while maintaining security guarantees and privacy protection that traditional CDN providers cannot offer, creating economic opportunities through premium content delivery services that serve applications requiring both performance and security.
+TEE-as-a-Service Edge services provide global content delivery through geographically distributed TEE instances that enable CDN capabilities while maintaining security guarantees and privacy protection that traditional CDN providers cannot offer, creating economic opportunities through premium content delivery services that serve applications requiring both performance and security.
 
 Global distribution economics account for the costs associated with maintaining TEE infrastructure across multiple geographic regions while providing significant value through reduced latency, enhanced availability, and security guarantees that enable sophisticated content delivery applications requiring both performance optimization and security protection.
 
@@ -430,7 +448,7 @@ Premium routing and performance optimization services create economic opportunit
 
 ### Storage Service Economics and Data Management
 
-Stack0X Storage services provide secure storage capabilities through TEE-based storage systems that enable confidentiality guarantees, access control enforcement, and performance characteristics that serve sophisticated application requirements while maintaining competitive pricing relative to traditional cloud storage providers.
+TEE-as-a-Service Storage services provide secure storage capabilities through TEE-based storage systems that enable confidentiality guarantees, access control enforcement, and performance characteristics that serve sophisticated application requirements while maintaining competitive pricing relative to traditional cloud storage providers.
 
 Secure storage pricing accounts for the additional infrastructure requirements associated with TEE-based storage while providing significant value through confidentiality guarantees and access control capabilities that enable storage applications requiring security protections that traditional storage providers cannot offer through software-only security mechanisms.
 
@@ -442,7 +460,7 @@ Compliance and audit services create business opportunities through automated co
 
 ### Development Tools and Platform Economics
 
-Stack0X Deploy and development infrastructure create economic opportunities through comprehensive development tools, deployment automation, and lifecycle management capabilities that enable sophisticated application development while reducing development complexity and time-to-market for applications leveraging advanced blockchain capabilities.
+TEE-as-a-Service Deploy and development infrastructure create economic opportunities through comprehensive development tools, deployment automation, and lifecycle management capabilities that enable sophisticated application development while reducing development complexity and time-to-market for applications leveraging advanced blockchain capabilities.
 
 Development platform pricing provides value through integrated development environments, testing frameworks, deployment automation, and monitoring capabilities that enable efficient application development while providing appropriate compensation for platform maintenance and capability enhancement that serves developer community needs.
 
@@ -527,6 +545,129 @@ Service utilization measurement provides insights about network utility and appl
 Community engagement metrics monitor governance participation, development activity, and ecosystem growth while tracking community satisfaction and ensuring that network development serves community interests and enables broad participation in network success and capability advancement.
 
 Economic sustainability indicators provide early warning about potential economic problems while enabling proactive policy adjustment that maintains network health and ensures that economic models continue to serve network development and community benefit through changing conditions and growth scenarios.
+
+## Part XI: External Protocol and Cross-Chain Economics
+
+A hard line separates what the chain *is* (internal infrastructure run by
+validators) from what gets *built on* it (external protocols deployed the same way
+any third-party developer deploys). This boundary is not cosmetic: it is what keeps
+the legal posture clean and what lets external protocols remain neutral,
+multi-chain, and independent of AEVOR's success. The economics of the external
+layer therefore differ from the internal fee-market.
+
+### The internal/external boundary
+
+**Internal (AEVOR Core, validator-run, not dApps, nobody deploys them):** AevorVM,
+Proof of Uncorruption consensus, Mixed Privacy enforcement, Aevor-NS core DNS,
+**TEE-as-a-Service** (Compute, Edge, Index, Deploy, Storage — formerly SuiStack0X),
+the native Oracle Network, the Agentic Transaction Layer, the Native Bridge, the
+Security Level Accelerator, and the Cross-Chain TEE Access Layer. These are priced
+through the fee-market and reward mechanism above.
+
+**External (deployed via public interfaces, chain-agnostic, independent):**
+OpenAccord and SparkPool. AEVOR benefits from these but does not own them; they
+deploy to AEVOR the same way they deploy to Ethereum, Solana, or Sui.
+
+### SparkPool — gas-sponsorship market economics
+
+SparkPool is an external, cross-chain gas-sponsorship dApp, **not** a network-wide
+subsidy. AEVOR does not sponsor transactions at the protocol level. Instead:
+
+- Individual dApps **stake into SparkPool** and register their own sponsorship
+  pools.
+- **Liquidity providers** fund those pools with the native token and earn a
+  premium fee on each sponsored transaction they cover.
+- A sponsored transaction still pays the ordinary `total_gas × base_fee` at the
+  protocol level; SparkPool is the market layer that decides *who* pays it, letting
+  a dApp cover gas so a Web2 user never has to hold the token to get started.
+- Collateralized gas loans (e.g. holding a purchased asset in a vault until gas is
+  repaid) and premium-based repayment are SparkPool's internal policy, expressed in
+  smart contracts — infrastructure primitives, not core protocol.
+
+Because SparkPool is chain-portable, the same onboarding mechanism works wherever it
+deploys next; nothing about it is AEVOR-specific.
+
+### OpenAccord — coordination-layer economics
+
+OpenAccord is a neutral, non-custodial coordination protocol (publish *Intents*,
+record self-directed *Outcomes*) with native deployments already on Sui, Ethereum,
+and Solana; AEVOR becomes a fourth. Its economics:
+
+- **Core contract calls are gas-only** — the protocol charges no fee, takes no
+  commission, and never custodies funds. On AEVOR that gas is the ordinary
+  `total_gas × base_fee`.
+- The optional developer-contribution field in the local-first GUI is voluntary
+  open-source support, not a protocol fee, and defaults to a removable small fixed
+  amount.
+- **What the AEVOR deployment adds** is priced through Mixed Privacy and
+  TEE-as-a-Service, not through OpenAccord: an Intent marked *Private* or
+  *Confidential* is processed inside a TEE (its execution gas carries the TEE
+  premium automatically), a capability OpenAccord-on-Ethereum does not have.
+- OpenAccord absorbs the deprecated **SuiRamp** (fiat on/off-ramp coordination via
+  `fiat_intent_v1`) and **SuiTrust** (escrow via `escrow_agreement_v1` /
+  `property_escrow_v1`) non-custodially, with native cross-chain functionality —
+  both moved into OpenAccord because a neutral coordination protocol is a far
+  cleaner legal posture than a custodial ramp or escrow service.
+
+**AEVOR Fulfillment Relayers** are an incentivized role (economically similar to
+SparkPool LPs): they watch OpenAccord's cross-chain intent stream and fill
+`cross_chain_swap_v1` intents against AEVOR DEX liquidity, earning a fee. Each chain
+only ever moves its own native assets, so there is no wrapped-asset custody and no
+bridge contract holding funds — the swap funnel is structurally safer than a bridge,
+not merely cheaper.
+
+### Cross-chain TEE engine economics — external demand paid in AEVOR
+
+The Cross-Chain TEE Access Layer lets any external chain's ecosystem commission a
+purpose-built, TEE-secured engine (gaming/anti-cheat, confidential order matching,
+oracle feeds, confidential AI inference, secure CI/CD) that **runs on AEVOR's fabric
+but serves the other chain's users**. The economics are the most direct form of
+value capture in the system:
+
+- The external contract calls an AEVOR TEE endpoint, receives a cryptographic
+  attestation, and **AEVOR validators are paid in AEVOR tokens** for the compute.
+- No migration is required of the external team, so this is demand that does not
+  depend on winning users away from another chain — it is priced through the same
+  TEE-as-a-Service compute economics as native usage.
+- AEVOR Storage and the AEVOR-IPFS gateway are reachable the same way: a dApp on
+  another chain stores or retrieves TEE-encrypted blobs on AEVOR, paying in AEVOR
+  tokens.
+
+### Subnet security economics — the block-fee rule
+
+Subnet fee *modes* (mainnet formula / custom / flat / feeless) are covered in the
+finalized section. Part XI adds the **cross-subnet security** economics:
+
+- **If a permissioned or hybrid subnet uses mainnet validators** to secure its
+  blocks, interact with mainnet, or include mainnet state, those mainnet validators
+  **must be compensated** — block-inclusion/validator fees apply and the subnet pays
+  them, regardless of whether the subnet charges its own users anything.
+- **Subnets are not forced to use mainnet validators.** A subnet can operate purely
+  independently (its own validator set, fully feeless to its users) or reach mainnet
+  as an external chain would through the cross-chain layer, in both cases bypassing
+  mainnet-validator fees.
+- **Hybrid overflow:** a subnet that exceeds its own capacity can burst into the
+  public network's TEE-as-a-Service marketplace, buying extra compute in AEVOR
+  tokens for the overflow only.
+
+This means a hospital can run a completely feeless internal subnet (it pays for its
+own validator hardware, doctors are charged nothing), while an enterprise that wants
+mainnet-grade security for its subnet opts into the hybrid model and pays mainnet
+validators for that security. The choice is the operator's, and the cost follows the
+resources actually consumed.
+
+### Storage tier economics across network types
+
+The storage stack (public IPFS-mirroring gateway, private TEE-encrypted durable
+tier) is priced by network type consistently with everything else: **testnet** is
+free from the faucet; **permissionless mainnet** is market-priced in micro-pennies
+of AEVOR; **permissioned subnets** are feeless to the end user with the organization
+absorbing infrastructure cost; **hybrid overflow** buys extra capacity from the
+public TEE-as-a-Service marketplace in AEVOR tokens. The private tier's guarantee —
+data encrypted inside the user's local TEE before it leaves the device, cached and
+served globally by the Edge module, and processable by the Compute module while it
+stays encrypted — is what distinguishes it from plain IPFS (public by default, no
+built-in persistence guarantee).
 
 ## Conclusion: Economic Innovation for Blockchain Revolution
 

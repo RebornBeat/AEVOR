@@ -13,7 +13,7 @@
 //!
 //! This composes the core write path: `transactions → DAG conflict rejection →
 //! persist accepted writes → record rejections`. It is deliberately backend-
-//! agnostic (swap `MemoryBackend` for the real RocksDB backend once wired) and
+//! agnostic (swap `MemoryBackend` for the real `RocksDB` backend once wired) and
 //! does not yet invoke the VM interpreter (which is not implemented — see the
 //! stub-and-simulation register).
 
@@ -22,7 +22,7 @@ use aevor_core::privacy::PrivacyLevel;
 use aevor_core::storage::MerkleRoot;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_dag::dependency::{ConflictDetector, ReadWriteSet};
-use aevor_dag::speculative::{PreExecutionBatch, PreExecutionDecision};
+use aevor_dag::pre_execution::{PreExecutionBatch, PreExecutionDecision};
 use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
 use aevor_vm::bytecode::BytecodeCodec;
@@ -30,7 +30,7 @@ use aevor_vm::vm::{AevorVm, VmConfig};
 
 use aevor_core::primitives::GasAmount;
 
-use crate::rollback::{RejectionLog, RejectionReason, RejectionRecord};
+use crate::rejection::{RejectionLog, RejectionReason, RejectionRecord};
 
 /// Summary of processing one batch of transactions.
 #[derive(Clone, Debug, PartialEq, Eq)]

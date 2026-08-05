@@ -75,11 +75,33 @@ pub mod gas;
 /// JIT compiler: hot-path compilation for performance-critical code paths.
 pub mod jit;
 
-/// TEE integration: secure execution environments, attestation, anti-snooping.
-pub mod tee_integration;
+// REMOVED (§6.4z #7): `tee_integration` was a duplicate of the real TEE path.
+// Its `TeeVmExecutor::execute` merely called the closure — it established no
+// isolation and produced no attestation, so it *documented* a guarantee it did
+// not provide. Real in-enclave execution + attestation lives in
+// `aevor_execution::enclave`; the canonical multi-platform engine is `aevor_tee`.
+// Its one unique capability — `AttestationIntegration.required_platforms` — was
+// merged into `aevor_consensus::pou` first (see `requiring_platforms`), so no
+// capability was dropped by this removal.
 
-/// Parallel execution coordinator: Object DAG analysis, lane scheduling.
-pub mod parallel;
+// REMOVED (§6.4a/b/u, WU-03): `parallel` duplicated the canonical conflict and
+// lane engine in `aevor-dag` — its `ObjectDagAnalyzer::conflict_free` was a
+// one-line subset of `aevor_dag::dependency::ConflictDetector`, and its
+// tx-hash-modulo `VmParallelScheduler` a subset of
+// `aevor_dag::parallel::WorkloadDistributor`.
+//
+// Its UNIQUE capabilities were MERGED FIRST into `aevor_dag::execution_dag`
+// (compare-superset): the **Execution DAG** (`ExecutionDagTracer` → `ExecutionDag`,
+// the only implementation of the whitepaper's Double-DAG second half anywhere),
+// plus `ParallelContractSet` and `ConflictAwareLaneAssignment` (which the
+// canonical `LaneAssignment` lacked — it records transaction and lane but not
+// the conflict list).
+//
+// ⚠ The move also FIXED a broken commitment: `ExecutionDagTracer::commitment()`
+// XOR-ed node hashes, which ignored edges entirely — so two executions with the
+// same transactions and completely different causal structure collided, and a
+// repeated node cancelled itself out. `ExecutionDag::commitment` now hashes a
+// domain-separated canonical encoding of BOTH nodes and edges.
 
 /// Mixed privacy execution: cross-privacy contract coordination.
 pub mod privacy;
@@ -136,14 +158,11 @@ pub mod prelude {
         JitCompiler, JitCache, CompiledFunction, WarmupTracker,
         HotPathOptimizer,
     };
-    pub use crate::tee_integration::{
-        TeeVmExecutor, TeeContractContext, AttestationIntegration,
-        SecureContractExecution, TeeIsolatedVm,
-    };
-    pub use crate::parallel::{
-        VmParallelScheduler, ObjectDagAnalyzer, ExecutionLaneManager,
-        ParallelContractSet, ConflictAwareLaneAssignment, ExecutionDagTracer,
-    };
+    // NOTE: the conflict/lane engine and the Execution DAG are NOT re-exported
+    // here. They live in `aevor_dag` (`dependency`, `parallel`, `execution_dag`)
+    // and callers import them from there directly — re-exporting would add a
+    // vm -> dag dependency edge for no functional reason, and would leave two
+    // import paths for one implementation.
     pub use crate::privacy::{
         MixedPrivacyExecutor, PrivacyBoundaryEnforcer, CrossPrivacyContract,
         SelectiveDisclosureVm, PrivateStateManager,

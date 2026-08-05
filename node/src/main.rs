@@ -23,11 +23,15 @@ use node::{
 
 /// AEVOR Node — Revolutionary Blockchain Infrastructure
 ///
-/// Genuine blockchain trilemma transcendence through mathematical coordination.
-/// Throughput scales unboundedly with available computational resources — reference
-/// hardware has measured 200,000+ TPS sustained. Mathematical security through TEE
-/// attestation, progressive finality from approximately 20ms (minimal) to under 1s
-/// (full) based on security requirements and network configuration.
+/// Parallel execution with no architectural throughput ceiling: capacity scales
+/// with the computational resources committed rather than being capped by
+/// sequential execution or single-leader block production. Security rests on TEE
+/// attestation (Proof of Uncorruption) rather than probabilistic confirmation,
+/// with progressive finality selected per transaction by security level.
+///
+/// Deliberately no throughput figure is claimed here: representative numbers
+/// require measurement on production multi-core hardware, and unmeasured claims
+/// have no place in a running binary.
 #[derive(Debug, Parser)]
 #[command(
     name = "aevor-node",
@@ -279,8 +283,8 @@ fn init_logging(level: &str, json: bool) -> Result<(), Box<dyn std::error::Error
 
 fn print_banner() {
     info!("╔══════════════════════════════════════════════════════╗");
-    info!("║           AEVOR — Revolutionary Blockchain            ║");
-    info!("║     200,000+ TPS | Mathematical Security | TEE       ║");
+    info!("║                        AEVOR                          ║");
+    info!("║   Proof of Uncorruption | Dual-DAG | Mixed Privacy   ║");
     info!("╚══════════════════════════════════════════════════════╝");
     info!(version = env!("CARGO_PKG_VERSION"), "AEVOR Node starting");
 }

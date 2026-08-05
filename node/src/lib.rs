@@ -67,6 +67,10 @@
 pub mod orchestrator;
 
 /// The real, runnable node engine wiring all subsystems end-to-end.
+/// The node's Trusted-Execution seam: attest produced blocks and build the
+/// PoU finality gate from operator configuration.
+pub mod tee;
+
 pub mod engine;
 
 /// Subnet deployment policy: feeless/fee, permissioned, and enforced privacy baseline.

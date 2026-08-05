@@ -120,6 +120,93 @@ pub struct SlashingPenalty {
     pub tombstone: bool,
 }
 
+/// A recorded slashing event, retained so repeat offences are visible.
+///
+/// Merged from `aevor-security::slashing` (§6.4i): the canonical
+/// [`GraduatedSlashingPolicy`] computes a penalty from evidence and stake but is
+/// **stateless** — it cannot see that a validator has been slashed before. The
+/// security layer kept that history, so it moves here rather than being deleted
+/// with the duplicate.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SlashingRecord {
+    /// The slashed validator.
+    pub validator: ValidatorId,
+    /// The epoch in which the slash occurred.
+    pub epoch: aevor_core::primitives::EpochNumber,
+    /// How much stake was slashed.
+    pub amount_slashed: Amount,
+    /// The severity that produced this penalty.
+    pub severity: ViolationSeverity,
+}
+
+/// Per-validator slashing history.
+///
+/// Repeat offences are a different signal from a single fault: a validator
+/// slashed once may have had an outage, while a validator slashed repeatedly is
+/// a persistent risk to the network. Keeping the history is what makes that
+/// distinction available to operators and to any future escalation policy.
+#[derive(Clone, Debug, Default)]
+pub struct SlashingHistory {
+    records: Vec<SlashingRecord>,
+}
+
+impl SlashingHistory {
+    /// An empty history.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record a slashing event.
+    pub fn record(&mut self, record: SlashingRecord) {
+        self.records.push(record);
+    }
+
+    /// How many times this validator has been slashed.
+    #[must_use]
+    pub fn slash_count_for(&self, validator: &ValidatorId) -> usize {
+        self.records.iter().filter(|r| &r.validator == validator).count()
+    }
+
+    /// Total stake slashed from this validator across all recorded events.
+    ///
+    /// Saturates rather than wrapping — a history is a monotone tally and must
+    /// never roll over into a small number.
+    #[must_use]
+    pub fn total_slashed_for(&self, validator: &ValidatorId) -> Amount {
+        Amount(
+            self.records
+                .iter()
+                .filter(|r| &r.validator == validator)
+                .fold(0u128, |acc, r| acc.saturating_add(r.amount_slashed.0)),
+        )
+    }
+
+    /// Whether this validator has been slashed before — the repeat-offender test.
+    #[must_use]
+    pub fn is_repeat_offender(&self, validator: &ValidatorId) -> bool {
+        self.slash_count_for(validator) > 1
+    }
+
+    /// Every recorded event, for audit and diagnostics.
+    #[must_use]
+    pub fn records(&self) -> &[SlashingRecord] {
+        &self.records
+    }
+
+    /// Total number of recorded events across all validators.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    /// Whether nothing has been recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
 /// Cryptographic proof that a slashing penalty is justified.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SlashingProof {
@@ -195,6 +282,72 @@ impl SlashingMechanism {
 
 #[cfg(test)]
 mod tests {
+    // --- MERGED FROM aevor-security::slashing (§6.4i compare-superset) ---
+    // The canonical policy is stateless; this history is the capability the
+    // duplicate had and it lacked. Nothing was dropped by the removal.
+
+    fn rec(v: u8, amount: u128, severity: super::ViolationSeverity) -> super::SlashingRecord {
+        super::SlashingRecord {
+            validator: aevor_core::primitives::Hash256([v; 32]),
+            epoch: aevor_core::primitives::EpochNumber(1),
+            amount_slashed: aevor_core::primitives::Amount(amount),
+            severity,
+        }
+    }
+
+    #[test]
+    fn history_counts_slashes_per_validator() {
+        let mut h = super::SlashingHistory::new();
+        h.record(rec(1, 100, super::ViolationSeverity::Minor));
+        h.record(rec(1, 200, super::ViolationSeverity::Serious));
+        h.record(rec(2, 50, super::ViolationSeverity::Minor));
+        let v1 = aevor_core::primitives::Hash256([1u8; 32]);
+        assert_eq!(h.slash_count_for(&v1), 2);
+        assert_eq!(h.len(), 3);
+    }
+
+    #[test]
+    fn history_totals_stake_slashed_per_validator() {
+        let mut h = super::SlashingHistory::new();
+        h.record(rec(1, 100, super::ViolationSeverity::Minor));
+        h.record(rec(1, 200, super::ViolationSeverity::Serious));
+        let v1 = aevor_core::primitives::Hash256([1u8; 32]);
+        assert_eq!(h.total_slashed_for(&v1).0, 300);
+    }
+
+    #[test]
+    fn a_repeat_offender_is_distinguishable_from_a_single_fault() {
+        // The distinction the stateless policy could not make: one slash may be
+        // an outage; repeated slashes are a persistent risk.
+        let mut h = super::SlashingHistory::new();
+        let v1 = aevor_core::primitives::Hash256([1u8; 32]);
+        h.record(rec(1, 100, super::ViolationSeverity::Minor));
+        assert!(!h.is_repeat_offender(&v1), "one slash is not a repeat offence");
+        h.record(rec(1, 100, super::ViolationSeverity::Minor));
+        assert!(h.is_repeat_offender(&v1));
+    }
+
+    #[test]
+    fn an_unknown_validator_has_no_history() {
+        let h = super::SlashingHistory::new();
+        let v = aevor_core::primitives::Hash256([9u8; 32]);
+        assert_eq!(h.slash_count_for(&v), 0);
+        assert_eq!(h.total_slashed_for(&v).0, 0);
+        assert!(!h.is_repeat_offender(&v));
+        assert!(h.is_empty());
+    }
+
+    #[test]
+    fn the_total_saturates_rather_than_wrapping() {
+        // A history is a monotone tally; it must never roll over into a small
+        // number and make a heavily-slashed validator look clean.
+        let mut h = super::SlashingHistory::new();
+        h.record(rec(1, u128::MAX, super::ViolationSeverity::Serious));
+        h.record(rec(1, 1_000, super::ViolationSeverity::Serious));
+        let v1 = aevor_core::primitives::Hash256([1u8; 32]);
+        assert_eq!(h.total_slashed_for(&v1).0, u128::MAX);
+    }
+
     use super::*;
     use aevor_core::primitives::Amount;
 

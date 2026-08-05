@@ -1,4 +1,4 @@
-//! Core PoU consensus engine: round management, proposals, attestation collection.
+//! Core `PoU` consensus engine: round management, proposals, attestation collection.
 
 use serde::{Deserialize, Serialize};
 use aevor_core::primitives::{BlockHash, BlockHeight, Hash256, ValidatorId};

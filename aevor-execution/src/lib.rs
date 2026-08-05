@@ -63,9 +63,13 @@ pub mod context_factory;
 /// Result aggregation: collecting and verifying results from parallel execution.
 pub mod aggregation;
 
-/// Pre-execution conflict analysis: tracking which transactions were accepted or rejected
-/// before execution begins. No speculative state execution occurs.
-pub mod speculative;
+// REMOVED (§6.4v): `speculative` was a private tally that `ComposedExecutor` never
+// used (0 internal references) and that duplicated observability belonging in
+// `aevor-metrics`. Its one real capability — the pre-execution rejection rate —
+// was merged first into
+// `aevor_metrics::performance::ExecutionOutcomeCollector::rejection_rate`, so no
+// capability was dropped. The accept/reject DECISION lives in
+// `aevor_dag::pre_execution` (which `ComposedExecutor` does use).
 
 /// Execution metrics: throughput, latency, parallelism factor measurement.
 pub mod metrics;
@@ -74,11 +78,15 @@ pub mod metrics;
 pub mod cross_contract;
 
 /// Composed cross-crate execution pipeline (DAG + storage + crypto integration).
+/// In-enclave execution and execution attestation — the Proof-of-Uncorruption
+/// seam between the wired execution path and `aevor-tee`.
+pub mod enclave;
+
 pub mod composed;
 
 /// Transaction rejection log: records why transactions were rejected (gas, privacy,
 /// pre-execution conflicts) without any state being unwound.
-pub mod rollback;
+pub mod rejection;
 
 // ============================================================
 // PRELUDE

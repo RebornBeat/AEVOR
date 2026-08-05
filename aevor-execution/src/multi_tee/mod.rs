@@ -22,24 +22,28 @@ pub struct DistributedExecution {
     pub results: Vec<Hash256>,
 }
 
+/// Execution-side view of cross-platform consistency.
+///
+/// Delegates to the canonical `aevor_tee::multi_tee::all_agree` so there is one
+/// implementation of "did the enclaves produce the same answer" in the workspace.
 pub struct TeeConsistencyVerifier;
+
 impl TeeConsistencyVerifier {
+    /// Whether independently-produced result hashes are unanimous.
+    ///
+    /// Unanimity, not majority: a divergent result from any enclave is evidence
+    /// of corruption, not a vote to be outnumbered.
+    #[must_use]
     pub fn all_agree(results: &[Hash256]) -> bool {
-        results.windows(2).all(|w| w[0] == w[1])
+        aevor_tee::multi_tee::all_agree(results)
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MultiTeeResult { pub agreed_hash: Option<Hash256>, pub platform_count: usize }
-
-pub struct TeeInstanceSelector { preferred: Option<TeePlatform> }
-impl TeeInstanceSelector {
-    pub fn new(preferred: Option<TeePlatform>) -> Self { Self { preferred } }
-    pub fn select(&self, available: &[TeePlatform]) -> Option<TeePlatform> {
-        self.preferred.and_then(|p| available.iter().find(|&&a| a == p).copied())
-            .or_else(|| available.first().copied())
-    }
-}
+// `MultiTeeResult` and `TeeInstanceSelector` were duplicated here; they now live
+// in the canonical `aevor_tee::multi_tee` (which additionally has the instance
+// state model, threshold execution, health/failover and platform diversity that
+// this module never had). Re-exported so existing callers are unaffected.
+pub use aevor_tee::multi_tee::{MultiTeeResult, TeeInstanceSelector};
 
 pub struct MultiTeeOrchestrator { coordinators: Vec<TeeCoordinationContext> }
 impl MultiTeeOrchestrator {

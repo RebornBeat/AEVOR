@@ -4,7 +4,7 @@ A user-facing orientation to AEVOR for the five audiences the platform serves: *
 
 > **One idea to carry throughout:** AEVOR gives *mathematical* certainty, not *probabilistic* certainty. When a transaction is finalized, it is **immutable** — it is never reversed or "rolled back." When something cannot be done safely (a conflict, a privacy-boundary violation, a failed verification), AEVOR **rejects** it rather than partially applying it. Rejection is not failure of the network; it is the network refusing to enter an unverified state. If a rejected transaction should be retried, that is the application's choice to resubmit — the infrastructure never silently retries.
 
-> **On performance numbers:** every throughput/latency figure in AEVOR's docs (200,000+ TPS sustained, 1,000,000+ burst, ~20 ms–1 s confirmation) is a **measured baseline on reference hardware**. These are floors that improve with better hardware, not ceilings and not guarantees. AEVOR imposes no architectural throughput ceiling.
+> **On performance numbers:** AEVOR deliberately publishes **no headline throughput figure** until it is measured on production multi-core hardware (tracked as `CHECKLIST.md` §6.4x). What is architecturally true today is that the structural caps are removed — sequential execution, single-leader block production, and multi-confirmation finality — so capacity scales with the resources committed. Measured properties to date: per-lane cost is **flat with lane index**, BLS finality verification is **flat from 128 to 50,000 validators**, and attestation verification beats re-execution by **58×–107×**. Anything beyond these is unmeasured and is not claimed.
 
 ---
 

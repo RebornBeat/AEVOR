@@ -146,6 +146,54 @@ impl ValidatorInfo {
         self.status.can_vote() && self.role.participates_in_consensus()
     }
 
+    /// Project this rich model into the lightweight set-membership record the
+    /// consensus set-operations consume (§6.4r, r5/r6 — the UNION).
+    ///
+    /// # Why this bridge exists
+    ///
+    /// `aevor-core` carried two validator models: this rich one (role, status,
+    /// TEE platforms, capabilities, performance) with no external users, and
+    /// `consensus::ValidatorEntry` — a lightweight record the set-operations
+    /// actually used. Rather than delete either, the rich model now *drives*
+    /// the set operations, so both capabilities are kept.
+    ///
+    /// # The safety point
+    ///
+    /// `ValidatorEntry::is_active` is a free-standing boolean, which means it
+    /// can be set to `true` for a validator whose `status` is `Jailed` or
+    /// `Tombstoned` — a flag disagreeing with the state it is supposed to
+    /// summarise. Here it is **derived from `status.can_vote()`**, so the two
+    /// cannot contradict each other: a penalised validator is never projected
+    /// as active.
+    #[must_use]
+    pub fn to_set_entry(
+        &self,
+        stake_address: crate::primitives::Address,
+    ) -> crate::consensus::ValidatorEntry {
+        crate::consensus::ValidatorEntry {
+            id: self.id,
+            public_key: self.signing_key,
+            weight: self.weight,
+            index: self.index,
+            stake_address,
+            // Derived, never asserted separately — see the safety point above.
+            is_active: self.status.can_vote(),
+        }
+    }
+
+    /// The stake-weight this validator should contribute to selection.
+    ///
+    /// Zero for any validator that cannot vote, so a penalised validator cannot
+    /// be drawn by weighted selection even if its recorded weight is non-zero.
+    #[must_use]
+    pub fn selectable_weight(&self) -> crate::primitives::ValidatorWeight {
+        if self.status.can_vote() {
+            self.weight
+        } else {
+            crate::primitives::ValidatorWeight::from_u64(0)
+        }
+    }
+
     /// Returns `true` if this validator has any TEE platform configured.
     pub fn has_tee(&self) -> bool {
         !self.tee_platforms.is_empty()
@@ -278,6 +326,80 @@ pub struct ValidatorCommitment {
 
 #[cfg(test)]
 mod tests {
+    // ===== §6.4r r5/r6 — the rich model drives the set operations (UNION) =====
+
+    fn rich(status: super::ValidatorStatus) -> super::ValidatorInfo {
+        super::ValidatorInfo {
+            id: crate::primitives::Hash256([1u8; 32]),
+            signing_key: crate::primitives::PublicKey([4u8; 32]),
+            reward_address: crate::primitives::Address::from_bytes([2u8; 32]),
+            identity_address: crate::primitives::Address::from_bytes([3u8; 32]),
+            role: super::ValidatorRole::Full,
+            status,
+            index: crate::primitives::ValidatorIndex(0),
+            weight: crate::primitives::ValidatorWeight::from_u64(100),
+            active_since_epoch: crate::primitives::EpochNumber(1),
+            tee_platforms: Vec::new(),
+            display_name: None,
+        }
+    }
+
+    #[test]
+    fn an_active_validator_projects_to_an_active_set_entry() {
+        let e = rich(super::ValidatorStatus::Active)
+            .to_set_entry(crate::primitives::Address::from_bytes([9u8; 32]));
+        assert!(e.is_active);
+        assert_eq!(e.weight.as_u64(), 100);
+        assert_eq!(e.stake_address, crate::primitives::Address::from_bytes([9u8; 32]));
+    }
+
+    // --- SECURITY: the flag cannot contradict the status it summarises ---
+
+    #[test]
+    fn a_tombstoned_validator_never_projects_as_active() {
+        let e = rich(super::ValidatorStatus::Tombstoned)
+            .to_set_entry(crate::primitives::Address::from_bytes([9u8; 32]));
+        assert!(
+            !e.is_active,
+            "is_active is DERIVED from status; a tombstoned validator must never appear active"
+        );
+    }
+
+    #[test]
+    fn a_jailed_validator_never_projects_as_active() {
+        let e = rich(super::ValidatorStatus::Jailed { release_epoch: 9 })
+            .to_set_entry(crate::primitives::Address::from_bytes([9u8; 32]));
+        assert!(!e.is_active);
+    }
+
+    #[test]
+    fn a_penalized_validator_has_zero_selectable_weight() {
+        // The eligibility check is not a separate step a caller might forget:
+        // a penalised validator contributes no weight to selection at all.
+        assert_eq!(
+            rich(super::ValidatorStatus::Tombstoned).selectable_weight().as_u64(),
+            0
+        );
+        assert_eq!(
+            rich(super::ValidatorStatus::Jailed { release_epoch: 9 })
+                .selectable_weight()
+                .as_u64(),
+            0
+        );
+        assert_eq!(
+            rich(super::ValidatorStatus::Active).selectable_weight().as_u64(),
+            100
+        );
+    }
+
+    #[test]
+    fn projection_preserves_identity_and_index() {
+        let info = rich(super::ValidatorStatus::Active);
+        let e = info.to_set_entry(crate::primitives::Address::from_bytes([9u8; 32]));
+        assert_eq!(e.id, info.id);
+        assert_eq!(e.index, info.index);
+    }
+
     use super::*;
 
     #[test]

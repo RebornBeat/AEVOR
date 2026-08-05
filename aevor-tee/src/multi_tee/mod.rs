@@ -90,6 +90,90 @@ impl TeeConsistencyVerifier {
     }
 }
 
+/// Whether a set of independently-produced **result hashes** are unanimous.
+///
+/// This is a different question from [`TeeConsistencyVerifier::verify_consistency`],
+/// and both are needed:
+///
+/// - `verify_consistency` asks whether a **majority of instances are running the
+///   expected code** (it compares each instance's attested *code measurement*).
+/// - `all_agree` asks whether the instances **produced the same answer** (it
+///   compares *result hashes*), and demands **unanimity**, not a majority —
+///   because a divergent result from any enclave is evidence of corruption, not
+///   a vote to be outnumbered.
+///
+/// An empty or single-element set is trivially unanimous.
+#[must_use]
+pub fn all_agree(results: &[Hash256]) -> bool {
+    results.windows(2).all(|w| w[0] == w[1])
+}
+
+/// The outcome of a multi-TEE execution: the agreed result (if the instances
+/// were unanimous) and how many platforms participated.
+///
+/// `agreed_hash` is `None` when the instances diverged — the caller must treat
+/// that as a failure, never as "pick one".
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MultiTeeResult {
+    /// The unanimous result hash, or `None` if the instances diverged.
+    pub agreed_hash: Option<Hash256>,
+    /// How many platforms contributed to this result.
+    pub platform_count: usize,
+}
+
+impl MultiTeeResult {
+    /// Build a result from independently-produced hashes across `platform_count`
+    /// platforms. The hash is agreed only if every instance produced it.
+    #[must_use]
+    pub fn from_results(results: &[Hash256], platform_count: usize) -> Self {
+        let agreed_hash = if !results.is_empty() && all_agree(results) {
+            results.first().copied()
+        } else {
+            None
+        };
+        Self { agreed_hash, platform_count }
+    }
+
+    /// Whether the instances reached a usable, agreed result.
+    #[must_use]
+    pub fn is_agreed(&self) -> bool {
+        self.agreed_hash.is_some()
+    }
+}
+
+/// Selects which TEE platform to execute on, honouring an operator preference
+/// while remaining available when the preferred platform is not present.
+///
+/// `select` returns the preferred platform when it is available, otherwise the
+/// first available one. It returns `None` only when nothing is available — so a
+/// caller can never be handed a platform that was not offered.
+#[derive(Clone, Debug, Default)]
+pub struct TeeInstanceSelector {
+    preferred: Option<TeePlatform>,
+}
+
+impl TeeInstanceSelector {
+    /// Create a selector with an optional preferred platform.
+    #[must_use]
+    pub fn new(preferred: Option<TeePlatform>) -> Self {
+        Self { preferred }
+    }
+
+    /// Choose a platform from those available.
+    #[must_use]
+    pub fn select(&self, available: &[TeePlatform]) -> Option<TeePlatform> {
+        self.preferred
+            .and_then(|p| available.iter().find(|&&a| a == p).copied())
+            .or_else(|| available.first().copied())
+    }
+
+    /// The configured preference, if any.
+    #[must_use]
+    pub fn preferred(&self) -> Option<TeePlatform> {
+        self.preferred
+    }
+}
+
 /// Fault-tolerant TEE execution with automatic failover.
 ///
 /// Maintains a pool of TEE instances and returns healthy status as long as
@@ -162,6 +246,79 @@ impl Default for MultiTeeCoordinator {
 
 #[cfg(test)]
 mod tests {
+    // --- MERGED FROM aevor-execution::multi_tee (compare-superset consolidation) ---
+    // These capabilities existed only on the execution side; they now live here
+    // with the richer instance/health/threshold model. Nothing was dropped.
+
+    #[test]
+    fn all_agree_is_unanimity_not_majority() {
+        use super::all_agree;
+        let a = Hash256([1u8; 32]);
+        let b = Hash256([2u8; 32]);
+        assert!(all_agree(&[a, a, a]));
+        // Two-of-three is a MAJORITY but not unanimous — a divergent enclave is
+        // evidence of corruption, so this must be false.
+        assert!(!all_agree(&[a, a, b]));
+    }
+
+    #[test]
+    fn all_agree_empty_and_single_are_trivially_unanimous() {
+        use super::all_agree;
+        assert!(all_agree(&[]));
+        assert!(all_agree(&[Hash256([1u8; 32])]));
+    }
+
+    #[test]
+    fn a_divergent_multi_tee_result_has_no_agreed_hash() {
+        use super::MultiTeeResult;
+        let a = Hash256([1u8; 32]);
+        let b = Hash256([2u8; 32]);
+        let r = MultiTeeResult::from_results(&[a, b], 2);
+        assert!(!r.is_agreed(), "divergence must never yield a usable result");
+        assert_eq!(r.agreed_hash, None, "must not silently pick one");
+        assert_eq!(r.platform_count, 2);
+    }
+
+    #[test]
+    fn a_unanimous_multi_tee_result_carries_the_agreed_hash() {
+        use super::MultiTeeResult;
+        let a = Hash256([1u8; 32]);
+        let r = MultiTeeResult::from_results(&[a, a, a], 3);
+        assert!(r.is_agreed());
+        assert_eq!(r.agreed_hash, Some(a));
+        assert_eq!(r.platform_count, 3);
+    }
+
+    #[test]
+    fn an_empty_multi_tee_result_is_not_agreed() {
+        use super::MultiTeeResult;
+        let r = MultiTeeResult::from_results(&[], 0);
+        assert!(!r.is_agreed(), "no results is not agreement (fails closed)");
+    }
+
+    #[test]
+    fn the_selector_prefers_the_configured_platform_when_available() {
+        use super::TeeInstanceSelector;
+        let s = TeeInstanceSelector::new(Some(TeePlatform::AwsNitro));
+        let got = s.select(&[TeePlatform::IntelSgx, TeePlatform::AwsNitro]);
+        assert_eq!(got, Some(TeePlatform::AwsNitro));
+    }
+
+    #[test]
+    fn the_selector_falls_back_when_the_preference_is_absent() {
+        use super::TeeInstanceSelector;
+        let s = TeeInstanceSelector::new(Some(TeePlatform::AwsNitro));
+        let got = s.select(&[TeePlatform::IntelSgx, TeePlatform::AmdSev]);
+        assert_eq!(got, Some(TeePlatform::IntelSgx), "falls back to an available platform");
+    }
+
+    #[test]
+    fn the_selector_never_invents_an_unavailable_platform() {
+        use super::TeeInstanceSelector;
+        let s = TeeInstanceSelector::new(Some(TeePlatform::AwsNitro));
+        assert_eq!(s.select(&[]), None, "must never hand back a platform that was not offered");
+    }
+
     use super::*;
 
     fn make_instance(platform: TeePlatform, active: bool) -> TeeInstance {

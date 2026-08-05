@@ -31,10 +31,16 @@ use crate::{TeeError, TeeResult};
 /// this verifier pins trust to this fingerprint, so a substituted root is
 /// rejected. AWS's published value:
 /// `64:1A:03:21:A3:E2:44:EF:E4:56:46:31:95:D6:06:31:7E:D7:CD:CC:3C:17:56:E0:98:93:F3:C6:8F:79:BB:5B`.
-pub const AWS_NITRO_ROOT_SHA256_FINGERPRINT: [u8; 32] = [
-    0x64, 0x1A, 0x03, 0x21, 0xA3, 0xE2, 0x44, 0xEF, 0xE4, 0x56, 0x46, 0x31, 0x95, 0xD6, 0x06, 0x31,
-    0x7E, 0xD7, 0xCD, 0xCC, 0x3C, 0x17, 0x56, 0xE0, 0x98, 0x93, 0xF3, 0xC6, 0x8F, 0x79, 0xBB, 0x5B,
-];
+///
+/// # Single source of truth
+///
+/// This is an **alias**, not a second copy. The value is defined once in
+/// `aevor_crypto::tee::nitro`. Two independently-maintained literals for the
+/// same trust anchor is a security hazard: if they ever drifted, one code path
+/// would pin a root the other rejects — and a wrong pin means accepting a
+/// substituted root. Aliasing makes drift structurally impossible.
+pub const AWS_NITRO_ROOT_SHA256_FINGERPRINT: [u8; 32] =
+    aevor_crypto::tee::nitro::AWS_NITRO_ROOT_G1_SHA256_FINGERPRINT;
 
 /// A parsed, cryptographically verified Nitro attestation document.
 #[derive(Clone, Debug)]
@@ -253,6 +259,61 @@ pub fn check_policy(
 
 #[cfg(test)]
 mod tests {
+    // --- SINGLE-SOURCE-OF-TRUTH GUARDS (§6.4z #11 crypto↔tee consolidation) ---
+
+    #[test]
+    fn the_nitro_root_pin_has_exactly_one_definition() {
+        // If someone reintroduces a second literal, this fails. Two independently
+        // maintained pins for the same trust anchor could drift, and a drifted
+        // pin means one code path accepts a root the other rejects.
+        assert_eq!(
+            super::AWS_NITRO_ROOT_SHA256_FINGERPRINT,
+            aevor_crypto::tee::nitro::AWS_NITRO_ROOT_G1_SHA256_FINGERPRINT,
+            "the Nitro root pin must be a single shared constant, not a copy"
+        );
+    }
+
+    #[test]
+    fn the_nitro_root_pin_matches_the_aws_published_value() {
+        // The published AWS Nitro Enclaves Root-G1 SHA-256 fingerprint. Pinned
+        // here as a literal ON PURPOSE — this test is the check *against the
+        // vendor's value*, so a mistaken edit to the shared constant is caught
+        // rather than silently propagated to both crates by the alias.
+        const AWS_PUBLISHED: [u8; 32] = [
+            0x64, 0x1A, 0x03, 0x21, 0xA3, 0xE2, 0x44, 0xEF, 0xE4, 0x56, 0x46, 0x31, 0x95, 0xD6,
+            0x06, 0x31, 0x7E, 0xD7, 0xCD, 0xCC, 0x3C, 0x17, 0x56, 0xE0, 0x98, 0x93, 0xF3, 0xC6,
+            0x8F, 0x79, 0xBB, 0x5B,
+        ];
+        assert_eq!(
+            super::AWS_NITRO_ROOT_SHA256_FINGERPRINT,
+            AWS_PUBLISHED,
+            "the pinned root must equal AWS's published fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_substituted_root_does_not_match_the_pin() {
+        // The property the pin exists for: any other certificate's fingerprint
+        // must differ, so a swapped root is rejected.
+        let not_the_root = aevor_crypto::tee::nitro::cert_fingerprint_sha256(b"not the aws root");
+        assert_ne!(
+            not_the_root,
+            super::AWS_NITRO_ROOT_SHA256_FINGERPRINT,
+            "a substituted root must never match the pin"
+        );
+    }
+
+    #[test]
+    fn the_shared_fingerprint_helper_agrees_with_the_pin_check() {
+        // aevor-crypto's typed check and the raw fingerprint helper must agree,
+        // so the two entry points cannot diverge in behaviour.
+        let arbitrary = b"some certificate bytes";
+        let fp = aevor_crypto::tee::nitro::cert_fingerprint_sha256(arbitrary);
+        let matches_pin = fp == aevor_crypto::tee::nitro::AWS_NITRO_ROOT_G1_SHA256_FINGERPRINT;
+        let check_ok = aevor_crypto::tee::nitro::check_root_fingerprint(arbitrary).is_ok();
+        assert_eq!(matches_pin, check_ok, "helper and typed check must agree");
+    }
+
     use super::*;
     use crate::nitro::{AcceptedMeasurement, MeasurementRegistry};
 

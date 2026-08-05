@@ -1,0 +1,652 @@
+//! In-enclave execution and execution attestation — the foundation of Proof of
+//! Uncorruption.
+//!
+//! # Why this module exists
+//!
+//! AEVOR's central claim is that a result is correct because *hardware attested
+//! that the computation ran unmodified inside a genuine enclave* — not because
+//! enough validators voted for it. That claim only means something if the
+//! execution path actually runs inside a TEE and **emits an attestation that
+//! commits to the result it produced**.
+//!
+//! [`ComposedExecutor`] is the wired execution path (pre-execution conflict
+//! rejection → parallel execution → commit). This module wraps it in a
+//! [`TeeRuntime`] so that every batch it executes yields an
+//! [`AttestationReport`] whose `user_data` is a digest **binding that specific
+//! outcome**. Consensus then verifies the attestation before the result may
+//! contribute to finality (see [`verify_attested_outcome`]).
+//!
+//! # The binding property (why an attestation cannot be re-used)
+//!
+//! The attestation commits to `H(accepted ‖ rejected ‖ gas ‖ programs ‖ written
+//! object ids ‖ per-tx gas)`. Changing *any* part of the outcome changes the
+//! digest, so an attestation produced for one batch cannot be presented for a
+//! different one. Combined with the nonce (freshness) and the platform
+//! signature (authenticity), this is what makes "Proof of Uncorruption" attest
+//! something concrete rather than merely asserting that an enclave exists.
+//!
+//! # Fails closed
+//!
+//! - A non-compliant runtime environment refuses to execute at all.
+//! - A zero nonce is refused: an attestation that cannot prove freshness is
+//!   never produced.
+//! - Verification requires the platform to be supported, the signature to be
+//!   valid, the report to be fresh, and the bound digest to equal the digest of
+//!   the outcome actually being verified.
+
+use aevor_core::primitives::{Address, Hash256};
+use aevor_core::privacy::PrivacyLevel;
+use aevor_core::tee::{AttestationReport, TeePlatform};
+use aevor_crypto::hash::Blake3Hasher;
+use aevor_dag::dependency::ReadWriteSet;
+use aevor_tee::attestation::{seal, AttestationVerifier};
+use aevor_tee::runtime::TeeRuntime;
+
+use aevor_core::primitives::GasAmount;
+
+use crate::composed::{ComposedExecutor, ProgramOutcome};
+use crate::{ExecutionError, ExecutionResult};
+
+/// Domain-separation tag for execution-outcome digests, so an outcome digest
+/// can never collide with a hash computed for another purpose.
+const OUTCOME_DOMAIN: &[u8] = b"aevor.execution.outcome.v1";
+
+/// A [`ProgramOutcome`] together with the attestation proving it was produced
+/// by an unmodified enclave.
+///
+/// The pair travels together: a consumer that has the outcome but not the
+/// attestation has no proof of uncorruption, and an attestation whose bound
+/// digest does not match the outcome is rejected.
+#[derive(Clone, Debug)]
+pub struct AttestedOutcome {
+    /// What the execution produced.
+    pub outcome: ProgramOutcome,
+    /// Hardware attestation binding that outcome to an enclave measurement.
+    pub attestation: AttestationReport,
+}
+
+impl AttestedOutcome {
+    /// The digest this outcome hashes to (what the attestation must commit to).
+    #[must_use]
+    pub fn digest(&self) -> Hash256 {
+        outcome_digest(&self.outcome)
+    }
+}
+
+/// Computes the canonical digest of an execution outcome.
+///
+/// This is the value bound into the attestation's `user_data`. It covers every
+/// field of the outcome, so any divergence in what was executed, accepted,
+/// rejected, written, or charged produces a different digest.
+#[must_use]
+pub fn outcome_digest(outcome: &ProgramOutcome) -> Hash256 {
+    let mut bytes: Vec<u8> = Vec::new();
+    bytes.extend_from_slice(OUTCOME_DOMAIN);
+    bytes.extend_from_slice(&(outcome.accepted as u64).to_le_bytes());
+    bytes.extend_from_slice(&(outcome.rejected as u64).to_le_bytes());
+    bytes.extend_from_slice(&(outcome.objects_written as u64).to_le_bytes());
+    bytes.extend_from_slice(&outcome.total_gas_used.to_le_bytes());
+    bytes.extend_from_slice(&(outcome.programs_executed as u64).to_le_bytes());
+    for id in &outcome.written_object_ids {
+        bytes.extend_from_slice(id.as_bytes());
+    }
+    for (tx, gas) in &outcome.accepted_tx_gas {
+        bytes.extend_from_slice(tx.as_bytes());
+        bytes.extend_from_slice(&gas.to_le_bytes());
+    }
+    let mut hasher = Blake3Hasher::new();
+    hasher.update(&bytes);
+    hasher.finalize().0
+}
+
+/// Executes batches inside a TEE runtime and attests to what they produced.
+///
+/// This is the seam between [`crate::composed::ComposedExecutor`] (the wired
+/// execution path) and `aevor-tee` (the hardware trust root). Wrapping rather
+/// than replacing the composed executor keeps a single execution path: the
+/// conflict-rejection and parallel-execution semantics are exactly those the
+/// end-to-end suite already exercises, now carried out inside an enclave and
+/// witnessed by an attestation.
+pub struct EnclaveExecutor {
+    inner: ComposedExecutor,
+    runtime: TeeRuntime,
+    signer_measurement: Hash256,
+    is_production: bool,
+    svn: u32,
+}
+
+impl EnclaveExecutor {
+    /// Create an enclave-backed executor over in-memory storage.
+    ///
+    /// `platform` and `code_measurement` identify the enclave the execution
+    /// runs in; `owner` and `privacy` are applied to objects written, exactly
+    /// as for [`ComposedExecutor::new`].
+    #[must_use]
+    pub fn new(
+        platform: TeePlatform,
+        code_measurement: Hash256,
+        owner: Address,
+        privacy: PrivacyLevel,
+    ) -> Self {
+        Self {
+            inner: ComposedExecutor::new(owner, privacy),
+            runtime: TeeRuntime::new(platform, code_measurement),
+            signer_measurement: code_measurement,
+            is_production: true,
+            svn: 1,
+        }
+    }
+
+    /// Create an enclave-backed executor over a caller-supplied storage backend
+    /// (a durable `LogBackend` in a running node).
+    #[must_use]
+    pub fn with_backend(
+        backend: Box<dyn aevor_storage::backend::StorageBackend>,
+        platform: TeePlatform,
+        code_measurement: Hash256,
+        owner: Address,
+        privacy: PrivacyLevel,
+    ) -> Self {
+        Self {
+            inner: ComposedExecutor::with_backend(backend, owner, privacy),
+            runtime: TeeRuntime::new(platform, code_measurement),
+            signer_measurement: code_measurement,
+            is_production: true,
+            svn: 1,
+        }
+    }
+
+    /// Build an enclave executor from the node's TEE configuration.
+    ///
+    /// The configured [`PlatformPreference`](aevor_config::tee::PlatformPreference)
+    /// selects which platform this node attests as, and the attestation section's
+    /// `min_svn` is carried into every report produced — so an operator's
+    /// configuration governs execution rather than sitting inert beside it.
+    ///
+    /// `Auto` and `Any` resolve to the platform the node actually detects
+    /// (supplied as `detected`); `Prefer` uses the requested platform when it is
+    /// the detected one and otherwise falls back to `detected`; `Require` uses
+    /// the requested platform unconditionally, so a mismatch surfaces as a
+    /// failed attestation rather than a silent downgrade.
+    #[must_use]
+    pub fn from_config(
+        config: &aevor_config::tee::TeeConfig,
+        detected: TeePlatform,
+        code_measurement: Hash256,
+        owner: Address,
+        privacy: PrivacyLevel,
+    ) -> Self {
+        use aevor_config::tee::PlatformPreference;
+        let platform = match config.platform_preference {
+            PlatformPreference::Auto | PlatformPreference::Any => detected,
+            PlatformPreference::Prefer(p) => {
+                if p == detected {
+                    p
+                } else {
+                    detected
+                }
+            }
+            PlatformPreference::Require(p) => p,
+        };
+        let mut ex = Self::new(platform, code_measurement, owner, privacy);
+        ex.svn = config.attestation.min_svn.max(1);
+        ex
+    }
+
+    /// Mark this enclave as a debug (non-production) enclave.
+    ///
+    /// A verifier operating under a production-required policy rejects reports
+    /// from debug enclaves; this exists so that policy can be exercised rather
+    /// than assumed.
+    #[must_use]
+    pub fn debug_enclave(mut self) -> Self {
+        self.is_production = false;
+        self
+    }
+
+    /// The platform this executor attests as.
+    #[must_use]
+    pub fn platform(&self) -> TeePlatform {
+        self.runtime.platform()
+    }
+
+    /// The enclave code measurement bound into every attestation produced.
+    #[must_use]
+    pub fn measurement(&self) -> Hash256 {
+        self.runtime.measurement()
+    }
+
+    /// Whether the enclave environment meets the required standards.
+    #[must_use]
+    pub fn is_compliant(&self) -> bool {
+        self.runtime.is_compliant()
+    }
+
+    /// Borrow the underlying executor (state queries, rejection log).
+    #[must_use]
+    pub fn executor(&self) -> &ComposedExecutor {
+        &self.inner
+    }
+
+    /// Mutably borrow the underlying executor.
+    pub fn executor_mut(&mut self) -> &mut ComposedExecutor {
+        &mut self.inner
+    }
+
+    /// Execute a program batch **inside the enclave** and produce an attestation
+    /// bound to the resulting outcome.
+    ///
+    /// This is the core Proof-of-Uncorruption flow: conflict rejection and
+    /// parallel execution happen exactly as in the non-attested path, then the
+    /// outcome is digested and that digest is sealed into an attestation report
+    /// alongside the enclave measurement and a caller-supplied freshness nonce.
+    ///
+    /// # Errors
+    /// Returns [`ExecutionError`] if the enclave environment is not compliant,
+    /// if the nonce is zero (an attestation must be able to prove freshness), or
+    /// if the underlying execution fails.
+    pub fn execute_attested(
+        &mut self,
+        txs: &[(ReadWriteSet, Vec<u8>)],
+        gas_limit_per_tx: GasAmount,
+        nonce: [u8; 32],
+    ) -> ExecutionResult<AttestedOutcome> {
+        if nonce == [0u8; 32] {
+            return Err(ExecutionError::TeeAllocationFailed {
+                reason: "attestation nonce must be non-zero for freshness".to_string(),
+            });
+        }
+
+        // Execute THROUGH the runtime, not merely alongside it. `TeeRuntime::execute`
+        // refuses a non-compliant environment before the workload runs and hands the
+        // deterministic context (seed + timing-variance policy) to the batch, so the
+        // bytecode executes under the enclave's determinism guarantees. The seed is
+        // derived from the freshness nonce, so two nodes executing the same batch in
+        // the same round derive the same context.
+        let determinism = self.runtime.determinism_for(nonce);
+        let inner = &mut self.inner;
+        let outcome = self
+            .runtime
+            .execute(&determinism, move |_ctx| {
+                inner.process_program_batch(txs, gas_limit_per_tx)
+            })
+            .map_err(|e| ExecutionError::TeeAllocationFailed {
+                reason: format!("enclave refused execution: {e}"),
+            })??;
+        let digest = outcome_digest(&outcome);
+
+        let report = seal(AttestationReport {
+            platform: self.runtime.platform(),
+            raw_report: Vec::new(),
+            code_measurement: self.runtime.measurement(),
+            signer_measurement: self.signer_measurement,
+            nonce,
+            is_production: self.is_production,
+            svn: self.svn,
+            user_data: digest.as_bytes().to_vec(),
+        });
+
+        Ok(AttestedOutcome {
+            outcome,
+            attestation: report,
+        })
+    }
+}
+
+/// Verifies that an attested outcome is genuine — the check consensus performs
+/// before a result may contribute to finality.
+///
+/// All four conditions must hold:
+/// 1. the platform is supported and the report's signature verifies against the
+///    trust root (delegated to [`AttestationVerifier`], the canonical
+///    five-platform verifier);
+/// 2. the report is **fresh** (non-zero nonce);
+/// 3. the report commits to a **non-degenerate** code measurement; and
+/// 4. the bound `user_data` digest equals the digest of the outcome presented.
+///
+/// Condition 4 is what stops an otherwise-valid attestation from being replayed
+/// against a different result.
+///
+/// # Errors
+/// Returns an error if the underlying platform verification step fails.
+pub fn verify_attested_outcome(attested: &AttestedOutcome) -> ExecutionResult<bool> {
+    let report = &attested.attestation;
+
+    if report.nonce == [0u8; 32] {
+        return Ok(false);
+    }
+    if report.code_measurement.is_zero() {
+        return Ok(false);
+    }
+
+    let signature_ok = AttestationVerifier::verify(report)
+        .map_err(|e| ExecutionError::TeeAllocationFailed {
+            reason: format!("attestation verification: {e}"),
+        })?;
+    if !signature_ok {
+        return Ok(false);
+    }
+
+    let expected = outcome_digest(&attested.outcome);
+    Ok(report.user_data.as_slice() == expected.as_bytes())
+}
+
+/// Verifies an attested outcome under a policy that requires a production
+/// (non-debug) enclave.
+///
+/// # Errors
+/// Returns an error if the underlying platform verification step fails.
+pub fn verify_attested_outcome_production(attested: &AttestedOutcome) -> ExecutionResult<bool> {
+    if !attested.attestation.is_production {
+        return Ok(false);
+    }
+    verify_attested_outcome(attested)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aevor_core::primitives::ObjectId;
+
+    fn oid(n: u8) -> ObjectId {
+        ObjectId(Hash256([n; 32]))
+    }
+
+    fn rw(writes: &[u8]) -> ReadWriteSet {
+        let tag = writes.first().copied().unwrap_or(1);
+        ReadWriteSet {
+            transaction: Hash256([tag; 32]),
+            reads: Default::default(),
+            writes: writes.iter().map(|&n| oid(n)).collect(),
+        }
+    }
+
+    fn gas() -> GasAmount {
+        GasAmount::from_u64(100_000)
+    }
+
+    fn executor() -> EnclaveExecutor {
+        EnclaveExecutor::new(
+            TeePlatform::IntelSgx,
+            Hash256([7u8; 32]),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+        )
+    }
+
+    fn batch() -> Vec<(ReadWriteSet, Vec<u8>)> {
+        vec![(rw(&[1]), Vec::new()), (rw(&[2]), Vec::new())]
+    }
+
+    // --- CAPABILITY: the core PoU flow ---
+
+    #[test]
+    fn in_enclave_execution_produces_an_attestation() {
+        let mut ex = executor();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert_eq!(out.outcome.accepted, 2);
+        assert_eq!(out.attestation.platform, TeePlatform::IntelSgx);
+        assert!(!out.attestation.raw_report.is_empty(), "report must be sealed");
+    }
+
+    #[test]
+    fn the_attestation_verifies() {
+        let mut ex = executor();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert!(verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn the_attestation_binds_the_enclave_measurement() {
+        let mut ex = executor();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert_eq!(out.attestation.code_measurement, ex.measurement());
+    }
+
+    #[test]
+    fn every_platform_can_produce_a_verifiable_execution_attestation() {
+        for platform in [
+            TeePlatform::IntelSgx,
+            TeePlatform::AmdSev,
+            TeePlatform::ArmTrustZone,
+            TeePlatform::RiscvKeystone,
+            TeePlatform::AwsNitro,
+        ] {
+            let mut ex = EnclaveExecutor::new(
+                platform,
+                Hash256([7u8; 32]),
+                Address::from_bytes([1u8; 32]),
+                PrivacyLevel::Public,
+            );
+            let out = ex
+                .execute_attested(&batch(), gas(), [9u8; 32])
+                .expect("attested execution");
+            assert!(
+                verify_attested_outcome(&out).expect("verify"),
+                "{platform:?} must produce a verifiable attestation"
+            );
+        }
+    }
+
+    #[test]
+    fn conflict_rejection_still_applies_inside_the_enclave() {
+        let mut ex = executor();
+        // Both transactions write object 1 — the second must be rejected
+        // before execution, exactly as on the non-attested path.
+        let txs = vec![(rw(&[1]), Vec::new()), (rw(&[1]), Vec::new())];
+        let out = ex
+            .execute_attested(&txs, gas(), [9u8; 32])
+            .expect("attested execution");
+        assert_eq!(out.outcome.accepted, 1);
+        assert_eq!(out.outcome.rejected, 1);
+    }
+
+    #[test]
+    fn the_outcome_digest_is_deterministic() {
+        let mut a = executor();
+        let mut b = executor();
+        let oa = a
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("a");
+        let ob = b
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("b");
+        assert_eq!(oa.digest(), ob.digest(), "same inputs must digest identically");
+    }
+
+    // --- SECURITY / NEGATIVE: attestation soundness, freshness, fails-closed ---
+
+    #[test]
+    fn an_attestation_cannot_be_replayed_against_a_different_outcome() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        // Take the genuine attestation and present it for a different result.
+        out.outcome.accepted += 1;
+        assert!(
+            !verify_attested_outcome(&out).expect("verify"),
+            "an attestation must not verify against an outcome it did not attest"
+        );
+    }
+
+    #[test]
+    fn tampering_with_the_bound_digest_is_rejected() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.user_data = vec![0xAA; 32];
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn tampering_with_the_measurement_after_sealing_is_rejected() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.code_measurement = Hash256([0xBB; 32]);
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn tampering_with_the_nonce_after_sealing_is_rejected() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.nonce = [4u8; 32];
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn a_garbage_quote_is_rejected() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.raw_report = vec![0xFF; 64];
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn an_unsealed_report_is_rejected() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.raw_report.clear();
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn a_zero_nonce_attestation_is_never_produced() {
+        let mut ex = executor();
+        let err = ex.execute_attested(&batch(), gas(), [0u8; 32]);
+        assert!(err.is_err(), "freshness must be enforced at production time");
+    }
+
+    #[test]
+    fn a_stale_zero_nonce_report_fails_verification() {
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        out.attestation.nonce = [0u8; 32];
+        assert!(!verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn a_zero_measurement_is_rejected_even_if_sealed() {
+        let mut ex = EnclaveExecutor::new(
+            TeePlatform::IntelSgx,
+            Hash256::ZERO,
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+        );
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert!(
+            !verify_attested_outcome(&out).expect("verify"),
+            "a degenerate measurement must never be trusted (fails closed)"
+        );
+    }
+
+    #[test]
+    fn a_debug_enclave_is_rejected_under_a_production_required_policy() {
+        let mut ex = executor().debug_enclave();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        // It is a structurally valid attestation...
+        assert!(verify_attested_outcome(&out).expect("verify"));
+        // ...but the production policy refuses it.
+        assert!(!verify_attested_outcome_production(&out).expect("verify"));
+    }
+
+    #[test]
+    fn a_production_enclave_passes_the_production_policy() {
+        let mut ex = executor();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert!(verify_attested_outcome_production(&out).expect("verify"));
+    }
+
+    // --- CONFIG-DRIVEN CONSTRUCTION (interconnection #5) ---
+
+    #[test]
+    fn config_require_pins_the_platform() {
+        let mut cfg = aevor_config::tee::TeeConfig::default();
+        cfg.platform_preference =
+            aevor_config::tee::PlatformPreference::Require(TeePlatform::AwsNitro);
+        let ex = EnclaveExecutor::from_config(
+            &cfg,
+            TeePlatform::IntelSgx, // detected differs
+            Hash256([7u8; 32]),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+        );
+        assert_eq!(
+            ex.platform(),
+            TeePlatform::AwsNitro,
+            "Require must pin the platform, not silently downgrade to detected"
+        );
+    }
+
+    #[test]
+    fn config_auto_uses_the_detected_platform() {
+        let cfg = aevor_config::tee::TeeConfig::default();
+        let ex = EnclaveExecutor::from_config(
+            &cfg,
+            TeePlatform::RiscvKeystone,
+            Hash256([7u8; 32]),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+        );
+        assert_eq!(ex.platform(), TeePlatform::RiscvKeystone);
+    }
+
+    #[test]
+    fn config_min_svn_is_carried_into_produced_reports() {
+        let mut cfg = aevor_config::tee::TeeConfig::default();
+        cfg.attestation.min_svn = 7;
+        let mut ex = EnclaveExecutor::from_config(
+            &cfg,
+            TeePlatform::IntelSgx,
+            Hash256([7u8; 32]),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+        );
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("attested execution");
+        assert_eq!(out.attestation.svn, 7);
+        assert!(verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn different_outcomes_produce_different_digests() {
+        let mut a = executor();
+        let mut b = executor();
+        let oa = a
+            .execute_attested(&batch(), gas(), [9u8; 32])
+            .expect("a");
+        let ob = b
+            .execute_attested(
+                &[(rw(&[1]), Vec::new())],
+                gas(),
+                [9u8; 32],
+            )
+            .expect("b");
+        assert_ne!(oa.digest(), ob.digest());
+    }
+}

@@ -27,6 +27,27 @@ pub struct WeightedValidatorSelection {
 }
 
 impl WeightedValidatorSelection {
+    /// Build selection directly from the **rich validator model** (§6.4r r5/r6).
+    ///
+    /// This is the UNION the clause asked for: `aevor-core::validator` owns the
+    /// rich model (role, status, TEE platforms, capabilities, performance) and
+    /// this module keeps the set operations — neither was deleted, and the set
+    /// operations now consume the rich model rather than a parallel one.
+    ///
+    /// Weight comes from [`ValidatorInfo::selectable_weight`], which is **zero
+    /// for any validator that cannot vote**. A jailed or tombstoned validator
+    /// therefore cannot be drawn even if its recorded stake weight is non-zero —
+    /// the eligibility check is not a separate step a caller might forget.
+    #[must_use]
+    pub fn from_infos(infos: &[aevor_core::validator::ValidatorInfo]) -> Self {
+        let validators = infos
+            .iter()
+            .map(|info| (info.id, info.selectable_weight()))
+            .filter(|(_, w)| w.as_u64() > 0)
+            .collect();
+        Self { validators }
+    }
+
     pub fn from_set(set: &ValidatorSet) -> Self {
         let validators = set.validators.iter()
             .map(|(id, entry)| (*id, entry.weight))

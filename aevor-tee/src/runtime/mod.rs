@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use aevor_core::tee::TeePlatform;
+use crate::{TeeError, TeeResult};
 use aevor_core::primitives::Hash256;
 
 /// Standards enforced across all TEE runtimes for behavioral consistency.
@@ -121,10 +122,117 @@ impl TeeRuntime {
 
     /// Returns `true` if this runtime meets all compliance standards.
     pub fn is_compliant(&self) -> bool { self.environment.is_compliant() }
+
+    /// Execute a workload **under this runtime**, deterministically.
+    ///
+    /// This is the entry point the execution layer routes through so that
+    /// bytecode runs *inside* the enclave environment rather than merely
+    /// alongside it. Previously `TeeRuntime` exposed no way to execute
+    /// anything, so a caller could hold a runtime and still run its work
+    /// outside — the wiring looked complete while the guarantee was absent.
+    ///
+    /// The runtime enforces two things before the workload runs:
+    ///
+    /// 1. **Compliance** — a non-compliant environment refuses to execute at
+    ///    all, rather than executing and reporting the problem afterwards.
+    /// 2. **Determinism** — the workload is handed the deterministic context
+    ///    (seed and timing-variance policy) so that the same inputs produce the
+    ///    same output on every platform, which is what makes cross-platform
+    ///    attestation comparable at all.
+    ///
+    /// # Errors
+    /// Returns [`TeeError::PlatformUnavailable`] if the environment is not
+    /// compliant. Errors from the workload itself are propagated unchanged.
+    pub fn execute<T, E, F>(&self, determinism: &DeterministicExecution, workload: F) -> TeeResult<Result<T, E>>
+    where
+        F: FnOnce(&DeterministicExecution) -> Result<T, E>,
+    {
+        if !self.environment.is_compliant() {
+            return Err(TeeError::PlatformUnavailable {
+                platform: format!("{:?}", self.platform),
+            });
+        }
+        Ok(workload(determinism))
+    }
+
+    /// The deterministic execution context this runtime provides for a given
+    /// seed, with timing-variance elimination enabled.
+    ///
+    /// Callers derive the seed from something bound to the work being done (a
+    /// batch identifier, a block hash) so that two nodes executing the same
+    /// batch derive the same context.
+    #[must_use]
+    pub fn determinism_for(&self, seed: [u8; 32]) -> DeterministicExecution {
+        DeterministicExecution::new(seed, true)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    // --- EXECUTION ENTRY POINT (§6.4z: work must run THROUGH the runtime) ---
+
+    #[test]
+    fn a_compliant_runtime_executes_the_workload() {
+        let rt = super::TeeRuntime::new(TeePlatform::IntelSgx, Hash256([7u8; 32]));
+        let d = rt.determinism_for([9u8; 32]);
+        let out: Result<u32, ()> = rt.execute(&d, |_| Ok(42)).expect("runtime accepted");
+        assert_eq!(out, Ok(42));
+    }
+
+    #[test]
+    fn the_workload_receives_the_deterministic_context() {
+        let rt = super::TeeRuntime::new(TeePlatform::AwsNitro, Hash256([7u8; 32]));
+        let d = rt.determinism_for([3u8; 32]);
+        let seen: Result<[u8; 32], ()> = rt.execute(&d, |ctx| Ok(ctx.seed)).expect("ran");
+        assert_eq!(seen, Ok([3u8; 32]), "the seed must reach the workload");
+        assert!(d.eliminate_timing_variance, "timing variance must be eliminated");
+    }
+
+    #[test]
+    fn the_same_seed_yields_the_same_context_on_every_platform() {
+        // Cross-platform comparability depends on this: two platforms handed the
+        // same seed must present the workload with an identical context.
+        let a = super::TeeRuntime::new(TeePlatform::IntelSgx, Hash256([7u8; 32]));
+        let b = super::TeeRuntime::new(TeePlatform::RiscvKeystone, Hash256([7u8; 32]));
+        assert_eq!(a.determinism_for([5u8; 32]).seed, b.determinism_for([5u8; 32]).seed);
+    }
+
+    #[test]
+    fn different_seeds_yield_different_contexts() {
+        let rt = super::TeeRuntime::new(TeePlatform::IntelSgx, Hash256([7u8; 32]));
+        assert_ne!(rt.determinism_for([1u8; 32]).seed, rt.determinism_for([2u8; 32]).seed);
+    }
+
+    #[test]
+    fn a_workload_error_is_propagated_unchanged() {
+        // The runtime must not swallow or reinterpret the workload's own failure.
+        let rt = super::TeeRuntime::new(TeePlatform::IntelSgx, Hash256([7u8; 32]));
+        let d = rt.determinism_for([9u8; 32]);
+        let out: Result<u32, &str> = rt.execute(&d, |_| Err("boom")).expect("runtime accepted");
+        assert_eq!(out, Err("boom"));
+    }
+
+    #[test]
+    fn a_non_compliant_runtime_refuses_to_execute_at_all() {
+        // Fails closed: the workload must never run, not run-and-then-report.
+        let mut rt = super::TeeRuntime::new(TeePlatform::IntelSgx, Hash256([7u8; 32]));
+        rt.environment.standards = EnvironmentStandards {
+            deterministic_execution: false,
+            sealed_storage: false,
+            secure_channels: false,
+            cross_platform_consistent: false,
+        };
+        assert!(!rt.is_compliant());
+        let d = rt.determinism_for([9u8; 32]);
+        let mut ran = false;
+        let result: TeeResult<Result<(), ()>> = rt.execute(&d, |_| {
+            ran = true;
+            Ok(())
+        });
+        assert!(result.is_err(), "a non-compliant enclave must refuse");
+        assert!(!ran, "the workload must NEVER have run");
+    }
+
     use super::*;
 
     #[test]

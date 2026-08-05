@@ -127,6 +127,7 @@ dependencies = [
 name = "aevor-consensus"
 version = "0.1.0"
 dependencies = [
+ "aevor-config",
  "aevor-core",
  "aevor-crypto",
  "aevor-tee",
@@ -196,6 +197,7 @@ dependencies = [
 name = "aevor-execution"
 version = "0.1.0"
 dependencies = [
+ "aevor-config",
  "aevor-consensus",
  "aevor-core",
  "aevor-crypto",

@@ -49,9 +49,20 @@ banner 2 "Build"
 if $CARGO build -p node >/dev/null 2>&1; then ok "node builds"; else bad "node build"; $CARGO build -p node 2>&1 | grep -E '^error' | head -5; fi
 
 # Per crate, not whole-workspace: a workspace run is slow and hides which crate broke.
+#
+# ALL 23 CRATES + node. The gate previously ran only 11 crates, which hid ~700 tests
+# across the 12 "ungated" crates (aevor-vm, aevor-client, aevor-zk, aevor-config,
+# aevor-security, aevor-ns, aevor-governance, aevor-bridge, aevor-move, aevor-faucet,
+# aevor-metrics, aevor-api). Every crate is gated now so no regression can land unseen
+# in a crate that is built-but-not-yet-wired. (Index ADD-9 / the review's gate-gap finding.)
 banner 3 "Library tests"
 TOTAL_TESTS=0
-for crate in aevor-core aevor-crypto aevor-storage aevor-dag aevor-execution aevor-consensus aevor-network aevor-tee aevor-wallet aevor-cli node; do
+for crate in \
+  aevor-core aevor-crypto aevor-storage aevor-dag aevor-execution aevor-consensus \
+  aevor-network aevor-tee aevor-wallet aevor-cli \
+  aevor-vm aevor-client aevor-zk aevor-config aevor-security aevor-ns \
+  aevor-governance aevor-bridge aevor-move aevor-faucet aevor-metrics aevor-api \
+  node; do
   OUT=$($CARGO test -p "$crate" --lib 2>&1)
   if echo "$OUT" | grep -q "test result: ok"; then
     N=$(echo "$OUT" | grep -oE '[0-9]+ passed' | head -1 | grep -oE '[0-9]+')
@@ -90,6 +101,68 @@ do
     ok "$t"
   else
     bad "$t — SECURITY REGRESSION"
+  fi
+done
+
+banner "5b" "Attestation soundness (Proof of Uncorruption)"
+# The PoU chain: execution runs INSIDE an enclave and emits an attestation bound to
+# its outcome; only a verified, fresh, outcome-bound attestation may add finality
+# weight. Each of these is named so a regression is unmistakable — a failure here
+# means Proof of Uncorruption can be bypassed.
+for t in \
+  enclave::tests::in_enclave_execution_produces_an_attestation \
+  enclave::tests::every_platform_can_produce_a_verifiable_execution_attestation \
+  enclave::tests::an_attestation_cannot_be_replayed_against_a_different_outcome \
+  enclave::tests::tampering_with_the_bound_digest_is_rejected \
+  enclave::tests::tampering_with_the_measurement_after_sealing_is_rejected \
+  enclave::tests::a_zero_measurement_is_rejected_even_if_sealed \
+  enclave::tests::a_zero_nonce_attestation_is_never_produced \
+  enclave::tests::conflict_rejection_still_applies_inside_the_enclave
+do
+  if $CARGO test -p aevor-execution --lib "$t" 2>&1 | grep -q "test result: ok"; then
+    ok "$t"
+  else
+    bad "$t — POU SOUNDNESS REGRESSION"
+  fi
+done
+for t in \
+  pou::tests::a_verified_outcome_bound_attestation_is_counted \
+  pou::tests::all_five_platforms_can_contribute_weight \
+  pou::tests::an_attestation_for_a_different_outcome_adds_no_weight \
+  pou::tests::a_forged_report_adds_no_weight \
+  pou::tests::a_stale_report_adds_no_weight \
+  pou::tests::a_degenerate_measurement_adds_no_weight_even_if_sealed \
+  pou::tests::a_validator_cannot_inflate_weight_by_resubmitting \
+  pou::tests::a_round_of_only_unverifiable_attestations_never_finalizes \
+  pou::tests::an_enclave_below_the_configured_min_svn_adds_no_weight
+do
+  if $CARGO test -p aevor-consensus --lib "$t" 2>&1 | grep -q "test result: ok"; then
+    ok "$t"
+  else
+    bad "$t — POU SOUNDNESS REGRESSION"
+  fi
+done
+
+for t in \
+  multi_tee::tests::consistency_verifier_majority_with_same_measurement \
+  multi_tee::tests::consistency_verifier_fails_when_minority_agree \
+  multi_tee::tests::all_agree_is_unanimity_not_majority \
+  multi_tee::tests::a_divergent_multi_tee_result_has_no_agreed_hash \
+  runtime::tests::deterministic_execution_stores_seed_and_flag \
+  registry::tests::registry_allows_pinning_a_prefix_but_fails_closed_when_empty \
+  registry::tests::policy_enforces_binding_freshness_and_registry \
+  anti_snooping::tests::traffic_obfuscation_pads_short_messages \
+  attestation::tests::tampering_with_measurement_after_sealing_is_rejected \
+  attestation::tests::zero_measurement_is_rejected_even_if_sealed \
+  nitro::verify::tests::the_nitro_root_pin_has_exactly_one_definition \
+  nitro::verify::tests::the_nitro_root_pin_matches_the_aws_published_value \
+  service::tests::mesh_coordinator_failover_excludes_unreachable \
+  service::tests::qos_policy_satisfied_when_quality_meets_thresholds
+do
+  if $CARGO test -p aevor-tee --lib "$t" 2>&1 | grep -q "test result: ok"; then
+    ok "$t"
+  else
+    bad "$t — POU SOUNDNESS REGRESSION"
   fi
 done
 

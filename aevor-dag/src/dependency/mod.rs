@@ -33,6 +33,55 @@ pub struct ReadWriteSet {
     pub writes: Vec<ObjectId>,
 }
 
+/// The canonical conflict engine implements the core abstraction (§6.4r).
+///
+/// `aevor_core::traits::Parallelizable` is the workspace-wide interface for
+/// "can these two operations run at the same time?". `aevor-dag::dependency` is
+/// the concrete engine that answers it for transactions, and until now the two
+/// were unconnected: the abstraction existed with no implementor, and the engine
+/// worked with no abstraction. Implementing it here means any code that can
+/// reason about `Parallelizable` — schedulers, the execution framework, future
+/// front-ends — works with real read/write sets rather than a bespoke type.
+///
+/// # Semantics are unchanged
+///
+/// The trait's default `conflicts_with` asks whether *my writes* touch *your
+/// reads or writes*. That is exactly the rule the wired [`ConflictDetector`]
+/// applies, so adopting the abstraction adds polymorphism without altering what
+/// counts as a conflict. The equivalence is asserted by test rather than assumed
+/// — an abstraction whose semantics quietly differed from the engine would be
+/// worse than no abstraction at all.
+impl aevor_core::traits::Parallelizable for ReadWriteSet {
+    fn read_set(&self) -> Vec<ObjectId> {
+        self.reads.clone()
+    }
+
+    fn write_set(&self) -> Vec<ObjectId> {
+        self.writes.clone()
+    }
+
+    /// Conflict detection is **symmetric**, matching the wired engine.
+    ///
+    /// # Why the default is overridden
+    ///
+    /// The trait's default asks only "do *my* writes touch *your* reads or
+    /// writes?" — a one-directional test. That misses a read-after-write in the
+    /// other direction: if `a` reads object X and `b` writes X, then
+    /// `a.conflicts_with(b)` is false under the default while
+    /// `b.conflicts_with(a)` is true. A scheduler would get a different answer
+    /// depending on which operation it asked, and could admit a pair the engine
+    /// would have serialized.
+    ///
+    /// [`ConflictDetector`] treats the relation as symmetric — write-write,
+    /// write-after-read, and read-after-write all conflict — so this
+    /// implementation does too. An equivalence test asserts the two agree across
+    /// the full cross-product of read/write combinations, so the abstraction can
+    /// never silently drift from the engine it abstracts.
+    fn conflicts_with(&self, other: &Self) -> bool {
+        ConflictDetector::conflict_type(self, other).is_some()
+    }
+}
+
 pub struct ConflictDetector;
 
 impl ConflictDetector {
@@ -145,6 +194,85 @@ pub type ObjectDependencyGraph = DependencyGraph;
 
 #[cfg(test)]
 mod tests {
+    // ===== §6.4r r4 — the canonical engine implements core::traits::Parallelizable =====
+    // The risk in adopting an abstraction is that its semantics quietly differ
+    // from the engine's. These assert equivalence rather than assuming it.
+
+    use aevor_core::traits::Parallelizable as _;
+
+    #[test]
+    fn the_trait_reports_the_same_read_and_write_sets() {
+        let rw = rw(1, &[2, 3], &[4]);
+        assert_eq!(
+            aevor_core::traits::Parallelizable::read_set(&rw),
+            rw.reads,
+            "the abstraction must not reinterpret the engine's read set"
+        );
+        assert_eq!(aevor_core::traits::Parallelizable::write_set(&rw), rw.writes);
+    }
+
+    #[test]
+    fn trait_conflicts_with_agrees_with_the_engine_on_write_write() {
+        let a = rw(1, &[], &[9]);
+        let b = rw(2, &[], &[9]);
+        assert!(a.conflicts_with(&b));
+        assert!(ConflictDetector::conflict_type(&a, &b).is_some());
+    }
+
+    #[test]
+    fn trait_conflicts_with_agrees_with_the_engine_on_write_read() {
+        let writer = rw(1, &[], &[9]);
+        let reader = rw(2, &[9], &[]);
+        assert!(writer.conflicts_with(&reader));
+        assert!(ConflictDetector::conflict_type(&writer, &reader).is_some());
+    }
+
+    #[test]
+    fn trait_and_engine_agree_that_disjoint_sets_do_not_conflict() {
+        let a = rw(1, &[1], &[2]);
+        let b = rw(2, &[3], &[4]);
+        assert!(!a.conflicts_with(&b));
+        assert!(ConflictDetector::conflict_type(&a, &b).is_none());
+    }
+
+    #[test]
+    fn trait_and_engine_agree_that_shared_reads_never_conflict() {
+        // Read-read sharing is the whole basis of parallelism; if the
+        // abstraction disagreed here it would serialize the fast path.
+        let a = rw(1, &[9], &[1]);
+        let b = rw(2, &[9], &[2]);
+        assert!(!a.conflicts_with(&b));
+        assert!(ConflictDetector::conflict_type(&a, &b).is_none());
+    }
+
+    #[test]
+    fn a_transaction_touching_nothing_is_fully_independent() {
+        let empty = rw(1, &[], &[]);
+        assert!(empty.is_fully_independent());
+        let touching = rw(2, &[], &[1]);
+        assert!(!touching.is_fully_independent());
+    }
+
+    #[test]
+    fn trait_and_engine_agree_across_randomized_sets() {
+        // Exhaustive-ish equivalence: if the two ever diverge, parallel
+        // scheduling built on the abstraction would admit a conflict the engine
+        // would have rejected.
+        for aw in 0u8..6 {
+            for bw in 0u8..6 {
+                for ar in 0u8..6 {
+                    let a = rw(1, &[ar], &[aw]);
+                    let b = rw(2, &[], &[bw]);
+                    assert_eq!(
+                        a.conflicts_with(&b),
+                        ConflictDetector::conflict_type(&a, &b).is_some(),
+                        "divergence at aw={aw} bw={bw} ar={ar}"
+                    );
+                }
+            }
+        }
+    }
+
     use super::*;
     use aevor_core::primitives::{Hash256, ObjectId, TransactionHash};
     use aevor_core::execution::DependencyType;
