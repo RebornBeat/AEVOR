@@ -699,6 +699,16 @@ fn bench_multi_lane_round() {
             let wallet = Ed25519KeyPair::from_seed([(lane_id + 1) as u8; 32]);
             let dir = bench_dir("mlb-src");
             let mut eng = open_engine(&dir);
+            // Each lane must be produced by a DISTINCT validator identity, matching
+            // the LaneBlock.producer set below — otherwise the macro-DAG's
+            // producer-consistency check (lane.producer == lane.attestation.producer,
+            // node/src/engine/mod.rs:1209) correctly rejects every lane whose
+            // fixture producer doesn't match the engine's real validator_id. This
+            // was a benchmark-fixture bug (every lane used the same default
+            // validator_id via open_engine's fixed owner address), not an engine or
+            // macro-DAG defect — the check itself is exactly the anti-framing
+            // defense it says it is.
+            eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
             let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
             eng.fund(sender, Amount::from_nano(u128::MAX / 2));
             let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);
@@ -746,6 +756,9 @@ fn bench_sharded_verification_scaling() {
             let wallet = Ed25519KeyPair::from_seed([(lane_id % 250 + 1) as u8; 32]);
             let dir = bench_dir("shb-src");
             let mut eng = open_engine(&dir);
+            // Same producer-identity fix as bench_multi_lane_round: each lane's
+            // engine must carry the validator_id its LaneBlock.producer claims.
+            eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
             let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
             eng.fund(sender, Amount::from_nano(u128::MAX / 2));
             let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id as u32 * per_lane, sender);
@@ -1131,6 +1144,8 @@ fn bench_state_sharding_scaling() {
         let wallet = Ed25519KeyPair::from_seed([(lane_id + 1) as u8; 32]);
         let dir = bench_dir("shard-scale-src");
         let mut eng = open_engine(&dir);
+        // Same producer-identity fix as bench_multi_lane_round.
+        eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
         let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
         eng.fund(sender, Amount::from_nano(u128::MAX / 2));
         let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);

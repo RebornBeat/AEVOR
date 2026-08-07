@@ -142,10 +142,12 @@ impl std::fmt::Debug for Wallet {
 /// The scheme id is folded in, so the same bytes under different schemes cannot
 /// collide onto one address.
 fn address_of(public: &aevor_core::crypto::MultiPublicKey) -> Address {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(&(public.scheme as u16).to_le_bytes());
-    hasher.update(&public.bytes);
-    Address(*hasher.finalize().as_bytes())
+    // Delegates to the single canonical formula (§6.4c7 sender-binding fix) —
+    // this used to be its own, independent implementation that happened to
+    // match `aevor_crypto::agility::derive_address`'s non-Ed25519 byte layout
+    // by coincidence of two people solving the same problem the same way;
+    // now there is exactly one formula, not two that could drift apart.
+    aevor_crypto::agility::derive_address(public)
 }
 
 impl Wallet {
@@ -155,16 +157,10 @@ impl Wallet {
             Keys::MlDsa65(k) => k.public_key_multi(),
             Keys::Hybrid(k) => k.public_key_multi(),
         };
-        // Ed25519 keeps its established derivation so existing identities are
-        // unchanged; the other schemes fold in their scheme id.
-        let address = if scheme == Scheme::Ed25519 {
-            match &keys {
-                Keys::Ed25519(k) => k.public_key().to_address(),
-                _ => address_of(&public),
-            }
-        } else {
-            address_of(&public)
-        };
+        // `address_of` (→ `aevor_crypto::agility::derive_address`) already
+        // special-cases Ed25519 internally to preserve the established
+        // formula — no caller-side branching needed here anymore.
+        let address = address_of(&public);
         Self { keys, scheme, address, next_nonce: 0 }
     }
 

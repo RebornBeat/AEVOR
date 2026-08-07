@@ -28,6 +28,7 @@ use aevor_core::privacy::PrivacyLevel;
 use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
 use aevor_crypto::agility::verify_transaction;
 use aevor_crypto::hash::Blake3Hasher;
+use aevor_vm::context::BlockContext;
 use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_dag::dependency::ReadWriteSet;
@@ -328,6 +329,23 @@ pub struct ExecutionAttestation {
     /// this transition. `None` off-hardware (the `signature` field is used).
     #[serde(default)]
     pub tee_evidence: Option<aevor_tee::evidence::AttestationEvidence>,
+    /// The Execution-DAG flow commitment (§6.4u6/v7/c5) — bound into the same
+    /// attested body as the state transition, closing the gap where
+    /// `aevor-execution::enclave::AttestedOutcome` already bound a flow
+    /// commitment (m66/m67) but that mechanism was never reachable from this,
+    /// the real node's actual attestation path (confirmed by exhaustive grep,
+    /// `CHECKLIST.md` §17.136). An attestation for the right final state,
+    /// reached by a *different* causal path than the one attested, must fail
+    /// to verify here exactly as it already did in the (unreachable) other
+    /// mechanism. Currently always the well-defined **empty**-DAG commitment
+    /// — not because the property is unimportant, but honestly: the current
+    /// minimal bytecode ISA has no cross-contract-call instruction yet
+    /// (confirmed §17.109), so there is no real causal flow to bind until
+    /// that capability exists. Wiring the binding now means the day
+    /// cross-contract calling lands, no further change to this attestation
+    /// type is needed.
+    #[serde(default)]
+    pub flow_commitment: [u8; 32],
 }
 
 impl ExecutionAttestation {
@@ -337,8 +355,9 @@ impl ExecutionAttestation {
         new: &[u8; 32],
         txc: &[u8; 32],
         balc: &[u8; 32],
+        flow: &[u8; 32],
     ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(164);
+        let mut b = Vec::with_capacity(196);
         // Bind WHO produced this transition. Without it, lane attribution is
         // attacker-mutable metadata: a forged lane could name a victim as its
         // producer and the victim would be slashed for it.
@@ -347,6 +366,7 @@ impl ExecutionAttestation {
         b.extend_from_slice(new);
         b.extend_from_slice(txc);
         b.extend_from_slice(balc);
+        b.extend_from_slice(flow);
         // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
         // abuse guard) into the attested body. A validator running a different
         // rule version signs a different body, so verifiers on another version
@@ -370,8 +390,9 @@ impl ExecutionAttestation {
         new_root: [u8; 32],
         tx_commitment: [u8; 32],
         balance_commitment: [u8; 32],
+        flow_commitment: [u8; 32],
     ) -> Self {
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment);
+        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &flow_commitment);
         let signature = aevor_crypto::attestation::sim_sign(&body).to_vec();
         // Bind the body into real hardware evidence on whichever TEE this machine
         // provides; `None` off-hardware (simulation), which is a few path checks.
@@ -384,6 +405,7 @@ impl ExecutionAttestation {
             balance_commitment,
             signature,
             tee_evidence,
+            flow_commitment,
         }
     }
 
@@ -403,6 +425,7 @@ impl ExecutionAttestation {
             &self.new_root,
             &self.tx_commitment,
             &self.balance_commitment,
+            &self.flow_commitment,
         );
         if let Some(evidence) = &self.tee_evidence {
             // Real hardware evidence: verify it cryptographically and confirm it
@@ -444,6 +467,7 @@ impl ExecutionAttestation {
             &self.new_root,
             &self.tx_commitment,
             &self.balance_commitment,
+            &self.flow_commitment,
         );
         evidence
             .verify(roots)
@@ -451,6 +475,91 @@ impl ExecutionAttestation {
                 aevor_tee::registry::check_policy(&v, registry, &body, now_ms, max_age_ms)
             })
             .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod execution_attestation_tests {
+    use super::ExecutionAttestation;
+    use aevor_core::primitives::Hash256;
+
+    fn seal(flow: [u8; 32]) -> ExecutionAttestation {
+        ExecutionAttestation::seal(
+            Hash256([1u8; 32]),
+            [10u8; 32],
+            [20u8; 32],
+            [30u8; 32],
+            [40u8; 32],
+            flow,
+        )
+    }
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn an_honestly_sealed_attestation_verifies() {
+        let att = seal([50u8; 32]);
+        assert!(att.verify());
+    }
+
+    #[test]
+    fn the_flow_commitment_is_stored_and_retrievable() {
+        let att = seal([99u8; 32]);
+        assert_eq!(att.flow_commitment, [99u8; 32]);
+    }
+
+    #[test]
+    fn the_empty_dag_commitment_is_exactly_zero_by_design_not_a_bug() {
+        // Investigated rather than assumed: the additive-multiset scheme
+        // (m65) starts its accumulator at [0u8;32] and only ADDS into it —
+        // with zero nodes and zero edges, nothing is ever added, so it stays
+        // at exactly zero. This means: EVERY attestation the real node
+        // currently produces has flow_commitment == [0u8;32], since real
+        // cross-contract calling doesn't exist yet to populate anything else
+        // (§17.109). This is the correct, honest value — not a placeholder
+        // bug, and not something to "fix" by inventing a fake non-zero seed.
+        let empty = aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
+        assert_eq!(empty, [0u8; 32], "the empty-DAG commitment is exactly zero by the additive scheme's design");
+        let att = seal(empty);
+        assert!(att.verify(), "sealing and verifying the real empty-DAG value must still work correctly");
+    }
+
+    // --- SECURITY / NEGATIVE: the property this fix exists for ---
+
+    #[test]
+    fn tampering_with_flow_commitment_after_sealing_breaks_verification() {
+        // THE property this milestone's fix exists for: an attestation for
+        // the right final state, reached by a DIFFERENT causal path, must
+        // fail to verify — exactly as m67 established for the (previously
+        // unreachable) EnclaveExecutor mechanism, now true here too.
+        let mut att = seal([1u8; 32]);
+        att.flow_commitment = [2u8; 32]; // tampered after sealing
+        assert!(
+            !att.verify(),
+            "changing flow_commitment after sealing must invalidate the attestation"
+        );
+    }
+
+    #[test]
+    fn two_attestations_differing_only_in_flow_commitment_do_not_cross_verify() {
+        let a = seal([1u8; 32]);
+        let b = seal([2u8; 32]);
+        // Swap b's signature onto a's body-relevant fields (same producer/
+        // roots/commitments, different flow) — must not verify, proving flow
+        // is genuinely part of what's signed, not decorative metadata.
+        let mut frankenstein = a;
+        frankenstein.signature = b.signature.clone();
+        frankenstein.tee_evidence = b.tee_evidence.clone();
+        assert!(!frankenstein.verify());
+    }
+
+    #[test]
+    fn a_zeroed_flow_commitment_is_a_distinct_valid_value_not_a_bypass() {
+        // A zero flow_commitment is not a magic "skip the check" sentinel —
+        // it is just another value that must match what was actually sealed.
+        let mut att = seal([7u8; 32]);
+        att.flow_commitment = [0u8; 32];
+        assert!(!att.verify(), "a zeroed flow_commitment must not verify against a non-zero seal");
     }
 }
 
@@ -950,17 +1059,28 @@ impl NodeEngine {
         // identical to the sequential path. On one core this is equivalent; on
         // many cores it scales the bottleneck with the hardware.
         use rayon::prelude::*;
-        let checked: Vec<Option<(ReadWriteSet, Vec<u8>)>> = txs
+        // Carries the real sender (§6.4c6/c7) alongside the read/write set and
+        // bytecode — previously discarded here, which is exactly why every
+        // transaction that reached `process_program_batch` lost its real
+        // ownership information and the VM's object-access wiring (m79–m84)
+        // was unreachable from any real transaction despite being fully built
+        // and tested inside `aevor-vm` itself.
+        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address)>> = txs
             .into_par_iter()
             .map(|tx| {
                 if verify_transaction(&tx) {
-                    Some((read_write_set_of(&tx.transaction), tx.transaction.payload))
+                    Some((
+                        read_write_set_of(&tx.transaction),
+                        tx.transaction.payload,
+                        tx.transaction.sender,
+                    ))
                 } else {
                     None
                 }
             })
             .collect();
-        let mut valid: Vec<(ReadWriteSet, Vec<u8>)> = Vec::with_capacity(checked.len());
+        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address)> =
+            Vec::with_capacity(checked.len());
         let mut bad_signature = 0usize;
         for c in checked {
             match c {
@@ -969,9 +1089,17 @@ impl NodeEngine {
             }
         }
 
+        // The real current block context (§6.4c-block) — `self.height` already
+        // exists and is tracked; it was simply never handed to execution.
+        let block_context = BlockContext {
+            height: aevor_core::primitives::BlockHeight(self.height),
+            timestamp: ConsensusTimestamp { round: self.height, sequence: 0, block_height: self.height },
+            chain_id: aevor_core::primitives::ChainId::MAINNET,
+        };
+
         let outcome = self
             .executor
-            .process_program_batch(&valid, self.gas_limit_per_tx)
+            .process_program_batch(&valid, self.gas_limit_per_tx, &block_context)
             .map_err(|e| NodeError::SubsystemCrash {
                 subsystem: "execution".to_string(),
                 reason: e.to_string(),
@@ -997,7 +1125,7 @@ impl NodeEngine {
             }
         }
 
-        let tx_hashes = valid.iter().map(|(rw, _)| rw.transaction).collect();
+        let tx_hashes = valid.iter().map(|(rw, _, _)| rw.transaction).collect();
 
         Ok(BatchApplied {
             accepted: outcome.accepted,
@@ -1061,12 +1189,21 @@ impl NodeEngine {
         let tx_commitment = txh.finalize().0;
         let balance_commitment = StateDelta::balance_commitment(&balances);
 
+        // §17.136's fix: the flow commitment is bound into the real
+        // attestation path (previously only a separate, unreachable
+        // mechanism had it). Honestly the well-defined empty-DAG commitment
+        // for now — the current bytecode ISA has no cross-contract-call
+        // instruction yet, so there is no real causal flow to bind until
+        // that capability exists (§17.109).
+        let flow_commitment = aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
+
         let attestation = ExecutionAttestation::seal(
             self.validator_id,
             prior_root.0 .0,
             state_root.0 .0,
             tx_commitment.0,
             balance_commitment,
+            flow_commitment,
         );
 
         let mut hasher = Blake3Hasher::new();

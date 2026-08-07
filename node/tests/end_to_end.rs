@@ -25,6 +25,20 @@ fn obj(n: u8) -> ObjectId {
 /// account settlement layer. Feeless subnets charge nothing regardless.
 fn genesis_fund(node: &mut NodeEngine) {
     node.fund(Address::ZERO, aevor_core::primitives::Amount::from_nano(u128::MAX / 2));
+    // Real transaction senders are now genuinely derived from the signing key
+    // (§17.136's sender-binding fix) rather than a shared zero placeholder —
+    // every deterministic wallet seed actually used across this file must be
+    // funded at its real derived address, not just the old placeholder.
+    // (Randomly-generated wallets — HybridKeyPair::generate(),
+    // MlDsa65KeyPair::generate() — can't be pre-funded here at all, since
+    // their address isn't known until after generation; those tests fund
+    // themselves explicitly, right after creating the wallet.)
+    for seed_byte in [5u8, 7, 9, 21, 22, 23] {
+        let addr = aevor_crypto::agility::derive_address(
+            &Ed25519KeyPair::from_seed([seed_byte; 32]).public_key_multi(),
+        );
+        node.fund(addr, aevor_core::primitives::Amount::from_nano(u128::MAX / 2));
+    }
 }
 
 /// Build a wallet-signed transaction (the "create a wallet + sign" path).
@@ -278,6 +292,12 @@ fn hybrid_wallet_transacts_end_to_end() {
     let mut node = open_node(&dir);
 
     let wallet = HybridKeyPair::generate().unwrap();
+    // Randomly generated — fund its real derived address explicitly, before
+    // any block processing advances height past genesis.
+    node.fund(
+        aevor_crypto::agility::derive_address(&wallet.public_key_multi()),
+        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
+    );
     let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
 
     let out = node
@@ -305,6 +325,10 @@ fn post_quantum_wallet_transacts_end_to_end() {
     let mut node = open_node(&dir);
 
     let pq_wallet = MlDsa65KeyPair::generate().unwrap();
+    node.fund(
+        aevor_crypto::agility::derive_address(&pq_wallet.public_key_multi()),
+        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
+    );
     let prog = BytecodeCodec::encode(&[Ld(4), Ld(5), Add]);
 
     let out = node
@@ -665,10 +689,11 @@ fn multi_lane_round_deterministic_ordering_consistent_state() {
         // Sender-sharded: each lane uses a distinct funded sender (no cross-lane
         // account contention). Verifiers need no funding — absolute balance deltas
         // overwrite.
-        let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
+        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
+        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
         assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
         let txs: Vec<_> = (0..10u8)
-            .map(|i| signed_tx_from(&wallet, i, &[], &[obj_base + i], prog.to_vec(), sender))
+            .map(|i| signed_tx(&sender_wallet, i, &[], &[obj_base + i], prog.to_vec()))
             .collect();
         let (_out, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
         let _ = std::fs::remove_file(dir.join("state.log"));
@@ -758,10 +783,11 @@ fn sharded_verification_bounded_slice_full_coverage() {
         let dir = temp_dir(&format!("shard-src-{lane_id}"));
         let mut eng = open_node(&dir);
         eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
-        let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
+        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
+        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
         assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
         let txs: Vec<_> = (0..4u8)
-            .map(|i| signed_tx_from(&wallet, i, &[], &[base + i], prog.to_vec(), sender))
+            .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
             .collect();
         let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
         let _ = std::fs::remove_file(dir.join("state.log"));
@@ -831,10 +857,11 @@ fn corruption_detection_produces_slashing_evidence() {
         let dir = temp_dir(&format!("corrupt-src-{lane_id}"));
         let mut eng = open_node(&dir);
         eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
-        let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
+        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
+        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
         assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
         let txs: Vec<_> = (0..4u8)
-            .map(|i| signed_tx_from(&wallet, i, &[], &[base + i], prog.to_vec(), sender))
+            .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
             .collect();
         let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
         let _ = std::fs::remove_file(dir.join("state.log"));
@@ -877,14 +904,13 @@ fn corruption_detection_produces_slashing_evidence() {
     assert!(clean.is_empty(), "honest lanes produce no evidence");
 }
 
-/// Like `signed_tx` but sets an explicit sender address before signing (so the
-/// signature covers it) — used to exercise permissioned-subnet admission.
+/// Like `signed_tx` but spreads `object_id` across all 32 id bytes (distinct
+/// ids give distinct objects) rather than using a single byte via `obj(n)`.
 fn signed_tx_from_id(
     wallet: &impl Signer,
     nonce: u32,
     object_id: u32,
     bytecode: Vec<u8>,
-    sender: Address,
 ) -> SignedTransaction {
     // Spread ids across the 32 bytes so distinct ids give distinct objects.
     let mut bytes = [0u8; 32];
@@ -898,28 +924,6 @@ fn signed_tx_from_id(
         &[write],
         bytecode,
     );
-    tx.sender = sender;
-    aevor_crypto::agility::sign_transaction(tx, wallet)
-}
-
-fn signed_tx_from(
-    wallet: &impl Signer,
-    tx_id: u8,
-    reads: &[u8],
-    writes: &[u8],
-    bytecode: Vec<u8>,
-    sender: Address,
-) -> SignedTransaction {
-    let reads: Vec<ObjectId> = reads.iter().map(|&n| obj(n)).collect();
-    let writes: Vec<ObjectId> = writes.iter().map(|&n| obj(n)).collect();
-    let mut tx = aevor_core::transaction::Transaction::new_simple(
-        wallet.public_key_multi(),
-        aevor_core::primitives::Nonce(u64::from(tx_id)),
-        &reads,
-        &writes,
-        bytecode,
-    );
-    tx.sender = sender; // before signing: signing_bytes() commits to the sender
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
 
@@ -973,7 +977,9 @@ fn feeless_subnet_charges_no_fee_fee_subnet_charges_gas() {
 fn subnet_privacy_baseline_rejects_below_and_stamps_at_level() {
     // A subnet enforces a minimum privacy level, just as an object carries one.
     use node::subnet::SubnetPolicy;
-    let owner = Address::from_bytes([1u8; 32]);
+    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
+
+    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
 
     // A dApp deploying BELOW the baseline (Public on a Private subnet) is rejected.
     let private_subnet = SubnetPolicy::feeless_permissioned(vec![], PrivacyLevel::Private);
@@ -1015,7 +1021,9 @@ fn subnet_privacy_baseline_rejects_below_and_stamps_at_level() {
 fn permissioned_subnet_admits_only_permitted_senders() {
     // A permissioned subnet admits only its permitted participants.
     use node::subnet::SubnetPolicy;
-    let permitted = Address::from_bytes([0xAB; 32]);
+    let permitted_wallet = Ed25519KeyPair::from_seed([0xAB; 32]);
+
+    let permitted = aevor_crypto::agility::derive_address(&permitted_wallet.public_key_multi());
     let subnet = SubnetPolicy::feeless_permissioned(vec![permitted], PrivacyLevel::Public);
     let mut node = NodeEngine::open_on_subnet(
         temp_dir("permissioned"),
@@ -1028,10 +1036,10 @@ fn permissioned_subnet_admits_only_permitted_senders() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
 
-    let permitted_tx = signed_tx_from(&wallet, 0, &[], &[0], prog.clone(), permitted);
+    let permitted_tx = signed_tx(&permitted_wallet, 0, &[], &[0], prog.clone());
     assert!(node.submit(permitted_tx), "permitted sender is admitted");
 
-    let other_tx = signed_tx_from(&wallet, 1, &[], &[1], prog, Address::from_bytes([0xCD; 32]));
+    let other_tx = signed_tx(&Ed25519KeyPair::from_seed([0xCD; 32]), 1, &[], &[1], prog);
     assert!(!node.submit(other_tx), "non-permitted sender is rejected");
 }
 
@@ -1044,7 +1052,9 @@ fn fee_market_simulation_congestion_pq_price_rewards() {
     use node::subnet::SubnetPolicy;
 
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner = Address::from_bytes([1u8; 32]);
+    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
+
+    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
     let ed = Ed25519KeyPair::from_seed([7u8; 32]);
 
     // --- Congestion: a small-budget subnet (2000 gas/block, target 1000). ---
@@ -1106,6 +1116,10 @@ fn fee_market_simulation_congestion_pq_price_rewards() {
         .fee_charged;
     genesis_fund(&mut n_pq);
     let pq = MlDsa65KeyPair::generate().unwrap();
+    n_pq.fund(
+        aevor_crypto::agility::derive_address(&pq.public_key_multi()),
+        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
+    );
     let pq_fee = n_pq
         .process_block(vec![signed_tx(&pq, 0, &[], &[0], prog.to_vec())])
         .unwrap()
@@ -1149,7 +1163,9 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
     // by the abuse guard before execution.
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner = Address::from_bytes([1u8; 32]);
+    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
+
+    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
     let ed = Ed25519KeyPair::from_seed([7u8; 32]);
 
     // Fee subnet (uncongested, large budget so the base fee stays put).
@@ -1163,10 +1179,13 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
     )
     .unwrap();
 
-    // Fund the shared zero sender with a known, modest amount.
+    // Fund ed's real derived sender address (§17.136's sender-binding fix —
+    // sender is now genuinely derived from the signing key, not a shared
+    // zero placeholder) with a known, modest amount.
+    let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
     let start = aevor_core::primitives::Amount::from_nano(1_000_000_000); // 1 AVR
-    node.fund(Address::ZERO, start);
-    assert_eq!(node.balance_of(Address::ZERO).as_nano(), start.as_nano());
+    node.fund(ed_addr, start);
+    assert_eq!(node.balance_of(ed_addr).as_nano(), start.as_nano());
 
     // Process a block of 4 transactions.
     let txs: Vec<_> = (0..4u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
@@ -1177,7 +1196,7 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
 
     // CONSERVATION: the sender's balance dropped by exactly the fee charged, and
     // the validator's reward rose by exactly the same amount.
-    let spent = start.as_nano() - node.balance_of(Address::ZERO).as_nano();
+    let spent = start.as_nano() - node.balance_of(ed_addr).as_nano();
     assert_eq!(spent, out.fee_charged.as_nano(), "sender debited exactly the block fee");
     assert_eq!(
         node.validator_reward().as_nano(),
@@ -1186,9 +1205,8 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
     );
 
     // ABUSE GUARD: a brand-new, unfunded sender cannot transact on a fee subnet.
-    // (All new_simple txs share the zero sender, so drain it to zero first.)
-    let drain = node.balance_of(Address::ZERO);
-    assert!(node.balance_of(Address::ZERO).as_nano() > 0);
+    let drain = node.balance_of(ed_addr);
+    assert!(node.balance_of(ed_addr).as_nano() > 0);
     // Spend the rest by funding a second node with nothing and trying to transact.
     let mut broke = NodeEngine::open_on_subnet(
         temp_dir("settle-broke"),
@@ -1232,8 +1250,11 @@ fn independent_nodes_settle_identically_same_rules_same_result() {
     // node that claims a different post-state is the shared state root.)
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner = Address::from_bytes([1u8; 32]);
+    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
+
+    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
     let ed = Ed25519KeyPair::from_seed([7u8; 32]);
+    let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
     let mk = || {
         let mut n = NodeEngine::open_on_subnet(
             temp_dir("determinism"),
@@ -1243,7 +1264,7 @@ fn independent_nodes_settle_identically_same_rules_same_result() {
             SecurityLevel::Minimal,
         )
         .unwrap();
-        assert!(n.fund(Address::ZERO, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(n.fund(ed_addr, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
         n
     };
     let mut a = mk();
@@ -1258,14 +1279,16 @@ fn independent_nodes_settle_identically_same_rules_same_result() {
     assert_eq!(oa.accepted, ob.accepted);
     assert_eq!(a.validator_reward().as_nano(), b.validator_reward().as_nano(), "same reward");
     assert_eq!(
-        a.balance_of(Address::ZERO).as_nano(),
-        b.balance_of(Address::ZERO).as_nano(),
+        a.balance_of(ed_addr).as_nano(),
+        b.balance_of(ed_addr).as_nano(),
         "same sender balance after settlement"
     );
     assert_eq!(oa.state_root.0 .0, ob.state_root.0 .0, "same authenticated state root");
     assert_eq!(a.current_base_fee(), b.current_base_fee(), "same next base fee");
 
     // Post-genesis mint is impossible: fund() is rejected once a block exists.
+    // (Holds for any address, not specifically the sender's — Address::ZERO is
+    // fine here as an arbitrary target.)
     assert!(!a.fund(Address::ZERO, aevor_core::primitives::Amount::from_nano(1)), "no minting after genesis");
 }
 
@@ -1277,21 +1300,22 @@ fn verifier_stays_balance_consistent_on_fast_path() {
     // balance commitment — cheap HashMap writes, no Merkle cost.
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let ed = Ed25519KeyPair::from_seed([7u8; 32]);
-    let mut producer = open_node(&temp_dir("fastpath-p")); // fee subnet, funds ZERO at genesis
+    let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
+    let mut producer = open_node(&temp_dir("fastpath-p")); // fee subnet, funds ed_addr at genesis
     let mut verifier = open_node(&temp_dir("fastpath-v")); // same genesis funding
 
     let txs: Vec<_> = (0..5u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
-    let before = producer.balance_of(Address::ZERO).as_nano();
+    let before = producer.balance_of(ed_addr).as_nano();
     let (out, att, delta) = producer.produce_attested_batch(txs).unwrap();
     assert!(out.fee_charged.as_nano() > 0, "fees settled");
-    let after = producer.balance_of(Address::ZERO).as_nano();
+    let after = producer.balance_of(ed_addr).as_nano();
     assert!(after < before, "producer debited the sender");
     assert!(!delta.balances.is_empty(), "balance delta actually shipped");
 
     // Verifier applies the delta with NO re-execution.
     verifier.apply_attested_batch(&att, &delta).unwrap();
     assert_eq!(
-        verifier.balance_of(Address::ZERO).as_nano(),
+        verifier.balance_of(ed_addr).as_nano(),
         after,
         "verifier's balance view matches the producer's after fast-path apply"
     );
@@ -1317,8 +1341,12 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let wallet = Ed25519KeyPair::from_seed([5u8; 32]);
     let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
-    let sender_a = Address::from_bytes([0xAA; 32]);
-    let sender_b = Address::from_bytes([0xBB; 32]);
+    let sender_a_wallet = Ed25519KeyPair::from_seed([0xAA; 32]);
+
+    let sender_a = aevor_crypto::agility::derive_address(&sender_a_wallet.public_key_multi());
+    let sender_b_wallet = Ed25519KeyPair::from_seed([0xBB; 32]);
+
+    let sender_b = aevor_crypto::agility::derive_address(&sender_b_wallet.public_key_multi());
 
     let open_fee = |tag: &str, funded: &[(Address, aevor_core::primitives::Amount)]| -> NodeEngine {
         let mut e = NodeEngine::open_on_subnet(
@@ -1338,13 +1366,13 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
     // Lane 0: sender_a on objects [0], from a fresh (empty round-base) producer.
     let mut p0 = open_fee("shard-p0", &[(sender_a, start)]);
     let (_o0, att0, delta0) =
-        p0.produce_attested_batch(vec![signed_tx_from(&wallet, 0, &[], &[0], prog.to_vec(), sender_a)]).unwrap();
+        p0.produce_attested_batch(vec![signed_tx(&sender_a_wallet, 0, &[], &[0], prog.to_vec())]).unwrap();
     let a_after = p0.balance_of(sender_a).as_nano();
 
     // Lane 1: sender_b on DISJOINT objects [2], from another fresh producer.
     let mut p1 = open_fee("shard-p1", &[(sender_b, start)]);
     let (_o1, att1, delta1) =
-        p1.produce_attested_batch(vec![signed_tx_from(&wallet, 1, &[], &[2], prog.to_vec(), sender_b)]).unwrap();
+        p1.produce_attested_batch(vec![signed_tx(&sender_b_wallet, 1, &[], &[2], prog.to_vec())]).unwrap();
     let b_after = p1.balance_of(sender_b).as_nano();
 
     assert!(a_after < start.as_nano() && b_after < start.as_nano(), "both senders paid fees");
@@ -1379,11 +1407,13 @@ fn multi_node_round_over_transport_converges_with_settlement() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let wallet = Ed25519KeyPair::from_seed([5u8; 32]);
     let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
-    let senders = [
-        Address::from_bytes([0xA1; 32]),
-        Address::from_bytes([0xA2; 32]),
-        Address::from_bytes([0xA3; 32]),
-    ];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xA1; 32]), Ed25519KeyPair::from_seed([0xA2; 32]), Ed25519KeyPair::from_seed([0xA3; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
     let open_fee = |tag: &str, funded: &[(Address, aevor_core::primitives::Amount)]| -> NodeEngine {
         let mut e = NodeEngine::open_on_subnet(
             temp_dir(tag),
@@ -1407,14 +1437,7 @@ fn multi_node_round_over_transport_converges_with_settlement() {
     for (i, &sender) in senders.iter().enumerate() {
         let mut p = open_fee(&format!("mn-p{i}"), &[(sender, start)]);
         let (_o, att, delta) = p
-            .produce_attested_batch(vec![signed_tx_from(
-                &wallet,
-                i as u8,
-                &[],
-                &[(i as u8) * 2],
-                prog.to_vec(),
-                sender,
-            )])
+            .produce_attested_batch(vec![signed_tx(&sender_wallets[i], i as u8, &[], &[(i as u8) * 2], prog.to_vec())])
             .unwrap();
         expected.push((sender, p.balance_of(sender).as_nano()));
         let lane = LaneBlock { lane_id: i as u32, producer: att.producer, attestation: att, delta };
@@ -1467,15 +1490,20 @@ fn cross_lane_object_double_spend_is_rejected() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let (sa, sb) = (Address::from_bytes([0xC1; 32]), Address::from_bytes([0xC2; 32]));
+    let sa_wallet = Ed25519KeyPair::from_seed([0xC1; 32]);
+    let sb_wallet = Ed25519KeyPair::from_seed([0xC2; 32]);
+    let (sa, sb) = (
+        aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi()),
+        aevor_crypto::agility::derive_address(&sb_wallet.public_key_multi()),
+    );
 
     let mut p0 = attack_engine("ds-p0", &[sa]);
     let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[5], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[5], prog.to_vec())])
         .unwrap();
     let mut p1 = attack_engine("ds-p1", &[sb]);
     let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx_from(&w, 1, &[], &[5], prog.to_vec(), sb)])
+        .produce_attested_batch(vec![signed_tx(&sb_wallet, 1, &[], &[5], prog.to_vec())])
         .unwrap();
     assert_ne!(att0.tx_commitment, att1.tx_commitment, "distinct tx sets (not the trivial dup case)");
 
@@ -1493,16 +1521,18 @@ fn duplicate_transaction_set_across_lanes_is_rejected() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sa = Address::from_bytes([0xC3; 32]);
+    let sa_wallet = Ed25519KeyPair::from_seed([0xC3; 32]);
+
+    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
 
     // The same transaction produced from two identical fresh engines → same commitment.
     let mut p0 = attack_engine("dup-p0", &[sa]);
     let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[6], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[6], prog.to_vec())])
         .unwrap();
     let mut p1 = attack_engine("dup-p1", &[sa]);
     let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[6], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[6], prog.to_vec())])
         .unwrap();
     assert_eq!(att0.tx_commitment, att1.tx_commitment, "identical tx set");
 
@@ -1521,13 +1551,15 @@ fn lane_not_forking_from_round_base_is_rejected() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sa = Address::from_bytes([0xC4; 32]);
+    let sa_wallet = Ed25519KeyPair::from_seed([0xC4; 32]);
+
+    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
 
     // Advance a producer, then produce a lane from its NON-empty state.
     let mut p = attack_engine("pr-p", &[sa]);
-    p.process_block(vec![signed_tx_from(&w, 0, &[], &[7], prog.to_vec(), sa)]).unwrap();
+    p.process_block(vec![signed_tx(&sa_wallet, 0, &[], &[7], prog.to_vec())]).unwrap();
     let (_o, att, d) = p
-        .produce_attested_batch(vec![signed_tx_from(&w, 1, &[], &[8], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 1, &[], &[8], prog.to_vec())])
         .unwrap();
     assert_ne!(att.prior_root, [0u8; 32], "lane forked from a non-empty (advanced) state");
 
@@ -1544,11 +1576,13 @@ fn tampered_lane_balance_delta_is_rejected() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sa = Address::from_bytes([0xC5; 32]);
+    let sa_wallet = Ed25519KeyPair::from_seed([0xC5; 32]);
+
+    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
 
     let mut p = attack_engine("bt-p", &[sa]);
     let (_o, att, mut d) = p
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[9], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[9], prog.to_vec())])
         .unwrap();
     assert!(!d.balances.is_empty());
     d.balances[0].1 = d.balances[0].1.wrapping_add(1_000_000); // forge a bigger balance
@@ -1566,15 +1600,17 @@ fn cross_lane_same_account_settlement_is_rejected() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sa = Address::from_bytes([0xC6; 32]);
+    let sa_wallet = Ed25519KeyPair::from_seed([0xC6; 32]);
+
+    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
 
     let mut p0 = attack_engine("acc-p0", &[sa]);
     let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[10], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[10], prog.to_vec())])
         .unwrap();
     let mut p1 = attack_engine("acc-p1", &[sa]);
     let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx_from(&w, 1, &[], &[11], prog.to_vec(), sa)])
+        .produce_attested_batch(vec![signed_tx(&sa_wallet, 1, &[], &[11], prog.to_vec())])
         .unwrap();
     assert_ne!(att0.tx_commitment, att1.tx_commitment, "distinct tx sets, disjoint objects");
 
@@ -1595,18 +1631,20 @@ fn apply_foreign_lanes_producer_flow_converges() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let senders = [
-        Address::from_bytes([0xF1; 32]),
-        Address::from_bytes([0xF2; 32]),
-        Address::from_bytes([0xF3; 32]),
-    ];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xF1; 32]), Ed25519KeyPair::from_seed([0xF2; 32]), Ed25519KeyPair::from_seed([0xF3; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
     // Produce three lanes on disjoint senders/objects, each from a fresh (genesis) base.
     let mut lanes = Vec::new();
     let mut producer_a: Option<NodeEngine> = None;
     for (i, &s) in senders.iter().enumerate() {
         let mut e = attack_engine(&format!("afl-{i}"), &[s]);
         let (_o, att, delta) = e
-            .produce_attested_batch(vec![signed_tx_from(&w, i as u8, &[], &[(i as u8) * 2], prog.to_vec(), s)])
+            .produce_attested_batch(vec![signed_tx(&sender_wallets[i], i as u8, &[], &[(i as u8) * 2], prog.to_vec())])
             .unwrap();
         lanes.push(LaneBlock { lane_id: i as u32, producer: att.producer, attestation: att, delta });
         if i == 0 {
@@ -1649,21 +1687,29 @@ fn run_round_over_real_transport_converges() {
     let net = LocalNetwork::new();
     // Connect all endpoints first so every broadcast reaches every peer.
     let endpoints: Vec<_> = (0..3usize).map(|_| net.connect()).collect();
-    let senders = [
-        Address::from_bytes([0x51; 32]),
-        Address::from_bytes([0x52; 32]),
-        Address::from_bytes([0x53; 32]),
-    ];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0x51; 32]), Ed25519KeyPair::from_seed([0x52; 32]), Ed25519KeyPair::from_seed([0x53; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
+    // Raw seed bytes (Copy), not the keypairs themselves (not Clone, and
+    // deliberately so — reconstructing from the same seed inside each
+    // spawned thread is simple and avoids moving signing-key material
+    // across threads unnecessarily).
+    let sender_seeds = [0x51u8, 0x52, 0x53];
     let handles: Vec<_> = endpoints
         .into_iter()
         .enumerate()
         .map(|(i, endpoint)| {
             let sender = senders[i];
+            let seed = sender_seeds[i];
             std::thread::spawn(move || {
                 let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-                let w = Ed25519KeyPair::from_seed([5u8; 32]);
+                let wallet = Ed25519KeyPair::from_seed([seed; 32]);
                 let mut e = attack_engine(&format!("rr-{i}"), &[sender]);
-                let txs = vec![signed_tx_from(&w, i as u8, &[], &[(i as u8) * 2], prog, sender)];
+                let txs = vec![signed_tx(&wallet, i as u8, &[], &[(i as u8) * 2], prog)];
                 let cfg = RoundConfig {
                     lane_id: i as u32,
                     producer: Hash256([i as u8; 32]),
@@ -1690,17 +1736,18 @@ fn sharded_mode_partitions_state_across_validators() {
     use node::sharding::ShardingMode;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let senders = [
-        Address::from_bytes([0xD1; 32]),
-        Address::from_bytes([0xD2; 32]),
-        Address::from_bytes([0xD3; 32]),
-        Address::from_bytes([0xD4; 32]),
-    ];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xD1; 32]), Ed25519KeyPair::from_seed([0xD2; 32]), Ed25519KeyPair::from_seed([0xD3; 32]), Ed25519KeyPair::from_seed([0xD4; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
     let mut lanes = Vec::new();
     for i in 0..4u8 {
         let mut e = attack_engine(&format!("shard-round-{i}"), &[senders[i as usize]]);
         let (_o, att, delta) = e
-            .produce_attested_batch(vec![signed_tx_from(&w, i, &[], &[i], prog.to_vec(), senders[i as usize])])
+            .produce_attested_batch(vec![signed_tx(&sender_wallets[i as usize], i, &[], &[i], prog.to_vec())])
             .unwrap();
         lanes.push(LaneBlock { lane_id: u32::from(i), producer: att.producer, attestation: att, delta });
     }
@@ -1738,12 +1785,14 @@ fn shard_aware_execution_partitions_work_exactly_once() {
     use node::sharding::ShardingMode;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sender = Address::from_bytes([0xE7; 32]);
+    let sender_wallet = Ed25519KeyPair::from_seed([0xE7; 32]);
+
+    let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
     let total_shards = 4u32;
     let tx_count = 24u8;
     let build = || -> Vec<_> {
         (0..tx_count)
-            .map(|i| signed_tx_from(&w, i, &[], &[i], prog.to_vec(), sender))
+            .map(|i| signed_tx(&sender_wallet, i, &[], &[i], prog.to_vec()))
             .collect()
     };
 
@@ -1783,14 +1832,16 @@ fn cross_shard_delta_ships_all_writes_while_storing_only_owned() {
     use node::sharding::{ShardAssignment, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sender = Address::from_bytes([0xE8; 32]);
+    let sender_wallet = Ed25519KeyPair::from_seed([0xE8; 32]);
+
+    let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
     let total = 4u32;
     let assignment = ShardAssignment::new(total);
 
     let mut e = attack_engine("xshard-p", &[sender]);
     e.set_sharding(ShardingMode::sharded(0, total));
     let txs: Vec<_> = (0..16u8)
-        .map(|i| signed_tx_from(&w, i, &[], &[i], prog.to_vec(), sender))
+        .map(|i| signed_tx(&sender_wallet, i, &[], &[i], prog.to_vec()))
         .collect();
     let (out, _att, delta) = e.produce_attested_batch(txs).unwrap();
     assert!(out.accepted > 0, "shard 0 coordinated some transactions");
@@ -1821,13 +1872,15 @@ fn lane_cannot_be_attributed_to_a_victim_validator() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let sender = Address::from_bytes([0xF9; 32]);
+    let sender_wallet = Ed25519KeyPair::from_seed([0xF9; 32]);
+
+    let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
     let victim = Hash256([0xDD; 32]);
 
     let mut p = attack_engine("frame-p", &[sender]);
     let honest_id = p.validator_id();
     let (_o, att, delta) = p
-        .produce_attested_batch(vec![signed_tx_from(&w, 0, &[], &[3], prog.to_vec(), sender)])
+        .produce_attested_batch(vec![signed_tx(&sender_wallet, 0, &[], &[3], prog.to_vec())])
         .unwrap();
     assert_eq!(att.producer, honest_id, "attestation binds the real producer");
 
@@ -1861,7 +1914,13 @@ fn shard_local_conflict_checking_requires_full_coverage() {
     use node::sharding::{ShardConflictCertificate, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let senders = [Address::from_bytes([0xB1; 32]), Address::from_bytes([0xB2; 32])];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xB1; 32]), Ed25519KeyPair::from_seed([0xB2; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
     let total = 4u32;
 
     let mut lanes = Vec::new();
@@ -1869,7 +1928,7 @@ fn shard_local_conflict_checking_requires_full_coverage() {
         let mut p = attack_engine(&format!("cert-p{i}"), &[senders[i as usize]]);
         p.set_validator_id(Hash256([i; 32]));
         let (_o, att, delta) = p
-            .produce_attested_batch(vec![signed_tx_from(&w, i, &[], &[i * 2], prog.to_vec(), senders[i as usize])])
+            .produce_attested_batch(vec![signed_tx(&sender_wallets[i as usize], i, &[], &[i * 2], prog.to_vec())])
             .unwrap();
         lanes.push(LaneBlock { lane_id: u32::from(i), producer: att.producer, attestation: att, delta });
     }
@@ -1927,16 +1986,22 @@ fn shard_local_conflict_check_still_catches_double_spend_in_its_slice() {
     use node::sharding::{ShardAssignment, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let (sa, sb) = (Address::from_bytes([0xB3; 32]), Address::from_bytes([0xB4; 32]));
+    let sa_wallet = Ed25519KeyPair::from_seed([0xB3; 32]);
+    let sb_wallet = Ed25519KeyPair::from_seed([0xB4; 32]);
+    let (sa, sb) = (
+        aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi()),
+        aevor_crypto::agility::derive_address(&sb_wallet.public_key_multi()),
+    );
     let contested = 5u8;
     let total = 4u32;
 
     let mut lanes = Vec::new();
+    let sender_wallet_refs = [&sa_wallet, &sb_wallet];
     for (i, s) in [sa, sb].into_iter().enumerate() {
         let mut p = attack_engine(&format!("ds-shard-p{i}"), &[s]);
         p.set_validator_id(Hash256([i as u8; 32]));
         let (_o, att, delta) = p
-            .produce_attested_batch(vec![signed_tx_from(&w, i as u8, &[], &[contested], prog.to_vec(), s)])
+            .produce_attested_batch(vec![signed_tx(sender_wallet_refs[i], i as u8, &[], &[contested], prog.to_vec())])
             .unwrap();
         lanes.push(LaneBlock { lane_id: i as u32, producer: att.producer, attestation: att, delta });
     }
@@ -1971,14 +2036,20 @@ fn conflict_certification_degenerates_correctly_for_monolithic() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let senders = [Address::from_bytes([0xE1; 32]), Address::from_bytes([0xE2; 32])];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xE1; 32]), Ed25519KeyPair::from_seed([0xE2; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
 
     let mut lanes = Vec::new();
     for i in 0..2u8 {
         let mut p = attack_engine(&format!("mono-cert-p{i}"), &[senders[i as usize]]);
         p.set_validator_id(Hash256([i; 32]));
         let (_o, att, delta) = p
-            .produce_attested_batch(vec![signed_tx_from(&w, i, &[], &[i * 2], prog.to_vec(), senders[i as usize])])
+            .produce_attested_batch(vec![signed_tx(&sender_wallets[i as usize], i, &[], &[i * 2], prog.to_vec())])
             .unwrap();
         lanes.push(LaneBlock { lane_id: u32::from(i), producer: att.producer, attestation: att, delta });
     }
@@ -2017,18 +2088,24 @@ fn parallel_conflict_detection_matches_sequential_above_threshold() {
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let w = Ed25519KeyPair::from_seed([5u8; 32]);
-    let senders = [Address::from_bytes([0xA7; 32]), Address::from_bytes([0xA8; 32])];
+    let sender_wallets = [Ed25519KeyPair::from_seed([0xA7; 32]), Ed25519KeyPair::from_seed([0xA8; 32])];
+
+    let senders: Vec<Address> = sender_wallets.iter()
+
+        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
+
+        .collect();
     let per_lane = 2600u32; // 2 lanes x 2600 = 5200 objects, above the threshold
 
     let mut lanes = Vec::new();
-    for (i, s) in senders.into_iter().enumerate() {
+    for (i, &s) in senders.iter().enumerate() {
         let mut p = attack_engine(&format!("par-conf-{i}"), &[s]);
         p.set_validator_id(Hash256([i as u8; 32]));
         // Disjoint object ranges per lane so the clean round really is clean.
         let txs: Vec<_> = (0..per_lane)
             .map(|n| {
                 let id = (i as u32) * per_lane + n;
-                signed_tx_from_id(&w, n, id, prog.to_vec(), s)
+                signed_tx_from_id(&sender_wallets[i], n, id, prog.to_vec())
             })
             .collect();
         let (_o, att, delta) = p.produce_attested_batch(txs).unwrap();

@@ -73,11 +73,266 @@ impl VmObject {
     pub fn increment_version(&mut self) { self.version += 1; }
 }
 
+/// The VM's connection to persisted objects (§6.4c6) — bridging to the real
+/// [`aevor_storage::objects::ObjectStore`] rather than reinventing storage.
+///
+/// # The gate this exists for (§17.127 Finding 4 — read before touching this)
+///
+/// Confirmed repeatedly across this build: `AevorVm::execute` previously had
+/// **no** connection to any storage backend at all — a transaction's
+/// bytecode could not read or write a single persisted object. That gap was
+/// dormant rather than a live bug, because the capability it would have
+/// exploited didn't exist either. **The moment object access is wired — this
+/// struct — the gap stops being dormant.**
+///
+/// The Micro-DAG's pre-execution conflict rejection is this project's central
+/// scaling claim: two transactions are checked for conflicts *before* either
+/// executes, using each transaction's *declared* [`ReadWriteSet`]. If the VM
+/// could touch an object outside that declaration, a conflict could exist
+/// that was never checked — the scaling claim would be **actively false** for
+/// any transaction that hits this path.
+///
+/// `GatedObjectStore` is the enforcement point: every read is checked against
+/// `declared.reads ∪ declared.writes`; every write is checked against
+/// `declared.writes` specifically (an object declared read-only cannot be
+/// written, even if it was also, separately, declared readable). An access
+/// outside the declaration is refused with
+/// [`VmError::UndeclaredObjectAccess`], never silently widened or logged-and-
+/// allowed.
+pub struct GatedObjectStore<'a> {
+    store: &'a mut aevor_storage::objects::ObjectStore,
+    declared: &'a aevor_dag::dependency::ReadWriteSet,
+}
+
+impl<'a> GatedObjectStore<'a> {
+    /// Build a gate over `store`, enforcing `declared` for every access made
+    /// through it.
+    #[must_use]
+    pub fn new(
+        store: &'a mut aevor_storage::objects::ObjectStore,
+        declared: &'a aevor_dag::dependency::ReadWriteSet,
+    ) -> Self {
+        Self { store, declared }
+    }
+
+    /// Read an object. Refuses (does not attempt the storage lookup at all)
+    /// if `id` is in neither `declared.reads` nor `declared.writes`.
+    ///
+    /// # Errors
+    /// [`VmError::UndeclaredObjectAccess`] if `id` was not declared;
+    /// [`VmError::ObjectStorageError`] if the backend read fails.
+    pub fn read(
+        &self,
+        id: &aevor_core::primitives::ObjectId,
+    ) -> crate::VmResult<Option<aevor_storage::objects::ObjectRecord>> {
+        if !self.declared.reads.contains(id) && !self.declared.writes.contains(id) {
+            return Err(crate::VmError::UndeclaredObjectAccess {
+                id: format!("{id:?}"),
+                access: "read",
+            });
+        }
+        self.store
+            .get(id)
+            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+    }
+
+    /// Write an object. Refuses if `id` is not in `declared.writes` —
+    /// **specifically** writes, not reads: an object declared only for
+    /// reading must not become writable just because it was touched.
+    ///
+    /// # Errors
+    /// [`VmError::UndeclaredObjectAccess`] if `id` is not declared for
+    /// writing; [`VmError::ObjectStorageError`] if the backend write fails.
+    pub fn write(
+        &mut self,
+        record: &aevor_storage::objects::ObjectRecord,
+    ) -> crate::VmResult<()> {
+        if !self.declared.writes.contains(&record.metadata.id) {
+            return Err(crate::VmError::UndeclaredObjectAccess {
+                id: format!("{:?}", record.metadata.id),
+                access: "write",
+            });
+        }
+        self.store
+            .put(record)
+            .map(|_| ())
+            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+    }
+
+    /// Whether an object exists, subject to the same read-declaration gate as
+    /// [`Self::read`] — existence is still information about the object.
+    ///
+    /// # Errors
+    /// Same conditions as [`Self::read`].
+    pub fn exists(&self, id: &aevor_core::primitives::ObjectId) -> crate::VmResult<bool> {
+        if !self.declared.reads.contains(id) && !self.declared.writes.contains(id) {
+            return Err(crate::VmError::UndeclaredObjectAccess {
+                id: format!("{id:?}"),
+                access: "read",
+            });
+        }
+        self.store
+            .exists(id)
+            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aevor_core::primitives::{Address, Hash256, ObjectId as CoreObjectId};
+    use aevor_core::privacy::PrivacyLevel;
+    use aevor_dag::dependency::ReadWriteSet;
+    use aevor_storage::backend::MemoryBackend;
+    use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
 
     fn coin_type() -> ObjectType { ObjectType::new("0x1", "coin", "Coin") }
+
+    // ===== §6.4c6: GatedObjectStore — the VM's connection to real storage =====
+
+    fn oid(n: u8) -> CoreObjectId {
+        CoreObjectId(Hash256([n; 32]))
+    }
+
+    fn fresh_store() -> ObjectStore {
+        ObjectStore::new(Box::new(MemoryBackend::default()))
+    }
+
+    fn record(id: CoreObjectId) -> ObjectRecord {
+        ObjectRecord {
+            metadata: ObjectMetadata {
+                id,
+                owner: Address([1u8; 32]),
+                privacy_level: PrivacyLevel::Public,
+                version: 0,
+                content_hash: Hash256([0u8; 32]),
+                size_bytes: 4,
+            },
+            data: vec![1, 2, 3, 4],
+        }
+    }
+
+    fn rw_set(reads: Vec<CoreObjectId>, writes: Vec<CoreObjectId>) -> ReadWriteSet {
+        ReadWriteSet { transaction: Hash256([0xEE; 32]), reads, writes }
+    }
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn a_declared_write_is_admitted_and_actually_persists() {
+        let mut store = fresh_store();
+        let declared = rw_set(vec![], vec![oid(1)]);
+        let mut gate = GatedObjectStore::new(&mut store, &declared);
+        gate.write(&record(oid(1))).expect("declared write must succeed");
+        drop(gate);
+        assert!(store.exists(&oid(1)).unwrap(), "the write must have actually reached the backend");
+    }
+
+    #[test]
+    fn a_declared_read_returns_the_real_stored_value() {
+        let mut store = fresh_store();
+        store.put(&record(oid(2))).unwrap();
+        let declared = rw_set(vec![oid(2)], vec![]);
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        let got = gate.read(&oid(2)).expect("declared read must succeed");
+        assert_eq!(got.unwrap().data, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn an_object_declared_for_writing_can_also_be_read() {
+        // writes implies read-visibility of the pre-write state
+        let mut store = fresh_store();
+        store.put(&record(oid(3))).unwrap();
+        let declared = rw_set(vec![], vec![oid(3)]);
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        assert!(gate.read(&oid(3)).expect("write-declared object is readable").is_some());
+    }
+
+    #[test]
+    fn exists_respects_the_same_gate_as_read() {
+        let mut store = fresh_store();
+        let declared = rw_set(vec![oid(4)], vec![]);
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        assert!(!gate.exists(&oid(4)).expect("declared exists-check must succeed"));
+    }
+
+    // --- SECURITY / NEGATIVE: the core property this module exists for ---
+
+    #[test]
+    fn reading_an_undeclared_object_is_refused_not_attempted() {
+        let mut store = fresh_store();
+        // Put a real object in the backend that the transaction never declared.
+        store.put(&record(oid(5))).unwrap();
+        let declared = rw_set(vec![], vec![]); // declares NOTHING
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        let result = gate.read(&oid(5));
+        assert!(
+            matches!(result, Err(crate::VmError::UndeclaredObjectAccess { access: "read", .. })),
+            "an undeclared read must be refused, not silently served from real storage"
+        );
+    }
+
+    #[test]
+    fn writing_an_undeclared_object_is_refused_and_never_reaches_the_backend() {
+        let mut store = fresh_store();
+        let declared = rw_set(vec![], vec![]); // declares nothing
+        let mut gate = GatedObjectStore::new(&mut store, &declared);
+        let result = gate.write(&record(oid(6)));
+        assert!(matches!(
+            result,
+            Err(crate::VmError::UndeclaredObjectAccess { access: "write", .. })
+        ));
+        drop(gate);
+        assert!(
+            !store.exists(&oid(6)).unwrap(),
+            "a refused write must never reach the backend — checked directly, not just the return value"
+        );
+    }
+
+    #[test]
+    fn a_read_only_declared_object_cannot_be_written() {
+        // THE precise property this module exists for: reads and writes are
+        // separately declared, and a read-only declaration must not silently
+        // grant write access.
+        let mut store = fresh_store();
+        let declared = rw_set(vec![oid(7)], vec![]); // declared READ only
+        let mut gate = GatedObjectStore::new(&mut store, &declared);
+        let result = gate.write(&record(oid(7)));
+        assert!(
+            matches!(result, Err(crate::VmError::UndeclaredObjectAccess { access: "write", .. })),
+            "an object declared read-only must not be writable, even though it IS readable"
+        );
+    }
+
+    #[test]
+    fn accessing_a_different_object_than_the_one_declared_is_refused() {
+        // Guards against an off-by-one/wrong-id class of bug: declaring object
+        // A must not accidentally grant access to a similar-but-different id B.
+        let mut store = fresh_store();
+        store.put(&record(oid(8))).unwrap();
+        store.put(&record(oid(9))).unwrap();
+        let declared = rw_set(vec![oid(8)], vec![]); // only 8, not 9
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        assert!(gate.read(&oid(8)).is_ok());
+        assert!(matches!(
+            gate.read(&oid(9)),
+            Err(crate::VmError::UndeclaredObjectAccess { .. })
+        ));
+    }
+
+    #[test]
+    fn an_empty_declaration_refuses_every_object() {
+        let mut store = fresh_store();
+        store.put(&record(oid(10))).unwrap();
+        let declared = rw_set(vec![], vec![]);
+        let gate = GatedObjectStore::new(&mut store, &declared);
+        for n in 1..=10u8 {
+            assert!(
+                gate.read(&oid(n)).is_err(),
+                "with nothing declared, every object access must be refused"
+            );
+        }
+    }
 
     #[test]
     fn object_type_qualified_name() {

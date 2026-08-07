@@ -74,8 +74,285 @@ impl CallDepthGuard {
     pub fn exit(&mut self) { self.current_depth = self.current_depth.saturating_sub(1); }
 }
 
+/// Records cross-contract invocations as a causal chain in the Execution DAG.
+///
+/// # Why the VM needs this
+///
+/// The Execution DAG (`aevor_dag::execution_dag`) proves *how* a result was
+/// reached — the causal chain of invocations, not just the final state root.
+/// Cross-contract calls are **where causal edges originate**: when contract A
+/// calls contract B, B's execution causally depends on A's.
+///
+/// The VM is the only component that sees those invocations happen. Without
+/// this recorder the Execution DAG would exist but never be populated, and the
+/// flow commitment would describe an empty graph — which is precisely the state
+/// the consolidation left behind until now.
+///
+/// # What it does not do
+///
+/// It does **not** decide conflicts or schedule lanes. Conflicts are rejected
+/// before execution begins, in `aevor-dag`; by the time the VM runs anything the
+/// conflict question is settled. This records what *did* happen, not what *may*
+/// run in parallel.
+#[derive(Clone, Debug, Default)]
+pub struct CrossContractTracer {
+    dag: aevor_dag::execution_dag::ExecutionDag,
+    depth_rejections: usize,
+    /// A transaction hash recorded by `begin_transaction` but not yet written
+    /// into the DAG, because it has not yet made a call.
+    pending_root: Option<Hash256>,
+}
+
+impl CrossContractTracer {
+    /// A tracer with an empty Execution DAG.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the transaction whose execution is *being watched*, without yet
+    /// committing to anything.
+    ///
+    /// # Why this does not touch the DAG (corrected — §17.114)
+    ///
+    /// An earlier version of this method added `tx` as a node unconditionally.
+    /// That was wrong: a transaction that makes **no** cross-contract calls has
+    /// nothing causal to attest, and its membership/outcome are *already*
+    /// committed via `AttestedOutcome::digest`'s `outcome_digest` half (accepted
+    /// count, gas, per-transaction gas). Adding a bare, edge-less node:
+    ///
+    /// - added hash-computation cost for zero distinguishing information (no
+    ///   causal claim was being made), and
+    /// - made the *presence* of a node ambiguous — a caller who forgot to call
+    ///   this, versus a transaction that genuinely made no calls, would be
+    ///   indistinguishable.
+    ///
+    /// So this method now only **remembers** `tx` as the pending root; it is
+    /// lazily written into the DAG by [`record_call`](Self::record_call) the
+    /// first time (and only if) this transaction actually makes a call. A
+    /// transaction that never calls anything contributes **nothing whatsoever**
+    /// to the flow commitment — not an empty placeholder.
+    pub fn begin_transaction(&mut self, tx: Hash256) {
+        self.pending_root = Some(tx);
+    }
+
+    /// Record a cross-contract invocation as causally dependent on `parent`.
+    ///
+    /// `parent` is the transaction hash for a top-level call, or the previous
+    /// call's hash for a nested one — so a chain A → B → C is recorded as two
+    /// edges rather than two independent children of A.
+    ///
+    /// If `parent` is the pending root recorded by `begin_transaction` and this
+    /// is the transaction's first call, the root node is written into the DAG
+    /// now — lazily, exactly once, only because a call is actually happening.
+    pub fn record_call(&mut self, parent: Hash256, call_hash: Hash256) {
+        if self.pending_root == Some(parent) {
+            self.dag.add_node(parent);
+            self.pending_root = None;
+        }
+        self.dag.add_node(call_hash);
+        self.dag.add_causal_edge(parent, call_hash);
+    }
+
+    /// Record that a call was refused because it exceeded the depth limit.
+    ///
+    /// A refused call **must not** appear in the DAG: it never executed, so
+    /// recording it would commit to a causal chain that did not happen. The
+    /// count is kept for diagnostics only.
+    pub fn record_depth_rejection(&mut self) {
+        self.depth_rejections = self.depth_rejections.saturating_add(1);
+    }
+
+    /// How many calls were refused for exceeding the depth limit.
+    #[must_use]
+    pub fn depth_rejections(&self) -> usize {
+        self.depth_rejections
+    }
+
+    /// The Execution DAG built so far.
+    #[must_use]
+    pub fn dag(&self) -> &aevor_dag::execution_dag::ExecutionDag {
+        &self.dag
+    }
+
+    /// The flow commitment over everything recorded.
+    ///
+    /// Because the underlying commitment is an additive multiset hash, tracers
+    /// from transactions executed in parallel lanes can be merged without
+    /// re-processing — see [`ExecutionDag::merge`](aevor_dag::execution_dag::ExecutionDag::merge).
+    #[must_use]
+    pub fn commitment(&self) -> Hash256 {
+        self.dag.commitment()
+    }
+
+    /// Merge another tracer's chain into this one (parallel lanes → one DAG).
+    pub fn merge(&mut self, other: &Self) {
+        self.dag.merge(other.dag());
+        self.depth_rejections = self.depth_rejections.saturating_add(other.depth_rejections);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // ===== §6.4v — the VM emits causal edges into the Execution DAG =====
+
+    fn h(n: u8) -> Hash256 {
+        Hash256([n; 32])
+    }
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn a_cross_contract_call_becomes_a_causal_edge() {
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1));
+        t.record_call(h(1), h(2));
+        assert_eq!(t.dag().node_count(), 2);
+        assert_eq!(t.dag().edge_count(), 1);
+        assert!(t.dag().has_causal_edge(&h(1), &h(2)));
+    }
+
+    #[test]
+    fn nested_calls_form_a_chain_not_siblings() {
+        // A -> B -> C must record B->C, not A->C: the causal structure is the
+        // whole point, and flattening it would lose the ordering.
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1));
+        t.record_call(h(1), h(2));
+        t.record_call(h(2), h(3));
+        assert!(t.dag().has_causal_edge(&h(1), &h(2)));
+        assert!(t.dag().has_causal_edge(&h(2), &h(3)));
+        assert!(
+            !t.dag().has_causal_edge(&h(1), &h(3)),
+            "a nested call is not a direct child of the transaction"
+        );
+    }
+
+    #[test]
+    fn tracers_from_parallel_lanes_merge() {
+        // Lanes execute independently; their flow records must combine into one
+        // commitment without re-processing.
+        let mut lane_a = super::CrossContractTracer::new();
+        lane_a.begin_transaction(h(1));
+        lane_a.record_call(h(1), h(2));
+
+        let mut lane_b = super::CrossContractTracer::new();
+        lane_b.begin_transaction(h(3));
+        lane_b.record_call(h(3), h(4));
+
+        let mut whole = super::CrossContractTracer::new();
+        whole.begin_transaction(h(1));
+        whole.record_call(h(1), h(2));
+        whole.begin_transaction(h(3));
+        whole.record_call(h(3), h(4));
+
+        lane_a.merge(&lane_b);
+        assert_eq!(whole.commitment(), lane_a.commitment());
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[test]
+    fn a_refused_call_is_never_recorded_in_the_dag() {
+        // A call rejected for exceeding the depth limit NEVER EXECUTED.
+        // Recording it would commit to a causal chain that did not happen.
+        // Corrected (§17.114): if EVERY call in a transaction is refused, the
+        // transaction itself has nothing causal to attest either — it must
+        // contribute NOTHING to the DAG, not a bare placeholder node.
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1));
+        let mut guard = super::CallDepthGuard::new(0);
+        assert!(!guard.enter(), "depth 0 admits nothing");
+        t.record_depth_rejection();
+        assert_eq!(t.dag().node_count(), 0, "nothing to attest — not even the transaction itself");
+        assert_eq!(t.dag().edge_count(), 0, "no edge for a call that never ran");
+        assert_eq!(t.depth_rejections(), 1);
+    }
+
+    #[test]
+    fn a_different_call_chain_produces_a_different_commitment() {
+        let mut a = super::CrossContractTracer::new();
+        a.begin_transaction(h(1));
+        a.record_call(h(1), h(2));
+        a.record_call(h(2), h(3));
+
+        let mut b = super::CrossContractTracer::new();
+        b.begin_transaction(h(1));
+        b.record_call(h(1), h(2));
+        b.record_call(h(1), h(3)); // same nodes, different causality
+
+        assert_ne!(
+            a.commitment(),
+            b.commitment(),
+            "the commitment must distinguish a chain from a fan-out"
+        );
+    }
+
+    // ===== §17.114 u9/u10: lazy registration — empty-call txs contribute nothing =====
+
+    #[test]
+    fn a_transaction_with_no_calls_contributes_nothing_to_the_flow_commitment() {
+        // u10: the exact property this fix exists for.
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1)); // begin, then never call anything
+        assert_eq!(t.dag().node_count(), 0, "no bare placeholder node");
+        assert_eq!(t.dag().edge_count(), 0);
+        assert_eq!(
+            t.commitment(),
+            super::CrossContractTracer::new().commitment(),
+            "a no-call transaction must commit identically to a tracer that was never touched"
+        );
+    }
+
+    #[test]
+    fn the_root_is_written_lazily_on_the_first_call_only() {
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1));
+        assert_eq!(t.dag().node_count(), 0, "not yet written — no call has happened");
+        t.record_call(h(1), h(2));
+        assert_eq!(t.dag().node_count(), 2, "root + first call, written together");
+        t.record_call(h(2), h(3));
+        assert_eq!(
+            t.dag().node_count(),
+            3,
+            "the root must not be re-added on a second call"
+        );
+    }
+
+    #[test]
+    fn many_no_call_transactions_all_commit_identically_to_untouched() {
+        // A batch of plain transfers must not accumulate any per-transaction
+        // cost or distinguishing content in the flow commitment.
+        let mut t = super::CrossContractTracer::new();
+        for i in 1..=10u8 {
+            t.begin_transaction(h(i));
+        }
+        assert_eq!(t.dag().node_count(), 0);
+        assert_eq!(t.commitment(), super::CrossContractTracer::new().commitment());
+    }
+
+    #[test]
+    fn a_mixed_batch_only_attests_the_calling_transactions() {
+        // Some transactions call, some don't — only the callers should appear.
+        let mut t = super::CrossContractTracer::new();
+        t.begin_transaction(h(1)); // plain transfer, no call
+        t.begin_transaction(h(2));
+        t.record_call(h(2), h(20)); // this one calls
+        t.begin_transaction(h(3)); // plain transfer, no call
+
+        assert_eq!(t.dag().node_count(), 2, "only h(2) and its call, not h(1) or h(3)");
+        assert!(!t.dag().has_causal_edge(&h(1), &h(20)));
+        assert!(t.dag().has_causal_edge(&h(2), &h(20)));
+    }
+
+    #[test]
+    fn an_empty_trace_commits_to_a_stable_value() {
+        let a = super::CrossContractTracer::new();
+        let b = super::CrossContractTracer::new();
+        assert_eq!(a.commitment(), b.commitment());
+        assert_eq!(a.depth_rejections(), 0);
+    }
+
     use super::*;
 
     #[test]

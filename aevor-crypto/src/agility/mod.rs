@@ -172,18 +172,71 @@ impl Signer for crate::post_quantum::HybridKeyPair {
     }
 }
 
+/// Derive the canonical [`Address`](aevor_core::primitives::Address) for a
+/// scheme-tagged public key: `BLAKE3(scheme_tag ‖ key_bytes)`.
+///
+/// The scheme tag is included so that identical key bytes under different
+/// signature schemes never collide to the same address.
+/// Derive the canonical [`Address`](aevor_core::primitives::Address) for a
+/// scheme-tagged public key.
+///
+/// # Reconciling three formulas that already existed independently
+///
+/// Before this function, **three separate address-derivation formulas**
+/// existed in the codebase, none delegating to any other:
+/// 1. [`aevor_core::primitives::PublicKey::to_address`] — `BLAKE3(raw_bytes)`,
+///    no scheme tag at all. Used by `Ed25519KeyPair::to_address` and marked
+///    in `aevor-wallet` as the "established" derivation, preserved
+///    specifically so existing Ed25519 identities don't change.
+/// 2. `aevor-wallet`'s own `address_of` — `BLAKE3(scheme_u16_LE ‖ bytes)`,
+///    used there for every *non*-Ed25519 scheme.
+/// 3. An earlier version of this function — the same idea as (2),
+///    independently reinvented, but with big-endian byte order.
+///
+/// This function now **is** the single source of truth: Ed25519 uses
+/// exactly formula (1) (preserving existing identities, matching
+/// `aevor-wallet`'s explicit intent); every other scheme uses exactly
+/// formula (2)'s byte layout (little-endian scheme tag), so `aevor-wallet`'s
+/// `Wallet::address()` and this function agree for every scheme, not just
+/// classical Ed25519. `aevor-wallet` should delegate to this function rather
+/// than keep its own copy, to prevent a fourth formula from appearing later.
+#[must_use]
+pub fn derive_address(pubkey: &MultiPublicKey) -> aevor_core::primitives::Address {
+    if pubkey.scheme == SignatureSchemeId::Ed25519 {
+        let mut raw = [0u8; 32];
+        let n = pubkey.bytes.len().min(32);
+        raw[..n].copy_from_slice(&pubkey.bytes[..n]);
+        return aevor_core::primitives::PublicKey(raw).to_address();
+    }
+    let mut input = Vec::with_capacity(2 + pubkey.bytes.len());
+    input.extend_from_slice(&(pubkey.scheme as u16).to_le_bytes());
+    input.extend_from_slice(&pubkey.bytes);
+    aevor_core::primitives::Address(*blake3::hash(&input).as_bytes())
+}
+
 /// Sign a transaction body with a wallet of any scheme, producing the canonical
 /// [`SignedTransaction`](aevor_core::transaction::SignedTransaction).
 ///
-/// The wallet's scheme-tagged public key is stamped onto the body so the
-/// signature and key always agree, and the signature covers
-/// [`Transaction::signing_bytes`](aevor_core::transaction::Transaction::signing_bytes).
+/// The wallet's scheme-tagged public key is stamped onto the body, and —
+/// critically — **`sender` is overwritten with the address canonically
+/// derived from that key**, not left as whatever the caller's constructor
+/// set it to. This closes a real gap: `sender` is covered by
+/// [`signing_bytes`](aevor_core::transaction::Transaction::signing_bytes)
+/// (so it cannot be tampered with *after* signing without breaking the
+/// signature), but nothing previously verified that the *original* claimed
+/// sender actually corresponded to the key that signed it — a transaction
+/// could claim any address while being signed by an unrelated key, and
+/// [`verify_transaction`] would still return `true`. Both halves are set
+/// here, in the correct order, before `signing_bytes` is computed, so every
+/// caller of this function gets a correct, verifiable sender automatically.
 #[must_use]
 pub fn sign_transaction<S: Signer>(
     mut transaction: aevor_core::transaction::Transaction,
     wallet: &S,
 ) -> aevor_core::transaction::SignedTransaction {
-    transaction.sender_public_key = wallet.public_key_multi();
+    let pubkey = wallet.public_key_multi();
+    transaction.sender = derive_address(&pubkey);
+    transaction.sender_public_key = pubkey;
     let signature = wallet.sign_message(&transaction.signing_bytes());
     aevor_core::transaction::SignedTransaction {
         transaction,
@@ -193,13 +246,22 @@ pub fn sign_transaction<S: Signer>(
     }
 }
 
-/// Verify a signed transaction's sender signature (any scheme) against its body.
+/// Verify a signed transaction's sender signature (any scheme) against its body,
+/// **and** that the claimed sender is genuinely who signed it.
 ///
-/// Returns `true` only if the primary signature is valid for the body's
-/// [`signing_bytes`](aevor_core::transaction::Transaction::signing_bytes) under
-/// the body's `sender_public_key`.
+/// Two checks, both required: the signature must be valid for the body's
+/// [`signing_bytes`](aevor_core::transaction::Transaction::signing_bytes)
+/// under the body's `sender_public_key` (as before) — **and**
+/// `sender` must equal [`derive_address`] of that same `sender_public_key`.
+/// Without the second check, a transaction could claim to be sent by any
+/// address while actually being signed by an unrelated key; the first check
+/// alone cannot catch this, since it only proves internal self-consistency
+/// (no tampering *after* signing), not that the claimed identity is real.
 #[must_use]
 pub fn verify_transaction(signed: &aevor_core::transaction::SignedTransaction) -> bool {
+    if signed.transaction.sender != derive_address(&signed.transaction.sender_public_key) {
+        return false;
+    }
     verify_multi(
         &signed.transaction.signing_bytes(),
         &signed.signature,
@@ -214,6 +276,185 @@ mod tests {
 
     fn keypair() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed([7u8; 32])
+    }
+
+    // ===== sender/key binding — the vulnerability found and closed this milestone =====
+
+    fn test_tx(pubkey: MultiPublicKey) -> aevor_core::transaction::Transaction {
+        aevor_core::transaction::Transaction::new_simple(
+            pubkey,
+            aevor_core::primitives::Nonce(0),
+            &[],
+            &[],
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn sign_transaction_derives_the_real_sender_from_the_wallet_key() {
+        let kp = keypair();
+        let tx = test_tx(kp.public_key_multi());
+        let signed = sign_transaction(tx, &kp);
+        assert_eq!(
+            signed.transaction.sender,
+            derive_address(&kp.public_key_multi()),
+            "sender must be the real derived address, not a placeholder"
+        );
+        assert_ne!(
+            signed.transaction.sender,
+            aevor_core::primitives::Address([0u8; 32]),
+            "must not be the old zero placeholder"
+        );
+    }
+
+    #[test]
+    fn two_different_wallets_derive_different_addresses() {
+        let a = Ed25519KeyPair::from_seed([1u8; 32]);
+        let b = Ed25519KeyPair::from_seed([2u8; 32]);
+        assert_ne!(derive_address(&a.public_key_multi()), derive_address(&b.public_key_multi()));
+    }
+
+    #[test]
+    fn honestly_signed_transactions_verify() {
+        let kp = keypair();
+        let tx = test_tx(kp.public_key_multi());
+        let signed = sign_transaction(tx, &kp);
+        assert!(verify_transaction(&signed));
+    }
+
+    // --- SECURITY / NEGATIVE: the actual vulnerability ---
+
+    #[test]
+    fn a_spoofed_sender_is_rejected_even_with_a_valid_signature() {
+        // THE property this fix exists for: an attacker signs honestly with
+        // THEIR OWN key, but claims to be a DIFFERENT sender. The signature
+        // over signing_bytes is self-consistent (it covers whatever sender
+        // was set at signing time) — this must still be caught by the
+        // separate sender==derive_address(pubkey) check.
+        let attacker = keypair();
+        let victim_looking_address = derive_address(&Ed25519KeyPair::from_seed([99u8; 32]).public_key_multi());
+        let mut tx = test_tx(attacker.public_key_multi());
+        tx.sender = victim_looking_address; // attacker claims to be someone else
+        let signed = sign_transaction_raw_for_test(tx, &attacker);
+        assert!(
+            !verify_transaction(&signed),
+            "a transaction claiming a sender that doesn't match the signing key must be rejected"
+        );
+    }
+
+    #[test]
+    fn tampering_with_sender_after_honest_signing_is_caught() {
+        let kp = keypair();
+        let tx = test_tx(kp.public_key_multi());
+        let mut signed = sign_transaction(tx, &kp);
+        // Tamper with sender after honest signing — breaks signing_bytes,
+        // so the signature check (not just the address check) must catch it.
+        signed.transaction.sender = derive_address(&Ed25519KeyPair::from_seed([55u8; 32]).public_key_multi());
+        assert!(!verify_transaction(&signed));
+    }
+
+    #[test]
+    fn derive_address_differs_by_scheme_even_with_identical_bytes() {
+        // Guards against a cross-scheme collision: the same raw bytes under
+        // a different scheme tag must produce a different address.
+        let bytes = vec![7u8; 32];
+        let a = MultiPublicKey::new(SignatureSchemeId::Ed25519, bytes.clone());
+        let b = MultiPublicKey::new(SignatureSchemeId::Bls12_381, bytes);
+        assert_ne!(derive_address(&a), derive_address(&b));
+    }
+
+    #[test]
+    fn derive_address_does_not_collide_on_the_low_byte_of_wide_discriminants() {
+        // The exact bug caught before shipping: MlDsa44 (0x0101) and MlDsa65
+        // (0x0102) share the same low byte (0x01/0x02 truncate identically to
+        // Bls12_381's 0x0002 too) — a naive `scheme as u8` tag would collide
+        // these. Confirms the real fix (`as u16`) keeps them distinct.
+        let bytes = vec![3u8; 32];
+        let a = MultiPublicKey::new(SignatureSchemeId::MlDsa44, bytes.clone());
+        let b = MultiPublicKey::new(SignatureSchemeId::MlDsa65, bytes.clone());
+        let c = MultiPublicKey::new(SignatureSchemeId::Bls12_381, bytes);
+        let (da, db, dc) = (derive_address(&a), derive_address(&b), derive_address(&c));
+        assert_ne!(da, db, "MlDsa44 and MlDsa65 must not collide");
+        assert_ne!(da, dc, "MlDsa44 and Bls12_381 must not collide");
+        assert_ne!(db, dc, "MlDsa65 and Bls12_381 must not collide");
+    }
+
+    #[test]
+    fn hybrid_addresses_genuinely_bind_to_both_the_classical_and_pq_halves() {
+        // Confirms the general fix is correct for the hybrid scheme, not
+        // merely assumed correct because the reasoning sounded right: two
+        // independently-generated real hybrid keypairs (Ed25519 + ML-DSA-65,
+        // ~32 + ~1952 bytes packed into one MultiPublicKey) must derive
+        // distinct addresses — proving the hash genuinely covers the full
+        // packed key material, not just a prefix.
+        use crate::post_quantum::HybridKeyPair;
+        let a = HybridKeyPair::generate().unwrap();
+        let b = HybridKeyPair::generate().unwrap();
+        let addr_a = derive_address(&a.public_key_multi());
+        let addr_b = derive_address(&b.public_key_multi());
+        assert_ne!(addr_a, addr_b, "two independently generated hybrid keys must derive distinct addresses");
+    }
+
+    #[test]
+    fn a_hybrid_signed_transaction_verifies_and_derives_a_real_sender() {
+        // Full round trip through the actual transaction path (§6.4c7),
+        // exercised specifically with the hybrid scheme — post-quantum
+        // signing must produce a verifiable, non-spoofable sender exactly
+        // like the classical Ed25519 path already does.
+        use crate::post_quantum::HybridKeyPair;
+        let kp = HybridKeyPair::generate().unwrap();
+        let tx = test_tx(kp.public_key_multi());
+        let signed = sign_transaction(tx, &kp);
+        assert_eq!(signed.transaction.sender, derive_address(&kp.public_key_multi()));
+        assert!(verify_transaction(&signed), "an honestly hybrid-signed transaction must verify");
+        assert!(
+            kp.scheme().is_post_quantum(),
+            "sanity check: the hybrid scheme is correctly classified post-quantum"
+        );
+    }
+
+    #[test]
+    fn a_spoofed_sender_is_rejected_under_the_hybrid_scheme_too() {
+        // The sender/key-binding vulnerability's fix must hold for every
+        // scheme, not only the classical one it was first found under.
+        use crate::post_quantum::HybridKeyPair;
+        let attacker = HybridKeyPair::generate().unwrap();
+        let victim = HybridKeyPair::generate().unwrap();
+        let mut tx = test_tx(attacker.public_key_multi());
+        tx.sender = derive_address(&victim.public_key_multi());
+        let signed = sign_transaction_raw_for_test(tx, &attacker);
+        assert!(!verify_transaction(&signed));
+    }
+
+    #[test]
+    fn pure_post_quantum_ml_dsa_also_gets_a_real_non_spoofable_sender() {
+        // The fix must hold for a pure (non-hybrid) post-quantum scheme too,
+        // not only classical Ed25519 and the one hybrid combination.
+        use crate::post_quantum::ml_dsa::MlDsa65KeyPair;
+        let kp = MlDsa65KeyPair::generate().unwrap();
+        let tx = test_tx(kp.public_key_multi());
+        let signed = sign_transaction(tx, &kp);
+        assert!(kp.scheme().is_post_quantum());
+        assert_eq!(signed.transaction.sender, derive_address(&kp.public_key_multi()));
+        assert!(verify_transaction(&signed));
+    }
+
+    /// Test-only helper reproducing what `sign_transaction` did **before** this
+    /// fix — signs over whatever `sender` the caller already set, without
+    /// correcting it. Used only to construct the exact attack shape the fix
+    /// closes; not exported, not a real code path.
+    fn sign_transaction_raw_for_test(
+        mut transaction: aevor_core::transaction::Transaction,
+        wallet: &impl Signer,
+    ) -> aevor_core::transaction::SignedTransaction {
+        transaction.sender_public_key = wallet.public_key_multi();
+        let signature = wallet.sign_message(&transaction.signing_bytes());
+        aevor_core::transaction::SignedTransaction {
+            transaction,
+            signature,
+            multi_signatures: Vec::new(),
+            privacy_proof: None,
+        }
     }
 
     #[test]

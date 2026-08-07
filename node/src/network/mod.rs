@@ -182,6 +182,7 @@ mod tests {
                 [2u8; 32],
                 [3u8; 32],
                 [4u8; 32],
+                [6u8; 32],
             ),
             delta: StateDelta::default(),
         };

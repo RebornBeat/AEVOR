@@ -52,9 +52,12 @@ impl BytecodeCodec {
     const OP_JZ: u8 = 0x0B;
     const OP_ALLOC: u8 = 0x0C;
     const OP_FREE: u8 = 0x0D;
-    const OP_TEE_ENTER: u8 = 0x0E;
-    const OP_TEE_EXIT: u8 = 0x0F;
-    const OP_TEE_ATTEST: u8 = 0x10;
+    const OP_OBJ_READ: u8 = 0x0E;
+    const OP_OBJ_WRITE: u8 = 0x0F;
+    const OP_CURRENT_HEIGHT: u8 = 0x10;
+    const OP_TEE_ENTER: u8 = 0x11;
+    const OP_TEE_EXIT: u8 = 0x12;
+    const OP_TEE_ATTEST: u8 = 0x13;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -79,6 +82,9 @@ impl BytecodeCodec {
                 Instruction::Jz => out.push(Self::OP_JZ),
                 Instruction::Alloc => out.push(Self::OP_ALLOC),
                 Instruction::Free => out.push(Self::OP_FREE),
+                Instruction::ObjRead => out.push(Self::OP_OBJ_READ),
+                Instruction::ObjWrite => out.push(Self::OP_OBJ_WRITE),
+                Instruction::CurrentHeight => out.push(Self::OP_CURRENT_HEIGHT),
                 Instruction::TeeEnter => out.push(Self::OP_TEE_ENTER),
                 Instruction::TeeExit => out.push(Self::OP_TEE_EXIT),
                 Instruction::TeeAttest => out.push(Self::OP_TEE_ATTEST),
@@ -122,6 +128,9 @@ impl BytecodeCodec {
                 Self::OP_JZ => Instruction::Jz,
                 Self::OP_ALLOC => Instruction::Alloc,
                 Self::OP_FREE => Instruction::Free,
+                Self::OP_OBJ_READ => Instruction::ObjRead,
+                Self::OP_OBJ_WRITE => Instruction::ObjWrite,
+                Self::OP_CURRENT_HEIGHT => Instruction::CurrentHeight,
                 Self::OP_TEE_ENTER => Instruction::TeeEnter,
                 Self::OP_TEE_EXIT => Instruction::TeeExit,
                 Self::OP_TEE_ATTEST => Instruction::TeeAttest,

@@ -21,6 +21,10 @@ aevor-tee       = { workspace = true }
 aevor-consensus = { workspace = true }
 aevor-storage   = { workspace = true }
 aevor-execution = { workspace = true }
+aevor-client    = { workspace = true }
+blake3          = { workspace = true }
+async-graphql       = "7"
+async-graphql-axum  = "7"
 serde           = { workspace = true }
 serde_json      = { workspace = true }
 thiserror       = { workspace = true }
@@ -30,10 +34,16 @@ axum            = { workspace = true }
 tower           = { workspace = true }
 tower-http      = { workspace = true }
 tonic           = { workspace = true }
+prost           = { workspace = true }
 tracing         = { workspace = true }
 tracing-subscriber = { workspace = true }
 hex             = { workspace = true }
 
+[build-dependencies]
+tonic-build = "0.11"
+
 [dev-dependencies]
 serde_json = { workspace = true }
 tokio      = { workspace = true, features = ["test-util"] }
+tower      = { version = "0.4", features = ["util"] }
+http-body-util = "0.1"

@@ -37,6 +37,8 @@
 use aevor_core::primitives::{Address, Hash256};
 use aevor_core::privacy::PrivacyLevel;
 use aevor_core::tee::{AttestationReport, TeePlatform};
+use aevor_dag::execution_dag::ExecutionDag;
+use aevor_vm::context::BlockContext;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_dag::dependency::ReadWriteSet;
 use aevor_tee::attestation::{seal, AttestationVerifier};
@@ -63,13 +65,32 @@ pub struct AttestedOutcome {
     pub outcome: ProgramOutcome,
     /// Hardware attestation binding that outcome to an enclave measurement.
     pub attestation: AttestationReport,
+    /// The Execution-DAG flow commitment for this batch (§6.4u6/v7/c5),
+    /// bound into `digest()` alongside the outcome — see [`outcome_digest`].
+    ///
+    /// `None` when the batch contained no cross-contract calls to trace: an
+    /// empty flow is a real, honest state (it is *not* the same as the flow
+    /// never having been checked), and is bound the same as any other value
+    /// rather than being treated as absent.
+    pub flow_commitment: Hash256,
 }
 
 impl AttestedOutcome {
     /// The digest this outcome hashes to (what the attestation must commit to).
+    ///
+    /// Binds the flow commitment as well as the outcome fields, so an
+    /// attestation cannot be presented for the right final state reached by a
+    /// *different* causal path — the distinction the Execution DAG exists to
+    /// make (see the Execution-DAG guide for why a state root alone cannot).
     #[must_use]
     pub fn digest(&self) -> Hash256 {
-        outcome_digest(&self.outcome)
+        let outcome_part = outcome_digest(&self.outcome);
+        let mut bytes = Vec::with_capacity(64);
+        bytes.extend_from_slice(outcome_part.as_bytes());
+        bytes.extend_from_slice(self.flow_commitment.as_bytes());
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&bytes);
+        hasher.finalize().0
     }
 }
 
@@ -234,12 +255,16 @@ impl EnclaveExecutor {
     }
 
     /// Execute a program batch **inside the enclave** and produce an attestation
-    /// bound to the resulting outcome.
+    /// bound to the resulting outcome — with no causal-flow claim.
     ///
     /// This is the core Proof-of-Uncorruption flow: conflict rejection and
     /// parallel execution happen exactly as in the non-attested path, then the
     /// outcome is digested and that digest is sealed into an attestation report
     /// alongside the enclave measurement and a caller-supplied freshness nonce.
+    ///
+    /// The flow commitment is the empty-DAG value — see
+    /// [`execute_attested_with_flow`](Self::execute_attested_with_flow) for a
+    /// batch whose cross-contract calls should be attested as well.
     ///
     /// # Errors
     /// Returns [`ExecutionError`] if the enclave environment is not compliant,
@@ -247,9 +272,43 @@ impl EnclaveExecutor {
     /// if the underlying execution fails.
     pub fn execute_attested(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address)],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
+        block_context: &BlockContext,
+    ) -> ExecutionResult<AttestedOutcome> {
+        self.execute_attested_with_flow(txs, gas_limit_per_tx, nonce, &ExecutionDag::new(), block_context)
+    }
+
+    /// Execute a program batch **inside the enclave**, and attest **both** the
+    /// resulting outcome **and** the causal flow of cross-contract calls that
+    /// produced it (§6.4u6 / v7 / c5).
+    ///
+    /// # Why the flow is bound into the same digest as the outcome
+    ///
+    /// A state root alone proves *where* execution ended; it says nothing about
+    /// *how* it got there. Binding `flow.commitment()` into
+    /// [`AttestedOutcome::digest`] closes that gap: an attestation for the right
+    /// final state, reached by a *different* causal path than the one attested,
+    /// fails to verify — exactly as an attestation for a different outcome
+    /// already fails today.
+    ///
+    /// `flow` is caller-supplied rather than derived internally, because the
+    /// interpreter does not yet instrument its own call sites to build one
+    /// automatically (`CHECKLIST.md` §6.4v pipeline work) — a caller that traced
+    /// its own cross-contract calls (e.g. via
+    /// `aevor_vm::cross_contract::CrossContractTracer`) supplies the resulting
+    /// [`ExecutionDag`] here, or an empty one if the batch made no such calls.
+    ///
+    /// # Errors
+    /// Same conditions as [`execute_attested`](Self::execute_attested).
+    pub fn execute_attested_with_flow(
+        &mut self,
+        txs: &[(ReadWriteSet, Vec<u8>, Address)],
+        gas_limit_per_tx: GasAmount,
+        nonce: [u8; 32],
+        flow: &ExecutionDag,
+        block_context: &BlockContext,
     ) -> ExecutionResult<AttestedOutcome> {
         if nonce == [0u8; 32] {
             return Err(ExecutionError::TeeAllocationFailed {
@@ -268,27 +327,39 @@ impl EnclaveExecutor {
         let outcome = self
             .runtime
             .execute(&determinism, move |_ctx| {
-                inner.process_program_batch(txs, gas_limit_per_tx)
+                inner.process_program_batch(txs, gas_limit_per_tx, block_context)
             })
             .map_err(|e| ExecutionError::TeeAllocationFailed {
                 reason: format!("enclave refused execution: {e}"),
             })??;
-        let digest = outcome_digest(&outcome);
+
+        let flow_commitment = flow.commitment();
+        let attested = AttestedOutcome {
+            outcome,
+            // Placeholder attestation replaced below once digest() can see both
+            // fields; sealed with the real digest as user_data.
+            attestation: AttestationReport {
+                platform: self.runtime.platform(),
+                raw_report: Vec::new(),
+                code_measurement: self.runtime.measurement(),
+                signer_measurement: self.signer_measurement,
+                nonce,
+                is_production: self.is_production,
+                svn: self.svn,
+                user_data: Vec::new(),
+            },
+            flow_commitment,
+        };
+        let digest = attested.digest();
 
         let report = seal(AttestationReport {
-            platform: self.runtime.platform(),
-            raw_report: Vec::new(),
-            code_measurement: self.runtime.measurement(),
-            signer_measurement: self.signer_measurement,
-            nonce,
-            is_production: self.is_production,
-            svn: self.svn,
             user_data: digest.as_bytes().to_vec(),
+            ..attested.attestation
         });
 
         Ok(AttestedOutcome {
-            outcome,
             attestation: report,
+            ..attested
         })
     }
 }
@@ -327,7 +398,11 @@ pub fn verify_attested_outcome(attested: &AttestedOutcome) -> ExecutionResult<bo
         return Ok(false);
     }
 
-    let expected = outcome_digest(&attested.outcome);
+    // Must match what the producer seals: AttestedOutcome::digest() binds the
+    // OUTCOME *and* the flow_commitment together (§6.4u6) — checking only
+    // outcome_digest() here would silently stop verifying the causal-flow half
+    // of what was attested.
+    let expected = attested.digest();
     Ok(report.user_data.as_slice() == expected.as_bytes())
 }
 
@@ -374,8 +449,126 @@ mod tests {
         )
     }
 
-    fn batch() -> Vec<(ReadWriteSet, Vec<u8>)> {
-        vec![(rw(&[1]), Vec::new()), (rw(&[2]), Vec::new())]
+    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address)> {
+        vec![
+            (rw(&[1]), Vec::new(), Address([0xA1; 32])),
+            (rw(&[2]), Vec::new(), Address([0xA2; 32])),
+        ]
+    }
+
+    fn block_context() -> BlockContext {
+        BlockContext {
+            height: aevor_core::primitives::BlockHeight(1),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+            chain_id: aevor_core::primitives::ChainId::MAINNET,
+        }
+    }
+
+    // --- CAPABILITY: the flow-attested seam (§6.4u6 / v7 / c5) ---
+
+    fn tx(n: u8) -> Hash256 {
+        Hash256([n; 32])
+    }
+
+    #[test]
+    fn execute_attested_defaults_to_the_empty_flow() {
+        // The plain entry point must not silently claim a flow it never
+        // examined — it commits to the well-defined EMPTY flow, not to nothing.
+        let mut ex = executor();
+        let out = ex
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
+            .expect("attested execution");
+        assert_eq!(out.flow_commitment, ExecutionDag::new().commitment());
+    }
+
+    #[test]
+    fn a_supplied_flow_is_bound_into_the_attested_digest() {
+        let mut dag = ExecutionDag::new();
+        dag.add_node(tx(1));
+        dag.add_causal_edge(tx(1), tx(2));
+
+        let mut ex = executor();
+        let out = ex
+            .execute_attested_with_flow(&batch(), gas(), [9u8; 32], &dag, &block_context())
+            .expect("attested execution");
+        assert_eq!(out.flow_commitment, dag.commitment());
+        assert!(verify_attested_outcome(&out).expect("verify"));
+    }
+
+    #[test]
+    fn identical_outcome_and_flow_reattest_to_the_same_digest() {
+        let dag = {
+            let mut d = ExecutionDag::new();
+            d.add_causal_edge(tx(1), tx(2));
+            d
+        };
+        let mut a = executor();
+        let out_a = a
+            .execute_attested_with_flow(&batch(), gas(), [1u8; 32], &dag, &block_context())
+            .expect("attested");
+        let mut b = executor();
+        let out_b = b
+            .execute_attested_with_flow(&batch(), gas(), [2u8; 32], &dag, &block_context())
+            .expect("attested");
+        assert_eq!(
+            out_a.digest(),
+            out_b.digest(),
+            "same outcome + same flow must reattest identically regardless of nonce"
+        );
+    }
+
+    // --- SECURITY / NEGATIVE: a different causal path must not verify ---
+
+    #[test]
+    fn a_different_flow_for_the_same_outcome_changes_the_digest() {
+        // THE property this seam exists for: the same final state reached by a
+        // different causal path must be distinguishable.
+        let mut dag_a = ExecutionDag::new();
+        dag_a.add_causal_edge(tx(1), tx(2));
+        let mut dag_b = ExecutionDag::new();
+        dag_b.add_causal_edge(tx(2), tx(1)); // reversed causality, same "outcome"
+
+        let mut ex = executor();
+        let out_a = ex
+            .execute_attested_with_flow(&batch(), gas(), [9u8; 32], &dag_a, &block_context())
+            .expect("attested");
+        let mut ex2 = executor();
+        let out_b = ex2
+            .execute_attested_with_flow(&batch(), gas(), [9u8; 32], &dag_b, &block_context())
+            .expect("attested");
+
+        assert_ne!(
+            out_a.digest(),
+            out_b.digest(),
+            "a different causal path for the same outcome fields must not collide"
+        );
+    }
+
+    #[test]
+    fn an_attestation_does_not_verify_against_a_substituted_flow() {
+        // An attacker who reached the right final state via a DIFFERENT causal
+        // path must not be able to present that path's attestation as if it
+        // were for a legitimate flow: the report's user_data was sealed to the
+        // original flow_commitment, so substituting flow_commitment on the
+        // returned struct (without re-sealing) must be caught by the digest
+        // check any consensus-side verifier performs.
+        let mut honest = ExecutionDag::new();
+        honest.add_causal_edge(tx(1), tx(2));
+
+        let mut ex = executor();
+        let mut out = ex
+            .execute_attested_with_flow(&batch(), gas(), [9u8; 32], &honest, &block_context())
+            .expect("attested");
+
+        let mut substituted = ExecutionDag::new();
+        substituted.add_causal_edge(tx(9), tx(1)); // a different, unattested path
+        out.flow_commitment = substituted.commitment();
+
+        assert_ne!(
+            out.digest(),
+            Hash256(out.attestation.user_data.clone().try_into().unwrap()),
+            "the sealed attestation must no longer match the (tampered) digest"
+        );
     }
 
     // --- CAPABILITY: the core PoU flow ---
@@ -384,7 +577,7 @@ mod tests {
     fn in_enclave_execution_produces_an_attestation() {
         let mut ex = executor();
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert_eq!(out.outcome.accepted, 2);
         assert_eq!(out.attestation.platform, TeePlatform::IntelSgx);
@@ -395,7 +588,7 @@ mod tests {
     fn the_attestation_verifies() {
         let mut ex = executor();
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert!(verify_attested_outcome(&out).expect("verify"));
     }
@@ -404,7 +597,7 @@ mod tests {
     fn the_attestation_binds_the_enclave_measurement() {
         let mut ex = executor();
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert_eq!(out.attestation.code_measurement, ex.measurement());
     }
@@ -425,7 +618,7 @@ mod tests {
                 PrivacyLevel::Public,
             );
             let out = ex
-                .execute_attested(&batch(), gas(), [9u8; 32])
+                .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
                 .expect("attested execution");
             assert!(
                 verify_attested_outcome(&out).expect("verify"),
@@ -439,9 +632,12 @@ mod tests {
         let mut ex = executor();
         // Both transactions write object 1 — the second must be rejected
         // before execution, exactly as on the non-attested path.
-        let txs = vec![(rw(&[1]), Vec::new()), (rw(&[1]), Vec::new())];
+        let txs = vec![
+            (rw(&[1]), Vec::new(), Address([0xB1; 32])),
+            (rw(&[1]), Vec::new(), Address([0xB2; 32])),
+        ];
         let out = ex
-            .execute_attested(&txs, gas(), [9u8; 32])
+            .execute_attested(&txs, gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert_eq!(out.outcome.accepted, 1);
         assert_eq!(out.outcome.rejected, 1);
@@ -452,10 +648,10 @@ mod tests {
         let mut a = executor();
         let mut b = executor();
         let oa = a
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("a");
         let ob = b
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("b");
         assert_eq!(oa.digest(), ob.digest(), "same inputs must digest identically");
     }
@@ -466,7 +662,7 @@ mod tests {
     fn an_attestation_cannot_be_replayed_against_a_different_outcome() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         // Take the genuine attestation and present it for a different result.
         out.outcome.accepted += 1;
@@ -480,7 +676,7 @@ mod tests {
     fn tampering_with_the_bound_digest_is_rejected() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.user_data = vec![0xAA; 32];
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -490,7 +686,7 @@ mod tests {
     fn tampering_with_the_measurement_after_sealing_is_rejected() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.code_measurement = Hash256([0xBB; 32]);
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -500,7 +696,7 @@ mod tests {
     fn tampering_with_the_nonce_after_sealing_is_rejected() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.nonce = [4u8; 32];
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -510,7 +706,7 @@ mod tests {
     fn a_garbage_quote_is_rejected() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.raw_report = vec![0xFF; 64];
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -520,7 +716,7 @@ mod tests {
     fn an_unsealed_report_is_rejected() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.raw_report.clear();
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -529,7 +725,7 @@ mod tests {
     #[test]
     fn a_zero_nonce_attestation_is_never_produced() {
         let mut ex = executor();
-        let err = ex.execute_attested(&batch(), gas(), [0u8; 32]);
+        let err = ex.execute_attested(&batch(), gas(), [0u8; 32], &block_context());
         assert!(err.is_err(), "freshness must be enforced at production time");
     }
 
@@ -537,7 +733,7 @@ mod tests {
     fn a_stale_zero_nonce_report_fails_verification() {
         let mut ex = executor();
         let mut out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         out.attestation.nonce = [0u8; 32];
         assert!(!verify_attested_outcome(&out).expect("verify"));
@@ -552,7 +748,7 @@ mod tests {
             PrivacyLevel::Public,
         );
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert!(
             !verify_attested_outcome(&out).expect("verify"),
@@ -564,7 +760,7 @@ mod tests {
     fn a_debug_enclave_is_rejected_under_a_production_required_policy() {
         let mut ex = executor().debug_enclave();
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         // It is a structurally valid attestation...
         assert!(verify_attested_outcome(&out).expect("verify"));
@@ -576,7 +772,7 @@ mod tests {
     fn a_production_enclave_passes_the_production_policy() {
         let mut ex = executor();
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert!(verify_attested_outcome_production(&out).expect("verify"));
     }
@@ -627,7 +823,7 @@ mod tests {
             PrivacyLevel::Public,
         );
         let out = ex
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("attested execution");
         assert_eq!(out.attestation.svn, 7);
         assert!(verify_attested_outcome(&out).expect("verify"));
@@ -638,13 +834,14 @@ mod tests {
         let mut a = executor();
         let mut b = executor();
         let oa = a
-            .execute_attested(&batch(), gas(), [9u8; 32])
+            .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
             .expect("a");
         let ob = b
             .execute_attested(
-                &[(rw(&[1]), Vec::new())],
+                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]))],
                 gas(),
                 [9u8; 32],
+                &block_context(),
             )
             .expect("b");
         assert_ne!(oa.digest(), ob.digest());

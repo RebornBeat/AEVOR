@@ -110,6 +110,9 @@ banner "5b" "Attestation soundness (Proof of Uncorruption)"
 # weight. Each of these is named so a regression is unmistakable — a failure here
 # means Proof of Uncorruption can be bypassed.
 for t in \
+  enclave::tests::a_different_flow_for_the_same_outcome_changes_the_digest \
+  enclave::tests::an_attestation_does_not_verify_against_a_substituted_flow \
+  enclave::tests::a_supplied_flow_is_bound_into_the_attested_digest \
   enclave::tests::in_enclave_execution_produces_an_attestation \
   enclave::tests::every_platform_can_produce_a_verifiable_execution_attestation \
   enclave::tests::an_attestation_cannot_be_replayed_against_a_different_outcome \

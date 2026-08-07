@@ -186,6 +186,15 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     // Build multi-network router.
     let network_router = MultiNetworkApi::new(&cli.network, &cli.backend)?;
 
+    // The node's real wire-protocol address — shared by REST (q1/q8) and gRPC
+    // (q3), so both transports bridge to the identical node rather than each
+    // parsing `cli.backend` independently.
+    let backend_addr: SocketAddr = cli.backend
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .parse()
+        .unwrap_or_else(|_| "127.0.0.1:9000".parse().expect("fallback address"));
+
     let mut server_handles = Vec::new();
 
     // Start REST server.
@@ -195,9 +204,9 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
         };
-        let rest_server = RestServer::new(rest_config, middleware.clone(), network_router.clone());
+        let rest_server = RestServer::new(rest_config, backend_addr, middleware.clone(), network_router.clone());
         let handle = tokio::spawn(async move {
-            if let Err(e) = rest_server.serve() {
+            if let Err(e) = rest_server.serve().await {
                 error!("REST server error: {e}");
             }
         });
@@ -212,9 +221,9 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
         };
-        let grpc_server = GrpcServer::new(grpc_config, network_router.clone());
+        let grpc_server = GrpcServer::new(grpc_config, backend_addr, network_router.clone());
         let handle = tokio::spawn(async move {
-            if let Err(e) = grpc_server.serve() {
+            if let Err(e) = grpc_server.serve().await {
                 error!("gRPC server error: {e}");
             }
         });

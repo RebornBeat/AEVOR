@@ -37,6 +37,21 @@ pub enum Instruction {
     Alloc,
     /// Free heap memory.
     Free,
+    // ── Objects (§6.4c6) ───────────────────────────────────────
+    /// Read a persisted object's value onto the stack. Pops 4 stack words
+    /// (the object id, big-endian, most-significant word first), gated by
+    /// the transaction's declared read/write set. Pushes the object's
+    /// stored value (0 if the object does not exist).
+    ObjRead,
+    /// Write a value to a persisted object. Pops a value, then 4 stack
+    /// words (the object id, same encoding as `ObjRead`), gated by the
+    /// transaction's declared writes specifically. Pushes 1 on success.
+    ObjWrite,
+    // ── Block context (§6.4c7/block) ──────────────────────────
+    /// Push the current block height onto the stack. Real time-based
+    /// contract logic (deadlines, vesting, time-locks) becomes possible by
+    /// combining this with the existing `Jz`/comparison instructions.
+    CurrentHeight,
     // ── TEE ────────────────────────────────────────────────────
     /// Enter a TEE execution context.
     TeeEnter,
@@ -59,6 +74,9 @@ impl Instruction {
             Self::Jmp | Self::Jz              =>   4,
             Self::Alloc                        => 300,
             Self::Free                         => 100,
+            Self::ObjRead                      => 800,
+            Self::ObjWrite                     => 5000,
+            Self::CurrentHeight                =>  50,
             Self::TeeEnter | Self::TeeExit     => 500,
             Self::TeeAttest                    => 2000,
         }

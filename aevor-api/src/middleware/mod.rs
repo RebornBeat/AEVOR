@@ -1,12 +1,17 @@
 //! API middleware stack.
 use crate::rate_limiting::FairRateLimiter;
+use crate::auth::ApiKeyRegistry;
 
 #[derive(Clone, Default)]
-pub struct MiddlewareStack { pub rate_limiter: Option<std::sync::Arc<FairRateLimiter>>, pub cors: bool }
+pub struct MiddlewareStack {
+    pub rate_limiter: Option<std::sync::Arc<FairRateLimiter>>,
+    pub cors: bool,
+    pub auth_registry: Option<std::sync::Arc<ApiKeyRegistry>>,
+}
 
 pub struct MiddlewareBuilder { stack: MiddlewareStack }
 impl MiddlewareBuilder {
-    pub fn new() -> Self { Self { stack: MiddlewareStack { rate_limiter: None, cors: false } } }
+    pub fn new() -> Self { Self { stack: MiddlewareStack { rate_limiter: None, cors: false, auth_registry: None } } }
     #[must_use]
     pub fn with_rate_limiter(mut self, rl: FairRateLimiter) -> Self {
         self.stack.rate_limiter = Some(std::sync::Arc::new(rl)); self
@@ -16,6 +21,15 @@ impl MiddlewareBuilder {
     #[must_use]
     pub fn with_cors(mut self, enabled: bool, _origins: Vec<String>) -> Self {
         self.stack.cors = enabled; self
+    }
+    /// Wire a real key registry. Without this, every request is treated as
+    /// unauthenticated (the unauthenticated rate limit still applies if a
+    /// rate limiter is configured) — there is no way to bypass validation by
+    /// omitting this call, since an absent registry simply means "no keys are
+    /// ever valid," not "auth is skipped."
+    #[must_use]
+    pub fn with_auth_registry(mut self, registry: ApiKeyRegistry) -> Self {
+        self.stack.auth_registry = Some(std::sync::Arc::new(registry)); self
     }
     pub fn build(self) -> MiddlewareStack { self.stack }
 }

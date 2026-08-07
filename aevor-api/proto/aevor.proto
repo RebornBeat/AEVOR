@@ -1,0 +1,36 @@
+syntax = "proto3";
+package aevor.v1;
+
+// The gRPC surface (§6.4q3). Mirrors REST's `POST /tx` and `GET /object/:id`
+// exactly — see `aevor_api::grpc` for why this is a third transport onto the
+// same `RestBridge`, never a third submit/verify implementation.
+
+service Aevor {
+  // Submit an already-signed transaction. The server never signs on the
+  // caller's behalf — `signed_transaction_json` is the identical JSON shape
+  // REST's `POST /tx` body and GraphQL's `submitTransaction` mutation use.
+  rpc SubmitTransaction(SubmitTransactionRequest) returns (SubmitTransactionResponse);
+
+  // Query an object by its 64-character hex id. The returned value's Merkle
+  // proof is verified server-side before this RPC returns — a forged or
+  // unverifiable proof is returned as a gRPC error, never as data.
+  rpc QueryObject(QueryObjectRequest) returns (QueryObjectResponse);
+}
+
+message SubmitTransactionRequest {
+  string signed_transaction_json = 1;
+}
+
+message SubmitTransactionResponse {
+  bool admitted = 1;
+  string tx_hash_hex = 2;
+}
+
+message QueryObjectRequest {
+  string id_hex = 1;
+}
+
+message QueryObjectResponse {
+  bool found = 1;
+  string value_hex = 2;
+}

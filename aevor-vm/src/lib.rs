@@ -118,6 +118,11 @@ pub mod context;
 /// Instruction set: complete AevorVM instruction definitions and semantics.
 pub mod instructions;
 
+/// Fast-path/slow-path classification for ReadWriteSet construction cost
+/// (§6.4v20 refinement, §17.116). Classifies bytecode by call-instruction
+/// presence, cheaply and statically, ahead of any transitive-closure work.
+pub mod path_classifier;
+
 /// Object model: AEVOR object lifecycle within the VM.
 pub mod objects;
 
@@ -245,6 +250,35 @@ pub enum VmError {
     /// JIT compilation error.
     #[error("JIT compilation error: {0}")]
     JitError(String),
+
+    /// An object access (read or write) was attempted on an object the
+    /// transaction did not declare — refused, not silently allowed. See
+    /// `aevor_vm::objects::GatedObjectStore` and `CHECKLIST.md` §17.127
+    /// Finding 4: this gate is what keeps the Micro-DAG's pre-execution
+    /// conflict rejection sound once contracts can touch real objects.
+    #[error("undeclared object access: transaction did not declare {access} access to object {id}")]
+    UndeclaredObjectAccess {
+        /// The object id that was accessed without being declared.
+        id: String,
+        /// "read" or "write" — which kind of access was attempted.
+        access: &'static str,
+    },
+
+    /// The underlying storage backend returned an error while the VM was
+    /// reading or writing an object.
+    #[error("object storage error: {0}")]
+    ObjectStorageError(String),
+
+    /// A contract's heap allocation would exceed its configured capacity
+    /// (§6.4c8) — refused before the allocation happens, not truncated or
+    /// silently capped.
+    #[error("memory capacity exceeded: allocation would use {requested} slots, capacity is {capacity}")]
+    MemoryCapacityExceeded {
+        /// Slots that would be in use after this allocation.
+        requested: u64,
+        /// The configured capacity, in slots.
+        capacity: u64,
+    },
 }
 
 /// Convenience alias for VM results.

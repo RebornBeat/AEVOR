@@ -17,6 +17,73 @@ pub struct LaneAssignment {
     pub lane: ExecutionLane,
 }
 
+/// Incrementally accumulates transactions into lanes.
+///
+/// # Why this exists (restored capability — §6.4b compare-superset)
+///
+/// [`WorkloadDistributor::distribute`] is **one-shot**: it takes a complete set
+/// of transactions and returns their assignments. That is the right shape when
+/// the whole batch is known up front, but not when assignments arrive
+/// incrementally — a scheduler filling lanes as transactions are admitted, or an
+/// executor recording which lane actually ran which transaction.
+///
+/// This accumulator was originally `aevor-vm::parallel::ExecutionLaneManager`.
+/// It was **deleted rather than compared** when that module was consolidated,
+/// which dropped a capability the canonical engine did not have — a mistake
+/// caught on review and corrected here. `ParallelLane` holds per-lane
+/// transactions but is a data record, not a mutable accumulator.
+#[derive(Clone, Debug)]
+pub struct ExecutionLaneManager {
+    lanes: Vec<Vec<TransactionHash>>,
+}
+
+impl ExecutionLaneManager {
+    /// Create a manager with `count` empty lanes.
+    #[must_use]
+    pub fn new(count: usize) -> Self {
+        Self {
+            lanes: vec![Vec::new(); count],
+        }
+    }
+
+    /// Assign a transaction to a lane.
+    ///
+    /// An out-of-range lane is ignored rather than panicking or silently
+    /// widening the lane set: a scheduler bug must not be able to invent a lane
+    /// that the round was not configured for.
+    pub fn assign(&mut self, tx: TransactionHash, lane: ExecutionLane) {
+        let idx = lane.0 as usize;
+        if let Some(l) = self.lanes.get_mut(idx) {
+            l.push(tx);
+        }
+    }
+
+    /// Number of configured lanes.
+    #[must_use]
+    pub fn lane_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    /// Transactions assigned to a lane, if the lane exists.
+    #[must_use]
+    pub fn lane(&self, lane: ExecutionLane) -> Option<&[TransactionHash]> {
+        self.lanes.get(lane.0 as usize).map(Vec::as_slice)
+    }
+
+    /// Total transactions assigned across all lanes.
+    #[must_use]
+    pub fn assigned_count(&self) -> usize {
+        self.lanes.iter().map(Vec::len).sum()
+    }
+
+    /// Whether every lane holds at least one transaction — the condition under
+    /// which all configured parallelism is actually being used.
+    #[must_use]
+    pub fn all_lanes_used(&self) -> bool {
+        !self.lanes.is_empty() && self.lanes.iter().all(|l| !l.is_empty())
+    }
+}
+
 pub struct WorkloadDistributor;
 
 impl WorkloadDistributor {
@@ -75,6 +142,64 @@ mod tests {
     use aevor_core::primitives::{Hash256, TransactionHash};
 
     fn tx(n: u8) -> TransactionHash { Hash256([n; 32]) }
+
+    // ===== §6.4b — ExecutionLaneManager, restored (was dropped without comparison) =====
+
+    #[test]
+    fn transactions_accumulate_into_their_assigned_lane() {
+        let mut m = ExecutionLaneManager::new(3);
+        m.assign(tx(1), ExecutionLane(0));
+        m.assign(tx(2), ExecutionLane(0));
+        m.assign(tx(3), ExecutionLane(1));
+        assert_eq!(m.lane(ExecutionLane(0)), Some(&[tx(1), tx(2)][..]));
+        assert_eq!(m.lane(ExecutionLane(1)), Some(&[tx(3)][..]));
+        assert_eq!(m.assigned_count(), 3);
+    }
+
+    #[test]
+    fn an_empty_lane_is_present_but_empty() {
+        let m = ExecutionLaneManager::new(2);
+        assert_eq!(m.lane(ExecutionLane(0)), Some(&[][..]));
+        assert_eq!(m.lane_count(), 2);
+    }
+
+    #[test]
+    fn all_lanes_used_reflects_actual_saturation() {
+        let mut m = ExecutionLaneManager::new(2);
+        assert!(!m.all_lanes_used(), "empty lanes are not in use");
+        m.assign(tx(1), ExecutionLane(0));
+        assert!(!m.all_lanes_used(), "one empty lane remains");
+        m.assign(tx(2), ExecutionLane(1));
+        assert!(m.all_lanes_used());
+    }
+
+    #[test]
+    fn a_zero_lane_manager_uses_nothing_by_definition() {
+        let m = ExecutionLaneManager::new(0);
+        assert!(!m.all_lanes_used(), "no lanes configured means nothing is in use");
+        assert_eq!(m.assigned_count(), 0);
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[test]
+    fn an_out_of_range_lane_is_refused_not_invented() {
+        // A scheduler bug must not be able to widen the lane set beyond what
+        // the round was configured for.
+        let mut m = ExecutionLaneManager::new(2);
+        m.assign(tx(1), ExecutionLane(9));
+        assert_eq!(m.assigned_count(), 0, "an invalid lane must not silently accept work");
+        assert_eq!(m.lane(ExecutionLane(9)), None);
+    }
+
+    #[test]
+    fn accumulation_is_incremental_not_a_replacement() {
+        // Assigning must never overwrite what a lane already holds.
+        let mut m = ExecutionLaneManager::new(1);
+        m.assign(tx(1), ExecutionLane(0));
+        m.assign(tx(2), ExecutionLane(0));
+        assert_eq!(m.lane(ExecutionLane(0)).map(<[_]>::len), Some(2));
+    }
 
     #[test]
     fn distribute_single_lane_gets_all_transactions() {

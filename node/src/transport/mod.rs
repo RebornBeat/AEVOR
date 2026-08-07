@@ -116,6 +116,7 @@ mod tests {
                 [1u8; 32],
                 [2u8; 32],
                 [3u8; 32],
+                [5u8; 32],
             ),
             delta: crate::engine::StateDelta::default(),
         }

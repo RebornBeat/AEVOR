@@ -90,8 +90,7 @@ pub mod prelude {
         JsonResponse, JsonRequest, ErrorResponse,
     };
     pub use crate::grpc::{
-        GrpcServer, GrpcConfig, AevorService, TransactionService,
-        QueryService, ConsensusService, ValidatorService,
+        GrpcServer, GrpcConfig, AevorGrpcService,
     };
     pub use crate::websocket::{
         WsServer, WsConfig, Subscription, SubscriptionFilter,

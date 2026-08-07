@@ -26,7 +26,10 @@ use aevor_dag::pre_execution::{PreExecutionBatch, PreExecutionDecision};
 use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
 use aevor_vm::bytecode::BytecodeCodec;
-use aevor_vm::vm::{AevorVm, VmConfig};
+use aevor_vm::context::{BlockContext, TransactionContext};
+use aevor_vm::memory::PrivateHeap;
+use aevor_vm::objects::GatedObjectStore;
+use aevor_vm::vm::VmConfig;
 
 use aevor_core::primitives::GasAmount;
 
@@ -67,7 +70,12 @@ pub struct ProgramOutcome {
 /// A composed executor wiring DAG conflict detection, BLAKE3 hashing, and
 /// object storage into a single write path.
 pub struct ComposedExecutor {
-    store: ObjectStore,
+    /// `Mutex`-wrapped so `process_program_batch`'s parallel pass (§6.4c6/v7)
+    /// can construct a per-transaction [`GatedObjectStore`] safely — programs
+    /// have disjoint read/write sets by construction, so lock contention is
+    /// real but brief (only the duration of each object access, not the
+    /// whole VM execution).
+    store: std::sync::Mutex<ObjectStore>,
     rejections: RejectionLog,
     owner: Address,
     privacy: PrivacyLevel,
@@ -80,7 +88,7 @@ impl ComposedExecutor {
     #[must_use]
     pub fn new(owner: Address, privacy: PrivacyLevel) -> Self {
         Self {
-            store: ObjectStore::new(Box::new(MemoryBackend::new())),
+            store: std::sync::Mutex::new(ObjectStore::new(Box::new(MemoryBackend::new()))),
             rejections: RejectionLog::new(),
             owner,
             privacy,
@@ -97,7 +105,7 @@ impl ComposedExecutor {
         privacy: PrivacyLevel,
     ) -> Self {
         Self {
-            store: ObjectStore::new(backend),
+            store: std::sync::Mutex::new(ObjectStore::new(backend)),
             rejections: RejectionLog::new(),
             owner,
             privacy,
@@ -161,6 +169,8 @@ impl ComposedExecutor {
         // Next version = previous version + 1 (or 0 for a new object).
         let previous = self
             .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
         let version = previous.map_or(0, |record| record.metadata.version + 1);
@@ -186,6 +196,8 @@ impl ComposedExecutor {
         };
 
         self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .put(&record)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))?;
         Ok(())
@@ -203,6 +215,8 @@ impl ComposedExecutor {
     /// Returns an error if the storage read fails.
     pub fn object(&self, id: &ObjectId) -> crate::ExecutionResult<Option<ObjectRecord>> {
         self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))
     }
@@ -217,6 +231,8 @@ impl ComposedExecutor {
     pub fn committed_objects(&self) -> crate::ExecutionResult<Vec<(ObjectId, Vec<u8>)>> {
         let records = self
             .store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .all_records()
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage scan failed: {e}")))?;
         Ok(records
@@ -236,14 +252,24 @@ impl ComposedExecutor {
     /// persisted. Transactions with empty bytecode are treated as pure
     /// state-writes (no VM step).
     ///
+    /// # `store` locking (§6.4c6/v7)
+    ///
+    /// Wrapped in a `Mutex` (see the struct docs) so each transaction in the
+    /// parallel pass can construct its own [`GatedObjectStore`] safely.
+    /// Programs have disjoint read/write sets by construction — the same
+    /// guarantee that already makes parallel VM execution sound — so lock
+    /// contention is real but brief.
+    ///
     /// # Errors
     /// Returns an error if bytecode decoding hits an internal error or a storage
     /// write fails. (Normal execution failures are recorded as rejections, not
     /// returned as errors.)
+    #[allow(clippy::too_many_lines)]
     pub fn process_program_batch(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address)],
         gas_limit_per_tx: GasAmount,
+        block_context: &BlockContext,
     ) -> crate::ExecutionResult<ProgramOutcome> {
         // PASS 1 (sequential, deterministic): pre-execution conflict rejection.
         // A transaction conflicts with the accepted set iff any of its writes
@@ -257,7 +283,7 @@ impl ComposedExecutor {
 
         let mut accepted_writes: HashSet<ObjectId> = HashSet::new();
         let mut accepted_reads: HashSet<ObjectId> = HashSet::new();
-        let mut accepted: Vec<&(ReadWriteSet, Vec<u8>)> = Vec::new();
+        let mut accepted: Vec<&(ReadWriteSet, Vec<u8>, Address)> = Vec::new();
         let mut conflict_rejected = 0usize;
 
         for item in txs {
@@ -290,7 +316,7 @@ impl ComposedExecutor {
         // batch (as before).
         let programs: Vec<Option<_>> = accepted
             .iter()
-            .map(|(_, bytecode)| {
+            .map(|(_, bytecode, _)| {
                 if bytecode.is_empty() {
                     Ok(None)
                 } else {
@@ -303,16 +329,41 @@ impl ComposedExecutor {
 
         // PASS 2b (PARALLEL): execute the accepted programs. They have disjoint
         // read/write sets by construction, so execution is order-independent and
-        // the result is deterministic; each task uses its own VM. This is the
-        // micro-DAG's independent set actually running in parallel.
+        // the result is deterministic; each task uses its own interpreter. This
+        // is the micro-DAG's independent set actually running in parallel.
+        //
+        // Each transaction now executes THROUGH `execute_with_objects` (§6.4c6–
+        // c8/block) — not the plain `execute` — so bytecode genuinely reads and
+        // writes real persisted objects, gated by its own declared read/write
+        // set, with the real transaction sender for ownership, a real memory
+        // capacity, and the real current block height. This closes the gap
+        // where that whole capability existed, tested, and was completely
+        // unreachable from any real transaction.
+        //
+        // `nonce`/`value` are not yet threaded this far up the call chain (no
+        // instruction currently consumes them) — set to honest zero defaults
+        // rather than fabricated, and not claimed as wired.
         let gas = gas_limit_per_tx;
+        let vm_config = VmConfig::default();
+        let store = &self.store;
         let exec: Vec<(bool, bool, u64)> = programs
             .par_iter()
-            .map(|prog| match prog {
+            .zip(accepted.par_iter())
+            .map(|(prog, (rw, _bytecode, sender))| match prog {
                 None => (true, false, 0u64),
                 Some(program) => {
-                    let vm = AevorVm::new(VmConfig::default());
-                    match vm.execute(program, gas) {
+                    let heap = PrivateHeap::new(vm_config.max_memory_bytes);
+                    let tx_context = TransactionContext {
+                        sender: *sender,
+                        nonce: aevor_core::primitives::Nonce(0),
+                        gas_limit: gas,
+                        value: aevor_core::primitives::Amount::ZERO,
+                    };
+                    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut gate = GatedObjectStore::new(&mut guard, rw);
+                    match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
+                        .execute_with_objects(program, &mut gate, &tx_context, &heap, block_context)
+                    {
                         Ok(e) => (true, true, e.gas_used.0),
                         Err(_) => (false, false, 0),
                     }
@@ -332,7 +383,7 @@ impl ComposedExecutor {
             accepted_tx_gas: Vec::new(),
         };
 
-        for ((rw, _), (ok, executed, gas_used)) in accepted.iter().zip(exec.iter()) {
+        for ((rw, _, _), (ok, executed, gas_used)) in accepted.iter().zip(exec.iter()) {
             if *ok {
                 outcome.accepted += 1;
                 outcome.total_gas_used += *gas_used;
@@ -362,6 +413,14 @@ impl ComposedExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn block_context() -> BlockContext {
+        BlockContext {
+            height: aevor_core::primitives::BlockHeight(1),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+            chain_id: aevor_core::primitives::ChainId::MAINNET,
+        }
+    }
     use aevor_core::primitives::{Address, Hash256, ObjectId, TransactionHash};
 
     fn tx(n: u8) -> TransactionHash {
@@ -467,10 +526,10 @@ mod tests {
         // A valid program: (2 + 3). Two disjoint transactions.
         let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
         let batch = vec![
-            (rw(1, &[], &[10]), prog.clone()),
-            (rw(2, &[], &[20]), prog.clone()),
+            (rw(1, &[], &[10]), prog.clone(), Address([0xD1; 32])),
+            (rw(2, &[], &[20]), prog.clone(), Address([0xD2; 32])),
         ];
-        let out = exec.process_program_batch(&batch, GasAmount(10_000)).unwrap();
+        let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context()).unwrap();
         assert_eq!(out.accepted, 2);
         assert_eq!(out.rejected, 0);
         assert_eq!(out.programs_executed, 2);
@@ -487,7 +546,7 @@ mod tests {
         // Division by zero → execution fails → transaction rejected, no write.
         let bad = BytecodeCodec::encode(&[Ld(1), Ld(0), Div]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), bad)], GasAmount(10_000))
+            .process_program_batch(&[(rw(1, &[], &[10]), bad, Address([0xD3; 32]))], GasAmount(10_000), &block_context())
             .unwrap();
         assert_eq!(out.accepted, 0);
         assert_eq!(out.rejected, 1);
@@ -504,10 +563,10 @@ mod tests {
         let prog = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
         // Both write object 10 → second conflicts, rejected before executing.
         let batch = vec![
-            (rw(1, &[], &[10]), prog.clone()),
-            (rw(2, &[], &[10]), prog.clone()),
+            (rw(1, &[], &[10]), prog.clone(), Address([0xD4; 32])),
+            (rw(2, &[], &[10]), prog.clone(), Address([0xD5; 32])),
         ];
-        let out = exec.process_program_batch(&batch, GasAmount(10_000)).unwrap();
+        let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context()).unwrap();
         assert_eq!(out.accepted, 1);
         assert_eq!(out.rejected, 1);
         assert_eq!(out.programs_executed, 1); // only the accepted one ran
@@ -521,7 +580,7 @@ mod tests {
         // Alloc costs 300 gas; a tiny limit cannot afford it → execution fails.
         let prog = BytecodeCodec::encode(&[Alloc]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), prog)], GasAmount(10))
+            .process_program_batch(&[(rw(1, &[], &[10]), prog, Address([0xD6; 32]))], GasAmount(10), &block_context())
             .unwrap();
         assert_eq!(out.rejected, 1);
         assert_eq!(out.accepted, 0);

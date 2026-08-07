@@ -1,4 +1,293 @@
 //! GraphQL API server.
+//!
+//! # Why this delegates to `RestBridge` rather than reimplementing anything
+//!
+//! Submit-and-verify logic (never sign on the caller's behalf, verify every
+//! Merkle proof before returning data) already exists, is tested, and is the
+//! single source of truth for correctness — [`crate::rest::RestBridge`]. This
+//! module's resolvers are a thin translation layer: GraphQL request in,
+//! `RestBridge` call, GraphQL response out. There is exactly one place that
+//! decides whether a proof is valid or a transaction was forwarded unmodified,
+//! and it is not this file.
+//!
+//! # Why the transaction argument is a JSON string, not a GraphQL input type
+//!
+//! A [`SignedTransaction`](aevor_core::transaction::SignedTransaction) is a
+//! deeply nested Rust type (multi-scheme public keys, multi-signatures,
+//! optional privacy proofs) owned by `aevor-core`. Re-deriving that whole
+//! graph as GraphQL input types would duplicate the wire format in a second
+//! place that could drift from the first — exactly the risk this module's
+//! delegation design avoids elsewhere. The mutation instead accepts the same
+//! JSON representation the REST `POST /tx` body already uses, and forwards it
+//! to the identical deserialize-then-`RestBridge::submit` path.
+
 use std::net::SocketAddr;
+use std::sync::Arc;
+
+use async_graphql::{Context, EmptySubscription, Error as GqlError, Object, Schema, SimpleObject};
+
+use crate::rest::RestBridge;
+use aevor_client::exec::NodeConnection;
+use aevor_client::transport::TcpNodeConnection;
+use aevor_core::primitives::{Hash256, ObjectId};
+use aevor_core::transaction::SignedTransaction;
+
 pub struct GraphQlConfig { pub listen_addr: SocketAddr }
+
+/// The result of a `submitTransaction` mutation.
+#[derive(SimpleObject)]
+pub struct SubmitResult {
+    pub admitted: bool,
+    /// Hex-encoded transaction hash.
+    pub tx_hash: String,
+}
+
+/// The result of an `object` query.
+#[derive(SimpleObject)]
+pub struct ObjectResult {
+    /// Whether a verified value was found (`false` for a proven absence).
+    pub found: bool,
+    /// Hex-encoded object value, present only when `found` is `true`.
+    pub value_hex: Option<String>,
+}
+
+/// Generic over [`NodeConnection`] for the same reason [`RestBridge`] and the
+/// REST handlers are: production uses [`TcpNodeConnection`] (via
+/// [`build_schema`]); tests inject an in-process fake so the resolvers are
+/// exercised against real logic without a bound socket.
+pub struct Query<C: NodeConnection + Send + Sync + 'static>(std::marker::PhantomData<C>);
+
+#[Object]
+impl<C: NodeConnection + Send + Sync + 'static> Query<C> {
+    /// Query an object by its 64-character hex id. The returned value's
+    /// Merkle proof is verified before this resolver returns — the same
+    /// guarantee the REST `GET /object/:id` route makes, via the same
+    /// [`RestBridge::query_object`].
+    // `async` is required by async-graphql's Object trait, not optional here —
+    // RestBridge::query_object is synchronous today, but the resolver signature
+    // must stay async regardless (a future async bridge call must not require
+    // touching every call site's signature).
+    #[allow(clippy::unused_async)]
+    async fn object(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<ObjectResult> {
+        let bridge = ctx.data::<Arc<RestBridge<C>>>()?;
+        let bytes = crate::rest::hex_decode_32(&id)
+            .ok_or_else(|| GqlError::new("object id must be 64 hex characters"))?;
+        let reply = bridge
+            .query_object(ObjectId(Hash256(bytes)))
+            .map_err(|e| GqlError::new(e.to_string()))?;
+        Ok(match reply.value {
+            Some(v) => ObjectResult { found: true, value_hex: Some(hex::encode(v)) },
+            None => ObjectResult { found: false, value_hex: None },
+        })
+    }
+}
+
+pub struct Mutation<C: NodeConnection + Send + Sync + 'static>(std::marker::PhantomData<C>);
+
+#[Object]
+impl<C: NodeConnection + Send + Sync + 'static> Mutation<C> {
+    /// Submit an already-signed transaction, given as its JSON serialization
+    /// (the same shape as REST's `POST /tx` body's `transaction` field). Never
+    /// constructs or signs a transaction on the caller's behalf — identical
+    /// guarantee to the REST path, via the same [`RestBridge::submit`].
+    // Same reasoning as `object` above: async-graphql requires this signature.
+    #[allow(clippy::unused_async)]
+    async fn submit_transaction(
+        &self,
+        ctx: &Context<'_>,
+        signed_transaction_json: String,
+    ) -> async_graphql::Result<SubmitResult> {
+        let bridge = ctx.data::<Arc<RestBridge<C>>>()?;
+        let tx: SignedTransaction = serde_json::from_str(&signed_transaction_json)
+            .map_err(|e| GqlError::new(format!("invalid transaction JSON: {e}")))?;
+        let reply = bridge.submit(&tx).map_err(|e| GqlError::new(e.to_string()))?;
+        Ok(SubmitResult {
+            admitted: reply.admitted,
+            tx_hash: hex::encode(reply.tx_hash.0),
+        })
+    }
+}
+
+pub type AevorSchema<C> = Schema<Query<C>, Mutation<C>, EmptySubscription>;
+
+/// Build the schema over the real TCP connection, with `bridge` available to
+/// every resolver via context data.
+#[must_use]
+pub fn build_schema(bridge: Arc<RestBridge<TcpNodeConnection>>) -> AevorSchema<TcpNodeConnection> {
+    Schema::build(
+        Query(std::marker::PhantomData),
+        Mutation(std::marker::PhantomData),
+        EmptySubscription,
+    )
+    .data(bridge)
+    .finish()
+}
+
+/// Build the schema over any [`NodeConnection`] implementation (used by tests).
+#[must_use]
+pub fn build_schema_over<C: NodeConnection + Send + Sync + 'static>(
+    bridge: Arc<RestBridge<C>>,
+) -> AevorSchema<C> {
+    Schema::build(
+        Query(std::marker::PhantomData),
+        Mutation(std::marker::PhantomData),
+        EmptySubscription,
+    )
+    .data(bridge)
+    .finish()
+}
+
 pub struct GraphQlServer;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aevor_client::exec::{NodeConnection, SubmitResponse};
+    use aevor_client::ClientResult;
+    use aevor_core::consensus::SecurityLevel;
+    use aevor_core::crypto::{MultiPublicKey, MultiSignature, SignatureSchemeId};
+    use aevor_core::primitives::{Address, Amount, ChainId, GasAmount, GasPrice, Nonce, ObjectId as ObjectIdT};
+    use aevor_core::privacy::PrivacyLevel;
+    use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+    use aevor_core::transaction::{Transaction, TransactionType};
+
+    fn signed_tx_json() -> String {
+        let tx = Transaction {
+            hash: Hash256::ZERO,
+            chain_id: ChainId::MAINNET,
+            tx_type: TransactionType::Transfer,
+            sender: Address([1u8; 32]),
+            sender_public_key: MultiPublicKey::new(SignatureSchemeId::Ed25519, vec![0u8; 32]),
+            nonce: Nonce(0),
+            inputs: vec![],
+            outputs: vec![],
+            gas_limit: GasAmount::from_u64(21_000),
+            max_gas_price: GasPrice(100),
+            value: Amount::ZERO,
+            payload: vec![],
+            required_security_level: SecurityLevel::Basic,
+            privacy_level: PrivacyLevel::Public,
+            metadata: vec![],
+        };
+        let signed = SignedTransaction {
+            transaction: tx,
+            signature: MultiSignature::new(SignatureSchemeId::Ed25519, vec![0u8; 64]),
+            multi_signatures: vec![],
+            privacy_proof: None,
+        };
+        serde_json::to_string(&signed).unwrap()
+    }
+
+    struct FakeConnection {
+        verifying: bool,
+    }
+    impl NodeConnection for FakeConnection {
+        fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
+            Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
+        }
+        fn query_object(&self, _id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
+            if self.verifying {
+                let key = vec![1u8];
+                let value = b"hello-graphql".to_vec();
+                let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
+                Ok(Some(MerkleProof {
+                    key: StorageKey(key),
+                    value: StorageValue(value),
+                    siblings: vec![],
+                    root: MerkleRoot(root),
+                    is_inclusion: true,
+                }))
+            } else {
+                Ok(Some(MerkleProof {
+                    key: StorageKey(vec![1]),
+                    value: StorageValue(b"forged".to_vec()),
+                    siblings: vec![Hash256([0xAA; 32])],
+                    root: MerkleRoot(Hash256([0xBB; 32])),
+                    is_inclusion: true,
+                }))
+            }
+        }
+    }
+
+    fn schema_over(verifying: bool) -> AevorSchema<FakeConnection> {
+        let bridge = Arc::new(RestBridge::new(FakeConnection { verifying }));
+        build_schema_over(bridge)
+    }
+
+    // --- CAPABILITY ---
+
+    #[tokio::test]
+    async fn object_query_returns_the_verified_value() {
+        let schema = schema_over(true);
+        let id = "01".repeat(32);
+        let resp = schema
+            .execute(format!(r#"{{ object(id: "{id}") {{ found valueHex }} }}"#))
+            .await;
+        assert!(resp.errors.is_empty(), "unexpected errors: {:?}", resp.errors);
+        let json = serde_json::to_value(resp.data).unwrap();
+        assert_eq!(json["object"]["found"], true);
+        assert_eq!(json["object"]["valueHex"], hex::encode(b"hello-graphql"));
+    }
+
+    #[tokio::test]
+    async fn submit_transaction_mutation_forwards_the_transaction() {
+        let schema = schema_over(true);
+        let tx_json = signed_tx_json().replace('"', r#"\""#);
+        let query = format!(
+            r#"mutation {{ submitTransaction(signedTransactionJson: "{tx_json}") {{ admitted txHash }} }}"#
+        );
+        let resp = schema.execute(query).await;
+        assert!(resp.errors.is_empty(), "unexpected errors: {:?}", resp.errors);
+        let json = serde_json::to_value(resp.data).unwrap();
+        assert_eq!(json["submitTransaction"]["admitted"], true);
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[tokio::test]
+    async fn a_forged_proof_is_never_returned_through_graphql() {
+        let schema = schema_over(false);
+        let id = "01".repeat(32);
+        let resp = schema
+            .execute(format!(r#"{{ object(id: "{id}") {{ found valueHex }} }}"#))
+            .await;
+        assert!(
+            !resp.errors.is_empty(),
+            "a forged proof must surface as a GraphQL error, not a successful result"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_object_id_is_rejected_before_reaching_the_bridge() {
+        let schema = schema_over(true);
+        let resp = schema
+            .execute(r#"{ object(id: "not-valid-hex") { found } }"#)
+            .await;
+        assert!(!resp.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn malformed_transaction_json_is_rejected_not_forwarded() {
+        let schema = schema_over(true);
+        let resp = schema
+            .execute(r#"mutation { submitTransaction(signedTransactionJson: "{not valid json") { admitted } }"#)
+            .await;
+        assert!(!resp.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_graphql_layer_never_signs_on_the_callers_behalf() {
+        // Structural guarantee, restated as a value check: the mutation takes
+        // only a pre-signed transaction's JSON, never a key or unsigned
+        // payload — so the hash that comes back is exactly the caller's tx
+        // hash, proving nothing was rebuilt or re-signed in between.
+        let schema = schema_over(true);
+        let tx_json = signed_tx_json().replace('"', r#"\""#);
+        let query = format!(
+            r#"mutation {{ submitTransaction(signedTransactionJson: "{tx_json}") {{ admitted txHash }} }}"#
+        );
+        let resp = schema.execute(query).await;
+        let json = serde_json::to_value(resp.data).unwrap();
+        assert_eq!(json["submitTransaction"]["txHash"], hex::encode(Hash256::ZERO.0));
+    }
+}

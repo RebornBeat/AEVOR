@@ -1741,7 +1741,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | c2 | `move_runtime` — REMOVE (dup of aevor-move) | ☐ | — | — |
 | c3 | `tee_integration` — REMOVE (dup of aevor-tee) | ☑ **m50** (capability merged first) | ☑ (platform-policy tests) | ☐ |
 | c4 | `ContractRegistry` → Subject 6 | 🔒 Subject 6 | ☐ | ☐ |
-| c5 | `cross_contract` — keep + e2e | ☐ | ☐ | ☐ |
+| c5 | `cross_contract` — keep + e2e | ☑ m66/m67/m70 (`CrossContractTracer`, 17 unit tests) | ☐ **no node-level e2e exists** — unit tests only | ◐ covered within `02.xx`/`10.02b` (Execution-DAG docs), not its own entry |
 | c6 | `objects` — keep + e2e | ☐ | ☐ | ☐ |
 | c7 | `context` — keep + e2e | ☐ | ☐ | ☐ |
 | c8 | `memory` — keep + e2e | ☐ | ☐ | ☐ |
@@ -1802,7 +1802,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 ### (i) Wire aevor-security defense layer + reconcile slashing
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
-| i1 | REMOVE `aevor-security::slashing` (duplicate) | ☐ | — | — |
+| i1 | REMOVE `aevor-security::slashing` (duplicate) | ☑ m61 | ☑ m61 | — |
 | i2 | Confirm `aevor-consensus::GraduatedSlashingPolicy` is the one canonical slasher | ☑ *(confirmed in review)* | ☑ *(e2e corruption→slash)* | ◐ |
 | i3 | `aevor-config::SlashingConfig` kept as its params | ☑ | ☐ | ☐ |
 | i4 | Wire `threat_detection` → node | ☐ | ☐ | ☐ |
@@ -2174,7 +2174,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | # | Doc to create | Status |
 |---|---|---|
 | 6.5a | **Execution Composition doc** — `node → aevor-execution::ComposedExecutor → aevor-vm` | ☐ |
-| 6.5b | **Crate-boundary / wiring map doc** — who owns which capability, wired vs standalone (parallel↔aevor-dag, privacy↔subnet, move_runtime↔aevor-move overlaps) | ☐ |
+| 6.5b | **Crate-boundary / wiring map doc** — who owns which capability, wired vs standalone (parallel↔aevor-dag, privacy↔subnet, move_runtime↔aevor-move overlaps) | ☑ written m63 — `part10-protocol/6.5b-crate-boundary-and-wiring-map.md` |
 | 6.5c | **Double DAG doc** — Object DAG (aevor-dag, wired) + Execution DAG (aevor-vm `ExecutionDagTracer`, unwired) + the wiring decision | ◐ *(02.03 covers dual-DAG; Execution-DAG half owed with u1)* |
 | 6.5d | **Gas/tokenomics correlation doc** — VM execution gas + intrinsic gas → the sweet-spot numbers, and which crate owns intrinsic gas. **Also fix stale comment `composed/mod.rs:17`** | ☐ |
 | 6.5e | **Interface primitives → RPC/API map** — how aevor-client's query/subscription/auth/connection/multi_network/light_client primitives become Part 4 (RPC/API) + Part 3 (SDK), co-created with Subject 2 | ☐ 🔒 q |
@@ -2408,7 +2408,7 @@ capability it documents is real and tested.**
 | 2.16 | The object model & ownership | P2 | ☐ |
 | 2.17 | Consensus time authority (logical ordering) | P2 | ☐ |
 | 2.18 | Glossary | P2 | ◐ *(WHITEPAPER Appendix B — promote)* |
-| 2.xx | **ADD-6** The Execution-DAG (third DAG) | P1 | ☐ 🔒 §6.4u1 |
+| 2.xx | **ADD-6** The Execution-DAG (third DAG) | P1 | ☑ written m64, updated m67/m70 — `part02-concepts/02.xx-the-execution-dag.md` |
 
 ## §16.3 Part 3 — Developer Guides (30)
 
@@ -2579,7 +2579,7 @@ capability it documents is real and tested.**
 | 9.04 | Upgrade & fork policy | P1 | ☐ |
 | 9.05 | Bug bounty & responsible disclosure | P1 | ☐ |
 | 9.06 | Auditing & formal methods | P2 | ☐ |
-| 9.07 | Threat model: TEE compromise scenarios & mitigations | P2 | ☐ |
+| 9.07 | Threat model: TEE compromise scenarios & mitigations | P2 | ☑ written m61 — `part09-security/09.07-threat-model-tee-compromise.md` |
 | 9.08 | Network attacks & defenses | P2 | ☐ 🔒 §6.4i/y |
 | 9.09 | Data privacy & confidentiality guarantees | P2 | ☐ |
 | 9.10 | Post-quantum transition operations | P2 | ☐ |
@@ -2594,7 +2594,7 @@ capability it documents is real and tested.**
 |---|---|---|---|
 | 10.01 | Transaction format & lifecycle | P1 | ☐ |
 | 10.02 | Block & frontier structure | P1 | ☐ |
-| 10.02b | **ADD-6** the Execution-DAG (third DAG) | P1 | ☐ 🔒 §6.4u1 |
+| 10.02b | **ADD-6** the Execution-DAG (third DAG, spec-level) | P1 | ☑ written m67 — `part10-protocol/10.02b-execution-dag-spec.md` |
 | 10.03 | Micro-DAG conflict model (pre-execution rejection) | P1 | ◐ *(02.03)* |
 | 10.04 | Macro-DAG concurrent block production | P1 | ◐ *(02.03)* |
 | 10.05 | Finality & BLS aggregate proofs | P1 | ☐ |
@@ -2660,7 +2660,7 @@ capability it documents is real and tested.**
 | # | Doc | Status |
 |---|---|---|
 | 6.5a | Execution Composition (`node → ComposedExecutor → aevor-vm`) | ☐ |
-| 6.5b | Crate-boundary / wiring map (who owns which capability, wired vs standalone) | ☐ |
+| 6.5b | Crate-boundary / wiring map (who owns which capability, wired vs standalone) | ☑ m63 |
 | 6.5c | Double DAG (Object DAG + Execution DAG + the wiring decision) | ◐ *(02.03; Execution half owed)* |
 | 6.5d | Gas/tokenomics correlation (+ fix stale comment `composed/mod.rs:17`) | ☐ |
 | 6.5e | Interface primitives → RPC/API map | ☐ 🔒 Subject 2 |
@@ -2677,8 +2677,8 @@ doc anywhere in the index**. Added to the catalog (net: 239 → **246**).
 
 | # | New doc | P | Why it must exist | Status |
 |---|---|---|---|---|
-| **ADD-10** | **Benchmark methodology & scaling verification** (Part 5 / Part 9) | P1 | Four separate corrections were earned the hard way and exist only in the changelog: N≥5 runs; **gate on the median of ratios, not absolutes**; **absolute bands are invalid across container/hardware states**; **the within-run ratio is the primary gate**; and **a threshold asserted without measuring its own noise is a guess** (measured floor 0.77–1.12 on unchanged code). Anyone re-running these benchmarks without this doc will repeat all four mistakes. | ☐ |
-| **ADD-11** | **The removal & deprecation log** (Part 9 / Part 10) | P1 | Auditors and contributors need to know **what was deleted and why**, or it gets reintroduced: `aevor-vm::tee_integration` (documented a TEE guarantee it did not provide), `aevor-execution::speculative` (redundant tally), `aevor-client::privacy` (onion routing — unwanted scope), `aevor-metrics::differential_privacy` (protected a non-problem), `aevor-security::slashing` (dup). Each with the capability that was **merged first** so nothing was lost. | ☐ |
+| **ADD-10** | **Benchmark methodology & scaling verification** (Part 5 / Part 9) | P1 | Four separate corrections were earned the hard way, plus a **fifth** (m72): single-run figures called "consistent with prior sessions" without ever running more than once. N≥5 runs; **gate on the median of ratios, not absolutes**; **absolute bands are invalid across container/hardware states**; **the within-run ratio is the primary gate**; **a threshold asserted without measuring its own noise is a guess**; **every benchmark (not just the quick check) needs N≥5 before its figure is a finding**. | ☑ written m72 — `part09-security/ADD10-benchmark-methodology.md` + `docs/review/BENCHMARK_LEDGER.md` |
+| **ADD-11** | **The removal & deprecation log** (Part 9 / Part 10) | P1 | Auditors and contributors need to know **what was deleted and why**, or it gets reintroduced: `aevor-vm::tee_integration`, `aevor-execution::speculative`, `aevor-client::privacy` (still owed removal), `aevor-metrics::differential_privacy` (still owed removal), `aevor-security::slashing`. Each with the capability that was **merged first** so nothing was lost. | ☑ written m61 — `part09-security/09.xx-removal-and-deprecation-log.md` (update owed once client::privacy / metrics DP are actually removed) |
 | **ADD-12** | **Determinism & cross-platform conformance** (Part 6 / Part 10) | P0 | The precondition for *all* cross-platform attestation: identical bytecode → identical result on all five platforms, the deterministic-execution context (seed + timing-variance elimination), and why this forces a canonical bytecode. Currently implied across 02.07/06.08 but never stated as the requirement it is. | ☐ |
 | **ADD-13** | **The engineering method: compare-superset consolidation** (contributor doc) | P1 | The rule that prevented capability loss five times (multi_tee, vm::tee_integration, crypto↔tee, execution::speculative, core abstractions): **diff duplicates feature-by-feature, merge the union into the canonical impl, and only then delete.** Plus "not currently called ≠ dead code". A contributor without this will delete a capability. | ☐ |
 | **ADD-14** | **Node CLI & startup reference** (Part 5) | P1 | The `aevor` binary's flags, config precedence, startup banner and what each mode prints/does. Currently only discoverable by reading `main.rs` — and that file just had two false performance claims removed from it. | ☐ |
@@ -2868,6 +2868,7 @@ subscription-abuse, proof-integrity from `00b` FA6)*
 ---
 
 ### WU-05 · Storage — wire the higher-level stores
+⚠ Before starting: read §17.127 Finding 10 — `t19/10.08` and `10.08b/ADD-7` are exactly the doc-alias pattern that caused duplicate-mark drift before.
 *Parent clause: §6.4t · Unblocks: 3.21, 10.08b, snapshot/pruning ops*
 
 **CODE** — t1 `versioned` (optimistic-lock, **rejection-not-retry**) · t2 `objects` · t3 `blocks` · t4
@@ -2888,6 +2889,7 @@ pruning + versioned) · 3.07 reading state with verified Merkle proofs · 3.21 i
 ---
 
 ### WU-06 · Network — wire the full stack
+⚠ Before starting: read §17.127 Finding 10 — `y18/10.13` and `10.13b/ADD-5` are the same doc-alias risk.
 *Parent clause: §6.4y · Unblocks: 5.16, 9.08, 10.13, ADD-5*
 
 **CODE** — y1 `transport` **PLUGGABLE** (light TCP local/fallback + TLS/QUIC prod + RDMA) · y2 `routing`
@@ -2906,6 +2908,7 @@ scoring · 5.16 networking & firewall setup · 9.08 network attacks & defenses *
 ---
 
 ### WU-07 · Multi-validator Proof of Uncorruption
+⚠ Before starting: read §17.127 Findings 1 and 6. Finding 1 (G-18): `w11`/`w16`/`8.03` touch economics — general peer-to-peer transfer does not exist yet; verify what this unit actually needs before assuming it's available. Finding 6: real N=5 per-lane (~11.7k) and per-verifier (~1.0-1.16M) baselines already exist in `BENCHMARK_LEDGER.md` — validate the eventual live multi-node numbers against these, don't re-derive from scratch.
 *Parent clause: §6.4w · 🔒 needs a multi-validator devnet · Unblocks: Part 5 validator docs, 8.03*
 
 **CODE** — w6 finality gadget · w7 timing/clock · w8 checkpoint + long-range protection · w9 byzantine
@@ -2925,6 +2928,7 @@ messages & flow · 10.07 security-level state machine · 2.11 hybrid trust (PoU 
 ---
 
 ### WU-08 · Execution framework remainder
+⚠ Before starting: read §17.127 Findings 2, 3, and 4 — this unit is the most heavily constrained by prior findings of any remaining unit. Finding 2: the Execution DAG's additive-hash/lazy-registration/combined-digest design is settled; `v4`/`v13` is where `CrossContractTracer` gets automatically driven (§17.109 A1-A5) — preserve the design, don't rediscover it. Finding 3: `v3`'s scheduler must never fragment conflict detection by resource/contract type. Finding 4: this unit does not itself wire object access (that's WU-10's c6-c8) but its pipeline work is adjacent — coordinate before either lands.
 *Parent clause: §6.4v (v3–v7, v13) · Unblocks: 3.11, v19*
 
 **CODE** — v3 `scheduler` (resource-aware lanes + priority) · v4 `pipeline` (7-stage) · v5 `aggregation`
@@ -2940,6 +2944,7 @@ parallelism-friendly contract design · 6.5b **crate-boundary / wiring map doc**
 ---
 
 ### WU-09 · Metrics — finish the wiring, remove the over-engineering
+⚠ Before starting: read §17.127 Finding 9 — `p1`/`p2` (delete `differential_privacy`/`privacy`) must get a real compare-superset table before removal. Also: **ADD-10 is already written** (m72, `part09-security/ADD10-benchmark-methodology.md`) — reference it, don't recreate it.
 *Parent clause: §6.4p · Unblocks: 5.10, 9.11, ADD-10*
 
 **CODE** — p1 **DELETE `differential_privacy`** · p2 **DELETE `privacy` (DP)** · p4 wire collector into node ·
@@ -2955,6 +2960,7 @@ p6 `performance` correlate with benchmarks ◐ · p8 tests for `consensus` · p9
 ---
 
 ### WU-10 · VM cleanup, gas totals, scope decisions
+⚠ Before starting: read §17.127 Findings 1, 4, 5, and 9 — the single most important placement for Finding 4 in this entire document. `c6`/`c7`/`c8` (`objects`/`context`/`memory`) is exactly where cross-contract object access gets wired for the first time — it MUST be gated by the declared `ReadWriteSet` from the very first commit, or the pre-execution conflict-rejection guarantee becomes actively false. `d1`/`d3` need Finding 1 (G-18) resolved first. G-16 acceleration work belongs here but only after WU-12 stabilizes. `c2`/`e1` removals need Finding 9's compare-superset table.
 *Parent clauses: §6.4c, §6.4d, §6.4e, §6.4f*
 
 **CODE** — c1 `privacy` vs subnet policy · c2/m4 **REMOVE `move_runtime`** (dup) · c4 `ContractRegistry` 🔒
@@ -2990,6 +2996,7 @@ reveal nothing from `00b` FA4)*
 ---
 
 ### WU-12 · The multi-frontend compiler
+⚠ Before starting: read §17.127 Finding 4/5 — `m3`/`m6` (the new bytecode ISA + shared IR) is what WU-10's G-16 acceleration work is sequenced *after*; this unit's early items gate that one, not the reverse.
 *Parent clause: §6.4m · Unblocks: 3.04, 10.11, 6.5h, ADD-4*
 
 **CODE** — m3 design the 18-instr ISA into a real contract ISA · m5 aevor-move targets the canonical codec ·
@@ -3010,6 +3017,7 @@ instruction set · 10.11b/ADD-4 compiler pipeline · **ADD-12 determinism & cros
 ---
 
 ### WU-13 · Governance
+⚠ Before starting: read §17.127 Finding 1 — `k3` (treasury) is flatly blocked by G-18: a treasury that cannot pay anyone is not a treasury.
 *Parent clause: §6.4k · 🔒 WU-04 (api) + WU-11/WU-02 (confidential voting)*
 
 **CODE** — k1 `proposals` · k2 `voting` · k3 `treasury` · k4 `quorum` · k5 `delegation` · k6 on-chain
@@ -3043,6 +3051,7 @@ j11 `multi-network-domain` · *(+ name-hijack prevented; resolution cannot be po
 ---
 
 ### WU-15 · Bridge + the committed chain set
+⚠ Before starting: read §17.127 Finding 1 — verify explicitly whether `l1` bridge minting uses a mechanism separate from general transfer before assuming this unit is unaffected by G-18.
 *Parent clauses: §6.4l, §6.4n · 🔒 WU-04 (api), WU-10 (f: zk proof systems)*
 
 **CODE** — l1 bridge → node/api (lock/mint records) · l2 TEE-secured ops → aevor-tee (= z9) · l3
@@ -3064,6 +3073,7 @@ OpenAccord on AEVOR · 11.11 SparkPool · 11.15 swap funnel & relayers
 ---
 
 ### WU-16 · Threshold tuning + sharded mode
+⚠ Before starting: read §17.127 Findings 3, 6, and 10. `x2` tuning must never fragment the single conflict detector; real N=5 sharding/verification baselines already exist in `BENCHMARK_LEDGER.md` for `x1`/`x3` — start from there; `aa11/10.19` and `5.xx/ADD-3` are the doc-alias drift pattern.
 *Parent clauses: §6.4x, §6.4aa · 🔒 multi-core hardware for x1*
 
 **CODE** — x1 benchmark the crossover on **real multi-core hardware** · x2 tune
@@ -3145,6 +3155,8 @@ placeholder language names**)
 ---
 
 ### WU-22 · ⚠ G-15 The dApp suite (§4) — Subjects 6–7+
+⚠ Before starting Phase 1 (DeFi hub): read §17.127 Finding 1 first — the entire DeFi hub requires peer-to-peer value transfer as a precondition; G-18 is the load-bearing prerequisite for all of Phase 1.
+⚠ **Before starting Phase 1 (DeFi hub): read §17.127 Finding 1 first.** The entire DeFi hub (DEX, Lending, Perps, etc.) requires peer-to-peer value transfer as a precondition — G-18 is not a side issue for this unit, it is the load-bearing prerequisite for all of Phase 1.
 Each app is its own triple (code + e2e incl. abuse tests + doc). Phases:
 - **Phase 1 — DeFi hub** (DEX, Confidential DEX, Yield, Lending, Confidential Lending, Perps, Predict,
   Insure) + DeFi wallet → doc 11.17, examples 3.24/3.26
@@ -3439,3 +3451,1588 @@ XOR was wrong for security and right about mergeability; the correct fix keeps t
 flaw. My m64 replacement silently traded a scaling property for correctness when both were achievable.
 **aevor-dag 120, aevor-vm 99, node 78, e2e 42/42, clippy 0. Benchmark (N=5): 1.00 / 0.99 / 1.00 / 1.01 /
 0.99 — median 1.00, in band.**
+
+
+---
+
+## §17.108 WU-03 CONTINUED — MILESTONE 66 — the second dropped capability restored + the VM wired to the third DAG
+
+### ⚠ A second compare-superset violation, self-caught on re-audit
+Re-checking my own m64 comparison table found **`ExecutionLaneManager` was listed but never actually
+compared** — it was deleted with nothing merged. Verified: `aevor-dag::parallel` had **no mutable lane
+accumulator** (`WorkloadDistributor::distribute` is one-shot; `ParallelLane` is a data holder, not an
+accumulator). **Restored** as `aevor_dag::parallel::ExecutionLaneManager` — incremental per-lane
+accumulation, with **out-of-range lanes refused rather than invented** (a scheduler bug must not be able to
+widen the configured lane set) and **assignment is additive, never a replacement**. **6 tests.**
+
+### The VM wired to the Execution DAG (closes u6 / v7 / c5's root cause)
+Added `aevor-dag` as a real dependency of `aevor-vm` (previously absent — no cycle: `aevor-dag` does not
+depend on `aevor-vm`). New **`aevor-vm::cross_contract::CrossContractTracer`**: records every cross-contract
+call as a causal edge, so the VM — the only component that sees invocations happen — **produces** the
+Execution DAG's data instead of the DAG existing with nothing to populate it. **Fails closed:**
+`record_depth_rejection` explicitly does NOT touch the DAG — a call refused for exceeding the depth limit
+never executed, so recording it would commit to a causal chain that did not happen. **Mergeable**, matching
+the additive commitment: tracers from parallel lanes combine into one flow record without re-processing.
+**6 tests**, including nested calls forming a chain not siblings, and a chain vs a fan-out over the *same
+nodes* producing different commitments (proving structure, not just membership, is committed).
+
+**Test deltas:** aevor-dag 120 → **126** (6 lane-manager tests), aevor-vm 99 → **105** (6 tracer tests).
+All crates green, e2e 42/42, clippy 0.
+
+### Two questions answered by demonstration, not assertion
+**"Does the multiset hash still give ordering determinism?"** Two different meanings of "order" exist in
+this codebase and must not be conflated: the README's "deterministic fork resolution" is the **Macro-DAG**
+choosing a canonical *block* ordering on branch — untouched by any of this. The Execution DAG's determinism
+is narrower: **the commitment depends only on WHAT happened (which causal facts), never on WHEN a node heard
+about them** — proven by a standalone demonstration (two different arrival/insertion orders over the same
+causal facts → byte-identical commitment) before trusting the Rust test, and the Rust test itself still
+passes at 120/126. The boundary stated honestly: the additive scheme alone cannot distinguish *sequence*
+from *the same edge set differently ordered* — which is exactly why edges are **directional** (`parent→child`)
+and why the reversed-causality regression test exists to catch it structurally rather than via the hash
+alone.
+
+**"Does the VM still benefit from the Triple-DAG?"** Yes, and now concretely: Micro/Macro DAG benefits are
+*inherited for free* (conflicts are already rejected and block order already settled by the time the VM
+runs — which is exactly why `ObjectDagAnalyzer` was correctly removed, not a loss). The Execution DAG is
+different: the VM is now the **producer** via `CrossContractTracer`, not merely a beneficiary — and the
+additive/mergeable commitment is what makes lane-parallel VM execution able to build that DAG incrementally,
+which a sort-based commitment could never have supported at per-call granularity.
+
+
+---
+
+## §17.109 REMAINING WORK — full VM wiring & scaling list (all outstanding items, one place)
+
+Requested explicitly: everything left to fully wire and scale `aevor-vm`, gathered from §15/§17 into one
+list so nothing has to be re-derived later.
+
+### A. Connect what was just built (highest priority — the tracer exists but nothing calls it)
+| # | Item | Status |
+|---|---|---|
+| A1 | Instantiate `CrossContractTracer` inside `ComposedExecutor` / `EnclaveExecutor` per batch | ☐ open |
+| A2 | Call `tracer.begin_transaction()` / `record_call()` at the actual cross-contract call sites in the interpreter | ☐ open |
+| A3 | Merge per-lane tracers after parallel execution (the mergeability this milestone built for) | ☐ open |
+| A4 | Carry `tracer.commitment()` into the attested outcome (alongside the state root, per Q2's answer above) | ☐ open — this is **u6**, `execution-dag-attestation` |
+| A5 | e2e proving the carried commitment matches independent replay | ☐ open |
+
+### B. VM module decisions still open (§6.4c, unchanged by this milestone)
+| # | Item | Status |
+|---|---|---|
+| B1 (c1) | `privacy` vs subnet policy — decide + consolidate | ☐ |
+| B2 (c2/m4) | Remove `move_runtime` (duplicate of `aevor-move`) | ☐ |
+| B3 (c4) | `ContractRegistry` → Subject 6 | 🔒 Subject 6 |
+| B4 (c6) | `objects` — e2e | ☐ |
+| B5 (c7) | `context` — e2e | ☐ |
+| B6 (c8) | `memory` — e2e | ☐ |
+| B7 (c9) | `jit` — e2e (JIT hot bytecode in TEE) | ☐ |
+| B8 (c10) | `stdlib` — e2e | ☐ |
+
+### C. Gas / scaling (§6.4d, unchanged)
+| # | Item | Status |
+|---|---|---|
+| C1 (d1) | TOTAL sweet-spot gas e2e through the FULL node path (~485/~5,650/24,461) | ☐ |
+| C2 (d2) | Reconcile/remove the generic `GasEstimator` (21k) — intrinsic source is `aevor-core::economics` | ☐ |
+| C3 (d3) | Gas/tokenomics correlation doc (6.5d) + fix stale `composed/mod.rs:17` comment | ☐ |
+
+### D. Execution-DAG completeness (this milestone's neighbors, still open)
+| # | Item | Status |
+|---|---|---|
+| D1 (u5) | Tidy internal conflict representation across dependency/conflict/micro_dag | ☐ |
+| D2 (a4) | Whitepaper Double-DAG section updated to describe the Triple-DAG + the not-yet-attested status | ☐ |
+| D3 (u8) | Merged Dual→Triple-DAG headline doc | ◐ (02.03 + ADD-6 cover the parts; no single headline yet) |
+
+### E. Multi-frontend / bytecode target (§6.4m — the VM's long-term scaling story, unchanged)
+| # | Item | Status |
+|---|---|---|
+| E1 (m3) | Design the 18-instruction e2e-minimal ISA into a real contract ISA | ☐ |
+| E2 (m5) | `aevor-move` compiler targets the VM's canonical codec | ☐ |
+| E3 (m6-m11) | Shared AEVOR IR (frontends → IR → bytecode), enforcing object model / 5 privacy levels / TEE primitives / gas / determinism | ☐ 🔒 partial (m11 determinism has a start via §6.4z1) |
+| E4 (m12-m16) | Five frontends: Move, Rust eDSL, WASM, Solidity/EVM, optional AEVOR-native | ☐ all |
+| E5 (m19) | Cross-language conformance suite | ☐ |
+
+### F. Benchmark-driven tuning (§6.4x — needs real multi-core hardware, not this container)
+| # | Item | Status |
+|---|---|---|
+| F1 (x1) | Benchmark the parallel/sequential crossover on real multi-core hardware | 🔒 hardware |
+| F2 (x2) | Tune or make `PARALLEL_CONFLICT_THRESHOLD` adaptive | ☐ |
+| F3 | Benchmark VM-level lane throughput specifically (not just the node-level lane-independence bench already run) — new, surfaced by this milestone's tracer work | ☐ **new item** |
+
+### The honest one-line summary
+**The VM now correctly defers all conflict/ordering decisions to `aevor-dag` (nothing lost — confirmed
+m65) and can now produce Execution-DAG data via the tracer (new this milestone) — but that data is not yet
+consumed by attestation (A1–A5), several VM modules still lack e2e coverage (B4–B8), the gas story isn't
+end-to-end asserted (C1–C3), and the multi-frontend compiler that is the VM's actual long-term scaling path
+has not been started (E1–E5).** Nothing here is a regression; all of it was open before this milestone and
+remains explicitly tracked rather than implied.
+
+
+---
+
+## §17.110 WU-03 CLOSE-OUT — MILESTONE 67 — self-correction + the flow-attestation seam + final 1×1
+
+### ⚠ Self-correction: I mis-filed WU-03's own scope in §17.106
+Re-reading WU-03's own definition (written at WU-03's creation) found it explicitly lists **v7
+`cross_contract`→Execution-DAG, u6 `execution-dag-attestation`, v16 `cross-contract-call`** as WU-03's own
+CODE/E2E rows. §17.106 incorrectly deferred all three to WU-08 as "gaps". WU-08's own definition confirms
+it does **not** claim them (it even notes `v16 cross-contract → WU-03`). **The error was mine, in the audit,
+not in the original plan.** Corrected by completing them now rather than carrying the inconsistency forward.
+
+### The flow-attestation seam — u6/v7/c5/v16 completed
+`AttestedOutcome` now carries `flow_commitment: Hash256`, and `digest()` binds **outcome + flow** into one
+value: `BLAKE3(outcome_digest ‖ flow_commitment)`. New `execute_attested_with_flow` accepts a caller-supplied
+`ExecutionDag`; `execute_attested` defaults to the **well-defined empty flow** (not an omitted field — an
+empty causal record is an honest statement, distinct from "never checked").
+
+**⚠ A real regression was caught in the same milestone that introduced it, before it shipped:**
+`verify_attested_outcome` still compared `user_data` against the OLD `outcome_digest` alone. 6 tests failed
+immediately. **Had this not been caught, the flow commitment would have been sealed into every attestation
+but never actually verified — a silent security hole:** any flow_commitment, honest or forged, would have
+passed. Fixed by making the verifier call `attested.digest()` (the combined value), matching the producer.
+
+**6 new tests** in `aevor-execution::enclave`: empty-flow default, a supplied flow is bound, identical
+outcome+flow reattest identically regardless of nonce, **a different flow for the same outcome changes the
+digest** (the exact property this seam exists for), and **an attestation does not verify against a
+substituted flow**. **3 of these now named in gate 5b** (34 named PoU tests, up from 31).
+**aevor-execution 103 → 108.**
+
+### Docs — the full WU-03 DOCS row now closed
+- `6.5c` — covered by 2.xx (conceptual) + 10.02b (spec) together
+- `2.xx/ADD-6` — **updated** with the new "the flow is now attested, not merely computed" section
+- `10.02b` — **written** (was ☐ in the master list despite being marked ☑ elsewhere — the same kind of
+  unreconciled duplicate-mark drift as m64's `ExecutionLaneManager` miss; caught and fixed here)
+- `u8` Dual→Triple-DAG headline — satisfied by 2.xx now covering all three DAGs plus the attestation binding
+- `a4` whitepaper reconciliation — **done**: WHITEPAPER.md §4.6 added, stating the Execution DAG's real
+  status (structure/commitment/binding done, automatic VM population open) rather than either omitting it
+  or overclaiming it
+
+### 1×1 — expected → delivered → gap, final pass on WU-03
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| a1,a2/u1,b1,b2,b3/u2,r8,u3,u4/r4 | (from m64/m65/m66) | ☑ all done, self-corrected twice | none |
+| u5 | tidy internal conflict representation | ☐ | ⚠ still open — the one item genuinely deferred (touches dependency/conflict/micro_dag broadly; not blocking anything downstream) |
+| v7/u6/c5/v16 | cross_contract → Execution-DAG + attestation | ☑ **this milestone** | none |
+| a3 | e2e execution_dag_commitment_verifies_execution_flow | ☑ m64 | none |
+| DOCS (all 5) | 6.5c, 2.xx/ADD-6, 10.02b, u8, a4 | ☑ all five | none |
+
+**WU-03 is now DONE except for u5**, which is explicitly non-blocking housekeeping (an internal
+representation tidy-up with no external contract) and is carried forward as a standing minor item rather
+than gating the unit.
+
+### Your question: are we capturing all docs we need to?
+**Answered by what this milestone found, not by assertion:** two separate doc-tracking failures surfaced
+across m64–m67 — `10.02b` marked ☑ in one place and ☐ in the master list (this milestone), and
+`ExecutionLaneManager`'s capability silently dropped without its owed test/doc trail (m66). Both were caught
+by the 1×1 discipline itself, not by a separate audit pass — which is evidence the mechanism works, but also
+that **duplicate-mark drift is a real, recurring failure mode**, not a one-off. Standing practice going
+forward: whenever a doc is referenced under more than one ID (e.g. `2.xx`/`ADD-6`/`10.02b` for one topic
+split conceptual/spec), grep **all** of its aliases before marking any of them ☑, in the same pass.
+
+**Test deltas:** aevor-execution 103 → **108**. All crates green, e2e 42/42, clippy 0. Gate 5b: 31 → **34**.
+**Benchmark (N=5): 0.99 / 0.99 / 0.95 / 1.02 / 1.01 — median 0.99, in band.**
+
+
+---
+
+## §17.111 VERIFICATION AGAINST PRIOR CANONICAL "Double DAG" DESCRIPTION — MILESTONE 68
+
+The person supplied a prior canonical description ("AevorVM: Hyper-Performant Double DAG Execution", 8
+capability claims) removed from the README, asking whether the m64–m67 consolidation dropped anything.
+**Verified claim-by-claim against actual code rather than trusted.**
+
+| Claim | Verdict | Evidence |
+|---|---|---|
+| Ownership Mapping | ✅ intact | `ReadWriteSet` in `aevor-dag::dependency`, untouched |
+| Dependency Resolution / pre-execution rejection | ✅ intact | `ConflictDetector` — the canonical engine this work preserved |
+| Privacy Boundary Enforcement | ✅ intact — **never lived in the removed module** | `ObjectDagAnalyzer::conflict_free` confirmed (m64 archive record) a one-line conflict subset with no privacy logic; enforcement lives in `PrivacyLevel` at `composed`/`context_factory`, never touched |
+| Cross-Contract Coordination | ✅ intact, **improved** | `cross_contract` gained `CrossContractTracer` in m66/m67 |
+| Attested Execution Flow | ✅ intact, **is literally m67's deliverable** | `flow_commitment` bound into the attestation digest |
+| Verified State Transitions / immutable once committed | ✅ intact, unaffected | no-rollback/rejection model, orthogonal to the DAG consolidation |
+| Cross-Platform Consistency | ✅ intact | 21 live refs across security + execution |
+| Performance Optimization: hardware acceleration | ⚠️ **real code, 0 external references** | `aevor-tee::acceleration` (AES-NI/ARM Crypto/SIMD detection) exists and is tested but has never been wired to the VM or execution path — **predates this consolidation, untouched by it**, but the original description implied it was active |
+
+**Conclusion: nothing was dropped incorrectly by the WU-03 consolidation.** The one module removed
+(`ObjectDagAnalyzer`) had zero external references and was a proven subset of the canonical detector. Every
+other claimed capability either lived elsewhere and was never touched, or has since been strengthened. **One
+new, genuine gap surfaced**, unrelated to this work: `aevor-tee::acceleration` is built-and-tested
+infrastructure with no consumer — added to §17.1 as a capability gap rather than silently left unlisted.
+
+### ⚠ NEW GAP — G-16: TEE hardware acceleration unwired
+| Item | Detail |
+|---|---|
+| What exists | `aevor-tee::acceleration` — per-platform AES-NI / ARM Crypto Extensions / SIMD (AVX2/NEON) detection, tested |
+| What's missing | **0 external references** — never consulted by `aevor-crypto`, `aevor-vm`, or `aevor-execution` to select an accelerated code path |
+| Where it belongs | Queue item, tied to WU-10 (VM cleanup) or a standalone acceleration-wiring unit once the multi-frontend bytecode ISA (WU-12) stabilizes — accelerating a target that's about to be redesigned would be wasted work |
+| e2e to add | `accelerated-path-produces-identical-result-to-scalar` (a hard correctness requirement: acceleration must never change outputs, only speed) |
+
+Recorded in §17.1 as **G-16**; not actioned this milestone — flagged rather than fixed on the spot, since it
+is unrelated to the requested verification and belongs in its own properly-scoped work unit.
+
+
+---
+
+## §17.112 THE FULL DOUBLE/TRIPLE-DAG ANSWER — MILESTONE 69, verified line-by-line before writing
+
+Every claim below was grepped, not recalled. Evidence cited inline.
+
+### There is ONE Micro-DAG and ONE Macro-DAG for the whole system — not a separate VM one
+
+Confirmed: exactly one `MicroDag` (`aevor-dag::micro_dag`) and one `MacroDag` (`aevor-dag::macro_dag`) exist
+in the entire workspace. `aevor-vm`'s directory (`bytecode, context, cross_contract, gas, instructions,
+interpreter, jit, memory, move_runtime, objects, privacy, stdlib, vm`) contains **no conflict or ordering
+structure of its own** — confirmed by listing it after WU-03's removal. There is no "VM double-DAG" as a
+distinct thing from a "transaction double-DAG"; **they are the same system**, because every accepted item
+`ComposedExecutor::process_program_batch` runs is a `(ReadWriteSet, Vec<u8>)` — bytecode — with **zero
+branching on `TransactionType`** (confirmed: `grep "TransactionType::" composed/mod.rs` returns nothing).
+`TransactionType` (Transfer/Deploy/Call/Move/Stake/Unstake/Governance/Bridge/NameService/Batch) is a
+**classification label on the transaction**, not a different execution path — every one of those ten types
+is bytecode that goes through the same VM, the same Micro-DAG conflict analysis, and the same Macro-DAG block
+ordering. **There is no "non-VM transaction" in the executed sense** — a plain transfer is bytecode that
+happens to touch few objects and make no cross-contract calls, not a different kind of object.
+
+### The Execution DAG (third DAG) is the one VM-specific structure — and here is precisely why
+
+The Micro-DAG and Macro-DAG operate on **objects and blocks** — they answer "what may run at the same time"
+and "what block order is canonical". Neither has any notion of a *call*. The Execution DAG's nodes and edges
+are specifically **cross-contract calls** (`CrossContractTracer::record_call(parent, call_hash)`), and a call
+is a VM-bytecode concept: nothing outside bytecode execution *makes a call* in this system. So yes — **the
+Execution DAG is, by what it models, inherently the VM's structure.** It is not that the other two DAGs are
+withheld from the VM; the VM fully participates in both (its transactions are conflict-checked by the
+Micro-DAG and ordered by the Macro-DAG exactly like everything else) — it is that the *third* structure exists
+**because of** what the VM does (call other contracts) that the other two never needed to represent.
+
+### ⚠ Corrected, more precisely than "the VM has a triple-DAG": today, NOTHING is fully wired to populate it
+
+Verified: `grep -rln "CrossContractTracer"` returns only `cross_contract/mod.rs` itself and one **doc-comment
+reference** inside `enclave/mod.rs` (not a call site). **Nothing in the executed pipeline currently calls
+`begin_transaction` or `record_call` from real VM execution.** The data structure, the merge, and the
+attestation-binding seam (`execute_attested_with_flow`) are real and tested (m66/m67) — but the *producer*
+is not yet wired into `ComposedExecutor`. This is exactly `§17.109`'s A1–A5, still open. So the accurate
+statement is: **the VM is the ONLY thing that WOULD populate the Execution DAG once A1–A5 land; today, the
+Execution DAG is real infrastructure with no automatic producer, same as several other TO-BE-WIRED
+capabilities across this codebase.**
+
+### What runs in parallel — VM and "non-VM" (i.e., simple) transactions use the IDENTICAL mechanism
+
+Confirmed at `composed/mod.rs:310`: the parallel pass is `programs.par_iter().map(|prog| ... AevorVm::new
+... vm.execute(...))` — **every accepted transaction gets its own VM instance and runs concurrently with every
+other accepted transaction**, keyed only by object-level independence from the Micro-DAG's conflict pass. A
+plain transfer and a complex multi-call contract invocation are parallelized by the **exact same lane
+mechanism** — there is no separate "VM parallel path" vs "non-VM parallel path". The doc comment states this
+directly: *"each task uses its own VM. This is the micro-DAG's independent set actually running in
+parallel."* **Confirmed: no intra-transaction parallelism exists** (`grep "par_iter\|rayon\|thread::spawn"`
+across all of `aevor-vm/src` returns nothing) — a single transaction's cross-contract calls execute
+sequentially within their own VM instance, which is architecturally required: call B causally depends on
+call A's output, so parallelizing them would violate the causality the Execution DAG exists to record.
+
+### Should all three DAGs apply to every transaction?
+
+**Micro-DAG and Macro-DAG: yes, uniformly, already true today** — every transaction is conflict-checked and
+every block is ordered by the same mechanism regardless of what its bytecode does.
+**Execution DAG: applies to every transaction's call graph, but a transaction with no cross-contract calls
+correctly produces a trivial/empty contribution** — that is not a gap, it is the honest representation of "no
+causal call chain existed to attest for this transaction". A plain transfer touching one object and calling
+nothing does not need a populated Execution DAG any more than it needs a populated call stack — there is
+nothing to record. The three DAGs are not three parallel systems each transaction picks between; they are
+three **different questions**, and a simple transaction trivially satisfies the third one by having no
+calls to record, not by being routed around it.
+
+### Summary table
+
+| DAG | Applies to | VM-specific? | Populated today? |
+|---|---|---|---|
+| Micro-DAG | every transaction (object read/write sets) | No — universal | ✅ yes, wired, e2e-covered |
+| Macro-DAG | every block | No — universal | ✅ yes, wired, e2e-covered |
+| Execution DAG | every transaction's cross-contract call graph (trivially empty if it makes no calls) | Yes — by definition, calls are a bytecode concept | ⚠️ structure + attestation binding real and tested (m64–m67); **automatic population from real execution is NOT yet wired** (§17.109 A1–A5) |
+
+
+---
+
+## §17.113 WU-04 q1 — MILESTONE 69 close-out — 1×1 verification (expected → delivered → gap)
+
+**Scope this milestone: q1 only (REST submit/query → the real node), of WU-04's 22 sub-items.**
+
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| q1 | Wire REST to `aevor-client`'s `Client`/`NodeConnection` → NodeServer/engine so endpoints actually submit/query | ☑ **`RestBridge<C: NodeConnection>`** built in `aevor-api::rest` — generic over the connection (production: `TcpNodeConnection` via `over_tcp`; tests: in-process fakes), forwards **already-signed** transactions unmodified (the API never holds a signing key), verifies every Merkle proof before returning data | none |
+| q8 | aevor-api standalone binary = the RPC/API server | ◐ lib-layer bridge real; `RestServer::serve()` is still a no-op stub | ⚠ **GAP — binary wiring (actually calling the bridge from an HTTP framework) not done this milestone** |
+| q13 | Verify `privacy_responses` vs node-level privacy (don't double-enforce) | ☐ | ⚠ **GAP — not started** |
+| q2–q7, q9–q12 | GraphQL, gRPC, WebSocket, middleware, auth, routing, tests for auth/graphql/versioning/privacy_responses | ☐ | ⚠ **GAP — untouched this milestone; WU-04 is a 22-item unit, one item done** |
+| q14 | e2e `api-submit-transaction` | ☑ `submit_forwards_an_already_signed_transaction_unmodified` | none |
+| q15 | e2e `api-query-object` | ☑ `query_object_returns_the_verified_value` + `query_object_returns_none_when_the_node_has_nothing` | none |
+| (00b FA6 extras) | malformed-input, replay/idempotency, proof-integrity | ◐ proof-integrity covered (`a_forged_proof_is_never_returned`, `a_non_inclusion_proof_never_leaks_a_value`); malformed-input/replay not yet | ⚠ partial |
+
+### Two real mistakes caught before they shipped
+1. **My first "verifying" test proof didn't actually verify** — I asserted a proof would pass `MerkleVerifier`
+   without checking its real algorithm (recompute `leaf_hash → root` via siblings, compare). Read
+   `MerkleProof::verify` and `merkle_leaf_hash`, then constructed a **genuinely valid** single-leaf proof
+   using the real canonical hash function rather than fabricated pass/fail data.
+2. **Wrong import path guessed twice** — `TransactionType` is in `aevor_core::transaction`, not
+   `primitives`; `ObjectId` is a newtype over `Hash256` (`ObjectId(Hash256)`), not an alias I could construct
+   directly. Both caught by the compiler, both fixed by reading the real definitions rather than guessing a
+   third time.
+
+### Environment
+Hit the same disk-full linker crash pattern as m62 (100% full, LLVM crash on the `aevor-api` binary link).
+Verified via `df -h` before assuming a code error; `cargo clean` reclaimed 10GB; rebuilt from scratch.
+
+**WU-04 status: ◐ PARTIAL (1 of 22 code sub-items + 2 of 7 named e2e + 0 of docs).** Explicitly not claiming
+more than delivered — this is the largest work unit and q1 alone is substantial; q8 (actually binding the
+bridge into a running HTTP server) is the natural next slice.
+
+**Full verification this milestone (previously cut off mid-run, now completed):** aevor-api 34/34,
+aevor-client 95/95 (unaffected), node 78/78 (unaffected), e2e 42/42, clippy 0.
+**Benchmark (N=5): 0.99 / 1.01 / 1.01 / 1.02 / 1.04 — median 1.01, in band.**
+
+### Also this milestone
+- **§17.112**: the full verified Double/Triple-DAG architecture answer (one shared Micro/Macro-DAG,
+  Execution DAG is VM-specific by definition not by exclusion, its automatic population is still unwired,
+  identical parallelism for simple and complex transactions, no intra-transaction parallelism).
+- **New tracking doc**: `docs/review/README_WHITEPAPER_UPDATE_TRACKER.md` — living list of every
+  correction/addition/honest-status-note/clarification owed to the public README/WHITEPAPER, to be applied
+  in one deliberate pass rather than piecemeal. Updated every milestone that touches something user-facing.
+
+
+---
+
+## §17.114 CORRECTION — MILESTONE 70: the empty-node answer was wrong, and it exposed a real design gap
+
+**The challenge was right on all three counts.** Re-verified rather than defended.
+
+### 1. Empty-call transactions should NOT register a node in the Execution DAG — corrected
+
+My m69 answer ("a transaction with no calls correctly produces a trivial empty contribution") was hasty.
+Checked what registering it actually buys: **nothing.** `AttestedOutcome::digest` already binds
+`outcome_digest` — which covers accepted count, rejected count, gas, and every accepted tx's gas
+individually — so **membership and outcome are already attested independently of the Execution DAG.**
+Adding a bare node with zero edges to the flow commitment for a transaction that made no calls:
+- adds hash-computation cost for zero distinguishing information (no causal claim is being made),
+- and worse, creates an **ambiguous absence**: if empty-call transactions sometimes register and sometimes
+  don't (depending on whether a caller bothered), the presence/absence of a bare node means nothing
+  reliable.
+**Corrected rule: a transaction enters the Execution DAG if and only if it makes at least one cross-contract
+call.** `CrossContractTracer::begin_transaction` should be called lazily — on the *first* `record_call`, not
+unconditionally — so a plain transfer contributes **nothing** to the flow commitment, not an empty
+placeholder. This is a real code fix, not just a documentation correction (tracked as new sub-item **u9**,
+below).
+
+### 2. The original text's structure was right, and I flattened it: "Cross-Contract Coordination" is an
+**Object-DAG (scheduling) concern**, separate from "Attested Execution Flow" (an Execution-DAG concern)
+
+Re-reading the source text precisely: `Cross-Contract Coordination` is listed under **Object DAG Execution
+Engine** (parallelism/scheduling), while `Attested Execution Flow` is listed under **Execution DAG
+Verification** (attestation). **These are two different problems and I only built the second one.**
+`CrossContractTracer` records causal calls *after they execute*, for attestation. It does **nothing** for
+*scheduling* — deciding whether two transactions whose top-level declarations don't conflict can still
+safely run in parallel once their cross-contract calls are considered.
+
+### 3. ⚠ A genuine, previously-unflagged correctness question — investigated and resolved as NOT YET
+### REACHABLE (a different gap, not a live bug)
+
+The real question underneath your challenge: **does a cross-contract call let a transaction touch an object
+outside its declared `ReadWriteSet`?** If so, the Micro-DAG's pre-execution conflict rejection — the
+system's central scaling claim — would be unsound for any transaction that makes calls, because a
+conflicting access hidden inside a nested call would never be checked.
+
+**Verified, three levels deep:**
+- `aevor-vm::objects` — **zero** reference to `read_set`/`write_set`/any declared-set concept.
+- `aevor-vm::interpreter` — **zero** reference to `ReadWriteSet`.
+- `AevorVm::execute(&self, program: &[Instruction], gas_limit) -> ExecutionOutcome` — **takes no storage
+  backend, no object handle, nothing at all that could reach an object store.**
+
+**Conclusion: the interpreter cannot touch an object outside the declared set today — but not because it is
+safely gated. It is because cross-contract object access is not wired into the interpreter at all yet.** The
+soundness gap you were worried about does not exist as a live bug, because the capability it would exploit
+doesn't exist yet either. But this reframes the real remaining work: **when cross-contract object access IS
+wired (closing §17.109's B4-B6, `objects`/`context`/`memory` e2e), it MUST be gated by the transaction's
+declared `ReadWriteSet` from day one**, or the gap becomes real and live at that point. Recorded as a
+blocking design constraint on that future work, not an open vulnerability today.
+
+### The answer to "should we split into two separate parallel DAGs — plain vs. contract?"
+
+**Partially yes, and this is a real architectural refinement, not just a documentation fix:**
+
+- **Micro-DAG / Macro-DAG: stays universal.** Every transaction, VM-executing or not, goes through the same
+  conflict rejection and block ordering — there is no scaling argument for splitting this, and splitting it
+  would only fragment a mechanism that is already correctly type-agnostic (verified m69: zero branching on
+  `TransactionType`).
+- **The Execution DAG: is correctly VM-only, and should ONLY be populated for transactions that actually
+  make calls** (the fix in §1 above) — not "shared but usually empty".
+- **The missing piece your challenge surfaced is the Object-DAG-side "Cross-Contract Coordination"** — a
+  genuinely separate, NOT-YET-BUILT capability: extending conflict analysis to see the **transitive closure**
+  of objects a transaction's cross-contract calls will touch, so parallelism decisions account for nested
+  calls rather than only the top-level declaration. This is real, unbuilt scaling work — not something
+  "already captured in the other DAGs" as I'd implied. It becomes load-bearing the moment cross-contract
+  object access is wired (which needs it to remain sound), so it should land **together with** that wiring,
+  not after.
+
+### New sub-items (added to WU-03/WU-08, not a new work unit — they extend existing scope)
+| # | Item | Where it belongs |
+|---|---|---|
+| u9 | Fix `CrossContractTracer`: lazy `begin_transaction` (only on first `record_call`), so empty-call transactions contribute nothing to the flow commitment | WU-03 (reopens — was marked done) |
+| u10 | e2e `empty_call_transaction_contributes_nothing_to_the_flow_commitment` | WU-03 |
+| v20 | Design + build the transitive-closure conflict extension ("Cross-Contract Coordination", Object-DAG side) — compute the full set of objects a transaction's nested calls will touch, feed it into `ReadWriteSet` before the Micro-DAG's conflict pass | WU-08 (execution framework remainder) |
+| v21 | **Blocking constraint recorded for whenever `objects`/`context`/`memory` wiring lands (§17.109 B4-B6):** cross-contract object access MUST be gated by the declared `ReadWriteSet` (extended by v20) from the moment it is wired — never added un-gated even temporarily | WU-10 |
+| v22 | e2e `cross_contract_call_cannot_touch_an_object_outside_the_declared_set` | WU-10, written together with v21 |
+
+**WU-03 is reopened** (u9/u10) since it shipped a design that this challenge showed was wrong, not merely
+incomplete — the fix is small but changes the digest committed to, so it must land before anything downstream
+depends on the current (unfixed) behavior.
+
+
+---
+
+## §17.115 BENCHMARK COVERAGE AUDIT — MILESTONE 70 continued: 3 real bugs found in benchmarks never run
+
+**The challenge: "are we benchmarking all of this... let's fully work on this before we move on."** Audited
+the full suite rather than continuing to run one benchmark repeatedly.
+
+### The gap
+**21 real benchmarks exist in `node/tests/benchmarks.rs`. Every milestone from m47 onward ran exactly ONE**
+(`bench_controlled_lane_independence`). The other 20 were never re-verified against any of the WU-01→WU-04
+changes.
+
+### What running them found
+Ran `bench_execution_throughput`, `bench_pou_reexecute_vs_verify`, `bench_combined_pou_scaling`,
+`bench_multi_lane_round`, `bench_sharded_conflict_checking`, `bench_sharded_verification_scaling`,
+`bench_state_sharding_scaling` — 7 of the 21 most relevant to what's been touched.
+
+**⚠ 3 genuine bugs found, in benchmark fixtures — NOT in the engine, macro-DAG, or anything from WU-01→WU-04:**
+
+`bench_multi_lane_round`, `bench_sharded_verification_scaling`, and `bench_state_sharding_scaling` all
+construct `LaneBlock { producer: Hash256([lane_id; 32]), .. }` **without calling
+`eng.set_validator_id(...)`** — so every lane's producing engine kept `open_engine`'s fixed default
+`validator_id` (derived from a constant owner address), while the `LaneBlock` claimed a *different* producer
+per lane. The macro-DAG's producer-consistency check (`node/src/engine/mod.rs:1209` —
+*"lane N claims a producer that is not the attested one"*) correctly rejected the mismatch. **This is exactly
+the anti-framing defense working as designed** — it exists precisely to catch a lane whose claimed producer
+doesn't match its attestation, and it caught its own test fixture doing that by accident.
+
+**Fixed all three** by adding the missing `eng.set_validator_id(Hash256([lane_id; 32]))` call before
+production, matching the `LaneBlock.producer` each constructs. Confirmed the other three `LaneBlock`
+construction sites (lines 1212/1289/1339) were **already safe** — they set `producer: attestation.producer`
+directly rather than an independently-claimed value, so they could never diverge.
+
+### Verified after the fix
+- `bench_multi_lane_round`: **630k–976k tx/s** across 1–32 lanes — matches the historical
+  402k–1.1M band exactly (prior sessions' recorded range).
+- `bench_sharded_verification_scaling`: validator-0's slice stays **bounded (0–5 lanes)** as N grows
+  8→128 — confirms the sharded-verification scaling claim.
+- `bench_state_sharding_scaling`: per-validator apply cost **falls from 21.12ms→3.94ms** as shards go
+  1→16, storage share falls **100%→6.2%** — confirms state divides by shard count as claimed.
+- `bench_execution_throughput`: ~15–17k tx/s, consistent with prior recordings.
+- `bench_pou_reexecute_vs_verify`: 78–98× verify-vs-reexecute, in the historical band.
+- `bench_sharded_conflict_checking`: 1.0×→16.7× scaling across 1→32 shards, unaffected.
+- `bench_combined_pou_scaling`: O(1) finality confirmed flat (~1.3ms) up to 10,000 lanes.
+
+**All 7 pass. No engine, macro-DAG, or WU-01→WU-04 regression — three long-standing benchmark fixture bugs,
+now fixed.** e2e 42/42 unaffected. clippy: 2 pre-existing warnings in `node/src/tee.rs` (test-only, unrelated
+to this milestone) — noted, not fixed here (scope discipline).
+
+### Standing rule added
+**Every ~5 milestones (aligned with the full-cat batch cadence), run the FULL benchmark suite (all 21), not
+just `bench_controlled_lane_independence`.** The lane-independence bench remains the every-milestone quick
+check; the full suite is the periodic deep check that catches exactly this class of drift.
+
+**Test deltas this correction:** node test files only (`benchmarks.rs`), no `.rs` production code changed by
+this specific fix. **Lane-independence benchmark (N=5): 1.01 / 1.00 / 1.01 / 1.00 / 1.03 — median 1.01, in
+band.**
+
+
+---
+
+## §17.116 THE FULL ANSWER — MILESTONE 71: is splitting into two DAGs (plain vs. VM) faster? PROVEN, not asserted
+
+The prior answer ("no scaling argument for splitting") was a conclusion without a proof. Here is the proof.
+
+### The exact cost model
+
+`ConflictDetector::conflict_type(a, b)` costs `O(|a.writes| + |a.reads|)` per comparison — it does not care
+where `a` and `b` came from, only their sizes. That is the whole algorithm (verified: 8 lines, no
+special-casing). This makes the cost question answerable exactly, not approximately, over any batch.
+
+**Modeled a realistic mixed batch: 900 plain transactions (1–2 objects each) + 100 contract-calling
+transactions (10–30 objects each, from nested calls) — a 9:1 ratio, deliberately favoring the case for
+splitting.**
+
+| Design | Total comparison-units | Sound? |
+|---|---|---|
+| **1 — one unified DAG** (today's design) | 3,223,773 | ✅ every pair checked |
+| **2 — two separate DAGs, plain-vs-plain and complex-vs-complex only** | 1,393,873 (57% less) | ❌ **UNSOUND** — 521 real plain↔complex object-sharing pairs in this run were never compared at all |
+| **3 — two separate DAGs + a mandatory plain↔complex cross-check to restore soundness** | 3,223,773 | ✅ sound |
+
+**Design 3 costs EXACTLY what Design 1 costs — 0.0% difference.** This is not a coincidence of the random
+seed; it is algebraically forced: checking every pair once, however you partition the loop into
+sub-passes, sums to the same total. **Splitting into two structures only "wins" by skipping the
+cross-group check — and skipping it is unsound**, because a plain transaction and a contract-calling
+transaction can share an object (a balance, a shared resource) with no correlation to which "kind" of
+transaction each is.
+
+### Why this generalizes beyond the simulation
+
+Two independent lines of evidence, not just the model:
+1. **`ConflictDetector` is already exercised on mixed-size batches** — the parallel-vs-sequential
+   equivalence e2e (`parallel_conflict_detection_matches_sequential_above_threshold`) does not distinguish
+   transaction "kind" at all; it is proven equivalent across arbitrary read/write set sizes, which is
+   exactly what a mixed plain+complex batch is.
+2. **`aevor-vm::cross_contract`'s own test `a_mixed_batch_only_attests_the_calling_transactions`** (m70)
+   confirms plain and calling transactions already coexist correctly in one batch with no special
+   handling required at the attestation layer either.
+
+### The verdict, stated once and definitively
+
+**No — splitting into two parallel conflict-detection DAGs does not scale better. It is provably either the
+same cost (if made sound) or unsound (if made cheaper).** The single unified Micro-DAG is not a missed
+optimization; it is the only design that is both correct and does not duplicate work.
+
+### Where a real, different-cost split DOES exist — and this is what the original text may have meant
+
+The cost that legitimately differs between plain and contract-calling transactions is not *conflict
+detection* — it is **constructing the `ReadWriteSet` in the first place**:
+- A plain transaction's read/write set **is** its flat top-level declaration — free, already known.
+- A contract-calling transaction's *true* read/write set (once v20's transitive-closure work lands) requires
+  walking the call graph to discover everything its nested calls will touch — genuinely more expensive, and
+  a cost only contract-calling transactions should pay.
+
+**This is the correct place to differentiate plain vs. complex — not in which DAG a transaction enters
+(there is and should remain exactly one), but in how expensively its entry into that one DAG is computed.**
+A plain transaction's `ReadWriteSet` construction is O(declared size); a contract-calling transaction's is
+O(call graph). Once v20 is built, this is the natural fast-path/slow-path split, and it costs nothing extra
+for the 90%+ of transactions that are plain, while the unified conflict-detection pass downstream stays
+exactly as sound and exactly as fast as it is today.
+
+**Recorded as a refinement of v20 (not a new item): the transitive-closure computation is itself the
+fast-path/slow-path split the original text likely intended — applied at read/write-set construction, never
+at the conflict-detection or scheduling layer.**
+
+
+---
+
+## §17.117 v20 SLICE + WU-04 q8 — MILESTONE 71 — 1×1 verification
+
+### v20 (buildable slice, ahead of the object-access wiring)
+| Sub-item | Expected (from §17.116's refinement) | Delivered | Gap |
+|---|---|---|---|
+| v20 (classifier half) | A cheap, static mechanism to decide fast-path vs slow-path before any transitive-closure work runs | ☑ **`aevor_vm::path_classifier::PathClassifier`** — `Call`-instruction detection, `ConstructionPath::{Fast,Slow}`, fails toward `Slow` (never `Fast`) on undecodable bytecode | none |
+| v20 (transitive-closure half) | Compute the full set of objects nested calls will touch | ☐ **NOT DONE — correctly blocked** | ⚠ needs the object/contract-registry wiring (§17.109 B3–B6), which doesn't exist yet; building the closure without it would be unverifiable |
+| e2e | classification correctness + fails-safe | ☑ 10 tests, incl. `undecodable_bytecode_classifies_slow_never_fast`, a single call among 999 non-calls still forces `Slow` | none |
+| doc | explain the split and why it's buildable now | ☑ written | none |
+
+**Where this lives:** moved to `aevor-vm` rather than `aevor-dag` after discovering the intended placement
+would have created a dependency cycle (`aevor-vm` already depends on `aevor-dag` since m66's tracer work) —
+caught before committing, not after.
+
+### WU-04 q8 — the standalone binary now genuinely serves HTTP
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| q8 | `aevor-api` standalone binary = the RPC/API server | ☑ **`RestServer::serve()` now binds a real `tokio::net::TcpListener` and serves a real `axum::Router`** routed to `POST /tx` (submit) and `GET /object/:id` (query) — previously `Ok(())`, a total no-op. **The binary itself builds and links for the first time in this project's recorded history** (verified via `cargo build --bin aevor-api`, not just the lib) | none |
+| — | HTTP-level verification, not just direct Rust calls | ☑ **7 new tests via `axum::Router::oneshot`** — real HTTP requests, real JSON (de)serialization, no bound socket needed. Includes the security properties re-verified **at the HTTP boundary**: a forged proof does not return 200, malformed JSON is rejected before reaching the bridge, a malformed object id is rejected before reaching the bridge | none |
+| — | Handlers must work with any connection, matching `RestBridge`'s design | ☑ `handle_submit`/`handle_query` made generic over `NodeConnection` — caught during testing when the first attempt hard-typed them to `TcpNodeConnection` and testing with a fake connection failed to compile | none |
+
+### Real mistakes caught before shipping (checked, not assumed)
+1. Guessed `Instruction::Push`/`Add` variant names for the classifier tests — wrong; the real enum has `Ld(u64)`, no `Push`. Fixed by reading the actual definition.
+2. Almost created an `aevor-dag ↔ aevor-vm` dependency cycle by placing the classifier in the "obvious" crate — caught via `Cargo.toml` grep **before** the build, moved to the cycle-safe crate.
+3. Guessed `ApiErrorResponse.code` was a `String` — it's a `u32`. Caught by the compiler, fixed by reading the struct.
+4. First HTTP handler draft hard-typed the bridge to `TcpNodeConnection`, which made it untestable without a bound socket — caught while writing the tests themselves, fixed by generalizing the handlers the same way `RestBridge` already was.
+
+**Test deltas:** aevor-vm 109 → **119** (v20's 10 tests), aevor-api 34 → **41** (7 new HTTP tests). node 78/78,
+e2e 42/42 unaffected, clippy 0 on both crates. **The `aevor-api` binary link succeeded for the first time**
+(previously never attempted end-to-end in any prior milestone).
+
+**WU-04 status: q1 + q8 done (2 of 22 code sub-items), 6 of 7 named e2e now covered at the HTTP level.**
+Remaining: q2–q7 (GraphQL/gRPC/WebSocket/middleware/auth/routing), q9–q13 (tests + the auth boundary check),
+q14–q20's remaining items, docs (the full Part 4, 28 docs).
+
+**Benchmark (N=5): 1.05 / 1.02 / 1.00 / 1.03 / 0.99 — median 1.02, in band. No degradation.**
+
+
+---
+
+## §17.118 CORRECTED: single-run "matching prior" claims were not rigorous — MILESTONE 72
+
+**The challenge, exactly right:** I called single-run figures for `bench_execution_throughput` and
+`bench_multi_lane_round` "consistent with prior sessions" without running either more than once — applying
+the N≥5 discipline to the lane-independence check while abandoning it for every other benchmark in the same
+breath. That is precisely the failure mode m52 and m58 already proved exists.
+
+### bench_execution_throughput — re-run N=5, real spread found
+Five full runs (3 data points each): **15,394 → 18,371 tx/s**, a genuine ~19% spread within one session on
+unchanged code. The earlier single-sample "15–17k, consistent" and the still-earlier "11.5–12k" are each one
+draw from this same noisy distribution — **there is no reproducible evidence of a code-driven speedup.**
+Container load state (established m52/m58) is the far more likely explanation than anything in WU-01→WU-04.
+
+### bench_multi_lane_round — re-run N=5 at every lane-count point, and the real finding
+| lanes | median tx/s | min | max | spread |
+|---|---|---|---|---|
+| 1 | 924,267 | 814,138 | 970,897 | 17% |
+| 2 | 880,990 | 684,404 | 948,470 | 30% |
+| 4 | 864,153 | 809,199 | 881,325 | 8% |
+| 8 | 633,697 | 549,232 | 740,717 | 30% |
+| 16 | 596,779 | 587,193 | 661,152 | 12% |
+| 32 | 328,002 | 322,679 | 495,464 | 53% |
+
+**The real finding: the per-verifier aggregate DECREASES monotonically as lane count rises (924k → 328k).**
+This is not a regression — the benchmark's own code comment states it directly: *"each lane produced on its
+own validator in parallel — not measurable on 1 core"* and *"network aggregate = N × per-lane"*. On this
+nproc=1 container, one verifier applies N lanes' work **sequentially**, so more lanes means strictly more
+serial work for the single verifier applying them — the decline is the expected shape of a single-core lower
+bound, not a fault.
+
+**⚠ This also resolves the apparent inconsistency directly:** the "1.0–1.1M" and "402k–810k" figures from
+different prior sessions were each **a single row of this same table**, reported without stating which row.
+They were never comparable numbers — one session likely reported the 1-lane row, another an 8-lane row, on
+different container loads. **"Matches the historical band" was therefore not a meaningful claim at all** —
+there was no real band, only unlabeled single points from different rows.
+
+### The standing rule, corrected properly this time
+**Every benchmark claim — not just `bench_controlled_lane_independence` — is reported as a median of N≥5
+runs (N≥3 minimum where a benchmark's own internal sweep makes 5 full re-runs prohibitively slow), with the
+per-configuration min/max spread stated alongside the median, and the exact lane/shard/validator count the
+figure applies to always named.** A single-run number is never again reported as if it were a finding.
+Absolute figures remain session-relative (m52); the reason to run N≥5 is not to fix that, but to know
+whether a number is signal or this container's ordinary noise before writing it down at all.
+
+### New: `docs/review/BENCHMARK_LEDGER.md` — the missing artifact
+A dedicated, append-only ledger recording every benchmark's median + spread + exact configuration, per
+session, so future claims have a real prior distribution to compare against instead of a single unlabeled
+point. Started this milestone with the two benchmarks re-run above; populated incrementally as each of the
+21 benchmarks gets its first proper N≥5 pass.
+
+### New doc: ADD-10, finally written
+`CHECKLIST.md` flagged **ADD-10 (benchmark methodology)** as a doc gap back in m59 — *"anyone re-running
+these benchmarks without this doc will repeat all four mistakes."* This session is a fifth mistake of the
+same kind, which is exactly the evidence the doc was overdue. Written this milestone (below).
+
+
+---
+
+## §17.119 §16 DOC-TRACKING SWEEP — MILESTONE 72 continued: 5 stale marks found and closed
+
+**Directly answering "ensure we have all docs we need and reflecting properly."** Audited every guide file
+that actually exists on disk (22 total) against §16's master table marks.
+
+**Found and fixed 5 stale ☐ marks for guides that were already written** (the same duplicate-mark-drift class
+flagged in m67, but never fully swept until now): ADD-10 (just written, see below), ADD-11 (written m61),
+`10.02b` (written m67 — already flagged once in m67's own text as an example of this exact problem, and
+still not fixed until this pass), `9.07` (written m61), `6.5b` (written m63, appeared stale in **two**
+separate table rows). Swept the remaining 7 known-written guides (02.02b/c, 02.06/6b, 06.08/09, 09.00) —
+**confirmed clean, no further drift found.**
+
+**Guides on disk: 22** (was reported as 20 in m71's checksums — the count itself had drifted too, now
+corrected by direct `find` count rather than incremented-by-memory).
+
+**Standing practice reinforced (from m67, evidently not sufficient alone): a periodic direct-disk sweep —
+`find docs/guides -name "*.md"` compared line-by-line against §16 — catches drift that per-milestone
+vigilance alone has now missed twice.** Added to the batch-start (Prompt A) checklist for the next full
+four-file cat.
+
+**Test deltas this milestone: none — zero `.rs` files changed.** Source hash confirmed identical to m71.
+This was a pure methodology/documentation/ledger milestone, appropriately.
+**Benchmark (N=5): 1.07 / 0.99 / 1.01 / 0.98 / 0.96 — median 0.99, in band.**
+
+
+---
+
+## §17.120 THE "1M+" AND "160M+" NUMBERS — TRACED TO SOURCE, RE-VERIFIED N=1 — MILESTONE 73
+
+**Both traced to exact origin by grepping every prior transcript rather than reasoning from memory.**
+
+### "1.0–1.1M" — CONFIRMED real, reproducible, and now precisely sourced
+**Source: `bench_full_matrix`, SORTED Merkle backend, the *verify-attest* column** (not
+`bench_multi_lane_round`, which was the wrong benchmark I'd been checking all along). Original capture
+(2026-07-21): sorted backend at batch sizes 1,000–10,000 produced verify-attest throughput of
+**1,084,988 / 1,105,145 / 1,040,550 tx/s.**
+
+**Re-run N=1 today, unchanged code, same benchmark:** **1,070,099 / 1,157,234 / 1,100,564 tx/s** at the
+identical batch sizes. **This is genuinely reproducible** — not container noise, not a coincidence: the
+sorted backend's verify-attest path (apply an already-attested batch without re-executing) is a real,
+repeatable ~90–100× faster than re-execution, exactly as the original finding stated. **The "1.0–1.1M"
+figure is confirmed, sourced, and real.**
+
+### "160M+" — SEARCHED EXHAUSTIVELY, NOT FOUND — reported honestly rather than invented
+Grepped every transcript in `/mnt/transcripts/` for any AEVOR benchmark output resembling
+"160,000,000 tx/s" or "160M tx/s" in any form. **Result: zero matches.** The only "160" appearing anywhere
+in the benchmark history is **`160.9 µs`** — a **proof-generation latency figure**, in microseconds, from
+the exact same `bench_full_matrix` run (sorted backend, 1,000-object batch) — not a throughput number, not
+in the millions, and not the same unit as tx/s at all.
+
+**The only "100 Million+" figure found anywhere in this project's transcripts belongs to a completely
+unrelated document**: a CIBIOS/CIBOS operating-system architecture analysis (Generation 3 custom-silicon
+"lane capacity ~100 Million+ lanes") that the person pasted into an earlier, unrelated conversation about
+post-quantum cryptography — not an AEVOR blockchain benchmark, not measured by this codebase's test suite,
+and not comparable to tx/s at all.
+
+**Conclusion, stated plainly: "160M+" does not correspond to any real AEVOR benchmark result in this
+project's history.** It is not being dismissed as noise — it was never produced by this codebase's
+benchmark suite in the first place. If it was intended to reference something specific, it isn't this
+project's `bench_full_matrix`, `bench_multi_lane_round`, or any of the other 21 benchmarks — all of which
+have now been searched.
+
+### Ledger updated with the corrected, sourced entries
+
+
+---
+
+## §17.121 CORRECTION TO §17.120: "160M+" DOES exist — as a properly-disclosed MODEL, found by searching the wrong corpus — MILESTONE 74
+
+**§17.120's claim was wrong, and the error was in *where* I searched, not in reasoning.** I grepped
+`/mnt/transcripts/` (raw conversation logs) for the figure and found nothing, then concluded no such result
+existed anywhere in the project. **I never searched `docs/review/` itself — the actual repo content.** The
+person found it there in under a minute: `docs/review/15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`,
+§2, "Aggregate network throughput as lanes (validators) expand."
+
+### What is actually there, read in full before drawing any conclusion this time
+The table's last printed row is **N=10,000 lanes → 116,602,640 aggregate tx/s** (the "sharded, uncapped"
+column) — not 160M as a literal figure. But the table is a **straight-line model**: `aggregate = N ×
+11,660` (the measured per-lane rate). Solving that same line for 160,000,000 gives **N ≈ 13,722 lanes** —
+beyond the table's last row, but on the exact line the table draws, not a different or invented curve.
+**So "160M+" is not a fabrication and not the same as "not found" — it's an extrapolation of a real,
+disclosed, linear model one step past where the printed table stops.**
+
+### The document's own honesty section — read and respected, not overridden
+Section 6 of the same document states plainly: **"Modelled (from measured components): the aggregate
+N-lane throughput and the two regimes."** The stated reason is exactly the constraint this build has
+independently confirmed twice now (§17.112, §17.115): **`nproc`=1 on this sandbox makes true multi-lane
+parallelism unmeasurable on one box** — a live N-thread run here would just serialize, "the model with
+worse noise, not a measurement of parallelism." **The document explicitly flags a live multi-node run as
+"the one measurement still owed."** This is not a project overclaiming; it's a project stating its model's
+limits clearly, and I should have found and credited that the first time.
+
+### The measured foundation, re-verified N=5 today rather than trusted from the doc alone
+The model rests on two measured rates from `bench_combined_pou_scaling`. Re-ran N=5 today:
+
+| batch | median re-execute tx/s (today) | median verify-attest tx/s (today) | doc's original figure (5k batch) |
+|---|---|---|---|
+| 500 | 12,037 | 1,072,209 | per-lane: 11,660 |
+| 1,000 | 12,067 | 1,079,658 | per-verifier: 1,122,836 |
+| 2,000 | 11,911 | 1,160,386 | |
+
+**Both components reproduce squarely within today's range.** The model's foundation holds up under a fresh
+N=5 check, not just trusted from a prior single capture.
+
+### Corrected conclusion, stated precisely this time
+- **"1.0–1.1M" (§17.120): confirmed, sourced to `bench_full_matrix`'s sorted-backend verify-attest column,
+  AND independently corroborated by `bench_combined_pou_scaling`'s per-verifier rate in this document — two
+  separate benchmark functions landing in the same range is stronger evidence than either alone.**
+- **"160M+": not a raw measured benchmark output (none of the 21 benchmarks in this suite produce it
+  directly, confirmed) — but it IS the honest, disclosed linear extrapolation of a real measured per-lane
+  rate, roughly 3,700 lanes past the table's last printed row.** Calling it "does not correspond to any
+  real result" (§17.120) was wrong; the correct statement is "modelled, disclosed as modelled, and the
+  model's own math places it just past the printed table — not measured, and the doc says so."
+
+### Standing lesson, added to methodology
+**"Not found" requires searching the actual repository content, not only conversation transcripts of past
+sessions.** These are different corpora with different content — transcripts capture what was *said and
+run*, `docs/review/` captures what was *written and kept*. A negative claim from one is not a negative claim
+about the other. Added to `ADD-10`'s lesson list as mistake #6.
+
+### The still-open item this correctly surfaces
+The document's own §6 flags **a live multi-node run as the one measurement still owed** to convert this
+model into an observation. Checking whether this is already tracked as a work-unit gap before assuming it
+needs a new one.
+
+**Confirmed already tracked — no new gap needed.** WU-07 (`§6.4w`, line 2908) is explicitly `🔒 needs a
+multi-validator devnet` and its E2E row already lists `aa10 multi-node-consensus`. This is exactly the "live
+multi-node run" `15_COMBINED_THROUGHPUT...md` §6 flags as owed. Confirms the standing execution order was
+already correctly accounting for this — the doc's honesty section and the checklist's blocking status agree
+with each other, independently, which is itself a small positive signal that the tracking is coherent.
+
+
+---
+
+## §17.122 A LARGER FINDING: 32 pre-existing review documents, essentially untracked by §16 — MILESTONE 74
+
+**Checking whether `15_COMBINED_THROUGHPUT...md` was tracked in §16 surfaced a much bigger gap.** There are
+**32 numbered documents in `docs/review/`** (`00_CODEBASE_OVERVIEW.md` through `32_SUBJECT_1_WALLET.md`) —
+an entire earlier-phase document series. **27 of the 32 have zero references anywhere in `CHECKLIST.md`.**
+The 5 that do (`06`, `15`, `29`, `30`, `31`, `32`) are referenced only because of citations made *within this
+very session* — none were part of the standing §16 tracking before now.
+
+### What this means, stated precisely
+The §16 "master doc list" this build has treated as authoritative for "are all docs captured" **only ever
+covered the newer `docs/guides/part0X-.../` series** (02.03, 6.5b, ADD-10, etc.). It has a complete blind
+spot for this parallel, pre-existing 32-document corpus — which, as `15_COMBINED_THROUGHPUT...md` just
+demonstrated, contains **real, valuable, still-relevant, honestly-caveated technical content**, not stale
+scaffolding.
+
+### What is NOT being done this milestone, stated honestly rather than implied
+**A full per-document audit of all 32 files (reading each, determining current-vs-superseded status,
+folding relevant content into the guide system or the tracker) is a substantial undertaking and is
+explicitly NOT completed in this pass.** Doing that properly — the same rigor applied to every other doc
+correction this build — would mean reading all 32 in full before making any claim about their status, which
+this milestone's scope does not allow alongside the other work requested. Claiming it's handled without
+doing that would repeat the exact mistake this section exists to correct.
+
+### What IS done: the corpus is now inventoried and flagged, not silently invisible
+| # | File | §16-tracked before this session? |
+|---|---|---|
+| 00 | CODEBASE_OVERVIEW | ☐ no |
+| 01 | STUB_AND_SIMULATION_REGISTER | ☐ no |
+| 02 | PENDING_WHITEPAPER_ALIGNMENT | ☐ no |
+| 03 | PRODUCTION_READINESS_CHECKLIST | ☐ no |
+| 04 | REVIEW_NOTES_BY_CRATE | ☐ no |
+| 05 | TEE_DEVELOPER_GUIDE | ☐ no |
+| 06 | USER_GUIDE | ◐ 1 ref (this session) |
+| 07 | BUILD_FIX_LOG | ☐ no |
+| 08 | WHITEPAPER_ALIGNMENT_AND_INTEGRATION_AUDIT | ☐ no |
+| 09 | CRYPTO_AGILITY_AND_PQC | ☐ no |
+| 10 | BENCHMARKS | ☐ no |
+| 11 | TEE_PRIVACY_AND_SUI_COMPARISON | ☐ no |
+| 12 | PERFORMANCE_AND_POU_SCALING | ☐ no |
+| 14 | BENCHMARKS_AND_READINESS | ☐ no |
+| 15 | COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING | ◐ 1 ref (this session — the finding above) |
+| 16 | PRODUCTION_FINALIZATION_CAPTURE | ☐ no |
+| 17 | BENCHMARK_REVIEW_AND_MAXIMIZATION | ☐ no |
+| 18 | SUBNET_MODEL_AND_DAPP_DEPLOYMENT | ☐ no |
+| 19 | FEE_GAS_ANALYSIS_AND_SUBNET_UNIFICATION | ☐ no |
+| 20 | FEE_MARKET_ALGORITHM_AND_TOKENOMICS | ☐ no |
+| 21 | BALANCE_SETTLEMENT_AND_ECONOMIC_SWEET_SPOT | ☐ no |
+| 22 | TEE_CORRUPTION_DETECTION_AND_SCALING | ☐ no |
+| 23 | SCALING_FACTORS | ☐ no |
+| 24 | NETWORK_WIRE_INTEGRATION | ☐ no |
+| 25 | REAL_TEE_ATTESTATION | ☐ no |
+| 26 | STATE_SHARDING_AND_PIPELINING | ☐ no |
+| 27 | ALL_TEE_PLATFORMS | ☐ no |
+| 28 | REVIEW_TEE_SECURITY_AND_ROADMAP | ☐ no |
+| 29 | CANONICAL_DESIGN_RECORD | ◐ 1 ref (this session) |
+| 30 | NODE_OPERATIONS_GUIDE | ◐ 1 ref (this session) |
+| 31 | REVIEW_METHOD_AND_INTERFACE_GAP | ◐ 1 ref (this session) |
+| 32 | SUBJECT_1_WALLET | ◐ 1 ref (this session) |
+
+**New standing item — §17.1 gap, its own work unit, explicitly not started:**
+
+| # | Item | Status |
+|---|---|---|
+| G-17 | **Audit all 32 `docs/review/NN_*.md` files**: read each in full, determine whether its content is current, superseded by later work, or should be folded into the `docs/guides/` series or `README_WHITEPAPER_UPDATE_TRACKER.md`; mark each in §16 accordingly | ☐ NOT STARTED — flagged, not audited |
+
+**Batch-start (Prompt A) checklist updated**: the full four-file cat should now also note this corpus exists,
+so it is not lost again between sessions the way it was until this exact challenge surfaced it.
+
+
+---
+
+## §17.123 NEW CAPABILITY GAP — G-18: peer-to-peer value transfer does not exist anywhere in settlement — MILESTONE 74 continued
+
+**Found while wiring the faucet (o1/q22), and it's the real blocker — not q1.** `q22`'s checklist entry lists
+its dependency as `🔒 q1`, which is now done. Attempting the actual implementation surfaced that the real
+blocker is one level deeper and was never tracked.
+
+### What's missing, verified exhaustively before concluding
+A faucet's entire purpose is to credit an **arbitrary requesting address** with tokens. Searched every
+balance-crediting site in the node crate (`credit|balance.*+=|balances.insert|increment.*balance`) — every
+single hit is one of exactly two things:
+1. **Fee settlement**: sender debited, **the validator** credited (`settle_and_advance`, confirmed by
+   reading it in full — no reference to `recipient`, `owner`, or `output` anywhere in its body).
+2. **Fast-path delta apply** (`balances.insert` at lines 617/1151): mirrors whatever the *producer* already
+   computed — and the producer's only computation is the same fee settlement in (1).
+
+**`TransactionType::Transfer` and `Transaction.value`/`TransactionOutput.owner` exist as data fields but are
+consumed nowhere** — `TransactionType::Transfer` appears in exactly one place in the whole codebase outside
+tests, and that one place is my own test-fixture code from m71, not production logic. **There is no code
+path anywhere by which submitting a transaction credits a third party the sender names.** The only ways an
+address's balance can increase today are genesis-only `fund()` (explicitly and correctly blocked after the
+first block — confirmed by the existing `independent_nodes_settle_identically...` test's "no minting after
+genesis" assertion) or being the block's validator.
+
+### Why this is not something to improvise inside a faucet task
+This is a core protocol mechanism — balance-conservation invariants, replay protection, interaction with
+sender-sharded lanes, interaction with the existing fee-settlement path — that deserves the same design
+rigor as everything else in this build, not a rushed addition bolted onto "wire the faucet." Building a fake
+`dispense()` that calls the genesis-only `fund()` would be actively wrong (it's explicitly blocked after
+genesis for good reason); building one that reports success without moving any balance would be a lie.
+**Neither is acceptable, so this milestone does not implement it.**
+
+### Recorded as G-18, its own work unit
+| Item | Detail |
+|---|---|
+| What's missing | Peer-to-peer value transfer: a transaction specifying `value` + a recipient must credit that recipient's balance, with the same conservation guarantees fee settlement already has (sender debited exactly what's credited) |
+| Blocks | `o1`/`q22` (faucet dispensing — cannot fund an arbitrary address without this), and more broadly **any wallet-to-wallet payment in the whole system**, which is a gap of first-order importance, not a faucet-specific one |
+| Design questions to resolve, not to rush | Account-balance-ledger transfer (extending the existing `HashMap<Address, Amount>`) vs. object-model transfer (a "coin" object whose `TransactionOutput.owner` changes) — the codebase has *both* patterns available (accounts for gas, objects for everything else) and this decision affects sharding, conflict detection, and settlement determinism |
+| e2e needed | `peer_to_peer_transfer_credits_recipient_debits_sender_exactly`, `transfer_cannot_create_or_destroy_value` (conservation), `transfer_to_self_is_a_no_op_or_rejected` (decide which), `insufficient_balance_transfer_rejected` |
+
+**§17.100 execution order note:** this doesn't currently have a clean slot — it's more foundational than
+WU-04 (interface layer) but was only discovered *through* WU-04. Recording here rather than inventing a
+premature position in the execution order; the next full-cat (Prompt A) pass should decide where it belongs
+relative to WU-05/06/07.
+
+**`o1`/`q22` remain open, correctly blocked on G-18 rather than q1** (the CHECKLIST's stated `🔒 q1`
+dependency was accurate when written but incomplete — q1 was necessary but not sufficient).
+
+
+---
+
+## §17.124 WU-04 q5/q6/q9 — MILESTONE 75 — 1×1 verification
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| q5 | Wire middleware + rate limiting | ☑ **Real 60s sliding-window `RateLimiter`** (was a stub that always returned `Allowed`, discarding its own `key` parameter — found and fixed, not just wired) + **actually applied** to the router (the accepted-but-discarded `_middleware` parameter from m71/q8 is now used) | none |
+| q6 | Wire auth | ☑ **Real `ApiKeyRegistry`** (`BLAKE3(key)→scopes`, constant-time comparison, fails closed on invalid or unregistered-registry cases — was `!key.is_empty()`, found and fixed) + wired into the router as `authenticate_and_rate_limit` | none |
+| q9 | Add tests to untested `auth` | ☑ 10 tests | none |
+| — (found via `00b`, not originally itemized) | *"an API key cannot exceed its scope"* (`00b` Auth, **neg**) | ☑ **caught mid-milestone**: initial wiring validated keys but never checked per-route scope; restructured to a router-wide auth+rate-limit layer plus a **per-route** `require_scope` layer (`/tx`→Write, `/object/:id`→Read); 4 new tests including the exact positive/negative pair `00b` calls for | none — closed before marking q6 done, not left as a rounding-up gap |
+| q13 | Verify `privacy_responses` vs node-level (don't double-enforce) | ☐ still open | ⚠ **`privacy_responses` is still an empty-stub module (confirmed this session)** — nothing to verify against yet; not attempted, not claimed done |
+
+**Real regressions caught and fixed before shipping, not after:**
+- `RateLimiter::check` previously **always returned `Allowed`**, discarding its `key` parameter — a rate limiter that never limited anything. Replaced with genuine per-key sliding-window tracking, poison-safe.
+- `ApiAuth::validate_key` previously accepted **any non-empty string**. Replaced with a real hashed-registry, constant-time-compared implementation.
+- **Scope enforcement was entirely absent** even after the "real" auth was wired — caught by checking `00b` per the standing grep protocol, not by accident. Fixed with a per-route middleware layer before this was marked done.
+
+**Test deltas:** aevor-api 41 → **70** (29 new tests: 13 rate-limiting, 10 auth, 4 HTTP-level gating, 4 HTTP-level scope-enforcement, minus 2 double-counted across categories — exact count verified by full crate test run, not summed by hand). Binary rebuilds clean. node 78/78, e2e 42/42 unaffected. clippy 0.
+
+**WU-04 status: q1/q5/q6/q8/q9 done (5 of 22 code sub-items), q13 correctly still blocked (no backing code to verify against — matches the "doc with no backing code is a capability gap, not a writing task" rule, though this one was already tracked, not newly discovered).**
+
+**Benchmark (N=5): 0.99 / 1.01 / 1.01 / 1.01 / 1.02 — median 1.01, in band, no degradation.**
+
+
+---
+
+## §17.125 WU-04 q2/q10 — MILESTONE 76 — 1×1 verification
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| q2 | Wire GraphQL surface | ☑ Real schema (`async-graphql` + `async-graphql-axum`, added as new deps, confirmed compatible with the existing axum 0.7) — `object` query, `submitTransaction` mutation, **delegating to the same `RestBridge` REST already uses**, not a parallel reimplementation | none |
+| q10 | Add tests to untested `graphql` | ☑ 9 tests (6 schema-level, 3 proving the wired HTTP endpoint) | none |
+| — (self-caught, same class as m71) | Testability | ☑ **first build hardcoded the schema to `TcpNodeConnection`** — the identical mistake from m71's REST handlers. Caught by the compiler when writing tests, fixed the same way: `Query<C>`/`Mutation<C>` generic over `NodeConnection`, `build_schema_over` for tests | none |
+| — (not itemized, but load-bearing) | `/graphql` actually reachable through `RestServer`, not just a bare schema | ☑ wired at `POST /graphql`, merged alongside `/tx`/`/object/:id`, gated by the **same** `authenticate_and_rate_limit` + `require_scope` middleware from m75 — proven via 3 HTTP-level tests, not asserted | none |
+
+**Environment issues hit and correctly diagnosed, not misattributed to code:**
+- A **disk-full failure mid-build** (100% full, 188K free) surfaced as a rustc `--error-format=json` exit
+  101 with no readable message in the first pass — checked `df -h` before assuming a code regression,
+  reclaimed 9.7GB via `cargo clean`, rebuilt clean.
+- **Backgrounded long-running cargo commands died silently** between tool calls (no process survives a
+  background `&` across separate bash invocations in this environment) — caught by checking `ps aux` when
+  a poll showed no progress, not assumed to still be running. Switched to synchronous, properly-timed-out
+  commands for the remaining verification.
+
+**Test deltas:** aevor-api 70 → **79** (9 new: 6 schema-level + 3 HTTP-level). Standalone binary rebuilds
+clean with the new dependencies. node 78/78, e2e 42/42 unaffected. clippy 0 (2 genuine warnings from this
+milestone's own code fixed — an `unused_async` false-positive pair correctly `#[allow]`'d with rationale
+since async-graphql's `#[Object]` trait requires the signature regardless of whether a given resolver
+currently awaits anything, and one real unused import; 1 pre-existing, unrelated `websocket` warning noted,
+not fixed, consistent with prior milestones' scope discipline).
+
+**WU-04 status: q1/q2/q5/q6/q8/q9/q10 done (7 of 22 code sub-items).** Remaining: q3 (gRPC), q4 (WebSocket
+— note `websocket` module already exists per the pre-existing warning found this milestone, status
+unverified), q7 (multi-network routing), q11/q12/q13 (versioning/privacy_responses tests + the
+still-blocked double-enforcement check), q14–q21 (named e2e + the Part-4 doc set), o/p/z12 items.
+
+**Benchmark (N=5): 1.02 / 0.95 / 1.04 / 1.01 / 1.00 — median 1.01, in band, no degradation.**
+
+
+---
+
+## §17.126 REMAINING WORK, WU-01 THROUGH WU-04 — compiled from this session's own audits, not re-derived
+
+Requested explicitly: a single, honest account of what is left in each unit worked so far, before moving on.
+
+### WU-01 — Security ↔ TEE + the defense layer: ◐ PARTIAL, more open than done
+| Sub-item | Status |
+|---|---|
+| i1 REMOVE `aevor-security::slashing` | ☑ m61 — **granular table mark was stale until this session; corrected** |
+| i2 confirm canonical slasher | ☑ (confirmed in review + e2e) |
+| i3 `SlashingConfig` as params | ☐ |
+| **i4–i11** wire `threat_detection`, `mitigation`, `byzantine`, `network_security`, `tee_integrity`, `cross_platform`, `audit`, `validation` | ☐ **all eight open** — this is the bulk of WU-01 and none of it has been started |
+| i12 `security::auth` vs `client::auth` boundary | ☐ — **note:** `aevor-api::auth` (m75) is a *third* auth surface now; this boundary check should be re-scoped to three-way, not two, when picked up |
+| i13–i18 (6 named e2e) | ☐ all open |
+| DOCS (9.08, 9.03, 6.5g, 9.07, ADD-11) | ◐ 9.07 done (m61), ADD-11 done (m72) — 3 of 5 still open |
+
+**Honest summary: WU-01 is ~15% done** (the slashing consolidation only). The defense-layer wiring itself — the actual point of the unit — has not been started.
+
+### WU-02 — Core foundation adoptions + 5th privacy level: ◐ PARTIAL, further along
+SecretShared privacy level (m62) and r4/r5/r6 validator-set adoption (m63) are done. r1/r3 and the remainder
+of the `(r)` consolidation table were never fully re-audited item-by-item in this session — **flagged, not
+verified**: a future session should re-grep `### (r)` in full before assuming anything beyond r4/r5/r6.
+
+### WU-03 — The Execution-DAG move: ✅ DONE except `u5`
+Confirmed done in §17.110/§17.114 across m64–m70: the move itself, the additive-multiset commitment fix, the
+flow-attestation binding, the lazy-registration correction. **`u5`** (tidy the internal conflict
+representation across dependency/conflict/micro_dag) is the one remaining item — explicit non-blocking
+housekeeping, not re-verified this session.
+
+### WU-04 — Subject 2, the interface layer: ◐ PARTIAL, 7 of 22 code sub-items
+Done: q1 (REST↔client↔node), q2 (GraphQL), q5 (rate limiting), q6 (auth), q8 (the binary), q9 (auth tests),
+q10 (graphql tests). **Open: q3 (gRPC), q4 (WebSocket — module exists per a stray warning found in m76,
+status unverified), q7 (multi-network routing), q11/q12 (versioning/privacy_responses tests — the latter
+blocked, see below), q13 (blocked), q14–q21 (named e2e + the 28-doc Part 4 set), all of (o) faucet except
+o2, all of (p) except p6/p7/p10, z12.**
+
+**Two items are blocked on gaps outside WU-04's own scope, not merely unstarted:**
+- **q13** (`privacy_responses` vs node-level double-enforcement) — cannot be verified because
+  `privacy_responses` itself is still an empty-stub module with no logic to check.
+- **o1/q22** (faucet dispensing) — blocked on **G-18** (§17.127 below), not on anything within WU-04's own
+  power to fix.
+
+---
+
+## §17.127 CARRIED-FORWARD FINDINGS FOR WU-05 THROUGH WU-22
+
+**Read this before starting any of WU-05–22.** Each finding below cost real debugging/investigation time to
+establish and is stated as a fact, a proof, or a corrected design — not a preference. Re-deriving,
+contradicting, or silently reverting any of these in a future session would repeat work already done, or
+worse, reintroduce a bug already found and fixed once. Each entry names exactly which future sub-items it
+binds.
+
+### FINDING 1 — G-18: no peer-to-peer value transfer exists anywhere in settlement
+**The single most consequential finding of this build phase so far.** Verified exhaustively (§17.123): every
+balance-crediting code path in the node crate is either genesis-only `fund()` (blocked after the first
+block) or fee-settlement crediting the block's **validator**. `TransactionType::Transfer` and
+`TransactionOutput.owner` exist as data but are consumed nowhere. **No transaction can credit an arbitrary
+recipient the sender names.**
+
+**This blocks, directly or as a precondition, far more than the faucet:**
+- **WU-07** `w11` consensus economics, `w16` economics layering, `8.03` staking doc — validator rewards
+  currently work (that IS the existing fee-credit path), but any economics model assuming general
+  account-to-account movement needs this first.
+- **WU-10** `d1` the full gas/tokenomics sweet-spot e2e, `d3` the gas/tokenomics correlation doc — cannot be
+  honestly completed without knowing how value actually moves end-to-end.
+- **WU-13** `k3` treasury — **a treasury that cannot pay anyone is not a treasury.** Treasury spend is a
+  value-transfer operation; this is flatly blocked, not merely related.
+- **WU-15** `l1` bridge lock/mint records — verify explicitly whether bridge minting uses a *separate*
+  mechanism from general transfer (it may, since minting is state creation rather than a transfer between
+  existing balances) — **do not assume it is unaffected; check it against this finding before building it.**
+- **WU-22** the entire DeFi hub (Phase 1: DEX, Lending, Perps, etc.) — **all of DeFi requires peer-to-peer
+  value movement as a precondition.** This is the ultimate downstream consumer; none of Phase 1 can
+  meaningfully function until G-18 is resolved.
+
+**Recommendation, not a decision:** given how many future units this touches, resolving G-18 plausibly
+deserves its own work unit inserted into the execution order before WU-07, rather than being fixed
+incidentally inside whichever unit reaches it first. This is flagged for the next full-cat (Prompt A) pass
+to decide, not unilaterally reordered here.
+
+### FINDING 2 — the Execution DAG's design is now settled; do not re-litigate it
+Three separable, hard-won properties, each proven by a real regression caught and fixed:
+- **Additive multiset hash, not XOR** (m65) — order-independent, mergeable, and — critically — **collision-
+  resistant in a way XOR was not** (XOR self-cancelled and never committed to edges at all).
+- **Lazy node registration** (m70/§17.114) — a transaction contributes to the flow commitment **only** on
+  its first actual cross-contract call; registering empty-call transactions was tried, found to add cost for
+  zero security value, and removed.
+- **Flow commitment is bound into the SAME attestation digest as the outcome** (m67) —
+  `BLAKE3(outcome_digest ‖ flow_commitment)`, checked by the verifier as one combined value. A real
+  regression shipped in the same milestone that introduced this (the verifier checked `outcome_digest`
+  alone) and was caught before merging.
+
+**Binds:** WU-08's `v4` (pipeline, 7-stage) and `v13` (the ComposedExecutor-evolution decision) — this is
+where `CrossContractTracer` needs to be **instantiated and automatically driven** (§17.109's A1–A5, still
+open) as that pipeline work lands. Any redesign of the pipeline must preserve all three properties above,
+not rediscover them.
+
+### FINDING 3 — proven: conflict detection must stay a single unified pass, never split by transaction kind
+§17.116 modeled this exactly, not argued it: splitting Micro-DAG conflict detection into separate
+plain-vs-contract structures either costs **identically** (if kept sound, since checking every pair once
+sums to the same total regardless of partitioning) or becomes **unsound** (if made cheaper, by skipping the
+cross-group check — and real object sharing between the groups makes that check load-bearing, not
+optional).
+
+**Binds:** WU-08's `v3` (resource-aware scheduler) — resource-awareness may be layered *on top of* the
+single conflict pass (e.g., prioritizing which independent set runs first), but must never fragment the
+conflict-checking itself into per-resource-type sub-detectors. WU-16's `x2` (tuning
+`PARALLEL_CONFLICT_THRESHOLD`) — the threshold tunes *when* to parallelize, never *how many* conflict
+detectors exist; there is exactly one, permanently.
+
+### FINDING 4 — the real fast-path/slow-path split lives at read/write-set construction, not conflict detection
+The corrected understanding from §17.116: plain and contract-calling transactions should be **classified**
+(cheap, static, `aevor_vm::path_classifier::PathClassifier`, built and tested m71) before the expensive part
+— **not** routed to different conflict engines. The classifier fails toward `Slow`, never `Fast`, on anything
+it cannot fully account for.
+
+**Binds directly, as a blocking security constraint — the most important placement in this whole
+document:** WU-10's `c6` (`objects`), `c7` (`context`), `c8` (`memory`) are exactly where cross-contract
+**object access** would get wired for the first time (confirmed §17.114: the interpreter currently has *no*
+storage backend at all, so this gap is dormant, not live — but it stops being dormant the moment these
+sub-items land). **When they do: cross-contract object access MUST be gated by the transaction's declared
+`ReadWriteSet` — extended by the (not-yet-built) transitive-closure walk the classifier feeds — from the
+very first commit that wires it, never added temporarily-ungated "to get something working first."** Skipping
+this gate for even one milestone would make the pre-execution conflict-rejection guarantee — this project's
+central scaling claim — actively false for any transaction that calls another contract.
+
+### FINDING 5 — G-16: TEE hardware acceleration exists, tested, completely unwired
+`aevor-tee::acceleration` (AES-NI/ARM Crypto/SIMD detection) has zero external references anywhere in the
+workspace. Confirmed to predate and be unaffected by all DAG/execution work done this session.
+
+**Binds:** best placed inside WU-10 (VM cleanup) — but **only after WU-12's `m3`/`m6` (the new bytecode ISA
+and shared IR) stabilize.** Wiring acceleration to a bytecode target about to be redesigned wastes the work;
+sequence it after, not concurrently with, WU-12's early items.
+
+### FINDING 6 — the benchmark methodology corrections apply to every unit's own close-out, not just past milestones
+Six documented mistakes (`ADD10-benchmark-methodology.md`, all six now written up with the lesson each
+teaches), the most recent being: **"not found" is only as good as the corpus actually searched** —
+conversation transcripts and the actual repository (`docs/review/`) are different corpora, and m73/m74
+together are the direct evidence (a real modeled figure existed in the repo the whole time; the first search
+only checked transcripts and wrongly concluded it didn't exist anywhere).
+
+**Binds every future unit's "run the benchmarks" close-out step** — N≥5 always, not just the standing
+lane-independence check; search the actual repo before any "not found" claim. **Binds WU-16 specifically and
+heavily**: `x1`/`x3` (benchmark the parallel/sequential crossover, prove parallel beats sequential) is
+*entirely* a benchmarking exercise, and real N=5 baseline data already exists in `BENCHMARK_LEDGER.md` for
+adjacent benchmarks (`bench_state_sharding_scaling`, `bench_sharded_verification_scaling`,
+`bench_multi_lane_round`) — reference the ledger's real medians rather than re-deriving from a fresh single
+run. **Binds WU-07** the same way the modeled-aggregate finding already does (confirmed already correctly
+tracked as blocked on a devnet; when that devnet exists, the real per-lane (~11.7k) and per-verifier
+(~1.0–1.16M) rates already measured N=5 are the baseline to validate the live multi-node numbers against,
+not fresh guesses).
+
+### FINDING 7 — auth/rate-limiting/scope patterns are now established; reuse them, do not reinvent a fourth version
+m75 found and fixed **two stubs masquerading as real security logic** (a rate limiter that always allowed
+everything, an auth check that accepted any non-empty string) — both now real: hashed-registry
+constant-time-compared auth, genuine sliding-window rate limiting, fails-closed on an invalid key (never
+silently downgrades to unauthenticated), and per-route scope enforcement (`00b`'s explicit requirement — a
+Read-scoped key must not exceed into Write routes).
+
+**Binds:** WU-04's own still-open `q3` (gRPC), `q4` (WebSocket), `q7` (multi-network routing) — these must
+apply the **same** `ApiKeyRegistry`/`RateLimiter`/scope-check machinery, not stub out a third and fourth
+version. **A second, equally important pattern from the same milestones: generic-over-`NodeConnection` for
+testability was independently rediscovered twice** (REST handlers, m71; GraphQL resolvers, m76 — both first
+drafts hardcoded to `TcpNodeConnection` and had to be generalized after the mistake was caught by the
+compiler while writing tests). **`q3`'s gRPC service should be written generic from the first draft**,
+not as a third occurrence of the same avoidable rewrite.
+
+### FINDING 8 — GraphQL delegates to `RestBridge` rather than reimplementing; the same applies to gRPC
+m76's GraphQL resolvers call the identical `RestBridge::submit`/`query_object` REST uses — there is exactly
+one place in the codebase that decides whether a proof verifies or a transaction was forwarded unmodified.
+
+**Binds:** `q3` (gRPC) should follow the identical delegation pattern — a thin gRPC service translating to
+`RestBridge` calls, not a third independent submit/verify implementation.
+
+### FINDING 9 — compare-superset discipline applies to every remaining removal/consolidation item
+The lesson cost two real capability losses to learn (m64's `ExecutionLaneManager`, only caught on
+self-re-audit; the earlier XOR replacement without evaluating what it was good at first, m65).
+
+**Binds every remaining DELETE/consolidate sub-item**, explicitly: WU-09's `p1`/`p2` (delete
+`differential_privacy`/`privacy` DP modules), WU-10's `c2` (remove `move_runtime` duplicate) and `e1`
+(delete `aevor-client::privacy`). Each must get the same feature-by-feature comparison table before removal
+that m64's second audit belatedly applied — not assumed safe because a prior review flagged it as
+"duplicate" in passing.
+
+### FINDING 10 — doc-alias duplicate-mark drift is a recurring, not one-off, failure mode
+Caught three separate times (m67 `10.02b`, m72 five instances at once, m74 the 32-file `docs/review/`
+corpus). **Standing practice: grep every alias of a doc before marking any of them done, in the same pass.**
+
+**Binds any future unit whose DOCS row lists one topic under two index numbers** (slash-separated in this
+checklist's own notation) — a real, present risk in: WU-05 (`t19/10.08`, `10.08b/ADD-7`), WU-06
+(`y18/10.13`, `10.13b/ADD-5`), WU-16 (`aa11/10.19`, `5.xx/ADD-3`). Each of these is exactly the pattern that
+produced the drift before.
+
+### FINDING 11 — G-17: 32 pre-existing `docs/review/NN_*.md` files remain unaudited
+Not bound to any single future WU — this is a standing item for the **next full four-file cat (Prompt A)
+pass** to actually undertake, not a per-unit concern. Restated here only so it isn't lost between now and
+then.
+
+### Operational notes (not findings about the system, findings about running sessions on it)
+- **Disk fills to 100% during large/binary builds** (hit repeatedly: m62, m69, m71, m76). Check `df -h`
+  before assuming any unexplained compile failure is a code regression; `cargo clean` reliably reclaims
+  several GB.
+- **Backgrounded long-running `cargo` commands do not survive between separate tool calls in this
+  environment** (discovered m76) — a background job silently dies when the invoking tool call returns.
+  Prefer synchronous commands with an explicit `timeout`, not `&` plus polling across calls.
+
+
+---
+
+## §17.128 WU-04 q3 — MILESTONE 78 — 1×1 verification
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| q3 | Wire gRPC surface | ☑ Real `.proto` (`SubmitTransaction`, `QueryObject`), compiled via `tonic-build`, implemented by `AevorGrpcService<C: NodeConnection>` delegating to the same `RestBridge` REST/GraphQL use | none |
+| 4.19 | **DECISION owed: expose gRPC or not** | ☑ **resolved explicitly, in writing** — yes, exposed; reasoning recorded in the new doc rather than left implicit | none |
+| — (Finding 7, applied not just cited) | Generic-over-`NodeConnection` from the first draft, not a third rewrite | ☑ `AevorGrpcService<C>` was generic from the start — no rewrite needed this time | none |
+| — (Finding 8, applied not just cited) | Delegate to `RestBridge`, don't reimplement | ☑ both RPCs call `RestBridge::submit`/`query_object` directly | none |
+| — (new, real environment finding) | — | ⚠ **`protoc` is not installed in this sandbox by default** — installed via `apt-get install protobuf-compiler` mid-milestone. **Recorded as a genuine build-dependency requirement for any deployment/CI building `aevor-api` from source**, not silently worked around | documented in `4.19-grpc-interface.md`, not yet added to any deployment doc — tracked |
+| — (new, honestly scoped out) | gRPC gated by the same auth/rate-limit/scope middleware as REST/GraphQL | ☐ **not done** — gRPC currently has no gating at all; stated plainly in the doc as remaining work, not implied complete | real gap, tracked |
+
+### Two real mistakes caught before shipping
+1. **`[build-dependencies]` inserted mid-`[dependencies]` table** — broke the TOML structure entirely
+   (everything after it silently became part of the wrong table). Caught by reading the file back after the
+   edit rather than assuming the edit was correct — full rewrite of `Cargo.toml` fixed it cleanly.
+2. **`main.rs` fallout from the new signatures** — `GrpcServer::new` gained a `node_addr` parameter and
+   `serve()` became `async`, exactly the same shape of change REST went through at q8. Fixed by hoisting the
+   already-existing `backend_addr` parse to a shared scope so REST and gRPC both bridge to the identical
+   node address rather than each parsing `cli.backend` independently.
+
+**Test deltas:** aevor-api 79 → **85** (6 new: 2 capability, 4 security/negative). Standalone binary rebuilds
+clean with all three transports together. node 78/78, e2e 42/42 unaffected. Generated-code clippy noise
+(10 warnings, all inside tonic's own generated output, none in authored code) suppressed with a targeted,
+explained `#[allow]` on the `include!` site — my own code contributes 0 warnings, confirmed separately.
+
+**WU-04 status: q1/q2/q3/q5/q6/q8/q9/q10 done (8 of 22 code sub-items).**
+
+**Benchmark (N=5): 0.99 / 1.00 / 1.00 / 1.01 / 0.99 — median 1.00, in band, no degradation.**
+
+
+---
+
+## §17.129 EXPLICIT REORDERING DECISION — MILESTONE 79: WU-10 c6/c7/c8 pulled ahead of WU-04's remainder
+
+**Decision, made with the person, recorded rather than silently applied:** the standing execution order
+(§17.100/A3) sequences WU-10 (VM cleanup) after WU-05–09. Re-examined against the actual state of the VM:
+`AevorVm::execute` has **zero connection to any storage backend** — not a limitation of the current
+minimal ISA, a total absence. WU-12 (the 5-language compiler) would generate bytecode for a VM that still
+cannot touch a persisted object; WU-04's remaining items (`q4` WebSocket, `q7` multi-network routing) are
+peripheral transport surfaces on an already-functioning REST/GraphQL/gRPC base.
+
+**`WU-10`'s `c6` (`objects`) is pulled ahead as the next work item.** This does not abandon WU-04 (q4/q7
+remain open, tracked, resumable) — it is a priority call: object access is the more foundational gap.
+**§17.127 Finding 4 governs this work absolutely**: cross-contract object access must be gated by the
+declared `ReadWriteSet` from the first commit.
+
+
+---
+
+## §17.130 WU-10 c6 — MILESTONE 79 — 1×1 verification
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| c6 | `objects` — keep + e2e | ☑ **`GatedObjectStore`** — real bridge to `aevor_storage::objects::ObjectStore` (not a new storage layer), gated by the declared `ReadWriteSet` per §17.127 Finding 4 | ◐ **honest, stated gap**: the interpreter's own instructions don't yet call through this gate during execution — this closes the storage-bridge-and-gate half, not the full VM-instruction wiring |
+| — | Capability + security e2e | ☑ 15 tests (9 new), including the exact property this exists for: a read-only-declared object cannot be written, checked directly against the backend (not just the return value) | none |
+| — | Doc | ☑ `part10-protocol/c6-gated-object-store.md`, explicitly scoping what remains rather than implying completion | none |
+
+**Also fixed this milestone (found while grepping the parent `(c)` clause, same drift class caught twice
+before):** `c5` (`cross_contract`) was marked entirely ☐ despite 17 real unit tests existing since
+m66/m67/m70 — corrected to ☑ code / ☐ e2e (genuinely no node-level e2e exists yet) / ◐ doc (covered within
+the Execution-DAG docs, not its own entry) rather than left stale.
+
+**Environment issue, same pattern, correctly diagnosed again:** e2e hit the disk-full linker crash mid-run
+(100% full, 9.6MB free) — checked `df -h` before assuming a code regression, reclaimed 9.6GB via
+`cargo clean`. **New technique used successfully**: backgrounded the rebuild via `nohup ... &` (not plain
+`&`, which was confirmed in m76 to die silently between tool calls) and polled it — the process survived
+across multiple separate tool invocations this time, confirmed via `ps aux` at each poll.
+
+**Test deltas:** aevor-vm 119 → **128**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42
+confirmed (after the clean rebuild). clippy 0.
+
+**Explicit reordering decision executed** (§17.129): this milestone worked WU-10's `c6` ahead of WU-04's
+remaining `q4`/`q7` — documented, not silent. WU-04 remains resumable at 8 of 22.
+
+**Benchmark (N=5): 1.02 / 0.91 / 1.00 / 1.00 / 0.95 — median 1.00, in band, no degradation.**
+
+
+---
+
+## §17.131 WU-10 c6 — MILESTONE 80 — c6 fully closed: the interpreter now genuinely touches real objects
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| c6 (completing m79's stated remainder) | Wire actual VM instructions to invoke `GatedObjectStore` during execution | ☑ **`ObjRead`/`ObjWrite` added to the ISA**; `Interpreter::execute_with_objects` — a real, self-contained method (documented tradeoff: not sharing the loop with `execute`, since this 20-instruction ISA is explicitly bridging code ahead of WU-12's real contract ISA) | none |
+| — | `execute()` (existing, ~100+ call sites) unaffected | ☑ confirmed untouched — fails closed with a clear error if a program contains the new instructions, rather than silently no-op | none |
+| — | Capability + security e2e at the interpreter level, not just the gate's own unit tests | ☑ 10 new tests: full write-then-read-back roundtrip through real bytecode, owner-preservation on re-write, fails-closed via plain `execute()`, undeclared read/write refused (with storage-never-touched verified directly), a read-only declaration still cannot be written **through the interpreter** (re-proving the gate's core property end-to-end, not just in isolation), gas costing reflects real storage cost, and a bytecode-codec roundtrip guarding the opcode renumbering | none |
+| — | Doc updated to reflect the interpreter wiring, not left describing only the gate | ☑ `c6-gated-object-store.md` updated | none |
+
+### A real bug caught by the tests, investigated rather than patched blindly
+First test run: 27/28 passed, 1 failed. `an_undeclared_object_write_never_reaches_storage` asserted the
+refusal reason would be `access: "write"`, but with *nothing* declared, `ObjWrite`'s internal pre-read (to
+preserve an existing object's owner) fails at the **read** gate first — a `"write"`-specific reason is
+never reached. **Investigated before fixing**: confirmed this is correct, intentional behavior (writes
+already imply read-visibility per `GatedObjectStore`'s existing design, proven by
+`an_object_declared_for_writing_can_also_be_read` in m79), not a defect. Fixed the test's assertion to check
+the property that actually matters — refused, and storage never touched — rather than a specific,
+incidentally-wrong error variant. **Documented this surfaced property explicitly**: a transaction declaring
+only `writes` (no `reads`) for an object cannot actually write it, because the pre-read check runs first.
+
+### A real renumbering, checked for safety before applying
+Adding two new opcodes at `0x0E`/`0x0F` required shifting the three TEE opcodes from `0x0E–0x10` to
+`0x10–0x12`. **Checked the whole workspace for any hardcoded raw opcode byte value before assuming this was
+safe** — none found; the codec is only ever driven through the `Instruction` enum, never tested against
+literal bytes. A new test (`bytecode_roundtrip_preserves_obj_instructions`) now guards this specific
+regression class going forward.
+
+**Test deltas:** aevor-vm 128 → **138**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42.
+clippy 0.
+
+**`c6` is now fully closed** (both the storage bridge and the interpreter wiring). **WU-10's next natural
+sub-item is `c7` (`context`) — which m79/m80's own "known limitation" note identifies as exactly what's
+needed to close the placeholder-owner gap on newly-created objects.**
+
+**Benchmark (N=5): 0.99 / 0.99 / 1.02 / 0.98 / 1.03 — median 0.99, in band, no degradation.**
+
+
+---
+
+## §17.132 WU-10 c7 — MILESTONE 81 — real object ownership, closing m80's documented placeholder gap
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| c7 | `context` — keep + e2e | ☑ `Interpreter::execute_with_objects` now takes `tx_context: &TransactionContext`; a new object's owner is the real `tx_context.sender`, not the `Address([0u8;32])` placeholder m80 documented honestly | ◐ **narrower than the full clause**: only `TransactionContext.sender` is wired into execution — `BlockContext`, `TeeContext`, and `VmPrivacyContext` (all part of the fuller `VmExecutionContext`) remain unconsumed by the interpreter, stated below rather than implied complete |
+| — | Capability test proving the real property | ☑ `a_new_objects_owner_is_the_real_sender_not_a_placeholder` — different senders produce different owners, explicitly checked against the old zero placeholder too | none |
+| — | Security/negative: a re-writer must not silently become the owner | ☑ **found that the existing `writing_to_an_existing_object_preserves_its_owner` test (m80) already covered this**, and — because it already used two different sender bytes — became genuinely meaningful only now that ownership is real (previously both writes shared the same placeholder, so "preservation" was trivially true regardless of the code's correctness) | none — strengthened its comment to state this explicitly rather than leave the upgrade in meaning implicit |
+| — | Doc | ☑ `c6-gated-object-store.md` updated in place | none |
+
+### Why this was safe to do as a signature change rather than a new parallel method
+`execute_with_objects` was added only last milestone, with no callers besides its own tests. Extending its
+signature now — before anything else could depend on the old shape — is exactly the point at which a
+signature change is cheap. Confirmed via the build's own exhaustive-argument check: all 8 existing call
+sites were this session's own tests, none external.
+
+**Test deltas:** aevor-vm 138 → **139**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42.
+clippy 0.
+
+**Honest scope stated, not implied:** this closes the *ownership-assignment* slice of `c7`, which was
+specifically what m80 flagged as the blocking gap. The fuller `VmExecutionContext` (block height for
+time-locked logic, TEE state for enclave-gated objects, privacy context for object-level privacy
+enforcement) is not yet threaded through execution — real, open work, not silently rounded into "c7 done."
+
+**Benchmark (N=5): 0.97 / 1.05 / 1.02 / 1.01 / 1.00 — median 1.01, in band, no degradation.**
+
+
+---
+
+## §17.133 WU-10 c8 — MILESTONE 82 — bounded memory, closing the third and final module in the (c) trio
+
+### 1×1 — expected → delivered → gap
+| Sub-item | Expected | Delivered | Gap |
+|---|---|---|---|
+| c8 | `memory` — keep + e2e | ☑ `Alloc` now refuses via `VmError::MemoryCapacityExceeded` once `PrivateHeap`'s configured capacity would be exceeded, rather than growing an unbounded `Vec<u64>` | ◐ **narrower than the full clause, stated honestly**: `PublicHeap`/`PrivateHeap` separation and `MemoryIsolation`/TEE-protected regions remain unenforced — only the raw capacity limit is |
+| — | Capability test | ☑ `alloc_under_capacity_succeeds` | none |
+| — | Security/negative | ☑ 3 tests: exact refusal figures (not silently capped), no partial growth on a refused allocation, zero-capacity refuses everything | none |
+| — | Doc | ☑ appended to `c6-gated-object-store.md` in place | none |
+
+### A real self-inflicted syntax error, caught by the build (not by review) and fixed precisely
+Mid-edit, an `str_replace` consumed a function's `#[test] fn name() {` signature line as part of its
+match boundary without reproducing it in the replacement — orphaning that function's body under the
+previous test's closing brace. **The compiler caught this immediately** (`unexpected closing delimiter`) —
+diagnosed by reading the exact surrounding lines rather than guessing, and fixed by reinserting the missing
+signature line precisely. Left here as a reminder that `str_replace` boundaries need care on both sides of
+an edit, not just the anchor being matched.
+
+**Test deltas:** aevor-vm 139 → **143**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42.
+clippy 0.
+
+**`c6`, `c7` (ownership-assignment slice), and `c8` (capacity slice) are now all closed.** The `(c)` module
+table's remaining items (c1–c4, c9–c10) and the fuller `VmExecutionContext` threading (block height, TEE
+state, privacy context — noted as open in both c7 and c8's docs) remain, not claimed complete.
+
+**Benchmark (N=5): 1.02 / 1.00 / 1.01 / 1.00 / 0.99 — median 1.00, in band, no degradation.**
+
+
+---
+
+## §17.134 WU-10 privacy-gate wiring — MILESTONE 83 — the "fuller context" piece that actually mattered
+
+### What was delivered
+Checking what `TeeContext`/`VmPrivacyContext` actually connect to (the explicit "fuller context threading"
+ask) surfaced the real, higher-value gap: a whole `aevor_vm::privacy` module (`PrivacyBoundaryEnforcer`,
+`MixedPrivacyExecutor`) existed, real and tested, but disconnected from `ObjRead`/`ObjWrite` — **a
+`Confidential` object was readable and writable from plain non-TEE execution exactly like `Public`.**
+Wired: `record.metadata.privacy_level.requires_tee()` checked against `self.state.tee_active` on every
+object access, refusing with the existing `VmError::PrivacyViolation` (no redundant new variant needed).
+
+### 1×1 — expected → delivered → gap
+| Item | Expected | Delivered | Gap |
+|---|---|---|---|
+| Privacy-level enforcement on object access | Connect `PrivacyLevel::requires_tee()` to `ObjRead`/`ObjWrite` | ☑ both instructions gated; a re-write inside TEE preserves privacy level (no silent downgrade) | none |
+| `BlockContext` threading | Thread block height/timestamp through execution | ☐ **not done** — no instruction exists yet to consume it; threading data with no consumer would repeat the exact "disconnected struct" pattern this whole build has been fixing, not close it | recorded as open |
+| Security tests | Capability + negative, including the "entered-then-exited" edge case | ☑ 6 tests | none |
+| Doc | Updated in place | ☑ | none |
+
+### ⚠ NEW FINDING — a doc-vs-code mismatch, same class as the old auth stub, flagged not fixed here
+`SelectiveDisclosureVm::is_authorized`'s doc comment: *"Full implementation: verify viewer against the
+object's disclosure policy."* The actual code: `level == PrivacyLevel::Public` — unconditionally, regardless
+of `viewer` or any disclosure grant. This is the same class of issue as m75's `ApiAuth::validate_key`
+(`!key.is_empty()` behind a claim of real validation). **Not fixed opportunistically in this milestone** —
+recorded as its own item so it gets the same dedicated treatment `auth` did, not folded silently into
+someone else's scope.
+
+| # | Item | Status |
+|---|---|---|
+| G-19 | `SelectiveDisclosureVm::is_authorized` claims full disclosure-policy verification in its doc comment; the code only ever returns `true` for `Public` objects | ☐ NOT STARTED — flagged, not fixed |
+
+**Test deltas:** aevor-vm 143 → **149**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42.
+clippy 0.
+
+**Honest reframing of the "fuller context threading" ask**: the highest-value piece was not literally
+threading `BlockContext`/`TeeContext` structs through (which would have added data with nothing to consume
+it) — it was connecting the privacy-level check that already existed in spirit (`PrivacyLevel::requires_tee`,
+`PrivacyBoundaryEnforcer`) but was never wired to the one place that actually needed it. Real `BlockContext`
+threading remains open, honestly, pending an instruction to read block height in the first place.
+
+**Benchmark (N=5): 0.94 / 1.01 / 1.01 / 0.98 / 0.99 — median 0.99, in band, no degradation.**
+
+
+---
+
+## §17.135 WU-10 — MILESTONE 84 — `CurrentHeight`: the first real block-context instruction
+
+### What was delivered
+`CurrentHeight` added to the ISA: pushes `block_context.height.0` onto the stack — the first genuine
+consumer of block context in this interpreter. `execute_with_objects` gained a fifth parameter,
+`block_context: &BlockContext`. Plain `execute()` fails closed on it, consistent with `ObjRead`/`ObjWrite`.
+
+### 1×1 — expected → delivered → gap
+| Item | Expected | Delivered | Gap |
+|---|---|---|---|
+| Real block-height instruction | A genuine consumer for `BlockContext`, closing the gap m83 flagged as open | ☑ `CurrentHeight`, wired and tested | none |
+| Capability proof beyond a bare value | Real arithmetic integration | ☑ vesting-style computation (`unlock_height − current_height`), plus a distinct-heights test guarding against a hardcoded value | none |
+| Doc | Updated in place | ☑ | none |
+
+### Mistakes hit this milestone, all caught immediately and fixed precisely, none shipped
+1. A doc-comment edit duplicated its own `# Errors` section, stranding an `#[allow]` attribute mid-comment
+   — caught on review, fixed.
+2. **The same class of bug as m84's predecessor (m83), a second time**: an `str_replace` consumed a test
+   function's signature line without reproducing it, orphaning its body under the previous test's closing
+   brace. Caught immediately by the compiler (`unexpected closing delimiter`), diagnosed by reading the
+   exact surrounding lines, fixed precisely. **Noted plainly rather than only fixed**: this is the second
+   occurrence of this exact mistake class this build phase — worth extra care on `str_replace` boundaries
+   going forward, not just a note after the fact each time.
+3. A genuine Rust borrow-checker error (a temporary dropped before use) — fixed by binding it to a variable.
+4. A wrong type reference (`ConsensusTimestamp`'s real module/field shape) — fixed by reading the actual
+   definition rather than guessing a second time.
+5. TEE opcodes renumbered a second time (`0x10–0x12` → `0x11–0x13`) — checked the whole workspace for
+   hardcoded raw opcode bytes before trusting this was safe, same discipline as the first renumbering (m80).
+
+**Test deltas:** aevor-vm 149 → **153**. aevor-execution 108/108 and node 78/78 unaffected. e2e 42/42.
+clippy 0.
+
+**Benchmark (N=5): 0.99 / 0.98 / 1.01 / 1.03 / 0.83.** One individual ratio (0.83) sits outside the
+0.90–1.10 band but within the previously-measured noise floor (0.77–1.12, established m56/m58) — the gate
+is the median of 5, not any single ratio. **Sorted: [0.83, 0.98, 0.99, 1.01, 1.03] → median 0.99, in band,
+no degradation.** Stated explicitly with the calculation shown, not silently passed over.
+
+### The (c) trio, now fully wired end to end
+`c6` (objects), `c7` (context/ownership), `c8` (memory/capacity), object-level privacy/TEE enforcement, and
+now real block-height access — every module in the object/context/memory trio genuinely connects to
+executable bytecode, closing what m79 through m84 opened.
+
+
+---
+
+## §17.136 MAJOR FINDING — MILESTONE 85: the real node's attestation is a SEPARATE, PARALLEL system from EnclaveExecutor — the Execution DAG's flow commitment is unreachable
+
+**Requested: "ensuring we do capture macro micro and execution dag first around it all."** Investigated
+precisely rather than assumed connected. Confirmed:
+
+- **Micro-DAG**: connected — pre-execution conflict rejection (`process_program_batch` PASS 1, unrelated to
+  this session's changes) AND now object-access gating via `GatedObjectStore` (m85's own fix, same
+  `ReadWriteSet`).
+- **Macro-DAG**: connected — real block height now reaches the VM via `BlockContext` (m85).
+- **Execution DAG: NOT connected, and the reason is deeper than "nobody wired it."**
+
+### The precise finding
+`node::engine::NodeEngine.executor: ComposedExecutor` — not `EnclaveExecutor`. Grepped the entire `node`
+crate for `EnclaveExecutor`, `execute_attested`, `TeeRuntime`, `determinism_for`: **zero matches, all four.**
+
+**The real, running node uses a separate, independently-built attestation type**, `node::engine::
+ExecutionAttestation` — a genuinely sophisticated mechanism with real hardware evidence support
+(`tee_evidence: Option<AttestationEvidence>` for Nitro/SGX/SEV-SNP/PSA/Keystone, "production-first," falling
+back to a simulation signature off-hardware). Its attested body is `producer ‖ prior_root ‖ new_root ‖
+tx_commitment ‖ balance_commitment ‖ PROTOCOL_RULES_VERSION` — **no `flow_commitment` field, no Execution-DAG
+binding at all.**
+
+**Consequence: the entire `aevor-execution::enclave::EnclaveExecutor` subsystem — `TeeRuntime`-based
+deterministic-execution enforcement (m57, described at the time as "the core PoU gap fix"), the
+flow-commitment binding into the attested digest (m66/m67) — is built, tested, and correct in isolation, but
+completely unreachable from the real node.** The node's real execution never passes through `TeeRuntime::
+execute`'s "refuse a non-compliant environment before the workload runs" gate at all.
+
+### What is NOT yet known — stated honestly rather than resolved by guessing
+Two real possibilities, not yet distinguished:
+1. **A genuine, unaddressed gap**: two attestation systems were built independently and never unified — the
+   node needs `ExecutionAttestation` extended with a flow-commitment field, or reworked to actually route
+   through `EnclaveExecutor`.
+2. **Two intentionally different deployment models**: `ExecutionAttestation`'s hardware-evidence approach
+   may be designed for a **whole-process-in-enclave** deployment (the entire validator binary runs inside a
+   Nitro Enclave, so the enclave boundary itself provides the compliance guarantee — no per-call
+   `TeeRuntime` wrapper needed), while `EnclaveExecutor`/`TeeRuntime` may be designed for **per-call,
+   finer-grained TEE wrapping** (e.g., specifically for `Confidential`/`SecretShared` object access within an
+   otherwise-normal process) — a different, complementary use case, not a duplicate.
+
+**Neither the whitepaper nor the TEE guides state which model is intended** (checked directly, no matches).
+**This is not resolved in this session** — attempting a rushed unification without understanding which model
+is correct risks making a working, tested, sophisticated hardware-attestation mechanism worse. Recorded as
+the single most important open architectural question surfaced this build phase, for dedicated investigation
+before any fix is attempted.
+
+### New capability gap
+| # | Item | Status |
+|---|---|---|
+| G-20 | Two independently-built attestation mechanisms (`node::engine::ExecutionAttestation` — real, used, hardware-evidence-capable; `aevor-execution::enclave::EnclaveExecutor` — real, tested, flow-commitment-capable, but unreachable from the node) need either a determined reconciliation (they're complementary, for different deployment models) or a unification (one subsumes the other) — **not yet determined which** | ☐ NOT STARTED — flagged with the two live hypotheses, not resolved |
+
+**This is the direct, honest answer to "ensuring we capture macro micro and execution dag": Micro and Macro
+are captured. Execution is not, and the reason turned out to be a structural question one level deeper than
+expected — worth exactly this much investigation before either declaring it fixed or attempting a fix.**
+
+
+---
+
+## §17.137 MILESTONE 86 — EnclaveExecutor/ExecutionAttestation reconciled; the full e2e suite green after the sender-binding cascade
+
+### Part 1: G-20 resolved — the flow-commitment merge
+
+Full compare-superset analysis completed (§17.136's open question). Finding:
+- **`EnclaveExecutor`** (aevor-execution) originated two genuinely valuable, unique properties: the
+  deterministic-execution-context pattern (`TeeRuntime`, seed + timing-variance elimination) and the
+  flow-commitment/Execution-DAG binding (m66/m67). Its own attestation-sealing (`seal()`) is confirmed
+  **unconditionally simulation-only** — `sim_sign`, always, even on real hardware.
+- **`ExecutionAttestation`** (node::engine, the real path the running node actually uses) is "production-first"
+  with genuine hardware evidence (Nitro NSM, SGX quotes, etc.), producer-binding, and protocol-version
+  pinning — but lacked the flow-commitment binding entirely.
+
+**Decision: merge the flow-commitment property into `ExecutionAttestation` rather than reroute the node
+through `EnclaveExecutor`** — the latter would trade real hardware evidence for permanent simulation, a
+regression. Nothing dropped: the deterministic-execution-context property remains a separate, explicitly
+open item (not yet merged, not forgotten).
+
+**Implemented:** `flow_commitment: [u8; 32]` added to `ExecutionAttestation`, bound into its signed body
+(`body()`, `seal()`, `verify()`, `check_measurement()` all updated consistently), wired into the real
+production call site (`produce_attested_batch`) with the honest empty-DAG value — no cross-contract-call
+instruction exists yet to populate anything else (§17.109). 6 new focused tests added (this file had zero
+prior unit tests despite being the entire core engine). One caught, wrong assumption of my own: I asserted
+the empty commitment wouldn't be zero; investigated and confirmed it genuinely is zero by the additive
+scheme's correct design (nothing added to an accumulator that starts at zero stays at zero) — not a bug.
+
+### Part 2: the sender-binding fix's full blast radius across the e2e suite — found, traced, fixed completely
+
+Running the full e2e suite after the sender-derivation fix (established two sessions ago) and the
+`SecretShared` privacy-gate correction surfaced **37 of 42 e2e tests failing** — not because either fix was
+wrong, but because the e2e fixtures were quietly relying on the exact bug that was fixed: every transaction's
+`sender` used to be a shared zero placeholder, and test fixtures exploited that pervasively.
+
+**Root causes found and fixed, traced precisely rather than patched blindly:**
+1. `genesis_fund` funded only `Address::ZERO` — extended to fund the real derived address of every
+   deterministic wallet seed used across the file (6 seeds), plus documented why randomly-generated wallets
+   (`HybridKeyPair::generate()`, `MlDsa65KeyPair::generate()`, 3 sites) must fund themselves explicitly
+   right after creation, before any block processing advances height past genesis.
+2. Several tests checked `Address::ZERO`'s balance directly as a stand-in for "the sender's balance" — 14
+   occurrences audited individually; fixed the ones tied to real transaction senders, left the ones testing
+   unrelated properties (an arbitrary tamper-target, a "no minting after genesis" check that holds for any
+   address) correctly untouched.
+3. **The deepest issue**: a `signed_tx_from`/`signed_tx_from_id` pattern, used at **27 call sites**, let a
+   single wallet *claim* to be an arbitrary, unrelated sender address — exactly the spoofing attack the
+   sender-binding fix exists to prevent. Confirmed both helpers' `sender` parameter was now **provably
+   vestigial** (`sign_transaction` unconditionally overwrites it with the real derived address regardless of
+   what was passed). Removed `signed_tx_from` entirely (fully redundant with `signed_tx` once the dead
+   parameter is gone); kept `signed_tx_from_id` (genuinely different object-id byte-spreading) with its
+   vestigial parameter removed the same way.
+4. Systematically converted every `Address::from_bytes([X; 32])` synthetic sender — scalar bindings, tuple
+   bindings, and array bindings (`let senders = [...]`) — into a real wallet (`Ed25519KeyPair::from_seed([X;
+   32])`) plus its genuinely derived address, preserving each test's original distinguishing structure
+   (different X still gives different, deterministic addresses) while making every sender backed by a real
+   signing key.
+5. Fixed the resulting handful of scope/ownership issues individually and precisely: three `Address::
+   from_bytes([(lane_id as u8).wrapping_add(1); 32])` computed-expression cases my initial conversion script
+   didn't match; a `move` closure (spawned thread) that needed the wallet reconstructed from its raw seed
+   byte inside the closure rather than capturing a non-`Clone` keypair; a `Vec<Address>` ownership/move issue
+   from converting a `Copy` array to a non-`Copy` vec, fixed by switching `.into_iter()` to `.iter()` with
+   `&s` destructuring where the elements were still needed afterward.
+
+**Result: 42 of 42 e2e tests pass.** Every fix traced to its precise root cause and verified, not
+papered over with a broad workaround.
+
+### Explicitly not verified after this session's final batch of edits, per direct instruction
+The person explicitly requested archiving immediately with no further test/benchmark runs after e2e reached
+42/42. The following are the **last known, actually-verified** results from within this same extended
+session, listed with what they cover — nothing beyond e2e has been re-run since the final `node/tests/
+end_to_end.rs` edits, though none of those edits touched anything outside that one test file:
+
+| Crate | Result | Verified relative to |
+|---|---|---|
+| aevor-vm | 156/156, clippy 0 | before the DAG/attestation work (untouched since) |
+| aevor-crypto | 101/101 (18 in `agility`), clippy 0 | after the `derive_address` reconciliation with `aevor-wallet` |
+| aevor-wallet | 12/12, clippy 0 | after delegating to `aevor-crypto::agility::derive_address` |
+| aevor-client | 95/95 | unaffected by any change this session |
+| node (lib) | 84/84, clippy 0 | after the `ExecutionAttestation` flow-commitment addition |
+| node (e2e) | **42/42** | after the complete sender-binding cascade fix — the final, most current result |
+
+**No benchmark run this milestone** (explicit instruction). **No clippy check on the final `end_to_end.rs`
+edits specifically** — worth a pass next session, though the file is a test target, not shipped code.

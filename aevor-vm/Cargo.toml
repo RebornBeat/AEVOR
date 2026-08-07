@@ -8,9 +8,11 @@ repository.workspace = true
 
 [dependencies]
 aevor-core      = { workspace = true }
+aevor-dag       = { workspace = true }
 aevor-crypto    = { workspace = true }
 aevor-tee       = { workspace = true }
 aevor-storage   = { workspace = true }
+blake3          = { workspace = true }
 serde           = { workspace = true }
 thiserror       = { workspace = true }
 getrandom       = { workspace = true }

@@ -159,6 +159,14 @@ The significance of the Dual-DAG is that it removes the fixed ceilings. There is
 
 We are deliberately not quoting a specific transactions-per-second figure in this document. The honest reason is that meaningful throughput numbers must be measured on representative production hardware with multiple cores, and AEVOR's public performance benchmarking is part of the testnet phase (Section 13). What we can state with confidence is the *architectural* claim: AEVOR's design removes the three structural bottlenecks — sequential execution, single-leader block production, and multi-confirmation finality — that cap throughput in conventional chains. Performance grows with the resources committed rather than hitting a wall. Quantifying that growth precisely, on real hardware, is exactly what the next phase is for.
 
+### 4.6 A third structure: the Execution DAG
+
+The Micro-DAG and Macro-DAG describe *what may run in parallel* and *how blocks are produced concurrently*. A state root — the commitment the Uncorrupted Frontier ultimately advances by — proves *where execution ended*, but nothing about the causal path taken to get there. For a network whose central claim is that computation was *uncorrupted*, not merely that it landed on a correct-looking final state, that gap is real: a verifier holding only the state root cannot distinguish a correct execution from a different route to the same destination.
+
+AEVOR closes it with a third structure, the **Execution DAG**: a record of which transactions and cross-contract calls actually executed, and which causally depended on which. Its commitment is bound into the same attestation digest as the outcome, so an attestation for the right final state reached by a different causal path fails to verify.
+
+As of this writing, the Execution DAG's structure, commitment scheme, and attestation binding are implemented and tested. What remains open is *automatic* population — having the VM build the causal record as it executes, rather than a caller supplying one. That work is tracked publicly alongside the rest of the build phase. We note this here rather than implying the third structure is complete, consistent with this document's general policy of stating status honestly (Section 13).
+
 ---
 
 ## 5. Privacy: The Five Levels

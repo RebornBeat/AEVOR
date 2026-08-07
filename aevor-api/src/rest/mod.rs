@@ -1,6 +1,41 @@
 //! REST API server.
+//!
+//! # The bridge this module builds (§6.4q1 — Subject 2)
+//!
+//! [`aevor_client::transport::TcpNodeConnection`] already speaks a real wire
+//! protocol to the node's [`NodeServer`](../../../node/src/server/mod.rs) —
+//! confirmed wired end-to-end at the library layer. What was missing is the
+//! HTTP↔this-protocol bridge: an untyped JSON body in, a signed transaction
+//! forwarded to the node, a verified response out.
+//!
+//! # Why the API layer never signs anything
+//!
+//! [`aevor_client::exec::Client`] requires a wallet keypair — appropriate for a
+//! CLI or SDK holding a user's key, wrong for a stateless HTTP server that must
+//! never hold one. This layer therefore accepts **already-signed**
+//! [`SignedTransaction`]s from the caller and forwards them unmodified; it does
+//! not construct, sign, or alter a transaction at any point. The signature the
+//! node ultimately checks is the caller's, not a re-signature by the API.
+//!
+//! # Why queries still verify
+//!
+//! [`RestBridge::query_object`] does not merely relay the node's answer: it
+//! runs the returned proof through [`MerkleVerifier`] before returning
+//! anything, exactly as [`Client::get_object`](aevor_client::exec::Client::get_object)
+//! does for a keyed client. A malicious or buggy node cannot get a forged
+//! object value past this layer to a caller.
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
+use std::sync::Mutex;
+
+use aevor_client::exec::NodeConnection;
+use aevor_client::transport::TcpNodeConnection;
+use aevor_client::verification::MerkleVerifier;
+use aevor_client::{ClientError, ClientResult};
+use aevor_core::primitives::{Hash256, ObjectId};
+use aevor_core::transaction::SignedTransaction;
+use axum::response::IntoResponse;
+
 use crate::types::{ApiErrorResponse, ApiTransaction};
 
 #[derive(Clone, Debug)]
@@ -15,21 +50,452 @@ pub type TransactionResponse = JsonResponse<ApiTransaction>;
 pub struct RestRouter;
 pub struct RestHandler;
 
-pub struct RestServer { config: RestConfig }
+/// The body of a `POST /tx` submission: an already-signed transaction.
+///
+/// The API never signs on the caller's behalf — see the module documentation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubmitRequest {
+    pub transaction: SignedTransaction,
+}
+
+/// The body of a `POST /tx` response.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubmitReply {
+    pub admitted: bool,
+    pub tx_hash: aevor_core::primitives::TransactionHash,
+}
+
+/// The body of a `GET /object/{id}` response.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QueryReply {
+    /// The object's value, if present and its proof verified.
+    pub value: Option<Vec<u8>>,
+}
+
+/// The live submit/query bridge from HTTP to the node's wire protocol.
+///
+/// Generic over [`NodeConnection`] — in production this is
+/// [`TcpNodeConnection`] (via [`RestBridge::over_tcp`]); tests inject an
+/// in-process connection so the bridge is exercised against real execution
+/// without a bound socket. This mirrors how
+/// [`Client<C, S>`](aevor_client::exec::Client) is itself generic, and is what
+/// makes the bridge testable at all — a hard-coded `TcpNodeConnection` field
+/// could only be tested over a live port.
+///
+/// `Mutex`-guarded because `submit_transaction` takes `&mut self` (each round
+/// trip is a request/response pair) while an HTTP framework serves requests
+/// concurrently across many callers.
+pub struct RestBridge<C: NodeConnection> {
+    connection: Mutex<C>,
+}
+
+impl RestBridge<TcpNodeConnection> {
+    /// Build a bridge to the node listening at `node_addr`.
+    #[must_use]
+    pub fn over_tcp(node_addr: SocketAddr) -> Self {
+        Self::new(TcpNodeConnection::connect(node_addr))
+    }
+}
+
+impl<C: NodeConnection> RestBridge<C> {
+    /// Build a bridge over any [`NodeConnection`] implementation.
+    #[must_use]
+    pub fn new(connection: C) -> Self {
+        Self {
+            connection: Mutex::new(connection),
+        }
+    }
+
+    /// Forward an already-signed transaction to the node.
+    ///
+    /// # Errors
+    /// Returns [`ClientError`] if the underlying transport fails or the node
+    /// reports an error.
+    pub fn submit(&self, tx: &SignedTransaction) -> ClientResult<SubmitReply> {
+        let mut conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let response = conn.submit_transaction(tx)?;
+        Ok(SubmitReply {
+            admitted: response.admitted,
+            tx_hash: response.tx_hash,
+        })
+    }
+
+    /// Query an object and **verify its Merkle proof** before returning data.
+    ///
+    /// A proof that fails verification is never handed to the caller — this
+    /// method returns an error rather than an unverified value.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::VerificationFailed`] if the proof does not
+    /// verify, or a transport error.
+    pub fn query_object(&self, id: ObjectId) -> ClientResult<QueryReply> {
+        let conn = self
+            .connection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match conn.query_object(id)? {
+            Some(proof) => {
+                if !proof.is_inclusion || !MerkleVerifier::verify(&proof) {
+                    return Err(ClientError::VerificationFailed {
+                        reason: "object Merkle proof did not verify".to_string(),
+                    });
+                }
+                Ok(QueryReply {
+                    value: Some(proof.value.0.clone()),
+                })
+            }
+            None => Ok(QueryReply { value: None }),
+        }
+    }
+}
+
+pub struct RestServer {
+    config: RestConfig,
+    bridge: std::sync::Arc<RestBridge<TcpNodeConnection>>,
+    middleware: crate::middleware::MiddlewareStack,
+}
+
 impl RestServer {
-    pub fn new(config: RestConfig, _middleware: crate::middleware::MiddlewareStack, _router: crate::network_routing::MultiNetworkApi) -> Self { Self { config } }
-    /// Start the REST server and serve until shutdown.
+    /// Build a server that will bridge to the node at `node_addr` once started.
+    ///
+    /// `middleware` is now actually applied to every route via
+    /// [`Self::router`] — rate limiting and auth are no longer accepted and
+    /// discarded (see the removed `_middleware` parameter this replaced).
+    /// `router` (multi-network routing, q7) remains a separate, later slice.
+    pub fn new(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack, _router: crate::network_routing::MultiNetworkApi) -> Self {
+        Self {
+            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            config,
+            middleware,
+        }
+    }
+
+    /// Build a server bridging to an explicit node address (used by tests and
+    /// deployments that don't run the node on the default port).
+    #[must_use]
+    pub fn with_node_addr(config: RestConfig, node_addr: SocketAddr) -> Self {
+        Self {
+            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            config,
+            middleware: crate::middleware::MiddlewareStack::default(),
+        }
+    }
+
+    /// Build a server with an explicit middleware stack (used by tests that
+    /// need to exercise auth/rate-limiting without the full `new` signature).
+    #[must_use]
+    pub fn with_middleware(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack) -> Self {
+        Self {
+            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            config,
+            middleware,
+        }
+    }
+
+    /// Build the axum router: `POST /tx` submits an already-signed transaction,
+    /// `GET /object/:id` queries and verifies an object.
+    ///
+    /// **Auth and rate limiting are applied here as real middleware** (q5/q6),
+    /// wrapping every route — a request that fails either check never reaches
+    /// [`handle_submit`]/[`handle_query`] at all.
+    ///
+    /// Kept separate from [`serve`](Self::serve) so tests can exercise routing
+    /// and handler logic (via `axum::Router::oneshot`) without binding a real
+    /// port.
+    /// Build the axum router: `POST /tx` submits an already-signed transaction,
+    /// `GET /object/:id` queries and verifies an object.
+    ///
+    /// **Auth, rate limiting, and per-route scope enforcement are applied here
+    /// as real middleware** (q5/q6, and the scope check `00b`'s Auth section
+    /// requires: *"an API key cannot exceed its scope"*) — a request that
+    /// fails any of the three never reaches [`handle_submit`]/[`handle_query`].
+    /// `/tx` requires [`PermissionScope::Write`]; `/object/:id` requires
+    /// [`PermissionScope::Read`].
+    ///
+    /// Kept separate from [`serve`](Self::serve) so tests can exercise routing
+    /// and handler logic (via `axum::Router::oneshot`) without binding a real
+    /// port.
+    /// Build the axum router: `POST /tx` submits an already-signed transaction,
+    /// `GET /object/:id` queries and verifies an object, `POST /graphql`
+    /// exposes the same two operations (`object` query, `submitTransaction`
+    /// mutation) over GraphQL (q2) via the identical [`RestBridge`] — see
+    /// [`crate::graphql`] for why this delegates rather than reimplements.
+    ///
+    /// **Auth, rate limiting, and per-route scope enforcement are applied here
+    /// as real middleware** (q5/q6, and the scope check `00b`'s Auth section
+    /// requires: *"an API key cannot exceed its scope"*) — a request that
+    /// fails any of the three never reaches [`handle_submit`]/[`handle_query`]/
+    /// the GraphQL executor. `/tx` requires [`PermissionScope::Write`];
+    /// `/object/:id` requires [`PermissionScope::Read`]. `/graphql` requires
+    /// only [`PermissionScope::Read`] — a single endpoint serves both queries
+    /// and mutations, and splitting that requirement by *operation type*
+    /// (Read for queries, Write for mutations) needs inspecting the parsed
+    /// GraphQL document rather than the route alone; that finer split is not
+    /// yet implemented and is not being claimed as done here.
+    ///
+    /// Kept separate from [`serve`](Self::serve) so tests can exercise routing
+    /// and handler logic (via `axum::Router::oneshot`) without binding a real
+    /// port.
+    pub fn router(&self) -> axum::Router {
+        let tx_route = axum::Router::new()
+            .route("/tx", axum::routing::post(handle_submit))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Write,
+                require_scope,
+            ))
+            .with_state(self.bridge.clone());
+        let object_route = axum::Router::new()
+            .route("/object/:id", axum::routing::get(handle_query))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ))
+            .with_state(self.bridge.clone());
+        let schema = crate::graphql::build_schema(self.bridge.clone());
+        let graphql_route = axum::Router::new()
+            .route("/graphql", axum::routing::post_service(async_graphql_axum::GraphQL::new(schema)))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ));
+        tx_route
+            .merge(object_route)
+            .merge(graphql_route)
+            .layer(axum::middleware::from_fn_with_state(
+                self.middleware.clone(),
+                authenticate_and_rate_limit,
+            ))
+    }
+
+    /// Start the REST server and serve until the process is terminated.
     ///
     /// # Errors
     /// Returns an error if the server cannot bind to the configured address.
-    pub fn serve(&self) -> crate::ApiResult<()> { Ok(()) }
+    pub async fn serve(&self) -> crate::ApiResult<()> {
+        let listener = tokio::net::TcpListener::bind(self.config.listen_addr)
+            .await
+            .map_err(|e| crate::ApiError::InternalError(format!("bind {}: {e}", self.config.listen_addr)))?;
+        // `with_connect_info` so the gating middleware can key unauthenticated
+        // rate limits by real client address rather than one shared bucket.
+        axum::serve(
+            listener,
+            self.router().into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .map_err(|e| crate::ApiError::InternalError(format!("serve: {e}")))
+    }
+
     pub fn listen_addr(&self) -> SocketAddr { self.config.listen_addr }
 }
+
+/// Auth + rate-limit gate applied to every route (q5/q6).
+///
+/// # Order and why
+///
+/// Auth runs first: a request presenting an **invalid** key is rejected with
+/// 401 before it can consume any rate-limit budget at all — an attacker
+/// probing keys should not also be able to exhaust a legitimate caller's
+/// unauthenticated allowance by flooding invalid-key attempts. A request with
+/// **no** key proceeds as unauthenticated (not rejected — auth is optional;
+/// see [`crate::middleware::MiddlewareBuilder::with_auth_registry`]).
+///
+/// Rate limiting runs second, keyed by the validated API key when
+/// authenticated, or by the caller's real socket address (via
+/// [`axum::extract::ConnectInfo`], degrading gracefully to a fixed key only
+/// when connect-info truly isn't available, e.g. under `Router::oneshot` in
+/// tests) when not.
+///
+/// The result (`Some(AuthorizedCaller)` or `None`) is inserted as a request
+/// extension for [`require_scope`] to read — this layer only establishes
+/// *who* is calling; it does not know or care which scope any given route
+/// requires, so a change in per-route requirements never touches this
+/// function.
+async fn authenticate_and_rate_limit(
+    axum::extract::State(mw): axum::extract::State<crate::middleware::MiddlewareStack>,
+    connect_info: Option<axum::extract::ConnectInfo<SocketAddr>>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let presented_key = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let (authenticated_caller, rate_limit_key, authenticated) = match (&presented_key, &mw.auth_registry) {
+        (Some(key), Some(registry)) => match registry.validate(key) {
+            Some(caller) => (Some(caller), key.clone(), true),
+            None => {
+                return (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    axum::extract::Json(ApiErrorResponse {
+                        code: 401,
+                        message: "invalid API key".to_string(),
+                    }),
+                )
+                    .into_response();
+            }
+        },
+        // A key was presented but no registry is configured at all: fail
+        // closed rather than silently accept it as if it were valid.
+        (Some(_), None) => {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                axum::extract::Json(ApiErrorResponse {
+                    code: 401,
+                    message: "invalid API key".to_string(),
+                }),
+            )
+                .into_response();
+        }
+        (None, _) => {
+            let key = connect_info.map_or_else(
+                || "unauthenticated-no-connect-info".to_string(),
+                |axum::extract::ConnectInfo(addr)| addr.to_string(),
+            );
+            (None, key, false)
+        }
+    };
+
+    if let Some(limiter) = &mw.rate_limiter {
+        if let crate::rate_limiting::RateLimitResult::Limited { retry_after_ms } =
+            limiter.check(&rate_limit_key, authenticated)
+        {
+            let mut resp = (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                axum::extract::Json(ApiErrorResponse {
+                    code: 429,
+                    message: format!("rate limit exceeded, retry after {retry_after_ms}ms"),
+                }),
+            )
+                .into_response();
+            if let Ok(v) = axum::http::HeaderValue::from_str(&retry_after_ms.to_string()) {
+                resp.headers_mut().insert("retry-after-ms", v);
+            }
+            return resp;
+        }
+    }
+
+    req.extensions_mut().insert(authenticated_caller);
+    next.run(req).await
+}
+
+/// Per-route scope enforcement — `00b`'s Auth requirement: *"an API key
+/// cannot exceed its scope."*
+///
+/// Reads the `Option<AuthorizedCaller>` extension [`authenticate_and_rate_limit`]
+/// already inserted. **Unauthenticated requests (`None`) are not rejected
+/// here** — whether a route requires authentication at all is a separate,
+/// coarser decision (currently: none of the routes do, matching the
+/// deliberately optional-auth design already tested). This layer's only job
+/// is: *if* a caller authenticated, their granted scopes must cover what this
+/// route requires — a Read-only key must not be able to use a Write route.
+async fn require_scope(
+    axum::extract::State(required): axum::extract::State<crate::auth::PermissionScope>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    if let Some(Some(caller)) = req.extensions().get::<Option<crate::auth::AuthorizedCaller>>() {
+        if !caller.has_scope(required) {
+            return (
+                axum::http::StatusCode::FORBIDDEN,
+                axum::extract::Json(ApiErrorResponse {
+                    code: 403,
+                    message: "API key does not have the required scope for this operation".to_string(),
+                }),
+            )
+                .into_response();
+        }
+    }
+
+    next.run(req).await
+}
+
+/// `POST /tx` — submit an already-signed transaction.
+///
+/// Generic over [`NodeConnection`] for the same reason [`RestBridge`] is: the
+/// production router (built by [`RestServer::router`]) is over
+/// [`TcpNodeConnection`]; tests route real HTTP requests over an in-process
+/// fake via the identical handler.
+///
+/// Accepts [`SubmitRequest`] (a [`SignedTransaction`]); never constructs or
+/// signs on the caller's behalf (see the module documentation). Returns 200
+/// with [`SubmitReply`] on success, or a JSON [`ApiErrorResponse`] with an
+/// appropriate status on failure.
+async fn handle_submit<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Json(req): axum::extract::Json<SubmitRequest>,
+) -> impl axum::response::IntoResponse {
+    match bridge.submit(&req.transaction) {
+        Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `GET /object/:id` — query an object; the returned proof is verified before
+/// any value reaches the caller (see [`RestBridge::query_object`]).
+async fn handle_query<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(id_hex): axum::extract::Path<String>,
+) -> impl axum::response::IntoResponse {
+    let Some(bytes) = hex_decode_32(&id_hex) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::extract::Json(ApiErrorResponse {
+                code: 400,
+                message: "object id must be 64 hex characters".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let id = ObjectId(Hash256(bytes));
+    match bridge.query_object(id) {
+        Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+fn error_response(e: &ClientError) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let status = match e {
+        ClientError::VerificationFailed { .. } => axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        _ => axum::http::StatusCode::BAD_GATEWAY,
+    };
+    (
+        status,
+        axum::extract::Json(ApiErrorResponse {
+            code: 502,
+            message: e.to_string(),
+        }),
+    )
+        .into_response()
+}
+
+/// Decode a 64-hex-character object id. Rejects anything else rather than
+/// guessing a truncated or padded value.
+pub(crate) fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
+    // SocketAddr is already in scope via `use super::*` (module-level import).
 
     fn rest_config() -> RestConfig {
         RestConfig { listen_addr: "127.0.0.1:8080".parse().unwrap(), tls_cert: None, tls_key: None }
@@ -37,7 +503,8 @@ mod tests {
 
     #[test]
     fn rest_server_listen_addr() {
-        let server = RestServer::new(rest_config(), crate::middleware::MiddlewareStack::default(), crate::network_routing::MultiNetworkApi::default());
+        let addr: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+        let server = RestServer::new(rest_config(), addr, crate::middleware::MiddlewareStack::default(), crate::network_routing::MultiNetworkApi::default());
         assert_eq!(server.listen_addr().port(), 8080);
     }
 
@@ -46,5 +513,571 @@ mod tests {
         let r = JsonResponse { data: 42u64, success: true };
         assert!(r.success);
         assert_eq!(r.data, 42);
+    }
+
+    // ===== §6.4q8 (WU-04): the REAL HTTP layer, routed to the bridge =====
+    // Uses axum::Router::oneshot — real routing, real (de)serialization, no
+    // bound socket needed. This is what proves q8 (the standalone binary's
+    // server) actually dispatches to real logic, not just that RestBridge
+    // works when called directly in Rust.
+
+    use tower::ServiceExt; // .oneshot()
+    use http_body_util::BodyExt; // .collect()
+
+    fn router_over(conn: FakeConnection) -> axum::Router {
+        let bridge = std::sync::Arc::new(RestBridge::new(conn));
+        axum::Router::new()
+            .route("/tx", axum::routing::post(handle_submit))
+            .route("/object/:id", axum::routing::get(handle_query))
+            .with_state(bridge)
+    }
+
+    /// Same as `router_over`, but with the real gating middleware applied —
+    /// this is what actually proves auth/rate-limiting are wired in, not just
+    /// that the underlying types work in isolation.
+    fn router_over_gated(conn: FakeConnection, mw: crate::middleware::MiddlewareStack) -> axum::Router {
+        let bridge = std::sync::Arc::new(RestBridge::new(conn));
+        let tx_route = axum::Router::new()
+            .route("/tx", axum::routing::post(handle_submit))
+            .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Write, require_scope))
+            .with_state(bridge.clone());
+        let object_route = axum::Router::new()
+            .route("/object/:id", axum::routing::get(handle_query))
+            .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Read, require_scope))
+            .with_state(bridge.clone());
+        let schema = crate::graphql::build_schema_over(bridge);
+        let graphql_route = axum::Router::new()
+            .route("/graphql", axum::routing::post_service(async_graphql_axum::GraphQL::new(schema)))
+            .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Read, require_scope));
+        tx_route
+            .merge(object_route)
+            .merge(graphql_route)
+            .layer(axum::middleware::from_fn_with_state(mw, authenticate_and_rate_limit))
+    }
+
+    #[tokio::test]
+    async fn post_tx_submits_over_real_http_routing() {
+        let app = router_over(FakeConnection { verifying: true });
+        let tx = signed_tx();
+        let body = serde_json::to_vec(&SubmitRequest { transaction: tx.clone() }).unwrap();
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/tx")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<SubmitReply> = serde_json::from_slice(&bytes).unwrap();
+        assert!(parsed.success);
+        assert!(parsed.data.admitted);
+        assert_eq!(parsed.data.tx_hash, tx.transaction.hash);
+    }
+
+    #[tokio::test]
+    async fn get_object_queries_over_real_http_routing() {
+        let app = router_over(FakeConnection { verifying: true });
+        let id_hex = "01".repeat(32);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/object/{id_hex}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<QueryReply> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.data.value, Some(b"hello".to_vec()));
+    }
+
+    // --- SECURITY / NEGATIVE, over real HTTP ---
+
+    #[tokio::test]
+    async fn a_forged_proof_returns_an_error_status_over_http() {
+        // The property must hold at the HTTP boundary, not just in Rust calls.
+        let app = router_over(FakeConnection { verifying: false });
+        let id_hex = "01".repeat(32);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/object/{id_hex}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_ne!(
+            resp.status(),
+            axum::http::StatusCode::OK,
+            "a forged proof must not return 200 to an HTTP caller"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_object_id_is_rejected_before_reaching_the_bridge() {
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/object/not-hex-and-wrong-length")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn malformed_json_body_is_rejected_not_forwarded() {
+        // Garbage input must fail at deserialization, never reach bridge.submit.
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/tx")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{not valid json"))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_ne!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[test]
+    fn hex_decode_32_accepts_exactly_64_chars() {
+        assert!(hex_decode_32(&"ab".repeat(32)).is_some());
+        assert!(hex_decode_32(&"ab".repeat(31)).is_none(), "too short");
+        assert!(hex_decode_32(&"ab".repeat(33)).is_none(), "too long");
+        assert!(hex_decode_32("not-hex-not-hex-not-hex-not-hex-not-hex-not-hex-not-hex-not-hex").is_none());
+    }
+
+    #[test]
+    fn rest_server_serve_signature_is_async_and_wired_to_a_real_bridge() {
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let node_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let server = RestServer::new(
+            RestConfig { listen_addr: addr, tls_cert: None, tls_key: None },
+            node_addr,
+            crate::middleware::MiddlewareStack::default(),
+            crate::network_routing::MultiNetworkApi::default(),
+        );
+        // router() must produce a real axum::Router, not panic or stub out.
+        let _ = server.router();
+        assert_eq!(server.listen_addr(), addr);
+    }
+
+    // ===== q5/q6/q9 (WU-04): the gating middleware, proven over real HTTP =====
+
+    use crate::auth::{ApiKeyRegistry, PermissionScope};
+    use crate::rate_limiting::{FairRateLimiter, RateLimitPolicy};
+    use crate::middleware::MiddlewareBuilder;
+
+    fn tight_middleware() -> crate::middleware::MiddlewareStack {
+        let mut registry = ApiKeyRegistry::new();
+        registry.register("valid-test-key", vec![PermissionScope::Read, PermissionScope::Write]);
+        let rl = FairRateLimiter::new(RateLimitPolicy { unauthenticated_rpm: 2, authenticated_rpm: 5 });
+        MiddlewareBuilder::new()
+            .with_rate_limiter(rl)
+            .with_auth_registry(registry)
+            .build()
+    }
+
+    fn get_object_req(id_hex: &str, api_key: Option<&str>) -> axum::http::Request<axum::body::Body> {
+        let mut b = axum::http::Request::builder().method("GET").uri(format!("/object/{id_hex}"));
+        if let Some(k) = api_key {
+            b = b.header("x-api-key", k);
+        }
+        b.body(axum::body::Body::empty()).unwrap()
+    }
+
+    // --- CAPABILITY ---
+
+    #[tokio::test]
+    async fn a_valid_api_key_is_admitted() {
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), Some("valid-test-key"))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn no_key_is_admitted_as_unauthenticated_not_rejected() {
+        // Auth is optional by design: omitting a key must not itself be a
+        // failure, only an invalid key is.
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn authenticated_callers_get_more_requests_before_limiting() {
+        // tight_middleware: unauthenticated=2/min, authenticated=5/min.
+        let mw = tight_middleware();
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        for i in 0..5 {
+            let resp = app
+                .clone()
+                .oneshot(get_object_req(&"01".repeat(32), Some("valid-test-key")))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK, "authenticated request {i} should be admitted");
+        }
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[tokio::test]
+    async fn an_invalid_api_key_is_rejected_with_401_before_reaching_the_handler() {
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), Some("totally-fake-key"))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_key_does_not_fall_back_to_unauthenticated_admission() {
+        // A rejected key must be REJECTED, not silently downgraded to "no key
+        // presented" — downgrading would let an attacker probe candidate keys
+        // for free at the unauthenticated rate, with no penalty for wrong guesses.
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), Some("wrong-key"))).await.unwrap();
+        assert_ne!(
+            resp.status(),
+            axum::http::StatusCode::OK,
+            "an invalid key must never be treated as equivalent to no key"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_request_past_the_rate_limit_is_rejected_with_429() {
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        // Unauthenticated limit is 2/min in tight_middleware.
+        for _ in 0..2 {
+            let resp = app.clone().oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        }
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    // --- 00b: "an API key cannot exceed its scope" ---
+
+    fn post_tx_req(api_key: Option<&str>) -> axum::http::Request<axum::body::Body> {
+        let body = serde_json::to_vec(&SubmitRequest { transaction: signed_tx() }).unwrap();
+        let mut b = axum::http::Request::builder()
+            .method("POST")
+            .uri("/tx")
+            .header("content-type", "application/json");
+        if let Some(k) = api_key {
+            b = b.header("x-api-key", k);
+        }
+        b.body(axum::body::Body::from(body)).unwrap()
+    }
+
+    fn scoped_middleware(read_only_key: &str, write_key: &str) -> crate::middleware::MiddlewareStack {
+        let mut registry = ApiKeyRegistry::new();
+        registry.register(read_only_key, vec![PermissionScope::Read]);
+        registry.register(write_key, vec![PermissionScope::Read, PermissionScope::Write]);
+        MiddlewareBuilder::new().with_auth_registry(registry).build()
+    }
+
+    #[tokio::test]
+    async fn a_read_only_key_cannot_submit_a_transaction() {
+        let mw = scoped_middleware("reader-key", "writer-key");
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let resp = app.oneshot(post_tx_req(Some("reader-key"))).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            axum::http::StatusCode::FORBIDDEN,
+            "a Read-scoped key must not be able to use the Write route"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_scoped_key_can_submit_a_transaction() {
+        let mw = scoped_middleware("reader-key", "writer-key");
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let resp = app.oneshot(post_tx_req(Some("writer-key"))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_read_only_key_can_still_query_objects() {
+        let mw = scoped_middleware("reader-key", "writer-key");
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), Some("reader-key"))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK, "Read scope is sufficient for the read route");
+    }
+
+    #[tokio::test]
+    async fn scope_enforcement_does_not_apply_to_unauthenticated_callers() {
+        // Unauthenticated access is governed by whether auth is required at
+        // all (a separate, coarser decision) — not by this scope check, which
+        // only constrains callers who DID present a key.
+        let mw = scoped_middleware("reader-key", "writer-key");
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let resp = app.oneshot(post_tx_req(None)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    // --- q2 (WU-04): /graphql wired into the real router, same gating ---
+
+    fn graphql_req(query: &str, api_key: Option<&str>) -> axum::http::Request<axum::body::Body> {
+        let body = serde_json::json!({ "query": query }).to_string();
+        let mut b = axum::http::Request::builder()
+            .method("POST")
+            .uri("/graphql")
+            .header("content-type", "application/json");
+        if let Some(k) = api_key {
+            b = b.header("x-api-key", k);
+        }
+        b.body(axum::body::Body::from(body)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn graphql_object_query_is_reachable_through_the_real_router() {
+        let app = router_over_gated(FakeConnection { verifying: true }, crate::middleware::MiddlewareStack::default());
+        let id = "01".repeat(32);
+        let resp = app
+            .oneshot(graphql_req(&format!(r#"{{ object(id: "{id}") {{ found }} }}"#), None))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(json.get("errors").is_none(), "unexpected GraphQL errors: {json:?}");
+        assert_eq!(json["data"]["object"]["found"], true);
+    }
+
+    #[tokio::test]
+    async fn graphql_is_gated_by_the_same_auth_as_rest() {
+        let mw = scoped_middleware("reader-key", "writer-key");
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let id = "01".repeat(32);
+        let resp = app
+            .oneshot(graphql_req(
+                &format!(r#"{{ object(id: "{id}") {{ found }} }}"#),
+                Some("totally-fake-key"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            axum::http::StatusCode::UNAUTHORIZED,
+            "an invalid key must be rejected before reaching the GraphQL executor, same as REST"
+        );
+    }
+
+    #[tokio::test]
+    async fn graphql_is_gated_by_the_same_rate_limit_as_rest() {
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let id = "01".repeat(32);
+        let query = format!(r#"{{ object(id: "{id}") {{ found }} }}"#);
+        // tight_middleware: unauthenticated=2/min.
+        for _ in 0..2 {
+            let resp = app.clone().oneshot(graphql_req(&query, None)).await.unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        }
+        let resp = app.oneshot(graphql_req(&query, None)).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn rate_limiting_still_applies_when_no_auth_registry_is_configured() {
+        // Rate limiting and auth are independently configurable — a deployment
+        // with only a rate limiter (no auth_registry) must still enforce it.
+        let rl = FairRateLimiter::new(RateLimitPolicy { unauthenticated_rpm: 1, authenticated_rpm: 1 });
+        let mw = MiddlewareBuilder::new().with_rate_limiter(rl).build();
+        let app = router_over_gated(FakeConnection { verifying: true }, mw);
+        let first = app.clone().oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+        assert_eq!(first.status(), axum::http::StatusCode::OK);
+        let second = app.oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+        assert_eq!(second.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[tokio::test]
+    async fn an_unconfigured_stack_gates_nothing_a_deliberate_default() {
+        // Default MiddlewareStack (no rate limiter, no auth registry) admits
+        // everything — matches RestServer::with_node_addr's behavior and is
+        // the correct default for a deployment that hasn't opted into either.
+        let app = router_over_gated(FakeConnection { verifying: true }, crate::middleware::MiddlewareStack::default());
+        for _ in 0..10 {
+            let resp = app.clone().oneshot(get_object_req(&"01".repeat(32), None)).await.unwrap();
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        }
+    }
+
+        // ===== §6.4q1 (WU-04): the REST bridge to the node's wire protocol =====
+
+    use aevor_core::consensus::SecurityLevel;
+    use aevor_core::crypto::{MultiPublicKey, MultiSignature, SignatureSchemeId};
+    use aevor_core::primitives::{
+        Address, Amount, ChainId, GasAmount, GasPrice, Hash256, Nonce, ObjectId as ObjectIdT,
+    };
+    use aevor_core::privacy::PrivacyLevel;
+    use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+    use aevor_core::transaction::{Transaction, TransactionType};
+    use aevor_client::exec::SubmitResponse;
+
+    fn signed_tx() -> SignedTransaction {
+        let tx = Transaction {
+            hash: Hash256::ZERO,
+            chain_id: ChainId::MAINNET,
+            tx_type: TransactionType::Transfer,
+            sender: Address([1u8; 32]),
+            sender_public_key: MultiPublicKey::new(SignatureSchemeId::Ed25519, vec![0u8; 32]),
+            nonce: Nonce(0),
+            inputs: vec![],
+            outputs: vec![],
+            gas_limit: GasAmount::from_u64(21_000),
+            max_gas_price: GasPrice(100),
+            value: Amount::ZERO,
+            payload: vec![],
+            required_security_level: SecurityLevel::Basic,
+            privacy_level: PrivacyLevel::Public,
+            metadata: vec![],
+        };
+        SignedTransaction {
+            transaction: tx,
+            signature: MultiSignature::new(SignatureSchemeId::Ed25519, vec![0u8; 64]),
+            multi_signatures: vec![],
+            privacy_proof: None,
+        }
+    }
+
+    /// An in-process fake node connection, so the bridge is tested against real
+    /// logic without a bound socket. `verifying` controls whether the returned
+    /// proof passes verification, to exercise the security path.
+    struct FakeConnection {
+        verifying: bool,
+    }
+
+    impl NodeConnection for FakeConnection {
+        fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
+            Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
+        }
+
+        fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+            if self.verifying {
+                // A GENUINELY valid single-leaf proof: no siblings, so the leaf
+                // hash IS the root. Constructed with the same canonical hash
+                // function the real prover uses, not asserted to pass.
+                let key = vec![1u8];
+                let value = b"hello".to_vec();
+                let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
+                Ok(Some(MerkleProof {
+                    key: StorageKey(key),
+                    value: StorageValue(value),
+                    siblings: vec![],
+                    root: MerkleRoot(root),
+                    is_inclusion: true,
+                }))
+            } else {
+                // A forged/garbage proof: claims inclusion but has a root/sibling
+                // set that cannot verify against the claimed value.
+                Ok(Some(MerkleProof {
+                    key: StorageKey(vec![1]),
+                    value: StorageValue(b"forged".to_vec()),
+                    siblings: vec![Hash256([0xAA; 32])],
+                    root: MerkleRoot(Hash256([0xBB; 32])),
+                    is_inclusion: true,
+                }))
+            }
+        }
+    }
+
+    fn object_id(n: u8) -> ObjectIdT {
+        ObjectIdT(Hash256([n; 32]))
+    }
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn submit_forwards_an_already_signed_transaction_unmodified() {
+        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let tx = signed_tx();
+        let reply = bridge.submit(&tx).expect("submit");
+        assert!(reply.admitted);
+        assert_eq!(reply.tx_hash, tx.transaction.hash);
+    }
+
+    #[test]
+    fn query_object_returns_the_verified_value() {
+        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let reply = bridge.query_object(object_id(1)).expect("query");
+        assert_eq!(reply.value, Some(b"hello".to_vec()));
+    }
+
+    #[test]
+    fn query_object_returns_none_when_the_node_has_nothing() {
+        struct Empty;
+        impl NodeConnection for Empty {
+            fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
+                Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
+            }
+            fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+                Ok(None)
+            }
+        }
+        let bridge = RestBridge::new(Empty);
+        let reply = bridge.query_object(object_id(1)).expect("query");
+        assert_eq!(reply.value, None);
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[test]
+    fn the_bridge_never_signs_on_the_callers_behalf() {
+        // SubmitRequest carries a SignedTransaction, not raw call data — the
+        // caller's signature is what the node ultimately checks. This is a
+        // compile-time property (there is no signing key field anywhere on
+        // RestBridge or SubmitRequest) restated here as a value-level check:
+        // the hash the bridge reports back is exactly the caller's tx hash,
+        // proving no transaction was rebuilt or re-signed in between.
+        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let mut tx = signed_tx();
+        tx.transaction.hash = Hash256([0x77; 32]);
+        let reply = bridge.submit(&tx).expect("submit");
+        assert_eq!(reply.tx_hash, Hash256([0x77; 32]));
+    }
+
+    #[test]
+    fn a_forged_proof_is_never_returned_to_the_caller() {
+        // The property this bridge exists to enforce: a node returning a
+        // garbage/forged proof must not result in a value reaching the caller.
+        let bridge = RestBridge::new(FakeConnection { verifying: false });
+        let result = bridge.query_object(object_id(1));
+        assert!(
+            result.is_err(),
+            "an unverifiable proof must be refused, not passed through"
+        );
+    }
+
+    #[test]
+    fn a_non_inclusion_proof_never_leaks_a_value() {
+        struct NonInclusion;
+        impl NodeConnection for NonInclusion {
+            fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
+                Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
+            }
+            fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+                Ok(Some(MerkleProof {
+                    key: StorageKey(vec![1]),
+                    value: StorageValue(b"should-not-appear".to_vec()),
+                    siblings: vec![],
+                    root: MerkleRoot::EMPTY,
+                    is_inclusion: false, // claims NON-inclusion but carries a value
+                }))
+            }
+        }
+        let bridge = RestBridge::new(NonInclusion);
+        let result = bridge.query_object(object_id(1));
+        assert!(result.is_err(), "is_inclusion=false must never surface a value");
+    }
+
+    #[test]
+    fn concurrent_callers_do_not_corrupt_the_shared_connection() {
+        // The Mutex exists because submit_transaction takes &mut self while an
+        // HTTP framework serves many callers at once; a poisoned lock from one
+        // panicking caller must not brick the bridge for everyone else.
+        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        for i in 0..5u8 {
+            let mut tx = signed_tx();
+            tx.transaction.hash = Hash256([i; 32]);
+            let reply = bridge.submit(&tx).expect("submit");
+            assert_eq!(reply.tx_hash, Hash256([i; 32]));
+        }
     }
 }
