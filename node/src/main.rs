@@ -226,8 +226,15 @@ fn build_orchestrator_config(
 
     // Determine node mode from CLI subcommand.
     let mode = determine_mode(&cli.mode);
+    // Real, previously discarded (§17.152): a validator's --key-file was
+    // parsed by clap but never reached the orchestrator — determine_mode
+    // only extracted the enum variant, dropping the key_file field entirely.
+    let key_file = match &cli.mode {
+        Some(NodeMode::Validator { key_file, .. }) => key_file.clone(),
+        _ => None,
+    };
 
-    OrchestratorConfig::from_node_config(node_config, mode).map_err(|e| {
+    OrchestratorConfig::from_node_config_with_key(node_config, mode, key_file).map_err(|e| {
         NodeError::InvalidConfiguration {
             node_type: format!("{mode:?}"),
             reason: e.to_string(),

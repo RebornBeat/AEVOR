@@ -239,7 +239,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
         };
         let ws_server = WsServer::new(ws_config, middleware.clone(), network_router.clone());
         let handle = tokio::spawn(async move {
-            if let Err(e) = ws_server.serve() {
+            if let Err(e) = ws_server.serve().await {
                 error!("WebSocket server error: {e}");
             }
         });

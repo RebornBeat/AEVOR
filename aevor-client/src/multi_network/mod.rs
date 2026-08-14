@@ -30,6 +30,7 @@ impl std::fmt::Display for NetworkId {
 }
 
 /// A handle to a connected AEVOR network.
+#[derive(Clone, Debug)]
 pub struct NetworkHandle {
     /// The network this handle connects to.
     pub id: NetworkId,
@@ -63,6 +64,7 @@ impl NetworkSelector {
 ///
 /// Useful for cross-chain bridge operations or applications that need to
 /// read from both mainnet and subnets.
+#[derive(Clone, Debug)]
 pub struct MultiNetworkClient {
     handles: Vec<NetworkHandle>,
 }

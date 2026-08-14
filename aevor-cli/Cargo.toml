@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 aevor-wallet = { workspace = true }
 aevor-core   = { workspace = true }
+aevor-consensus = { workspace = true }
 aevor-crypto = { workspace = true }
 aevor-client = { workspace = true }
 serde        = { workspace = true }

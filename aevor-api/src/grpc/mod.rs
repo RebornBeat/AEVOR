@@ -51,12 +51,49 @@ pub struct GrpcConfig {
 /// module docs for why this is not hardcoded to [`TcpNodeConnection`].
 pub struct AevorGrpcService<C: NodeConnection + Send + Sync + 'static> {
     bridge: Arc<RestBridge<C>>,
+    /// Multi-network routing (§17.143/144, q7's gRPC extension) — checked
+    /// only when a request's `network` field is non-empty; `None` for
+    /// service instances built without it (existing tests using a fake
+    /// connection are unaffected). Always concrete over
+    /// [`TcpNodeConnection`], regardless of `C`: unlike `bridge`, which can
+    /// be generic for testing, [`crate::network_routing::MultiNetworkApi`]
+    /// only ever holds real TCP-backed connections — the real
+    /// [`GrpcServer`] is the only caller that ever supplies this.
+    multi_network: Option<Arc<crate::network_routing::MultiNetworkApi>>,
 }
 
 impl<C: NodeConnection + Send + Sync + 'static> AevorGrpcService<C> {
     #[must_use]
     pub fn new(bridge: Arc<RestBridge<C>>) -> Self {
-        Self { bridge }
+        Self { bridge, multi_network: None }
+    }
+
+    /// Like [`Self::new`], but with real multi-network routing available for
+    /// requests that set a non-empty `network` field.
+    #[must_use]
+    pub fn with_multi_network(
+        bridge: Arc<RestBridge<C>>,
+        multi_network: Arc<crate::network_routing::MultiNetworkApi>,
+    ) -> Self {
+        Self { bridge, multi_network: Some(multi_network) }
+    }
+
+    /// Resolve the requested `network` name to its connected bridge via
+    /// `self.multi_network`. Only called when `network` is non-empty — the
+    /// empty case (the overwhelmingly common one, and the only one prior
+    /// callers ever used) stays on the generic `self.bridge` path directly
+    /// in each RPC method, since this helper's return type is necessarily
+    /// concrete ([`TcpNodeConnection`]) and can't unify with a generic `C`.
+    fn multi_network_bridge_for(&self, network: &str) -> Result<Arc<RestBridge<TcpNodeConnection>>, Box<Status>> {
+        let Some(router) = &self.multi_network else {
+            return Err(Box::new(Status::not_found(format!(
+                "network '{network}' requested but this server has no multi-network routing configured"
+            ))));
+        };
+        let id = crate::network_routing::MultiNetworkApi::id_for_name(network);
+        router
+            .bridge_for(id)
+            .ok_or_else(|| Box::new(Status::not_found(format!("network '{network}' is not connected"))))
     }
 }
 
@@ -72,10 +109,14 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         let req = request.into_inner();
         let tx: SignedTransaction = serde_json::from_str(&req.signed_transaction_json)
             .map_err(|e| Status::invalid_argument(format!("invalid transaction JSON: {e}")))?;
-        let reply = self
-            .bridge
-            .submit(&tx)
-            .map_err(|e| Status::internal(e.to_string()))?;
+        let reply = if req.network.is_empty() {
+            self.bridge.submit(&tx).map_err(|e| Status::internal(e.to_string()))?
+        } else {
+            self.multi_network_bridge_for(&req.network)
+                .map_err(|e| *e)?
+                .submit(&tx)
+                .map_err(|e| Status::internal(e.to_string()))?
+        };
         Ok(Response::new(SubmitTransactionResponse {
             admitted: reply.admitted,
             tx_hash_hex: hex::encode(reply.tx_hash.0),
@@ -92,10 +133,15 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         let req = request.into_inner();
         let bytes = crate::rest::hex_decode_32(&req.id_hex)
             .ok_or_else(|| Status::invalid_argument("object id must be 64 hex characters"))?;
-        let reply = self
-            .bridge
-            .query_object(ObjectId(Hash256(bytes)))
-            .map_err(|e| Status::internal(e.to_string()))?;
+        let id = ObjectId(Hash256(bytes));
+        let reply = if req.network.is_empty() {
+            self.bridge.query_object(id).map_err(|e| Status::internal(e.to_string()))?
+        } else {
+            self.multi_network_bridge_for(&req.network)
+                .map_err(|e| *e)?
+                .query_object(id)
+                .map_err(|e| Status::internal(e.to_string()))?
+        };
         Ok(match reply.value {
             Some(v) => Response::new(QueryObjectResponse { found: true, value_hex: hex::encode(v) }),
             None => Response::new(QueryObjectResponse { found: false, value_hex: String::new() }),
@@ -106,11 +152,16 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
 pub struct GrpcServer {
     config: GrpcConfig,
     bridge: Arc<RestBridge<TcpNodeConnection>>,
+    multi_network: Arc<crate::network_routing::MultiNetworkApi>,
 }
 
 impl GrpcServer {
-    pub fn new(config: GrpcConfig, node_addr: SocketAddr, _router: crate::network_routing::MultiNetworkApi) -> Self {
-        Self { bridge: Arc::new(RestBridge::over_tcp(node_addr)), config }
+    pub fn new(config: GrpcConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
+        Self {
+            bridge: Arc::new(RestBridge::over_tcp(node_addr)),
+            config,
+            multi_network: Arc::new(router),
+        }
     }
 
     /// The gRPC server configuration (listen address, TLS credentials).
@@ -122,7 +173,7 @@ impl GrpcServer {
     /// Build the tonic service, ready to add to a `tonic::transport::Server`.
     #[must_use]
     pub fn service(&self) -> AevorServer<AevorGrpcService<TcpNodeConnection>> {
-        AevorServer::new(AevorGrpcService::new(self.bridge.clone()))
+        AevorServer::new(AevorGrpcService::with_multi_network(self.bridge.clone(), self.multi_network.clone()))
     }
 
     /// Start the gRPC server and serve until shutdown.
@@ -218,7 +269,7 @@ mod tests {
     async fn query_object_returns_the_verified_value() {
         let svc = service_over(true);
         let resp = svc
-            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32) }))
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: String::new() }))
             .await
             .expect("query should succeed");
         let inner = resp.into_inner();
@@ -232,6 +283,7 @@ mod tests {
         let resp = svc
             .submit_transaction(Request::new(SubmitTransactionRequest {
                 signed_transaction_json: signed_tx_json(),
+                network: String::new(),
             }))
             .await
             .expect("submit should succeed");
@@ -246,7 +298,7 @@ mod tests {
     async fn a_forged_proof_surfaces_as_a_grpc_error_not_a_successful_response() {
         let svc = service_over(false);
         let result = svc
-            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32) }))
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: String::new() }))
             .await;
         assert!(
             result.is_err(),
@@ -258,7 +310,7 @@ mod tests {
     async fn a_malformed_object_id_is_rejected_with_invalid_argument() {
         let svc = service_over(true);
         let result = svc
-            .query_object(Request::new(QueryObjectRequest { id_hex: "not-hex".to_string() }))
+            .query_object(Request::new(QueryObjectRequest { id_hex: "not-hex".to_string(), network: String::new() }))
             .await;
         match result {
             Err(status) => assert_eq!(status.code(), tonic::Code::InvalidArgument),
@@ -272,6 +324,7 @@ mod tests {
         let result = svc
             .submit_transaction(Request::new(SubmitTransactionRequest {
                 signed_transaction_json: "{not valid json".to_string(),
+                network: String::new(),
             }))
             .await;
         match result {
@@ -288,5 +341,69 @@ mod tests {
         assert_eq!(server.listen_addr().port(), 9090);
         // service() must produce a real tonic service, not panic or stub out.
         let _ = server.service();
+    }
+
+    // ===== §17.144 — q7's gRPC extension: the `network` field =====
+
+    fn service_with_router(
+        verifying: bool,
+        router: crate::network_routing::MultiNetworkApi,
+    ) -> AevorGrpcService<FakeConnection> {
+        AevorGrpcService::with_multi_network(
+            Arc::new(RestBridge::new(FakeConnection { verifying })),
+            Arc::new(router),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_empty_network_field_uses_the_primary_bridge_exactly_as_before() {
+        let svc = service_with_router(true, crate::network_routing::MultiNetworkApi::default());
+        let result = svc
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: String::new() }))
+            .await;
+        assert!(result.is_ok(), "empty network must use the primary (fake) bridge, not fail");
+    }
+
+    #[tokio::test]
+    async fn a_non_empty_network_with_no_router_configured_fails_clearly() {
+        let svc = service_over(true); // AevorGrpcService::new — multi_network is None
+        let result = svc
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: "testnet".to_string() }))
+            .await;
+        let err = result.expect_err("a network request with no router configured must fail");
+        assert_eq!(err.code(), tonic::Code::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_non_empty_network_that_is_not_connected_fails_and_names_the_network() {
+        let svc = service_with_router(true, crate::network_routing::MultiNetworkApi::default());
+        let result = svc
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: "testnet".to_string() }))
+            .await;
+        let err = result.expect_err("an unconnected network must fail");
+        assert_eq!(err.code(), tonic::Code::NotFound);
+        assert!(err.message().contains("testnet"), "error should name the specific network: {}", err.message());
+    }
+
+    #[tokio::test]
+    async fn a_connected_network_is_actually_routed_to_not_treated_as_unconnected() {
+        // Same distinguishing-outcome approach as REST's equivalent test:
+        // without a live listener, a registered-but-unreachable network must
+        // still be treated differently from a genuinely unregistered one.
+        let mut router = crate::network_routing::MultiNetworkApi::default();
+        router.connect(aevor_client::multi_network::NetworkId::TESTNET, "http://127.0.0.1:1").unwrap();
+        let svc = service_with_router(true, router);
+        let result = svc
+            .query_object(Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: "testnet".to_string() }))
+            .await;
+        // Either a real (failed, nothing listening) internal error, or
+        // success — anything but the specific "not connected" NotFound this
+        // test exists to rule out.
+        if let Err(e) = &result {
+            assert_ne!(
+                e.code(), tonic::Code::NotFound,
+                "a registered network must not be treated as unconnected"
+            );
+        }
     }
 }

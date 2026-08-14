@@ -17,37 +17,132 @@ impl std::fmt::Display for NodeMode {
 pub enum OrchestratorState { #[default] Initializing, Starting, Running, Stopping, Stopped }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OrchestratorConfig { pub mode: NodeMode, pub data_dir: std::path::PathBuf, pub network: String }
+pub struct OrchestratorConfig {
+    pub mode: NodeMode,
+    pub data_dir: std::path::PathBuf,
+    pub network: String,
+    /// Real, previously-missing (§17.152): the operator/validator identity
+    /// keystore, and the address the real `NodeServer` RPC listener binds
+    /// to. Neither was threaded from CLI/config into the orchestrator
+    /// before this — `start()` fabricated a `NodeHandle` with a hardcoded
+    /// zero `peer_id` and never touched a real `NodeEngine` or
+    /// `NodeServer` at all.
+    pub key_file: Option<std::path::PathBuf>,
+    pub listen_addr: String,
+    /// Real peer-to-peer sync configuration (§17.154) — see
+    /// `NodeConfig`'s own field docs for exactly what each means.
+    pub gossip_addr: Option<String>,
+    pub peers: Vec<String>,
+}
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
     ///
     /// # Errors
     /// Currently always succeeds; `Result` allows future validation of the config fields.
     pub fn from_node_config(cfg: crate::config::NodeConfig, mode: NodeMode) -> NodeResult<Self> {
-        Ok(Self { mode, data_dir: cfg.data_dir, network: cfg.network })
+        Self::from_node_config_with_key(cfg, mode, None)
+    }
+
+    /// Like [`Self::from_node_config`], additionally threading through an
+    /// operator/validator key file path (e.g. from `NodeMode::Validator`'s
+    /// own CLI argument, previously discarded by [`determine_mode`]-style
+    /// mode extraction that kept only the enum variant).
+    ///
+    /// # Errors
+    /// Currently always succeeds; `Result` allows future validation.
+    pub fn from_node_config_with_key(
+        cfg: crate::config::NodeConfig,
+        mode: NodeMode,
+        key_file: Option<std::path::PathBuf>,
+    ) -> NodeResult<Self> {
+        Ok(Self {
+            mode,
+            data_dir: cfg.data_dir,
+            network: cfg.network,
+            key_file,
+            listen_addr: cfg.listen_addr,
+            gossip_addr: cfg.gossip_addr,
+            peers: cfg.peers,
+        })
     }
 }
 
 #[derive(Debug)]
 pub struct SubsystemHandle { pub name: String, pub is_running: bool }
 
-#[derive(Debug)]
 pub struct NodeHandle {
     peer_id: NodeId,
     network_id: String,
     mode: NodeMode,
     tee_platforms: Vec<TeePlatform>,
+    /// The real, running engine (§17.152) — `None` only in the impossible
+    /// case a handle exists without a successful `start()`, kept `Option`
+    /// rather than unwrapped so tests can construct a bare handle without
+    /// spinning up a real engine.
+    engine: Option<std::sync::Arc<std::sync::Mutex<crate::engine::NodeEngine>>>,
+    /// The real, running RPC server (§17.153) — carries both the bound
+    /// address and genuine, joinable shutdown. `None` for the same reason
+    /// `engine` can be.
+    server: Option<crate::server::RunningServer>,
+    /// The real, running peer-to-peer sync loop (§17.154), if `gossip_addr`
+    /// and `peers` were both configured. `None` means this node runs
+    /// standalone — no different from every node in this build before this.
+    sync: Option<crate::network::SyncHandle>,
+}
+impl std::fmt::Debug for NodeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeHandle")
+            .field("peer_id", &self.peer_id)
+            .field("network_id", &self.network_id)
+            .field("mode", &self.mode)
+            .field("tee_platforms", &self.tee_platforms)
+            .field("bound_addr", &self.bound_addr())
+            .field("syncing", &self.sync.is_some())
+            .finish_non_exhaustive()
+    }
 }
 impl NodeHandle {
     pub fn peer_id(&self) -> &NodeId { &self.peer_id }
     pub fn network_id(&self) -> &str { &self.network_id }
     pub fn mode(&self) -> &NodeMode { &self.mode }
     pub fn active_tee_platforms(&self) -> &[TeePlatform] { &self.tee_platforms }
-    /// Shut down this node handle.
+    /// The real address the RPC server is listening on, if this handle
+    /// came from a genuine `start()`.
+    #[must_use]
+    pub fn bound_addr(&self) -> Option<std::net::SocketAddr> {
+        self.server.as_ref().map(crate::server::RunningServer::addr)
+    }
+    /// Whether real peer-to-peer sync is currently running for this node
+    /// (§17.154) — `false` for a standalone node with no configured peers.
+    #[must_use]
+    pub fn is_syncing(&self) -> bool {
+        self.sync.is_some()
+    }
+    /// The real, running engine behind this handle, if it came from a
+    /// genuine `start()` — lets a caller (or a test) verify the actual
+    /// running state directly, not just the handle's display fields.
+    #[must_use]
+    pub fn engine(&self) -> Option<&std::sync::Arc<std::sync::Mutex<crate::engine::NodeEngine>>> {
+        self.engine.as_ref()
+    }
+    /// Shut down this node handle — genuinely (§17.153, closing the gap
+    /// this method's own doc previously stated honestly: the accept loop
+    /// had no cancellation mechanism at all). Stops the real RPC server's
+    /// accept loop and, if peer-to-peer sync was running, the real round
+    /// loop too (§17.154) — both **waited on** before returning, not just
+    /// signaled.
     ///
     /// # Errors
     /// Currently always succeeds; `Result` allows future propagation of shutdown errors.
-    pub fn shutdown(self) -> NodeResult<()> { Ok(()) }
+    pub fn shutdown(self) -> NodeResult<()> {
+        if let Some(server) = self.server {
+            server.shutdown();
+        }
+        if let Some(sync) = self.sync {
+            sync.shutdown();
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -67,33 +162,207 @@ impl NodeOrchestrator {
         }
         Ok(Self { config, state: OrchestratorState::Initializing })
     }
-    /// Start the orchestrator and return a `NodeHandle`.
+    /// Start the orchestrator: build a real, genesis-seeded `NodeEngine`
+    /// (§17.147/148) and bind a real `NodeServer` RPC listener (§17.150),
+    /// then return a `NodeHandle` describing the genuinely running node —
+    /// not a fabricated one.
+    ///
+    /// # What this does — precisely
+    /// 1. Resolves real genesis/consensus/economics defaults for
+    ///    `self.config.network` (`mainnet`/`testnet`/`devnet`/
+    ///    `enterprise`) via `aevor_config::defaults` — previously
+    ///    unconsumed by anything in `node/`.
+    /// 2. Loads (or, if absent, generates and persists) the operator's
+    ///    identity from `self.config.key_file`, via the same real,
+    ///    passphrase-encrypted `aevor_wallet::Keystore` `aevor-cli`
+    ///    already uses — not a separate, weaker format.
+    /// 3. Builds the engine via `NodeEngine::open_from_genesis`, and
+    ///    genuinely detects this machine's real TEE platform
+    ///    (`aevor_tee::evidence::detect_platform`) for the returned
+    ///    handle, rather than an empty placeholder.
+    /// 4. Binds a real `node::server::NodeServer` to `self.config.listen_addr`.
     ///
     /// # Errors
-    /// Returns an error if the node cannot be started (e.g. port already in use).
+    /// Returns an error if the network name isn't recognized, the keystore
+    /// cannot be loaded/generated, the engine fails to open, or the RPC
+    /// listener cannot bind (e.g. the port is already in use).
     pub fn start(mut self) -> NodeResult<NodeHandle> {
+        let (genesis, consensus) = network_defaults(&self.config.network)?;
+
+        let wallet = load_or_generate_operator_wallet(self.config.key_file.as_ref())?;
+        let owner = wallet.address();
+
+        let engine = crate::engine::NodeEngine::open_from_genesis(
+            self.config.data_dir.clone(),
+            owner,
+            aevor_core::privacy::PrivacyLevel::Public,
+            aevor_core::consensus::SecurityLevel::Minimal,
+            &genesis,
+            &consensus,
+        )
+        .map_err(|e| NodeError::InitializationFailed {
+            subsystem: "engine".to_string(),
+            reason: e.to_string(),
+        })?;
+
+        let listen_addr: std::net::SocketAddr =
+            self.config.listen_addr.parse().map_err(|e| NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: format!("listen_addr '{}' is not a valid host:port address: {e}", self.config.listen_addr),
+            })?;
+        let engine = std::sync::Arc::new(std::sync::Mutex::new(engine));
+        let server = crate::server::NodeServer::bind(engine.clone(), listen_addr)
+            .map_err(|e| NodeError::InitializationFailed {
+                subsystem: "rpc-server".to_string(),
+                reason: e.to_string(),
+            })?;
+
+        // Real peer-to-peer sync (§17.154) — only when both a gossip
+        // address and at least one peer are configured; otherwise this
+        // node runs standalone, exactly as every node in this build has
+        // until now.
+        let sync = match (&self.config.gossip_addr, self.config.peers.is_empty()) {
+            (Some(gossip_addr), false) => {
+                let bind_addr: std::net::SocketAddr =
+                    gossip_addr.parse().map_err(|e| NodeError::InvalidConfiguration {
+                        node_type: format!("{}", self.config.mode),
+                        reason: format!("gossip_addr '{gossip_addr}' is not a valid host:port address: {e}"),
+                    })?;
+                let peer_addrs: Vec<std::net::SocketAddr> = self
+                    .config
+                    .peers
+                    .iter()
+                    .map(|p| {
+                        p.parse().map_err(|e| NodeError::InvalidConfiguration {
+                            node_type: format!("{}", self.config.mode),
+                            reason: format!("peer '{p}' is not a valid host:port address: {e}"),
+                        })
+                    })
+                    .collect::<NodeResult<_>>()?;
+                let network = crate::network::ValidatorNetwork::bind(bind_addr, peer_addrs.clone())
+                    .map_err(|e| NodeError::InitializationFailed {
+                        subsystem: "gossip".to_string(),
+                        reason: e.to_string(),
+                    })?;
+                // Lane id derived from the operator's own address — real,
+                // deterministic, but NOT collision-proof against another
+                // validator whose address happens to hash to the same
+                // value (§17.154's own doc: proper lane-id coordination
+                // across a real validator set is a further increment, not
+                // attempted here). Round timing (2s interval, 100ms poll,
+                // 50 max polls) is likewise a first, reasonable default,
+                // not yet operator-configurable.
+                let lane_id = u32::from_le_bytes([owner.0[0], owner.0[1], owner.0[2], owner.0[3]]) % 1000;
+                let round_cfg = crate::network::RoundConfig {
+                    lane_id,
+                    producer: aevor_core::primitives::Hash256(owner.0),
+                    expected_lanes: peer_addrs.len() + 1,
+                    poll: std::time::Duration::from_millis(100),
+                    max_polls: 50,
+                };
+                Some(network.run_continuous(engine.clone(), round_cfg, std::time::Duration::from_secs(2)))
+            }
+            _ => None,
+        };
+
         self.state = OrchestratorState::Running;
+        let tee_platforms = aevor_tee::evidence::detect_platform().into_iter().collect();
         Ok(NodeHandle {
-            peer_id: NodeId::from_hash(aevor_core::primitives::Hash256::ZERO),
+            peer_id: NodeId::from_hash(aevor_core::primitives::Hash256(owner.0)),
             network_id: self.config.network.clone(),
             mode: self.config.mode,
-            tee_platforms: Vec::new(),
+            tee_platforms,
+            engine: Some(engine),
+            server: Some(server),
+            sync,
         })
     }
     pub fn state(&self) -> OrchestratorState { self.state }
     pub fn config(&self) -> &OrchestratorConfig { &self.config }
 }
 
+/// Resolve real genesis/consensus configuration for a named network —
+/// bridging to `aevor_config::defaults`, previously unconsumed by anything
+/// in `node/`. `enterprise` here means an enterprise-subnet default; any
+/// other name is a real, honest configuration error, not a silent
+/// fallback.
+///
+/// # Errors
+/// Returns `NodeError::InvalidConfiguration` if `network` doesn't match one
+/// of the recognized names.
+fn network_defaults(
+    network: &str,
+) -> NodeResult<(aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig)> {
+    let cfg = match network {
+        "mainnet" => aevor_config::defaults::mainnet_defaults(),
+        "testnet" => aevor_config::defaults::testnet_defaults(),
+        "devnet" => aevor_config::defaults::devnet_defaults(),
+        "enterprise" => aevor_config::defaults::enterprise_subnet_defaults(),
+        other => {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: "network".to_string(),
+                reason: format!("unrecognized network '{other}' — expected mainnet, testnet, devnet, or enterprise"),
+            })
+        }
+    };
+    Ok((cfg.network.genesis, cfg.consensus))
+}
+
+/// Load (or, if absent, generate and persist) the operator's identity
+/// keystore — the same real, passphrase-encrypted format
+/// `aevor-cli`'s `keys`/`validator` commands already use, via
+/// `aevor_wallet::Keystore`, not a separate format invented for `node`
+/// itself.
+///
+/// # Errors
+/// Returns `NodeError::InitializationFailed` if the passphrase environment
+/// variable is unset, or the keystore cannot be read, decrypted, or written.
+fn load_or_generate_operator_wallet(
+    key_file: Option<&std::path::PathBuf>,
+) -> NodeResult<aevor_wallet::Wallet> {
+    let Some(path) = key_file else {
+        return aevor_wallet::Wallet::generate().map_err(|e| NodeError::InitializationFailed {
+            subsystem: "operator-key".to_string(),
+            reason: e.to_string(),
+        });
+    };
+    let pass = std::env::var("AEVOR_KEYSTORE_PASSPHRASE").map_err(|_| NodeError::InitializationFailed {
+        subsystem: "operator-key".to_string(),
+        reason: "AEVOR_KEYSTORE_PASSPHRASE is not set (passing a passphrase as an argument would expose it in the process list)".to_string(),
+    })?;
+    if path.exists() {
+        aevor_wallet::Keystore::load(&pass, path).map_err(|e| NodeError::InitializationFailed {
+            subsystem: "operator-key".to_string(),
+            reason: format!("failed to load keystore '{}': {e}", path.display()),
+        })
+    } else {
+        let wallet = aevor_wallet::Wallet::generate().map_err(|e| NodeError::InitializationFailed {
+            subsystem: "operator-key".to_string(),
+            reason: e.to_string(),
+        })?;
+        aevor_wallet::Keystore::save(&wallet, &pass, path).map_err(|e| NodeError::InitializationFailed {
+            subsystem: "operator-key".to_string(),
+            reason: format!("failed to write new keystore to '{}': {e}", path.display()),
+        })?;
+        Ok(wallet)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::NodeConfig;
+    use aevor_core::primitives::{Address, Amount};
 
     fn config(network: &str) -> OrchestratorConfig {
         OrchestratorConfig {
             mode: NodeMode::Full,
             data_dir: std::path::PathBuf::from("/tmp/aevor-test"),
             network: network.into(),
+            key_file: None,
+            listen_addr: "127.0.0.1:0".to_string(),
+            gossip_addr: None,
+            peers: Vec::new(),
         }
     }
 
@@ -127,7 +396,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -138,5 +407,207 @@ mod tests {
         let orch = NodeOrchestrator::new(config("testnet")).unwrap();
         let handle = orch.start().unwrap();
         assert!(handle.shutdown().is_ok());
+    }
+
+    #[test]
+    fn shutdown_genuinely_stops_the_server_not_just_returns_ok() {
+        // §17.153: prove the accept loop actually exited, not merely that
+        // shutdown()'s Result is Ok (which the old, fake shutdown also
+        // trivially satisfied). The real signal: a connection attempt to
+        // the same address must fail once the listener has genuinely been
+        // released, not just "the flag was set somewhere."
+        let handle = NodeOrchestrator::new(unique_config("devnet", "shutdown-proof")).unwrap().start().unwrap();
+        let addr = handle.bound_addr().unwrap();
+
+        // Confirm it's genuinely answerable before shutdown.
+        assert!(std::net::TcpStream::connect(addr).is_ok(), "the server must be reachable before shutdown");
+
+        handle.shutdown().unwrap();
+
+        // shutdown() joins the thread before returning, so by this point
+        // the listener has genuinely been dropped — no retry/sleep needed.
+        let result = std::net::TcpStream::connect(addr);
+        assert!(result.is_err(), "a connection attempt after shutdown must fail — the accept loop and its listener must genuinely be gone, not just flagged");
+    }
+
+    // ===== §17.152 — the real genesis/node-start binding =====
+
+    fn unique_config(network: &str, tag: &str) -> OrchestratorConfig {
+        OrchestratorConfig {
+            mode: NodeMode::Full,
+            data_dir: std::env::temp_dir().join(format!("aevor-orch-{tag}-{}", std::process::id())),
+            network: network.into(),
+            key_file: None,
+            listen_addr: "127.0.0.1:0".to_string(),
+            gossip_addr: None,
+            peers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn start_binds_a_real_rpc_server_with_a_genuine_bound_address() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "bind")).unwrap().start().unwrap();
+        let addr = handle.bound_addr().expect("a genuine start() must report a real bound address");
+        assert_eq!(addr.ip().to_string(), "127.0.0.1");
+        assert_ne!(addr.port(), 0, "port 0 in the config means 'let the OS choose' — the REPORTED address must have the OS's real chosen port, not the literal 0");
+    }
+
+    #[test]
+    fn start_produces_a_handle_with_a_real_usable_engine() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "engine")).unwrap().start().unwrap();
+        let engine_arc = handle.engine().expect("a genuine start() must report a real engine");
+        let engine = engine_arc.lock().unwrap();
+        // A real, queryable NodeEngine, not a placeholder — height starts
+        // at genesis (0), matching a freshly-opened engine.
+        assert_eq!(engine.height(), 0);
+    }
+
+    #[test]
+    fn start_derives_a_real_non_zero_peer_id_from_the_operator_identity() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "peerid")).unwrap().start().unwrap();
+        assert_ne!(
+            *handle.peer_id(), aevor_core::network::NodeId::from_hash(aevor_core::primitives::Hash256::ZERO),
+            "peer_id must come from the real operator identity, not the old hardcoded zero placeholder"
+        );
+    }
+
+    #[test]
+    fn different_networks_produce_genuinely_different_genesis_state() {
+        // mainnet_defaults() and devnet_defaults() set genuinely different
+        // min_validator_stake (100,000 AVR vs 1 AVR) — proven behaviorally:
+        // a small stake that succeeds on devnet must fail on mainnet,
+        // confirming the real per-network config was actually consumed,
+        // not a fixed default regardless of the name.
+        let dev = NodeOrchestrator::new(unique_config("devnet", "net-dev")).unwrap().start().unwrap();
+        let main = NodeOrchestrator::new(unique_config("mainnet", "net-main")).unwrap().start().unwrap();
+        let small_stake = Amount::from_nano(1_000_000_000); // 1 AVR
+        let addr = Address::from_bytes([77u8; 32]);
+
+        {
+            let mut dev_engine = dev.engine().unwrap().lock().unwrap();
+            dev_engine.fund(addr, small_stake);
+            assert!(dev_engine.stake(addr, small_stake).is_ok(), "1 AVR must clear devnet's low minimum stake");
+        }
+        {
+            let mut main_engine = main.engine().unwrap().lock().unwrap();
+            main_engine.fund(addr, small_stake);
+            assert!(main_engine.stake(addr, small_stake).is_err(), "1 AVR must NOT clear mainnet's much higher minimum stake");
+        }
+    }
+
+    #[test]
+    fn an_unrecognized_network_name_fails_closed_with_a_clear_error() {
+        let result = NodeOrchestrator::new(unique_config("not-a-real-network", "bad-net")).unwrap().start();
+        assert!(result.is_err(), "an unrecognized network name must be a real, honest error, not a silent fallback to some default");
+    }
+
+    #[test]
+    fn no_key_file_generates_a_real_ephemeral_operator_identity() {
+        let a = NodeOrchestrator::new(unique_config("devnet", "no-key-a")).unwrap().start().unwrap();
+        let b = NodeOrchestrator::new(unique_config("devnet", "no-key-b")).unwrap().start().unwrap();
+        assert_ne!(
+            a.peer_id(), b.peer_id(),
+            "each ephemeral operator identity must be genuinely freshly generated, not a fixed placeholder"
+        );
+    }
+
+    #[test]
+    fn a_nonexistent_key_file_generates_and_persists_a_real_keystore() {
+        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase");
+        let path = std::env::temp_dir().join(format!("aevor-orch-keystore-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut cfg = unique_config("devnet", "keystore-gen");
+        cfg.key_file = Some(path.clone());
+        let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
+        assert!(path.exists(), "a real keystore file must have been written to disk");
+        drop(handle);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reloading_an_existing_key_file_recovers_the_same_peer_id() {
+        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase-2");
+        let path = std::env::temp_dir().join(format!("aevor-orch-keystore-reload-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut cfg1 = unique_config("devnet", "reload-1");
+        cfg1.key_file = Some(path.clone());
+        let first = NodeOrchestrator::new(cfg1).unwrap().start().unwrap();
+        let first_peer_id = *first.peer_id();
+        drop(first);
+
+        let mut cfg2 = unique_config("devnet", "reload-2");
+        cfg2.key_file = Some(path.clone());
+        let second = NodeOrchestrator::new(cfg2).unwrap().start().unwrap();
+        assert_eq!(*second.peer_id(), first_peer_id, "reloading the same key file must recover the exact same operator identity");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_invalid_listen_addr_fails_closed_with_a_clear_error() {
+        let mut cfg = unique_config("devnet", "bad-addr");
+        cfg.listen_addr = "not a real address".to_string();
+        let result = NodeOrchestrator::new(cfg).unwrap().start();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn key_file_from_cli_validator_mode_is_genuinely_threaded_through() {
+        // §17.152's other real fix: main.rs's build_orchestrator_config
+        // previously discarded --key-file for Validator mode entirely.
+        let node_cfg = crate::config::NodeConfig {
+            data_dir: std::env::temp_dir().join(format!("aevor-orch-cli-thread-{}", std::process::id())),
+            network: "devnet".into(),
+            log_level: "info".into(),
+            listen_addr: "127.0.0.1:0".into(),
+            gossip_addr: None,
+            peers: Vec::new(),
+        };
+        let key_path = std::path::PathBuf::from("/some/real/path.json");
+        let orch_cfg = OrchestratorConfig::from_node_config_with_key(
+            node_cfg, NodeMode::Validator, Some(key_path.clone()),
+        )
+        .unwrap();
+        assert_eq!(orch_cfg.key_file, Some(key_path));
+    }
+
+    #[test]
+    fn two_full_orchestrators_with_gossip_configured_genuinely_converge() {
+        // The full, real path: NOT calling network::run_continuous directly
+        // (already proven in node::network::tests) but going through
+        // NodeOrchestrator::start() exactly as `aevor node start` would —
+        // proving the ACTUAL production entry point wires gossip
+        // correctly, not just the lower-level function it calls into.
+        let base_port = 45_000 + (std::process::id() % 10_000) as u16;
+        let gossip_a = format!("127.0.0.1:{base_port}");
+        let gossip_b = format!("127.0.0.1:{}", base_port + 1);
+
+        let mut cfg_a = unique_config("devnet", "gossip-a");
+        cfg_a.gossip_addr = Some(gossip_a.clone());
+        cfg_a.peers = vec![gossip_b.clone()];
+
+        let mut cfg_b = unique_config("devnet", "gossip-b");
+        cfg_b.gossip_addr = Some(gossip_b);
+        cfg_b.peers = vec![gossip_a];
+
+        let handle_a = NodeOrchestrator::new(cfg_a).unwrap().start().unwrap();
+        let handle_b = NodeOrchestrator::new(cfg_b).unwrap().start().unwrap();
+        assert!(handle_a.is_syncing(), "a node with gossip_addr and peers configured must report itself as syncing");
+        assert!(handle_b.is_syncing());
+
+        // Real wall-clock wait for real rounds over real sockets.
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+
+        let root_a = handle_a.engine().unwrap().lock().unwrap().state_root();
+        let root_b = handle_b.engine().unwrap().lock().unwrap().state_root();
+        assert_eq!(root_a, root_b, "two full orchestrators, started exactly as aevor node start would, must converge");
+
+        handle_a.shutdown().unwrap();
+        handle_b.shutdown().unwrap();
+    }
+
+    #[test]
+    fn a_node_with_no_gossip_configured_is_not_syncing() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "no-gossip")).unwrap().start().unwrap();
+        assert!(!handle.is_syncing(), "a node with no gossip_addr/peers configured must run standalone, exactly as every node in this build has until now");
     }
 }

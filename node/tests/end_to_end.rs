@@ -533,7 +533,8 @@ fn client_submits_and_queries_over_real_socket() {
     let dir = temp_dir("client-socket");
     let engine = Arc::new(Mutex::new(open_node(&dir)));
     let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    let server_addr = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).unwrap();
+    let server = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).unwrap();
+    let server_addr = server.addr();
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
 
     // Client submits a transaction over the socket into the node's mempool.
@@ -681,8 +682,7 @@ fn multi_lane_round_deterministic_ordering_consistent_state() {
     // ordering with no single producer bottleneck.
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
 
-    fn make_lane(prog: &[u8], lane_id: u32, seed: u8, obj_base: u8) -> LaneBlock {
-        let wallet = Ed25519KeyPair::from_seed([seed; 32]);
+    fn make_lane(prog: &[u8], lane_id: u32, obj_base: u8) -> LaneBlock {
         let dir = temp_dir(&format!("lane-src-{lane_id}"));
         let mut eng = open_node(&dir);
         eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
@@ -701,9 +701,9 @@ fn multi_lane_round_deterministic_ordering_consistent_state() {
     }
 
     // Three concurrent lanes on disjoint object ranges.
-    let lane_a = make_lane(&prog, 1, 11, 0); // objects 0..9
-    let lane_b = make_lane(&prog, 2, 22, 50); // objects 50..59
-    let lane_c = make_lane(&prog, 3, 33, 100); // objects 100..109
+    let lane_a = make_lane(&prog, 1, 0); // objects 0..9
+    let lane_b = make_lane(&prog, 2, 50); // objects 50..59
+    let lane_c = make_lane(&prog, 3, 100); // objects 100..109
 
     // Node 1 receives lanes in arrival order [A, B, C].
     let dir1 = temp_dir("mlr-1");
@@ -778,8 +778,7 @@ fn sharded_verification_bounded_slice_full_coverage() {
     use aevor_dag::macro_dag::LaneAssignment;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
 
-    fn mk(prog: &[u8], lane_id: u32, seed: u8, base: u8) -> LaneBlock {
-        let wallet = Ed25519KeyPair::from_seed([seed; 32]);
+    fn mk(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
         let dir = temp_dir(&format!("shard-src-{lane_id}"));
         let mut eng = open_node(&dir);
         eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
@@ -798,7 +797,7 @@ fn sharded_verification_bounded_slice_full_coverage() {
     let validator_count = 6usize;
     let quorum = 2usize;
     // Disjoint object ranges: lane i -> objects [i*4, i*4+4).
-    let lanes: Vec<LaneBlock> = (0..m).map(|i| mk(&prog, i, (i + 1) as u8, (i as u8) * 4)).collect();
+    let lanes: Vec<LaneBlock> = (0..m).map(|i| mk(&prog, i, (i as u8) * 4)).collect();
 
     // Every lane is covered by exactly `quorum` validators (deterministically).
     for lane in &lanes {
@@ -852,8 +851,7 @@ fn corruption_detection_produces_slashing_evidence() {
     use aevor_core::primitives::Amount;
 
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    fn ln(prog: &[u8], lane_id: u32, seed: u8, base: u8) -> LaneBlock {
-        let wallet = Ed25519KeyPair::from_seed([seed; 32]);
+    fn ln(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
         let dir = temp_dir(&format!("corrupt-src-{lane_id}"));
         let mut eng = open_node(&dir);
         eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
@@ -875,9 +873,9 @@ fn corruption_detection_produces_slashing_evidence() {
 
     let verifier = open_node(&temp_dir("corrupt-verifier"));
 
-    let honest_a = ln(&prog, 1, 11, 0);
-    let honest_b = ln(&prog, 2, 22, 50);
-    let mut corrupt = ln(&prog, 3, 33, 100);
+    let honest_a = ln(&prog, 1, 0);
+    let honest_b = ln(&prog, 2, 50);
+    let mut corrupt = ln(&prog, 3, 100);
     corrupt.attestation.signature = vec![0u8; 64]; // forged -> attestation.verify() fails
 
     // Detection over a mixed round: exactly one piece of evidence, against the
@@ -917,7 +915,7 @@ fn signed_tx_from_id(
     bytes[0..4].copy_from_slice(&object_id.to_le_bytes());
     bytes[4] = 0xA5;
     let write = ObjectId(Hash256(bytes));
-    let mut tx = aevor_core::transaction::Transaction::new_simple(
+    let tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(u64::from(nonce)),
         &[],
@@ -1034,7 +1032,6 @@ fn permissioned_subnet_admits_only_permitted_senders() {
     )
     .unwrap();
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
 
     let permitted_tx = signed_tx(&permitted_wallet, 0, &[], &[0], prog.clone());
     assert!(node.submit(permitted_tx), "permitted sender is admitted");
@@ -1339,7 +1336,6 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
     use node::engine::LaneBlock;
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let wallet = Ed25519KeyPair::from_seed([5u8; 32]);
     let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
     let sender_a_wallet = Ed25519KeyPair::from_seed([0xAA; 32]);
 
@@ -1405,7 +1401,6 @@ fn multi_node_round_over_transport_converges_with_settlement() {
     use node::subnet::SubnetPolicy;
     use node::transport::{InMemoryNet, NetworkMessage, Transport};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let wallet = Ed25519KeyPair::from_seed([5u8; 32]);
     let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xA1; 32]), Ed25519KeyPair::from_seed([0xA2; 32]), Ed25519KeyPair::from_seed([0xA3; 32])];
 
@@ -1489,7 +1484,6 @@ fn cross_lane_object_double_spend_is_rejected() {
     // a double-spend: the round must be rejected, not silently last-write-wins.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xC1; 32]);
     let sb_wallet = Ed25519KeyPair::from_seed([0xC2; 32]);
     let (sa, sb) = (
@@ -1520,7 +1514,6 @@ fn duplicate_transaction_set_across_lanes_is_rejected() {
     // Two lanes claiming the IDENTICAL tx set (same tx_commitment) are rejected.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xC3; 32]);
 
     let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
@@ -1550,7 +1543,6 @@ fn lane_not_forking_from_round_base_is_rejected() {
     // fork) is rejected — you cannot splice in a lane built on another history.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xC4; 32]);
 
     let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
@@ -1575,7 +1567,6 @@ fn tampered_lane_balance_delta_is_rejected() {
     // the per-lane balance-commitment check in apply_lane_round.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xC5; 32]);
 
     let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
@@ -1599,7 +1590,6 @@ fn cross_lane_same_account_settlement_is_rejected() {
     // upstream; this is the defensive check that makes it a tested rejection.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xC6; 32]);
 
     let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
@@ -1630,7 +1620,6 @@ fn apply_foreign_lanes_producer_flow_converges() {
     // round with apply_lane_round — i.e. producers and verifiers converge.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xF1; 32]), Ed25519KeyPair::from_seed([0xF2; 32]), Ed25519KeyPair::from_seed([0xF3; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()
@@ -1735,7 +1724,6 @@ fn sharded_mode_partitions_state_across_validators() {
     use node::engine::LaneBlock;
     use node::sharding::ShardingMode;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xD1; 32]), Ed25519KeyPair::from_seed([0xD2; 32]), Ed25519KeyPair::from_seed([0xD3; 32]), Ed25519KeyPair::from_seed([0xD4; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()
@@ -1784,7 +1772,6 @@ fn shard_aware_execution_partitions_work_exactly_once() {
     // dropped. Monolithic executes all (unchanged default).
     use node::sharding::ShardingMode;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallet = Ed25519KeyPair::from_seed([0xE7; 32]);
 
     let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
@@ -1831,7 +1818,6 @@ fn cross_shard_delta_ships_all_writes_while_storing_only_owned() {
     // transactions work: one executor, one attestation, per-shard application.
     use node::sharding::{ShardAssignment, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallet = Ed25519KeyPair::from_seed([0xE8; 32]);
 
     let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
@@ -1871,7 +1857,6 @@ fn lane_cannot_be_attributed_to_a_victim_validator() {
     // must use the ATTESTED producer, never the claimed field.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallet = Ed25519KeyPair::from_seed([0xF9; 32]);
 
     let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
@@ -1901,7 +1886,7 @@ fn lane_cannot_be_attributed_to_a_victim_validator() {
     // Tampering with the producer inside the attestation invalidates it outright.
     let mut forged = att;
     forged.producer = victim;
-    assert!(!forged.verify(), "producer is covered by the signature");
+    assert!(!forged.verify(&aevor_tee::evidence::TeeTrustRoots::default()), "producer is covered by the signature");
 }
 
 #[test]
@@ -1913,7 +1898,6 @@ fn shard_local_conflict_checking_requires_full_coverage() {
     use node::engine::LaneBlock;
     use node::sharding::{ShardConflictCertificate, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xB1; 32]), Ed25519KeyPair::from_seed([0xB2; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()
@@ -1985,7 +1969,6 @@ fn shard_local_conflict_check_still_catches_double_spend_in_its_slice() {
     use node::engine::LaneBlock;
     use node::sharding::{ShardAssignment, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sa_wallet = Ed25519KeyPair::from_seed([0xB3; 32]);
     let sb_wallet = Ed25519KeyPair::from_seed([0xB4; 32]);
     let (sa, sb) = (
@@ -2035,7 +2018,6 @@ fn conflict_certification_degenerates_correctly_for_monolithic() {
     // peer certificates at all.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xE1; 32]), Ed25519KeyPair::from_seed([0xE2; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()
@@ -2087,7 +2069,6 @@ fn parallel_conflict_detection_matches_sequential_above_threshold() {
     // objects) both clean and with a planted double-spend.
     use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let w = Ed25519KeyPair::from_seed([5u8; 32]);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xA7; 32]), Ed25519KeyPair::from_seed([0xA8; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()

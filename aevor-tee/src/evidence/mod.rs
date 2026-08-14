@@ -182,6 +182,43 @@ pub fn produce(user_data: &[u8]) -> TeeResult<Option<AttestationEvidence>> {
     Ok(None)
 }
 
+/// Detect which real TEE hardware, if any, this process is currently running
+/// on — the same cascade [`produce`] uses, without producing full evidence.
+///
+/// # Why this exists
+///
+/// A validator's [`aevor_core::tee::TeePlatform`] must reflect the hardware
+/// it is *actually* running on, not a single value hardcoded for every
+/// deployment. A validator on real Intel hardware is `IntelSgx`; one on AWS
+/// is `AwsNitro`; these are genuinely different attestation formats with
+/// genuinely different verification algorithms (see [`AttestationEvidence::
+/// verify`] and this crate's `registry` module) — treating them as
+/// interchangeable, or defaulting every node to the same platform
+/// regardless of its real hardware, is incorrect.
+///
+/// Returns `None` off-hardware (dev machines, CI, this kind of sandboxed
+/// environment) — callers decide their own honestly-documented fallback for
+/// that case, since no real platform is genuinely present to report.
+#[must_use]
+pub fn detect_platform() -> Option<TeePlatform> {
+    if crate::nitro::is_available() {
+        return Some(TeePlatform::AwsNitro);
+    }
+    if sgx_available() {
+        return Some(TeePlatform::IntelSgx);
+    }
+    if sev_available() {
+        return Some(TeePlatform::AmdSev);
+    }
+    if keystone_available() {
+        return Some(TeePlatform::RiscvKeystone);
+    }
+    if trustzone_available() {
+        return Some(TeePlatform::ArmTrustZone);
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Device interfaces. Each uses the platform's standard OS-level interface, so it
 // compiles everywhere and executes on the corresponding hardware.
@@ -201,7 +238,7 @@ fn io_err(what: &str, e: &std::io::Error) -> TeeError {
     TeeError::AttestationFailed { reason: format!("{what}: {e}") }
 }
 
-fn sgx_available() -> bool {
+pub(crate) fn sgx_available() -> bool {
     std::path::Path::new(SGX_QUOTE).exists()
 }
 
@@ -219,7 +256,7 @@ fn sgx_quote(user_data: &[u8]) -> TeeResult<(Vec<u8>, Vec<Vec<u8>>)> {
     Ok((quote, Vec::new()))
 }
 
-fn sev_available() -> bool {
+pub(crate) fn sev_available() -> bool {
     std::path::Path::new(TSM_REPORT_DIR).exists()
 }
 
@@ -241,7 +278,7 @@ fn sev_report(user_data: &[u8]) -> TeeResult<(Vec<u8>, Vec<u8>)> {
     Ok((report, vcek))
 }
 
-fn keystone_available() -> bool {
+pub(crate) fn keystone_available() -> bool {
     std::path::Path::new(KEYSTONE_DEVICE).exists()
 }
 
@@ -261,7 +298,7 @@ fn keystone_report(user_data: &[u8]) -> TeeResult<Vec<u8>> {
     Ok(report)
 }
 
-fn trustzone_available() -> bool {
+pub(crate) fn trustzone_available() -> bool {
     std::path::Path::new(OPTEE_DEVICE).exists()
 }
 
@@ -284,6 +321,24 @@ fn trustzone_token(user_data: &[u8]) -> TeeResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detect_platform_returns_none_off_hardware() {
+        // This sandboxed build/test environment has no real TEE device —
+        // confirms the honest `None` path, not a silently-forced default.
+        assert_eq!(detect_platform(), None, "no real TEE hardware is present in this environment");
+    }
+
+    #[test]
+    fn detect_platform_and_produce_agree_on_presence() {
+        // Whatever `detect_platform` reports, `produce` must agree on
+        // whether real evidence exists — the two must not diverge (e.g.
+        // detect_platform saying Some(..) while produce independently
+        // decides there's nothing to attest).
+        let detected = detect_platform();
+        let produced = produce(b"probe").unwrap();
+        assert_eq!(detected.is_some(), produced.is_some());
+    }
 
     #[test]
     fn platform_tag_matches_the_variant() {

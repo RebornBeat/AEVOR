@@ -6,13 +6,41 @@ pub struct NodeConfig {
     pub data_dir: std::path::PathBuf,
     pub network: String,
     pub log_level: String,
+    /// Address the node's real TCP RPC server (`node::server::NodeServer`)
+    /// binds to (§17.152 — the previously-missing genesis/node-start
+    /// binding). A plain `host:port` string, not a scheme-prefixed URL —
+    /// matches `SocketAddr`'s own `FromStr` directly.
+    #[serde(default = "default_listen_addr")]
+    pub listen_addr: String,
+    /// Address the node's real peer-to-peer gossip transport
+    /// (`aevor_network::gossip::TcpTransport`, via `node::network::
+    /// ValidatorNetwork`) binds to (§17.154). `None` (the default) means no
+    /// peer-to-peer sync — the node runs standalone, exactly as every node
+    /// in this build has until now.
+    #[serde(default)]
+    pub gossip_addr: Option<String>,
+    /// Peers to gossip with, as `host:port` strings — real, live
+    /// peer-to-peer sync only activates when this is non-empty AND
+    /// `gossip_addr` is configured.
+    #[serde(default)]
+    pub peers: Vec<String>,
+}
+fn default_listen_addr() -> String {
+    "127.0.0.1:26658".to_string()
 }
 impl Default for NodeConfig {
     fn default() -> Self {
         let mut data_dir = dirs::home_dir().unwrap_or_default();
         data_dir.push(".aevor");
         data_dir.push("data");
-        Self { data_dir, network: "mainnet".into(), log_level: "info".into() }
+        Self {
+            data_dir,
+            network: "mainnet".into(),
+            log_level: "info".into(),
+            listen_addr: default_listen_addr(),
+            gossip_addr: None,
+            peers: Vec::new(),
+        }
     }
 }
 impl NodeConfig {

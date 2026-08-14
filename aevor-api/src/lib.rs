@@ -94,7 +94,7 @@ pub mod prelude {
     };
     pub use crate::websocket::{
         WsServer, WsConfig, Subscription, SubscriptionFilter,
-        EventStream, LiveFeed,
+        Event, EventBus,
     };
     pub use crate::types::{
         ApiTransaction, ApiBlock, ApiObject, ApiValidator, ApiQuery,
@@ -112,9 +112,7 @@ pub mod prelude {
         PrivacyAwareSerializer, PrivacyFilteredResponse, AuthorizedView,
         SelectiveDisclosureResponse,
     };
-    pub use crate::network_routing::{
-        NetworkRouter, NetworkSelector, MultiNetworkApi, SubnetRouting,
-    };
+    pub use crate::network_routing::MultiNetworkApi;
     pub use crate::{ApiError as ApiErr, ApiResult};
 }
 

@@ -164,6 +164,83 @@ impl ValidatorNetwork {
     ) -> NodeResult<LaneRoundOutcome> {
         run_round(engine, &self.transport, cfg, my_txs)
     }
+
+    /// Drive continuous rounds against `engine` in a background thread — real,
+    /// live peer-to-peer sync (§17.154), not a description of intended
+    /// future behavior. Every `round_interval`, drains whatever transactions
+    /// are pending in `engine`'s mempool and runs one round with them (an
+    /// empty batch is still a valid round — it keeps the chain progressing
+    /// and lets this validator receive and apply peers' lanes even when it
+    /// has nothing of its own to propose).
+    ///
+    /// # Known limitation, stated honestly rather than hidden
+    /// Each round holds `engine`'s lock for its *entire* duration, including
+    /// [`run_round`]'s internal poll-and-wait for peers' lanes — so any other
+    /// caller sharing the same `Arc<Mutex<NodeEngine>>` (notably the RPC
+    /// server, `node::server::NodeServer`) is blocked from handling requests
+    /// for up to `cfg.poll * cfg.max_polls` per round. Splitting `run_round`
+    /// into a produce-and-broadcast phase (needs the lock only briefly) and a
+    /// collect-and-apply phase (needs it again only at the end) would remove
+    /// this, but that is a real, separate change to already-tested round
+    /// logic, not attempted here.
+    ///
+    /// Returns a [`SyncHandle`] with real, joinable shutdown — the same
+    /// pattern [`crate::server::RunningServer::shutdown`] uses (§17.153):
+    /// `shutdown()` does not return until the round loop has genuinely
+    /// observed the stop signal and exited.
+    #[must_use]
+    pub fn run_continuous(
+        self,
+        engine: std::sync::Arc<std::sync::Mutex<NodeEngine>>,
+        cfg: RoundConfig,
+        round_interval: std::time::Duration,
+    ) -> SyncHandle {
+        let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let should_stop_thread = should_stop.clone();
+        let thread = std::thread::spawn(move || {
+            let network = self;
+            loop {
+                for _ in 0..10 {
+                    if should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(round_interval / 10);
+                }
+                if should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                let my_txs = {
+                    let mut e = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    e.drain_mempool()
+                };
+                let mut e = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = network.run_round(&mut e, &cfg, my_txs);
+                // A round's outcome (converged, or quorum-timeout) is
+                // deliberately not treated as fatal — a timed-out round
+                // just means this cycle didn't converge in time; the next
+                // interval tries again. Real logging of outcomes (success
+                // vs timeout vs apply-error) is a further, not-yet-wired
+                // observability increment, not attempted here.
+            }
+        });
+        SyncHandle { should_stop, thread: Some(thread) }
+    }
+}
+
+/// A running continuous-sync loop (§17.154) — real, joinable shutdown,
+/// the same shape [`crate::server::RunningServer`] uses.
+pub struct SyncHandle {
+    should_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl SyncHandle {
+    /// Stop the round loop and wait for it to genuinely exit.
+    pub fn shutdown(mut self) {
+        self.should_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -192,5 +269,114 @@ mod tests {
         assert_eq!(back.attestation, lane.attestation);
         assert_eq!(back.delta, lane.delta);
         assert!(decode_lane(&[0xFF, 0x00, 0x01]).is_none() || decode_lane(&[]).is_none());
+    }
+
+    // ===== §17.154 — real continuous peer-to-peer sync, over real TCP =====
+
+    fn temp_engine(tag: &str) -> NodeEngine {
+        NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-sync-{tag}-{}", std::process::id())),
+            aevor_core::primitives::Address::from_bytes([1u8; 32]),
+            aevor_core::privacy::PrivacyLevel::Public,
+            aevor_core::consensus::SecurityLevel::Minimal,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn two_validators_over_real_tcp_converge_via_run_continuous() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        // Pre-computed, known ports for BOTH sides before binding either —
+        // TcpTransport's accept loop is a detached thread (by its own
+        // documented design), so a bind-then-drop-then-rebind-at-the-same-
+        // address approach doesn't work: the first listener's thread stays
+        // alive and holds the port. Deriving from the process id keeps
+        // concurrent test runs from colliding with each other.
+        let base_port = 40_000 + (std::process::id() % 10_000) as u16;
+        let addr_a = SocketAddr::new(lo, base_port);
+        let addr_b = SocketAddr::new(lo, base_port + 1);
+
+        let net_a = ValidatorNetwork::bind(addr_a, vec![addr_b]).unwrap();
+        let net_b = ValidatorNetwork::bind(addr_b, vec![addr_a]).unwrap();
+
+        let engine_a = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("conv-a")));
+        let engine_b = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("conv-b")));
+
+        // Fund a wallet identically on both, matching what a shared genesis
+        // would provide in a real deployment.
+        let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
+        use aevor_crypto::agility::Signer;
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        engine_a.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
+        engine_b.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
+
+        let round_interval = std::time::Duration::from_millis(50);
+        let cfg_a = RoundConfig {
+            lane_id: 0,
+            producer: aevor_core::primitives::Hash256([0xAA; 32]),
+            expected_lanes: 2,
+            poll: std::time::Duration::from_millis(30),
+            max_polls: 20,
+        };
+        let cfg_b = RoundConfig { lane_id: 1, producer: aevor_core::primitives::Hash256([0xBB; 32]), ..cfg_a };
+
+        // Give A a real, signed transaction to propose in its first round.
+        let tx = {
+            aevor_crypto::agility::sign_transaction(
+                aevor_core::transaction::Transaction::new_simple(
+                    wallet.public_key_multi(),
+                    aevor_core::primitives::Nonce(0),
+                    &[],
+                    &[aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([200u8; 32]))],
+                    Vec::new(),
+                ),
+                &wallet,
+            )
+        };
+        assert!(engine_a.lock().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
+
+        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, round_interval);
+        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, round_interval);
+
+        // Real wall-clock wait for real rounds to actually run and converge
+        // over real sockets — not a fixed single-shot call.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+
+        handle_a.shutdown();
+        handle_b.shutdown();
+
+        let root_a = engine_a.lock().unwrap().state_root();
+        let root_b = engine_b.lock().unwrap().state_root();
+        assert_eq!(root_a, root_b, "two validators driven purely by run_continuous over real TCP must converge to the same state root");
+        assert_eq!(engine_a.lock().unwrap().height(), engine_b.lock().unwrap().height(), "and the same height");
+    }
+
+    #[test]
+    fn shutdown_of_a_continuous_sync_handle_genuinely_stops_the_loop() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let net = ValidatorNetwork::bind(SocketAddr::new(lo, 0), vec![]).unwrap();
+        let engine = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("shutdown-proof")));
+        let cfg = RoundConfig {
+            lane_id: 0,
+            producer: aevor_core::primitives::Hash256([1u8; 32]),
+            expected_lanes: 1, // just this validator — always "converges" alone
+            poll: std::time::Duration::from_millis(10),
+            max_polls: 3,
+        };
+        let handle = net.run_continuous(engine.clone(), cfg, std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let height_before_shutdown = engine.lock().unwrap().height();
+        handle.shutdown(); // joins — genuinely waits for the loop to exit
+        let height_at_shutdown = engine.lock().unwrap().height();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let height_after_waiting = engine.lock().unwrap().height();
+        assert!(height_before_shutdown > 0, "sanity: the loop must have actually run at least one round before shutdown");
+        assert_eq!(
+            height_at_shutdown, height_after_waiting,
+            "height must not advance any further after shutdown() returns — the loop must have genuinely stopped, not merely been asked to"
+        );
     }
 }

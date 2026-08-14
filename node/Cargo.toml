@@ -22,6 +22,8 @@ aevor-core      = { workspace = true }
 aevor-config    = { workspace = true }
 aevor-crypto    = { workspace = true }
 aevor-tee       = { workspace = true }
+aevor-wallet    = { workspace = true }
+hex             = { workspace = true }
 # Core blockchain
 aevor-consensus = { workspace = true }
 aevor-dag       = { workspace = true }

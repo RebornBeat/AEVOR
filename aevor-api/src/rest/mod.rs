@@ -156,6 +156,12 @@ pub struct RestServer {
     config: RestConfig,
     bridge: std::sync::Arc<RestBridge<TcpNodeConnection>>,
     middleware: crate::middleware::MiddlewareStack,
+    /// Real multi-network routing (§17.143/q7) — used by the `/network/:id/*`
+    /// routes ([`Self::router`]) to select the right backend per request.
+    /// The unprefixed `/tx`/`/object/:id` routes are unaffected: they
+    /// continue to use `bridge` (this instance's single, primary network),
+    /// exactly as before.
+    multi_network: std::sync::Arc<crate::network_routing::MultiNetworkApi>,
 }
 
 impl RestServer {
@@ -164,12 +170,14 @@ impl RestServer {
     /// `middleware` is now actually applied to every route via
     /// [`Self::router`] — rate limiting and auth are no longer accepted and
     /// discarded (see the removed `_middleware` parameter this replaced).
-    /// `router` (multi-network routing, q7) remains a separate, later slice.
-    pub fn new(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack, _router: crate::network_routing::MultiNetworkApi) -> Self {
+    /// `router` (multi-network routing, q7) is now genuinely used — see
+    /// [`Self::router`]'s `/network/:id/*` routes.
+    pub fn new(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
             bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
             config,
             middleware,
+            multi_network: std::sync::Arc::new(router),
         }
     }
 
@@ -181,6 +189,7 @@ impl RestServer {
             bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
             config,
             middleware: crate::middleware::MiddlewareStack::default(),
+            multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
         }
     }
 
@@ -192,6 +201,20 @@ impl RestServer {
             bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
             config,
             middleware,
+            multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
+        }
+    }
+
+    /// Build a server with an explicit, already-configured multi-network
+    /// router (used by tests exercising `/network/:id/*` routing without the
+    /// full `new` signature).
+    #[must_use]
+    pub fn with_multi_network(config: RestConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
+        Self {
+            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            config,
+            middleware: crate::middleware::MiddlewareStack::default(),
+            multi_network: std::sync::Arc::new(router),
         }
     }
 
@@ -261,9 +284,30 @@ impl RestServer {
                 crate::auth::PermissionScope::Read,
                 require_scope,
             ));
+        // Multi-network routes (§17.143/q7): `/network/:network/tx` and
+        // `/network/:network/object/:id` select a backend PER REQUEST via
+        // `self.multi_network`, rather than the single, statically-bound
+        // `self.bridge` the unprefixed routes above use. Same auth/scope
+        // enforcement as their unprefixed counterparts.
+        let multi_tx_route = axum::Router::new()
+            .route("/network/:network/tx", axum::routing::post(handle_submit_multi))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Write,
+                require_scope,
+            ))
+            .with_state(self.multi_network.clone());
+        let multi_object_route = axum::Router::new()
+            .route("/network/:network/object/:id", axum::routing::get(handle_query_multi))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ))
+            .with_state(self.multi_network.clone());
         tx_route
             .merge(object_route)
             .merge(graphql_route)
+            .merge(multi_tx_route)
+            .merge(multi_object_route)
             .layer(axum::middleware::from_fn_with_state(
                 self.middleware.clone(),
                 authenticate_and_rate_limit,
@@ -313,7 +357,7 @@ impl RestServer {
 /// *who* is calling; it does not know or care which scope any given route
 /// requires, so a change in per-route requirements never touches this
 /// function.
-async fn authenticate_and_rate_limit(
+pub(crate) async fn authenticate_and_rate_limit(
     axum::extract::State(mw): axum::extract::State<crate::middleware::MiddlewareStack>,
     connect_info: Option<axum::extract::ConnectInfo<SocketAddr>>,
     mut req: axum::extract::Request,
@@ -445,6 +489,66 @@ async fn handle_query<C: NodeConnection + Send + Sync + 'static>(
     axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
     axum::extract::Path(id_hex): axum::extract::Path<String>,
 ) -> impl axum::response::IntoResponse {
+    let Some(bytes) = hex_decode_32(&id_hex) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::extract::Json(ApiErrorResponse {
+                code: 400,
+                message: "object id must be 64 hex characters".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let id = ObjectId(Hash256(bytes));
+    match bridge.query_object(id) {
+        Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `POST /network/:network/tx` — the same operation as `handle_submit`, but
+/// selecting the backend at request time via `network` (a name resolved
+/// through [`crate::network_routing::MultiNetworkApi::id_for_name`], or a
+/// raw numeric ID) rather than a single bridge fixed at router-build time.
+async fn handle_submit_multi(
+    axum::extract::State(router): axum::extract::State<std::sync::Arc<crate::network_routing::MultiNetworkApi>>,
+    axum::extract::Path(network): axum::extract::Path<String>,
+    axum::extract::Json(req): axum::extract::Json<SubmitRequest>,
+) -> impl axum::response::IntoResponse {
+    let id = crate::network_routing::MultiNetworkApi::id_for_name(&network);
+    let Some(bridge) = router.bridge_for(id) else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::extract::Json(ApiErrorResponse {
+                code: 404,
+                message: format!("network '{network}' is not connected"),
+            }),
+        )
+            .into_response();
+    };
+    match bridge.submit(&req.transaction) {
+        Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `GET /network/:network/object/:id` — the same operation as
+/// `handle_query`, selecting the backend by `network` at request time.
+async fn handle_query_multi(
+    axum::extract::State(router): axum::extract::State<std::sync::Arc<crate::network_routing::MultiNetworkApi>>,
+    axum::extract::Path((network, id_hex)): axum::extract::Path<(String, String)>,
+) -> impl axum::response::IntoResponse {
+    let network_id = crate::network_routing::MultiNetworkApi::id_for_name(&network);
+    let Some(bridge) = router.bridge_for(network_id) else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::extract::Json(ApiErrorResponse {
+                code: 404,
+                message: format!("network '{network}' is not connected"),
+            }),
+        )
+            .into_response();
+    };
     let Some(bytes) = hex_decode_32(&id_hex) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -1079,5 +1183,98 @@ mod tests {
             let reply = bridge.submit(&tx).expect("submit");
             assert_eq!(reply.tx_hash, Hash256([i; 32]));
         }
+    }
+
+    // ===== §17.143/q7 — multi-network routing =====
+
+    use aevor_client::multi_network::NetworkId;
+
+    fn multi_network_server(router: crate::network_routing::MultiNetworkApi) -> axum::Router {
+        // node_addr here is only the SINGLE-network primary bridge's target
+        // (unused by the /network/:id/* routes under test); a fixed local
+        // address is fine since nothing on it is exercised by these tests.
+        let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        RestServer::with_multi_network(rest_config(), addr, router).router()
+    }
+
+    fn multi_tx_req(network: &str) -> axum::http::Request<axum::body::Body> {
+        let tx = signed_tx();
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/network/{network}/tx"))
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap()))
+            .unwrap()
+    }
+
+    fn multi_object_req(network: &str, id_hex: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/network/{network}/object/{id_hex}"))
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_request_for_an_unconnected_network_returns_404_not_a_panic_or_500() {
+        // THE core new routing decision: no bridge registered for this
+        // network name at all.
+        let app = multi_network_server(crate::network_routing::MultiNetworkApi::default());
+        let resp = app.oneshot(multi_object_req("nonexistent", &"01".repeat(32))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_404_response_names_the_unconnected_network() {
+        let app = multi_network_server(crate::network_routing::MultiNetworkApi::default());
+        let resp = app.oneshot(multi_object_req("nonexistent", &"01".repeat(32))).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("nonexistent"), "error should name the specific network that wasn't found: {text}");
+    }
+
+    #[tokio::test]
+    async fn a_registered_network_is_actually_routed_to_not_treated_as_unconnected() {
+        // Distinguishes "routing found the registered bridge and attempted
+        // to use it" from "routing incorrectly treated it as unconnected" —
+        // without needing a live listener, since the two failure modes are
+        // clearly different HTTP outcomes (404 vs. anything else).
+        let mut router = crate::network_routing::MultiNetworkApi::default();
+        router.connect(NetworkId::TESTNET, "http://127.0.0.1:1").unwrap();
+        let app = multi_network_server(router);
+        let resp = app.oneshot(multi_object_req("testnet", &"01".repeat(32))).await.unwrap();
+        assert_ne!(
+            resp.status(), axum::http::StatusCode::NOT_FOUND,
+            "a registered network must not be treated as unconnected, even if the backend itself is unreachable"
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_network_submit_also_returns_404_for_an_unconnected_network() {
+        let app = multi_network_server(crate::network_routing::MultiNetworkApi::default());
+        let resp = app.oneshot(multi_tx_req("nonexistent")).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_unprefixed_single_network_route_is_unaffected_by_multi_network_routing() {
+        // Backward compatibility: /object/:id must keep working exactly as
+        // before, using `bridge` (the primary network), regardless of
+        // what's registered (or not) in `multi_network`.
+        let app = router_over_gated(FakeConnection { verifying: true }, tight_middleware());
+        let resp = app.oneshot(get_object_req(&"01".repeat(32), Some("valid-test-key"))).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn well_known_network_names_resolve_correctly_through_the_route() {
+        // "mainnet"/"testnet" resolve via id_for_name inside the handler —
+        // confirms the well-known-name path specifically, not just an
+        // arbitrary name.
+        let mut router = crate::network_routing::MultiNetworkApi::default();
+        router.connect(NetworkId::MAINNET, "http://127.0.0.1:1").unwrap();
+        let app = multi_network_server(router);
+        let resp = app.oneshot(multi_object_req("mainnet", &"01".repeat(32))).await.unwrap();
+        assert_ne!(resp.status(), axum::http::StatusCode::NOT_FOUND);
     }
 }

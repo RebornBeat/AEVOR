@@ -319,6 +319,34 @@ impl Wallet {
     }
 }
 
+/// Lets a [`Wallet`] sign arbitrary messages, not just transactions —
+/// needed anywhere a real `Signer` is required generically (e.g.
+/// `SignedStakeRequest::sign` in `aevor-client`), not just the
+/// transaction-specific path [`Wallet::sign_transaction`] already covers.
+/// Delegates to whichever scheme this wallet actually holds, the same
+/// dispatch [`Wallet::sign_prepared`] already uses.
+impl Signer for Wallet {
+    fn scheme(&self) -> SignatureSchemeId {
+        match &self.keys {
+            Keys::Ed25519(k) => k.scheme(),
+            Keys::MlDsa65(k) => k.scheme(),
+            Keys::Hybrid(k) => k.scheme(),
+        }
+    }
+
+    fn sign_message(&self, message: &[u8]) -> aevor_core::crypto::MultiSignature {
+        match &self.keys {
+            Keys::Ed25519(k) => k.sign_message(message),
+            Keys::MlDsa65(k) => k.sign_message(message),
+            Keys::Hybrid(k) => k.sign_message(message),
+        }
+    }
+
+    fn public_key_multi(&self) -> aevor_core::crypto::MultiPublicKey {
+        self.public_key()
+    }
+}
+
 /// Encrypted at-rest storage for a wallet seed.
 ///
 /// The passphrase is stretched with **Argon2id** — a memory-hard function with a

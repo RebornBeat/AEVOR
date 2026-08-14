@@ -84,14 +84,118 @@ pub struct CrossPrivacyContract {
 pub struct SelectiveDisclosureVm;
 
 impl SelectiveDisclosureVm {
-    /// Check if `viewer` is authorized to see data at `level`.
+    /// Check if `viewer` is authorized to see an object at `level`, owned by
+    /// `owner`.
+    ///
+    /// # What this checks — precisely, not more than what's real
+    ///
+    /// - `Public`: always visible, to anyone.
+    /// - Every other level: visible only to the object's own `owner`.
+    ///
+    /// # Why this replaced the prior version
+    ///
+    /// The previous signature took `_viewer` — unused, prefixed to silence
+    /// the compiler — and its doc comment claimed *"Full implementation:
+    /// verify viewer against the object's disclosure policy... check
+    /// disclosure grant"* while the code beneath it checked nothing but the
+    /// privacy level. The same class of issue as an earlier `ApiAuth`
+    /// stub (§17.134/G-19): a doc comment claiming a check the code never
+    /// performed.
+    ///
+    /// # What this still does not do — stated honestly, not implied
+    ///
+    /// A genuine disclosure-grant system — letting an owner authorize
+    /// specific *other* viewers, not just themselves — needs a grant-list
+    /// field that doesn't exist anywhere in `ObjectMetadata`/`ObjectRecord`
+    /// today. Adding one is a real, separate schema change, not something to
+    /// fake here with an empty list that would always deny non-owners
+    /// anyway. This function is honestly narrower than "disclosure policy"
+    /// implies: it is an *ownership* check, not a *grant* check.
+    #[must_use]
     pub fn is_authorized(
-        _viewer: &aevor_core::primitives::Address,
+        viewer: &aevor_core::primitives::Address,
+        owner: &aevor_core::primitives::Address,
         level: PrivacyLevel,
     ) -> bool {
-        // Full implementation: verify viewer against the object's disclosure policy.
-        // Public objects: always visible. Private: check disclosure grant.
-        level == PrivacyLevel::Public
+        level == PrivacyLevel::Public || viewer == owner
+    }
+}
+
+#[cfg(test)]
+mod selective_disclosure_tests {
+    use super::*;
+    use aevor_core::primitives::Address;
+
+    fn addr(n: u8) -> Address {
+        Address([n; 32])
+    }
+
+    // --- CAPABILITY ---
+
+    #[test]
+    fn a_public_object_is_visible_to_anyone() {
+        let owner = addr(1);
+        let stranger = addr(99);
+        assert!(SelectiveDisclosureVm::is_authorized(&stranger, &owner, PrivacyLevel::Public));
+    }
+
+    #[test]
+    fn the_owner_can_always_see_their_own_object_at_every_level() {
+        let owner = addr(1);
+        for level in [
+            PrivacyLevel::Public,
+            PrivacyLevel::Protected,
+            PrivacyLevel::Private,
+            PrivacyLevel::Confidential,
+            PrivacyLevel::SecretShared,
+        ] {
+            assert!(
+                SelectiveDisclosureVm::is_authorized(&owner, &owner, level),
+                "owner must always see their own object at {level:?}"
+            );
+        }
+    }
+
+    // --- SECURITY / NEGATIVE ---
+
+    #[test]
+    fn a_stranger_cannot_see_a_private_object() {
+        let owner = addr(1);
+        let stranger = addr(99);
+        assert!(!SelectiveDisclosureVm::is_authorized(&stranger, &owner, PrivacyLevel::Private));
+    }
+
+    #[test]
+    fn a_stranger_cannot_see_a_confidential_object() {
+        let owner = addr(1);
+        let stranger = addr(99);
+        assert!(!SelectiveDisclosureVm::is_authorized(&stranger, &owner, PrivacyLevel::Confidential));
+    }
+
+    #[test]
+    fn a_stranger_cannot_see_a_secret_shared_object() {
+        let owner = addr(1);
+        let stranger = addr(99);
+        assert!(!SelectiveDisclosureVm::is_authorized(&stranger, &owner, PrivacyLevel::SecretShared));
+    }
+
+    #[test]
+    fn a_stranger_cannot_see_a_protected_object() {
+        // Protected is not Public — only Public is visible to non-owners.
+        let owner = addr(1);
+        let stranger = addr(99);
+        assert!(!SelectiveDisclosureVm::is_authorized(&stranger, &owner, PrivacyLevel::Protected));
+    }
+
+    #[test]
+    fn being_the_previous_stubs_only_check_criterion_is_not_enough_on_its_own() {
+        // The OLD code's entire check was `level == Public`. Confirms that,
+        // for a non-Public level, a non-owner is refused REGARDLESS of any
+        // other property — there is no bypass.
+        let owner = addr(1);
+        let not_owner = addr(2);
+        assert_ne!(owner, not_owner);
+        assert!(!SelectiveDisclosureVm::is_authorized(&not_owner, &owner, PrivacyLevel::Private));
     }
 }
 

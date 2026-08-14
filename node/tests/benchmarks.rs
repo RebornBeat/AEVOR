@@ -1222,7 +1222,7 @@ fn bench_round_constant_breakdown() {
     // (a) Attestation verification — per lane, cryptographic.
     let t = Instant::now();
     for l in &lanes {
-        assert!(l.attestation.verify());
+        assert!(l.attestation.verify(&aevor_tee::evidence::TeeTrustRoots::default()));
     }
     let verify_ms = t.elapsed().as_secs_f64() * 1000.0;
 
@@ -1356,7 +1356,7 @@ fn bench_monolithic_apply_breakdown() {
 
     let t = Instant::now();
     for l in &lanes {
-        assert!(l.attestation.verify());
+        assert!(l.attestation.verify(&aevor_tee::evidence::TeeTrustRoots::default()));
     }
     let verify_ms = t.elapsed().as_secs_f64() * 1000.0;
 

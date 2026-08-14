@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 aevor-core   = { workspace = true }
+aevor-consensus = { workspace = true }
 aevor-crypto = { workspace = true }
 aevor-dag    = { workspace = true }
 serde        = { workspace = true }

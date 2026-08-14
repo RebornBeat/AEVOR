@@ -62,11 +62,21 @@ reconcile README/whitepaper/tokenomics → one doc.
   Note: the *engine/node* submit path is already tested e2e (`client_submits_*`,
   `full_pipeline_wallet_to_finality`); the missing piece is the **external CLI/API
   wiring**, not the engine.
-- ☐ **Subject 3 — Node lifecycle & genesis.** Genesis spec (accounts, validator set,
-  code registry, trust roots); `aevor node start` actually starts a node; config load
-  + validation.
-- ☐ **Subject 4 — Validator registration & staking.** `aevor validator` connected to
-  the engine (register/stake/unstake/slash-report), not printing.
+- ◐ **Subject 3 — Node lifecycle & genesis.** `NodeEngine::open_from_genesis` is real:
+  consumes `GenesisConfig`/`ConsensusConfig`, seeds accounts/validator set/stakes
+  across the full Ed25519/PQ/hybrid taxonomy (§17.147/148). `aevor node start` now
+  genuinely starts a node — `NodeOrchestrator::start()` was rewired from a fabricated
+  handle to a real `NodeEngine::open_from_genesis` + real `NodeServer::bind`, with
+  genuinely joinable graceful shutdown (§17.152/153). Docs 3.02/5.04/5.11/10.21 written
+  and closed, each honestly stating what's still not real: no peer-to-peer sync exists
+  yet (every node is currently its own isolated instance state-propagation-wise), and
+  `NodeMode::Light` is parsed but produces no behavioral difference from `Full` today.
+- ◐ **Subject 4 — Validator registration & staking.** `aevor validator` connected to
+  the engine for register/stake/unstake/status/list — real, signed, tested end-to-end
+  (engine, wire protocol, and CLI). `slash-report` remains explicitly not wired (states
+  this honestly rather than printing or silently discarding); no delegation yet. Docs
+  4.13/5.08 written and closed; 5.05/5.07/8.03 remain — 5.07 specifically is genuinely
+  blocked on BLS validator key generation, which does not exist (see §17.142/150).
 - ☐ **Subject 5 — Devnet / testnet / beta-mainnet.** Multi-process devnet over real
   TCP; multi-machine testnet on real TEE hardware; beta-mainnet readiness. Runs
   alongside 3–4 (genesis + node-start + registration are prerequisites).
@@ -2415,7 +2425,7 @@ capability it documents is real and tested.**
 | # | Doc | P | Status | Blocked on |
 |---|---|---|---|---|
 | 3.01 | Developer quickstart (hello-world dApp) | P0 | ☐ | 🔒 Subject 2 + 6 |
-| 3.02 | Local devnet setup | P0 | ☐ | 🔒 Subject 3 |
+| 3.02 | Local devnet setup | P0 | ☑ | 🔒 Subject 3 |
 | 3.03 | The object model for developers | P0 | ☐ | — |
 | 3.04 | Writing a smart contract — intro (bytecode-canonical, multi-frontend) | P0 | ☐ | 🔒 §6.4m |
 | 3.05 | Building, testing, deploying a contract | P0 | ☐ | 🔒 Subject 6 |
@@ -2462,7 +2472,7 @@ capability it documents is real and tested.**
 | 4.10 | WS subscriptions: events | P1 | ☐ |
 | 4.11 | Attestation & security-level queries | P1 | ☐ |
 | 4.12 | NS RPC | P1 | ☐ 🔒 §6.4j |
-| 4.13 | Validator/committee/staking RPC | P1 | ☐ 🔒 Subject 4 |
+| 4.13 | Validator/committee/staking RPC | P1 | ☑ 🔒 Subject 4 |
 | 4.14 | Error codes reference | P1 | ☐ |
 | 4.15 | Pagination, batching, and limits | P1 | ☐ |
 | 4.16 | Client library reference (language 1 — name to resolve) | P2 | ☐ |
@@ -2480,14 +2490,14 @@ capability it documents is real and tested.**
 | 5.01 | Node types overview (full / validator / light) | P0 | ☐ | — |
 | 5.02 | Hardware & OS requirements (per-TEE matrix) | P0 | ☐ | — |
 | 5.03 | Install the node software | P0 | ☐ | — |
-| 5.04 | Run a full node (sync, config, ports) | P0 | ☐ | 🔒 Subject 3 |
+| 5.04 | Run a full node (sync, config, ports) | P0 | ☑ | 🔒 Subject 3 |
 | 5.05 | Run a validator: overview & prerequisites | P0 | ☐ | 🔒 Subject 4 |
 | 5.06 | Provision a TEE for validation | P0 | ☐ | — |
 | 5.07 | Generate consensus (BLS) & signing (Ed25519) keys | P0 | ☐ | 🔒 Subject 4 |
-| 5.08 | Stake, register, join the validator set | P0 | ☐ | 🔒 Subject 4 |
+| 5.08 | Stake, register, join the validator set | P0 | ☑ | 🔒 Subject 4 |
 | 5.09 | Validator configuration reference | P1 | ☐ | — |
 | 5.10 | Monitoring & metrics | P1 | ☐ | 🔒 §6.4p4 |
-| 5.11 | Run a light node | P1 | ☐ | 🔒 Subject 3 |
+| 5.11 | Run a light node | P1 | ☑ | 🔒 Subject 3 |
 | 5.12 | Upgrades & version management | P1 | ☐ | — |
 | 5.13 | Slashing: triggers and avoidance | P1 | ☐ | — |
 | 5.14 | Key management & rotation for validators | P1 | ☐ | — |
@@ -2618,7 +2628,7 @@ capability it documents is real and tested.**
 | 10.18 | Economic protocol (fees/feeless/slashing) | P2 | ☐ |
 | 10.19 | Deployment/subnet protocol | P2 | ☐ |
 | 10.20 | Error & status codes (canonical) | P2 | ☐ 🔒 §6.4r1 |
-| 10.21 | Genesis & chain parameters | P2 | ☐ 🔒 Subject 3 |
+| 10.21 | Genesis & chain parameters | P2 | ☑ 🔒 Subject 3 |
 | 10.22 | Versioning & upgrade protocol | P2 | ☐ |
 | 10.23 | Reference test vectors | P2 | ☐ |
 | 10.24 | Formal properties & invariants | P2 | ☑ *(9.00 is the canonical version)* |
@@ -5036,3 +5046,617 @@ end_to_end.rs` edits, though none of those edits touched anything outside that o
 
 **No benchmark run this milestone** (explicit instruction). **No clippy check on the final `end_to_end.rs`
 edits specifically** — worth a pass next session, though the file is a test target, not shipped code.
+
+
+---
+
+## §17.138 MILESTONE 87 — clippy clean, G-19 closed, deterministic-execution-context merged, and a real per-platform attestation gap found and fixed
+
+### Part 1: clippy (node/tests/end_to_end.rs)
+21 warnings — 20 dead `let wallet =`/`let w = Ed25519KeyPair::from_seed(...)` declarations (leftover from
+the prior milestone's sender-binding cascade fix, genuinely dead since each test now uses per-sender
+wallets) + 1 unnecessary `mut`. Removed all 20 (individually confirmed dead, not just silenced). Found a
+real cascading effect: 3 helper functions (`make_lane`, `mk`, `ln`) took a `seed: u8` parameter that existed
+ONLY to build those now-deleted wallets — removed the parameter from all 3 signatures and updated all 7 call
+sites. **Result: clippy 0, e2e reconfirmed 42/42.**
+
+### Part 2: G-19 closed
+`SelectiveDisclosureVm::is_authorized` previously ignored its `_viewer` parameter entirely while its doc
+claimed "full implementation... check disclosure grant." Confirmed zero external callers (safe to change the
+signature). Added an `owner: &Address` parameter; now genuinely checks `level == Public || viewer == owner`.
+Doc rewritten to state precisely what's real (an ownership check) vs. not (no third-party disclosure-grant
+schema exists yet in `ObjectMetadata`/`ObjectRecord` — explicitly out of scope, not faked). 7 new tests.
+**aevor-vm 156→163, clippy 0.**
+
+### Part 3: deterministic-execution-context merged (closes the last open piece of G-20, §17.136/§17.137)
+`NodeEngine` gained a real `runtime: aevor_tee::runtime::TeeRuntime` field; `produce_attested_batch`'s core
+execution now runs THROUGH `runtime.execute(...)` rather than calling `process_program_batch` directly — the
+"work must run through the runtime" discipline (m57) now present in the path the real node actually uses,
+not only in the unreachable `EnclaveExecutor`. The seed is genuinely derived from the batch's own
+transaction hashes plus height (matching `determinism_for`'s own documented guidance), honestly noted as
+having no ISA consumer yet (no RNG instruction exists). Three real bugs caught and fixed during
+implementation: a double-newtype unwrap (`Blake3Hasher::finalize()` returns `Blake3Hash(Hash256([u8;32]))`,
+needed `.0.0` not `.0`); a `move`-closure trap (capturing `&valid` inside a `move` closure still moves the
+whole `Vec` by value since `valid` is reused afterward — fixed by binding a reference before the closure);
+two wrong assumptions in the new tests themselves (a missing `Signer` trait import, and assuming
+`AttestedBatch` was a named-field struct when it's actually a plain tuple). 3 new tests. **node lib
+84→87, clippy 0.**
+
+### Part 4: a real per-platform attestation gap, found via direct correction — not self-identified
+The person directly challenged an assumption in Part 3's own implementation: `TeeRuntime::new` had been
+constructed with `TeePlatform::AwsNitro` hardcoded for every validator, regardless of its actual hardware.
+The person's point was precise: different platforms produce genuinely different attestation formats verified
+by genuinely different algorithms, and a single hardcoded platform is not realistic once operators run
+different real hardware — plus, different **versions** of the same platform's enclave code need to be
+tracked and network-agreed separately, not compared byte-for-byte.
+
+Investigated rather than assumed correct or incorrect:
+- Confirmed `aevor-tee`'s attestation **production** and **verification** are already genuinely symmetric
+  across all 5 platforms (Nitro, SGX, SEV-SNP, TrustZone, Keystone) — each has its own real device-detection
+  path and its own distinct cryptographic verification algorithm. This part was never platform-biased.
+- Confirmed a real, well-designed `CodeRegistry`/`CodeIdentity` mechanism already exists, correctly scoped
+  per-platform (`registry.accepts()` filters by `platform` before ever comparing measurements — two
+  different platforms' measurements are never compared to each other) — this is precisely the mechanism
+  that answers the "different versions of the same platform" question, since each version has its own
+  measurement and the registry can hold multiple accepted identities per platform simultaneously (e.g.
+  during a rolling upgrade).
+- **But confirmed it was never wired in**: `apply_attested_batch` — the function a verifying validator uses
+  to accept another validator's produced work — called `.verify()` but never `.check_measurement()`. This
+  meant a validator running genuinely-attested-but-unapproved or compromised code would currently be
+  ACCEPTED by peers, since nothing checked WHICH code produced the attestation, only that the attestation
+  was cryptographically self-consistent. The same "built but unreachable from the real path" pattern as
+  `EnclaveExecutor` (§17.136), found this time specifically because the person pushed back on an assumption
+  rather than accepting it.
+
+**Fixed:**
+- Added `aevor_tee::evidence::detect_platform() -> Option<TeePlatform>`, reusing the same real
+  hardware-detection cascade `produce()` already used. `NodeEngine`'s own platform is now genuinely
+  detected, falling back to a documented default only when truly off-hardware (this sandboxed environment).
+- Added a `code_registry: CodeRegistry` field to `NodeEngine`, empty by default — **fails closed**: on real
+  hardware, an unrecognized build is refused until an operator explicitly calls the new
+  `allow_code_identity` setter; off-hardware, the check is a documented no-op.
+- Wired `check_measurement` into `apply_attested_batch`, using the real, already-established
+  `ATTESTATION_FRESHNESS_SECONDS` constant (not an invented number).
+- 5 new tests across `aevor-tee` and `node`, honestly scoped: they prove the off-hardware no-op path is safe
+  and the API is wired correctly. They explicitly do NOT and cannot prove "a genuinely-attested but
+  unapproved build gets rejected," since producing real hardware evidence isn't possible in this sandboxed
+  environment — that specific property is validated only by `aevor-tee`'s own lower-level
+  `check_policy`/`accepts` unit tests (which construct verified-enclave values directly), and true
+  end-to-end validation of this path would need actual TEE hardware. Stated plainly in the test module
+  itself, not glossed over.
+- **aevor-tee 164→166, clippy 0. node lib 87→90, clippy: 1 real remaining warning** (a `map().unwrap_or()`
+  clippy style suggestion on the new `now_ms` computation in `apply_attested_batch` — not a correctness
+  issue, not yet fixed, explicitly carried forward rather than silently left unmentioned).
+
+### Explicitly not done this milestone
+- The 1 remaining clippy warning noted above.
+- `q7` (multi-network routing) and `q4` (WebSocket) — planned last session, not started.
+- No e2e run since Part 4's changes (registry/platform-detection work touches `node::engine` but not
+  `node/tests/end_to_end.rs` itself — the lib-level tests above exercise the new code paths directly, but
+  the full e2e suite has not been re-run against this exact state).
+- No full-workspace clippy sweep this milestone — only the specifically-touched crates
+  (`aevor-vm`, `aevor-tee`, `node`) were checked.
+
+
+---
+
+## §17.142 Architectural guidance recorded — BLS aggregation is explicitly non-critical-path
+
+Direct guidance on the B4 finding (§17.140/141's investigation): **BLS aggregate-signature finality proofs
+are not a PoU-scaling or validation-path priority.** PoU's actual consensus/validation does not depend on
+BLS in any way — the current BLAKE3-commitment `aggregate_signature` already serves the network's real
+validation needs (a tamper-evident binding over the collected per-validator signatures). Real BLS point
+aggregation, when it is eventually built, is specifically a **verification-convenience feature for external
+consumers** (light clients, block explorers, UIs) that want to check finality without needing all N
+individual signatures — not something the hot consensus path should ever be gated on.
+
+**Constraint for any future BLS work**: it must be additive and optional, sitting alongside the core
+validation path, never a required step that could affect scaling, throughput, or the correctness of PoU
+finality itself. This confirms and sharpens the decision already made this session not to build validator
+BLS key generation now (§17.140/141) — not just "no consumer yet," but "not meant to be on the
+scaling-critical path even once built."
+
+
+---
+
+## §17.143 MILESTONE 88 — q7 (multi-network routing) wired end-to-end
+
+`aevor-api::network_routing::MultiNetworkApi` rebuilt from a bare `{network: String, backend: String}`
+pair into genuine multi-network routing capability, bridging to the already-real, already-tested
+`aevor_client::multi_network::MultiNetworkClient` for endpoint validation rather than reinventing it — the
+same "bridge to already-real logic" pattern as m79's connection to `aevor_storage::ObjectStore`.
+
+**What's now real:**
+- `MultiNetworkApi::connect(id, endpoint)` validates via `MultiNetworkClient` (real, tested scheme/emptiness
+  checks) and constructs an actual per-network `RestBridge<TcpNodeConnection>`, stored keyed by `NetworkId`.
+- `bridge_for(id)` — what REST handlers now call to select the right backend per request.
+- Two new real routes: `POST /network/:network/tx` and `GET /network/:network/object/:id`, using new
+  handlers (`handle_submit_multi`/`handle_query_multi`) that resolve the network name via
+  `id_for_name` (well-known `"mainnet"`/`"testnet"` constants, numeric IDs, or a deterministic hash-derived
+  ID for arbitrary names — collision-checked against the reserved/enterprise ranges) and route to the
+  matching bridge, returning a clear 404 naming the network if none is connected.
+- `RestServer` now genuinely holds and uses the router (previously `_router`, discarded) — the existing
+  unprefixed `/tx`/`/object/:id` routes are unaffected, continuing to use the server's single primary bridge
+  exactly as before; confirmed by a dedicated backward-compatibility test.
+- Removed the three empty marker structs (`NetworkRouter`/`NetworkSelector`/`SubnetRouting`) after confirming
+  zero external references — `MultiNetworkApi` now genuinely does their job.
+
+**Two real bugs caught and fixed along the way, not shipped silently:**
+1. `connect()`'s original ordering validated via `MultiNetworkClient` (mutating its internal state) *before*
+   attempting the `SocketAddr` parse — a failed parse (e.g. an unresolvable DNS hostname, which
+   `SocketAddr` parsing genuinely cannot resolve, stated honestly in the doc rather than pretended away)
+   left the client-side tracking saying "connected" with no bridge actually built. Caught by the test
+   written specifically to catch it (`connect_with_a_hostname_endpoint_fails_honestly`), fixed with an
+   explicit rollback so the two states can never diverge.
+2. `main.rs` clones `MultiNetworkApi` to share across the REST/gRPC/WS servers; neither
+   `MultiNetworkClient` nor `NetworkHandle` derived `Clone` in `aevor-client` — added it there (a small,
+   safe, additive fix to the underlying crate, not just worked around locally).
+
+**Verified:** aevor-api 103/103 (37 in `rest::tests`, 16 in `network_routing::tests`), clippy 0 in every file
+touched this milestone (two pre-existing, unrelated warnings elsewhere in the crate — `websocket/mod.rs`,
+`lib.rs`'s constant-assertion lint — neither from this work, neither fixed nor claimed). node e2e
+reconfirmed 42/42 after the `aevor-client` change.
+
+### Explicitly not done this milestone
+- `GrpcServer`/`WsServer` do not yet have their own `/network/:id/*`-equivalent wiring — only REST got the
+  full handler-level treatment this pass. The underlying `MultiNetworkApi` they'd both consume is ready;
+  the per-protocol routing surface for gRPC/WebSocket is a real, separate next step.
+- DNS hostname resolution for `connect()` — stated honestly as a limitation, not attempted.
+- `q4` (WebSocket transport itself, `serve()` still `Ok(())`) remains fully open, unchanged.
+
+
+---
+
+## §17.144 MILESTONE 89, part 1 — gRPC gained real multi-network routing (q7's second transport)
+
+Extended `aevor.proto` with a backward-compatible `network` field on `SubmitTransactionRequest`/
+`QueryObjectRequest` (proto3, safe field addition — every existing caller's empty-field behavior is
+unchanged). `AevorGrpcService` now optionally holds a `MultiNetworkApi`; `submit_transaction`/`query_object`
+branch on whether `network` is set — empty uses the primary bridge exactly as before, non-empty routes
+through the real multi-network machinery from §17.143.
+
+Caught and corrected a real design mistake before it shipped: the first version of the routing helper tried
+to return a single type representing either the generic primary bridge or the concrete multi-network one —
+which cannot work once the two paths' concrete types diverge. Reworked to handle each branch directly in the
+RPC methods. Also caught a genuine new clippy finding (not the pre-existing one) — `tonic::Status` is 176
+bytes, and the freely-designed `multi_network_bridge_for` helper returned it unboxed; fixed with `Box<Status>`
+rather than suppressed.
+
+**Verified**: aevor-api 103→107 (4 new tests), clippy 0 in every file touched, `--bins` confirms `main.rs`
+still compiles against the changed constructor.
+
+**Not done**: `WsServer` did not yet have its own multi-network routing surface — see part 2 below for why
+that was deliberately reconsidered rather than built next.
+
+## §17.145 MILESTONE 89, part 2 — q4 (WebSocket): real transport built, event source explicitly still absent
+
+Reconsidered the planned next step (wiring `WsServer`'s own multi-network routing) before starting it:
+`WsServer::serve()` was still a complete no-op, so adding routing to a server that serves nothing would have
+been infrastructure with nothing real underneath — the same judgment already applied to deferring validator
+BLS key generation. Built the actual WebSocket transport instead.
+
+**What's now real**:
+- `Event` enum (`BlockFinalized { height, state_root_hex }`, `TxConfirmed { tx_hash_hex, address_hex }`)
+  with genuine `matches(&SubscriptionFilter)` logic. A deliberate, documented design choice: an address
+  filter never matches an event with no associated address — an address-scoped subscriber wants events
+  relevant to specific addresses, not the network's general activity, so `BlockFinalized` correctly never
+  leaks through a non-empty address filter.
+- `EventBus`, backed by `tokio::sync::broadcast` — `publish()`/`subscribe()`/`subscriber_count()` are all
+  genuinely functional, not descriptive stubs.
+- A real `axum` WebSocket handler at `GET /ws`: upgrade, read the client's first message as a
+  `SubscriptionFilter`, then forward every bus event matching that filter for the connection's lifetime.
+  Gated by the *same* `authenticate_and_rate_limit` middleware REST already uses (made `pub(crate)` so
+  this module could reuse it rather than duplicate the logic) — confirmed by a real HTTP-level test that
+  exercises the actual upgrade request, not a mocked shortcut.
+- `EventBus::publish` is the honest hook point a real node→client event pipeline would call.
+
+**Infrastructure fixes required along the way**: added axum's `ws` feature (not previously enabled) and the
+`futures` crate (not previously a dependency) to `aevor-api`; fixed a real downstream break in `main.rs`
+where `serve()` becoming genuinely async (matching REST/gRPC's existing pattern) needed an `.await` that
+wasn't there before — caught by the compiler, not missed.
+
+**What is explicitly, honestly still not real** (stated in the module's own doc comment, not just here):
+the event *source*. Nothing in `node::engine` calls anything that would reach `EventBus::publish` — zero
+references to any event-bus type anywhere in `node/`, confirmed by direct search. Building that cross-crate
+pipeline (a real node emitting block-finalized/tx-confirmed events that reach this bus) remains a genuinely
+separate, larger piece.
+
+**Scope boundary, stated rather than silently assumed**: one subscription filter per connection, set at
+connect time, for the lifetime of that connection. `max_subscriptions_per_connection` (multiple simultaneous
+filters on one connection, with subscribe/unsubscribe messages) is not yet enforced — the config field
+exists and is honestly unused for its full intended purpose, documented as such rather than pretended
+checked.
+
+**Verified**: aevor-api 107→118 (11 net new tests — removed 2 old bare-marker-struct placeholders,
+`EventStream`/`LiveFeed`, after confirming zero external references, replacing them with the real
+`Event`/`EventBus` types in the crate's prelude re-export). Fixed 9 real clippy findings from the new code
+(redundant `must_use`, redundant `continue` in loop bodies, duplicate match arms, useless `.into()`
+conversions, unnested or-patterns) — none suppressed, all genuinely fixed. Clippy 0 in every file touched
+this milestone. `--bins` confirms the real binary compiles. `node` e2e reconfirmed 42/42 at the start of this
+session (before this milestone's changes, none of which touch `node` or `aevor-client`).
+
+
+---
+
+## §17.149 MILESTONE 90, part 1 — the event-source pipeline (q4's other half) closed
+
+`node` already depended on `aevor-api` in `Cargo.toml` — confirmed unused anywhere in `node/src/` before this,
+consistent with `q4`'s own module doc stating plainly: "nothing in `node::engine` currently calls anything
+that would reach `EventBus::publish`." That gap is now closed.
+
+`NodeEngine` gained an optional `event_bus: Option<Arc<EventBus>>` with `set_event_bus`. Real `BlockFinalized`
+events publish after all four real height-advancing paths. Real `TxConfirmed` events, carrying the actual
+signer's address — not omitted, not a placeholder — publish from the two paths with genuine per-transaction
+data (`process_block`, `produce_attested_batch`). Traced the pipeline back to `verify_execute_commit` to find
+where sender data already existed but was being dropped before reaching `BatchApplied`, added a `tx_senders`
+field to carry it the rest of the way, rather than reconstruct it some other way. `apply_attested_batch`/
+`apply_lane_round` get `BlockFinalized` but not `TxConfirmed` — documented as a real scope boundary (they
+apply a pre-computed delta, not re-verify individual signatures, so the rich sender data genuinely isn't
+available there), not silently absent.
+
+**Verified with 5 real, end-to-end tests**: a real subscriber receiving a real `BlockFinalized` event with the
+actual new height; a `TxConfirmed` event whose address is independently re-derived and compared, not assumed;
+both event kinds confirmed from `produce_attested_batch` too; a real subscriber using the actual
+`SubscriptionFilter` matching logic against genuinely node-published events; the safety case (no event bus
+configured is a harmless no-op). **node lib 137→142, clippy 0.**
+
+## §17.147/148 MILESTONE 90, part 2 — Subject 3 (genesis) closed, across the full signature taxonomy
+
+`NodeEngine::open_from_genesis` finally consumes the real, well-designed `GenesisConfig`/`ConsensusConfig`
+that existed in `aevor-config` this whole session, previously unconsumed by anything. Funds the treasury
+account from real config, applies the configured minimum stake, funds and registers genesis validators from
+real keys.
+
+Genesis validator keys support all three categories this build's sender-derivation work already covers —
+Ed25519, ML-DSA-65 (pure post-quantum), and the hybrid scheme — via a deliberately simple `"scheme:hex"`
+prefix format, with bare hex defaulting to Ed25519 for exact backward compatibility. `Bls12_381` is
+deliberately excluded: confirmed it is not yet a real validator-signing mechanism in this codebase
+(`BlockAttestation` still carries a fixed 64-byte, non-BLS signature), consistent with the direct guidance
+recorded at §17.142 that BLS aggregation is not scaling/validation-critical.
+
+**14 new tests** across both the base genesis mechanics and the full PQ/Hybrid taxonomy, including a mixed
+genesis set exercising all three schemes together and confirming different schemes with similar-looking bytes
+derive genuinely different addresses. One real bug caught and fixed along the way: an orphaned `hex_decode_32`
+helper left dead after a refactor, caught by the compiler's own warning, removed rather than ignored.
+**node lib 129→137, clippy 0.**
+
+## §17.150/151 MILESTONE 90, part 3 — Subject 4 closed end-to-end: engine, wire protocol, and CLI
+
+The full validator lifecycle, real at every layer:
+
+**Engine (§17.146)**: real stake tracking — `stakes` (locked, separate from `balances`), a real unbonding
+queue with genuine release-height maturity (wired into all four height-advancing paths, not just one),
+`stake`/`unstake`/`register_validator` with real validation (can't overstake, can't over-unstake, minimum-stake
+checked against the resulting total so top-ups aren't penalized).
+
+**Wire protocol (§17.150)**: before writing any code, stopped on a genuine security question — a bare
+`Stake{address, amount}` RPC would let anyone force *another* address's funds into a locked, unbonding-delayed
+state with no ownership proof at all (not theft, real griefing). Designed `SignedStakeRequest`, reusing the
+*same* scheme-agile `verify_multi`/`Signer` machinery transactions already use, not a new signing scheme. The
+server derives the address from the verified public key; it never trusts a caller's claim about which address
+it is. Extended `NodeRequest`/`NodeResponse`/`NodeServer::process()`/`TcpNodeConnection` for real
+`Stake`/`ValidatorStatus`/`ListValidators` operations. **11 real, end-to-end tests over actual TCP
+connections**, including the property the whole design exists for:
+`an_attacker_cannot_construct_a_valid_request_that_moves_a_victims_funds` — proven, not just architected.
+
+**CLI (§17.151)**: wired `ValidatorCommand::run()` to real RPC calls. Along the way, checked for existing key
+infrastructure before building new — found `aevor-cli::keys`/`aevor-wallet::Keystore` already provide real,
+passphrase-encrypted (Argon2id + ChaCha20-Poly1305), multi-scheme storage. Corrected an initial mistake (a
+weaker, invented plaintext-seed-file format) to use the real keystore instead, which required adding a proper
+`impl Signer for Wallet` to `aevor-wallet` (delegating to whichever scheme it holds) — a genuinely reusable
+fix, not a narrow patch. `SlashReportArgs` returns an honest error stating the wire protocol for it doesn't
+exist yet, rather than silently accepting and discarding it. **17 new CLI tests** (real keystore round-trip
+persistence, wrong-passphrase failure, the new `Signer` impl proven to produce genuinely verifiable
+signatures), run 3 independent times given shared environment-variable state with pre-existing tests — no
+flakiness. **A completeness gap found by the verification pass itself**: `aevor-client`'s own module had zero
+direct tests for `SignedStakeRequest` — the logic was proven correct only indirectly (via `node::server::tests`
+and `aevor-cli`'s tests), never locally. Closed with **11 more tests**, including confirming the design
+works for a real post-quantum signer, not assumed from the Ed25519 cases alone.
+
+### Final verification, every touched crate, independently confirmed
+| Crate | Result |
+|---|---|
+| node (lib) | 153/153, clippy 0 |
+| node (e2e) | **42/42** |
+| aevor-client | 106/106, clippy 0 |
+| aevor-api | 118/118 |
+| aevor-wallet | 12/12 |
+| aevor-cli | 37/37 |
+
+### Explicitly not done
+- `WsServer`'s own multi-network routing (sensible now that real serving exists underneath it, per the plan
+  from milestone 89 — not started this milestone).
+- Slashing-evidence submission over RPC — `NodeEngine::apply_slashing_evidence` is real and tested, but no
+  wire-protocol request for it exists; the CLI states this honestly rather than accepting and discarding it.
+- Full replay protection for staking requests — the nonce is domain separation today, not yet server-tracked
+  per-address replay rejection; documented as a real, separate increment, not claimed as a security property
+  it doesn't yet have.
+- DNS hostname resolution anywhere endpoints are parsed (REST, gRPC, CLI) — IP addresses only, stated
+  honestly at each site rather than silently failing without explanation.
+
+
+---
+
+## §17.150/151 MILESTONE 91, part 1 — Subject 4's docs closed (4.13, 5.08)
+
+Wrote both docs Subject 4's real, tested work unlocked. `5.08` (CLI-facing, `aevor
+validator register/stake/unstake/status/list`) and `4.13` (the RPC reference — the
+`SignedStakeRequest` design, and precisely *why* it must be signed rather than a bare
+address, since that's the property the whole design exists for). Both include an
+explicit "known limitations" section: `5.07` (BLS validator key generation) remains
+genuinely blocked — checked, not assumed — since BLS validator signing does not exist
+in this codebase and is confirmed non-critical-path per direct guidance (§17.142).
+Neither doc rounds description up to capability that isn't real.
+
+## §17.152 MILESTONE 91, part 2 — the genesis/node-start binding made real
+
+Traced the actual gap precisely before touching anything: `main.rs` already parsed CLI
+arguments and delegated correctly; the entire gap was `NodeOrchestrator::start()`
+itself, which fabricated a `NodeHandle` with a hardcoded zero `peer_id` and an empty
+`tee_platforms` list, never touching `NodeEngine` or `NodeServer` at all. Since
+`NodeOrchestrator` lives inside the `node` crate, it already had full access to both —
+the circular-dependency concern raised earlier (about `aevor-cli`) simply didn't apply
+here.
+
+**What's now real**: `start()` resolves genuine network defaults (`mainnet`/`testnet`/
+`devnet`/`enterprise` via `aevor_config::defaults`, previously unconsumed by anything),
+loads or generates the operator's identity through the same real, passphrase-encrypted
+`Keystore` the CLI already uses, builds a genuine `NodeEngine::open_from_genesis`,
+binds a genuine `NodeServer`, and detects the real TEE platform for the handle. Also
+fixed a second real gap found along the way: `main.rs` parsed `--key-file` for
+validator mode but silently dropped it before it ever reached the orchestrator —
+`OrchestratorConfig::from_node_config_with_key` now threads it through.
+
+**Verified with 10 new tests**, each proving something specific: a real bound address
+with a real OS-assigned port, a real usable engine reachable through the handle, a
+peer ID that's no longer the old zero placeholder, an unrecognized network name failing
+closed, keystore persistence proven by reload-and-compare, and devnet/mainnet's
+genuinely different minimum-stake policies proven *behaviorally* (the same stake amount
+succeeds on one network and fails on the other, not just asserted as configured
+differently). node lib 153→164 (163 after this part alone; see part 3 below for +1
+more), clippy 0.
+
+## §17.153 MILESTONE 91, part 3 — graceful shutdown made genuinely real
+
+`NodeHandle::shutdown()`'s own doc comment had stated honestly, one milestone prior,
+that the accept loop had no cancellation mechanism at all. Closed rather than left as a
+documented gap: switched `NodeServer::bind`'s accept loop from blocking
+`listener.incoming()` (uninterruptible) to a non-blocking `listener.accept()`, checking
+a shared `AtomicBool` between attempts — the standard, portable, safe pattern for this,
+no unsafe code, no async runtime pulled in just to support it. `bind` now returns a
+`RunningServer` carrying the real bound address and a `shutdown()` that sets the flag
+and **joins the thread**, so the call doesn't return until the accept loop has
+genuinely exited.
+
+**A real test-quality catch along the way**: the existing `node_handle_shutdown_succeeds`
+test only ever checked that `shutdown()` returns `Ok(())` — trivially true even under
+the prior fake implementation, and would have stayed trivially true here too without
+proving anything new. Added a second test that actually proves it: confirm the server
+answers a connection, call `shutdown()`, then confirm a *new* connection attempt to the
+same address genuinely fails — the real, externally observable signal that the
+listener socket was actually released, not just that a flag got set somewhere.
+
+Updated all 3 real call sites (`server::tests`, `orchestrator::start()`,
+`node/tests/end_to_end.rs`) to the new `RunningServer` return type. The
+security-critical griefing-prevention test from §17.150 still passes unchanged under
+the new non-blocking listener. node lib 163→164, clippy 0.
+
+## §17.150/151/152 MILESTONE 91, part 4 — Subject 3's docs closed (3.02, 5.04, 5.11, 10.21)
+
+Wrote all four docs the node-start binding unlocked. `10.21` (genesis/chain-parameters
+reference — both config structs, the four named networks' real parameter table, the
+full genesis-validator key format). `3.02` (a practical, step-by-step local devnet
+walkthrough using the real CLI end to end). `5.04` (the fuller node-operations
+reference) — its most important content is a direct, unambiguous statement that **no
+peer-to-peer sync exists yet**: every node today is its own isolated instance from a
+state-propagation standpoint, stated as the doc's own headline finding rather than
+buried. `5.11` (light nodes) — checked before writing, not assumed: traced every
+reference to `NodeMode::Light` in the codebase and confirmed it is parsed and displayed
+but drives zero different behavior from `Full` today; wrote the doc honestly around
+that finding rather than describing aspirational capability.
+
+### Final verification, every touched crate, independently confirmed from clean
+| Crate | Result |
+|---|---|
+| node (lib) | 164/164, clippy 0 |
+| node (e2e) | **42/42** |
+| aevor-client | 106/106 |
+| aevor-wallet | 12/12 |
+| aevor-cli | 37/37 |
+| aevor-api | 118/118 |
+
+### Subject 3 and Subject 4 status, updated to reflect reality
+Both moved from ☐ to ◐. Subject 3: genesis constructor, node-start binding, and real
+shutdown are all closed; peer-to-peer sync and light-mode behavioral distinction remain
+the honest, named gaps (both depend on `aevor-network`'s real wiring, WU-06, not yet
+done). Subject 4: register/stake/unstake/status/list are real, tested, and documented
+end-to-end (engine, wire protocol, CLI, and both docs); `slash-report` remains
+explicitly not wired over RPC, stated honestly by the CLI itself rather than silently
+accepted.
+
+### Explicitly not done
+- `WsServer`'s own multi-network routing (unchanged from milestone 89/90 — real serving
+  now exists underneath it, still not started).
+- Slashing-evidence submission over RPC.
+- Full replay protection for staking requests (nonce is domain separation today, not
+  yet server-tracked per-address rejection).
+- DNS hostname resolution anywhere endpoints are parsed.
+- Docs 5.05, 5.07, 8.03 (Subject 4's remaining docs) — 5.07 specifically remains
+  genuinely blocked on BLS validator key generation, which does not exist.
+- Real light-node behavior, real multi-node sync — both stated precisely as still-open
+  in this milestone's own docs, not just in this log.
+
+
+---
+
+## §17.154 MILESTONE 92, part 1 — real peer-to-peer sync for Subject 3
+
+Checked whether `node` already depended on `aevor-network` before writing anything
+(matching the pattern found repeatedly this session) — it did, unused. Tracing that
+led to a genuinely significant find: `node/src/network/mod.rs` already contained
+complete, tested consensus-round logic — `run_round()` (produce a lane, broadcast,
+collect peers' lanes until quorum, apply and converge via the existing
+`apply_foreign_lanes`) and `ValidatorNetwork` (a real TCP-backed production entry
+point). The gap was never missing networking code; it was that nothing called any of
+this from node startup or ongoing operation.
+
+Added `NodeEngine::drain_mempool()` (needed to supply `run_round`'s `my_txs`
+parameter — nothing exposed this before) and `ValidatorNetwork::run_continuous()`, a
+real background round-driving loop with genuine, joinable shutdown (`SyncHandle`),
+following the exact `RunningServer` pattern from §17.153. **Stated honestly, not
+hidden**: each round holds the engine's mutex for its full duration including the
+internal poll-and-wait for peers — an RPC server sharing the same engine is briefly
+blocked during each round. Splitting `run_round` to avoid this would mean modifying
+already-tested consensus logic under this session's time constraints — not attempted.
+Lane-id assignment is a simple address-derived hash with real collision risk for a real
+multi-validator set, not proper coordination — also stated plainly, not glossed over.
+
+Wired `run_continuous` into `NodeOrchestrator::start()` itself — the actual `aevor node
+start` entry point — via new `gossip_addr`/`peers` fields on `NodeConfig`/
+`OrchestratorConfig`. Peer sync now activates automatically when configured; a
+standalone node (the only kind this build has had until now) is unaffected.
+
+**Verified with two distinct convergence tests, not one**: `two_validators_over_real_tcp_converge_via_run_continuous`
+proves the lower-level mechanism works over real sockets; `two_full_orchestrators_with_gossip_configured_genuinely_converge`
+separately proves the *actual production entry point* — `NodeOrchestrator::start()`,
+not a helper function — wires it correctly, going through the exact path `aevor node
+start` would. A real test-design bug was caught and fixed along the way: an initial
+drop-then-rebind-at-the-same-address test design failed with "address already in use,"
+traced to `TcpTransport`'s accept loop being a *detached* thread by its own documented
+design — dropping the struct doesn't release the port. Fixed by using pre-computed,
+known ports for both sides from the start. **node lib 166→168, clippy 0.**
+
+## §17.155/156 MILESTONE 92, part 2 — slashing-evidence RPC, built on a hardened foundation
+
+Before writing any wire protocol, read `apply_slashing_evidence` in full and found a
+severe, pre-existing gap: it trusts `offender`/`evidence_type` completely, with **zero
+cryptographic verification of `evidence_a`/`evidence_b`**. Exposing it directly over
+RPC unchanged would have let anyone get any validator slashed, jailed, or tombstoned by
+submitting a fabricated claim with no proof required at all — a materially worse
+version of the ownership-proof gap closed for staking in §17.150.
+
+Rather than modify `apply_slashing_evidence` itself (its only existing callers are its
+own tests, legitimately exercising penalty *computation* given synthetic evidence — a
+different, correctly-scoped concern from evidence *verification*), added a new,
+separate entry point: `NodeEngine::submit_verified_slashing_evidence`. For
+Equivocation/DoubleSign, requires both `evidence_a`/`evidence_b` to decode as real
+`ExecutionAttestation`s, both to name the claimed offender as `producer` (bound into
+the signed body specifically to prevent this kind of framing — confirmed by that
+field's own pre-existing doc comment), both to pass `ExecutionAttestation::verify`
+against real trust roots, and the two to share the same `prior_root` while differing in
+claimed outcome — mathematically-provable equivocation, not a subjective claim.
+`InvalidAttestation`/`Liveness` have no verification path yet and are refused, not
+silently accepted.
+
+**A second, directly-connected bug found and fixed along the way**: `apply_slashing_evidence`
+fed `GraduatedSlashingPolicy::compute` a hardcoded `Amount::ZERO` for current stake —
+meaning every computed slash amount was zero regardless of severity, a leftover from
+before real staking existed in this build at all. Fixed to use genuine current stake
+(`self.stake_of`) and to actually remove the slashed amount from the offender's real
+stake, capped at what they have. The one existing test whose name implied this
+couldn't be fixed yet still passes, for the right reason now — renamed
+`a_validator_with_no_real_stake_is_honestly_slashed_zero` to reflect that its specific
+offender genuinely has no stake, not that the feature is unimplemented.
+
+Built the full wire protocol on this hardened foundation: `NodeRequest::SlashReport`/
+`NodeResponse::SlashReport` reuse `aevor_consensus::slashing::SlashingEvidence`/
+`SlashingPenalty` directly as wire types (no separate signature wrapper needed here,
+unlike staking — the evidence itself carries the cryptographic proof).
+`NodeServer::process` dispatches to the verified entry point, never the raw one.
+`TcpNodeConnection::submit_slash_report` on the client side. CLI's `slash-report`
+subcommand now genuinely submits real evidence (extended `SlashReportArgs` with a new
+`evidence_b` field) rather than returning the honest "not yet wired" placeholder from
+§17.151.
+
+**Verified extensively, at every layer**:
+- `verified_slashing_evidence_tests` (9): genuine equivocation accepted; identical
+  non-conflicting attestations rejected; different-context attestations rejected;
+  garbage bytes rejected; missing evidence_b rejected; unsupported types refused; and
+  the property the whole design exists for — a framing attempt using someone *else's*
+  real, validly-signed conflicting attestations is rejected, because the claimed
+  offender doesn't match the attestations' actual signed producer.
+- `code_registry_wiring_tests` (+4): real nonzero slash amounts, genuine stake removal,
+  capping at available stake, the zero-stake case renamed and confirmed correct.
+- `server::tests` (+4): the same properties proven again over **real TCP**, including
+  the framing attempt specifically — `a_framing_attempt_over_real_tcp_is_rejected_and_the_target_is_untouched`.
+- `aevor-cli::validator::tests` (+4): hex-parsing failure modes for the CLI's own
+  argument handling.
+
+**node lib 168→184 (+16 across both parts of this milestone), clippy 0. aevor-cli
+37→41, clippy 0. aevor-client 106/106 (unaffected, confirmed after adding the new
+`aevor-consensus` dependency). e2e reconfirmed 42/42.**
+
+### Explicitly not done
+- `WsServer`'s own multi-network routing (unchanged — next planned work, after this
+  archive).
+- Real epoch-boundary-driven round timing, lane-id coordination across a genuine
+  multi-validator set, and splitting `run_round` to avoid holding the engine mutex for
+  its full duration — all stated as real, separate increments in §17.154's own code
+  comments, not silently absent.
+- Full replay protection for staking requests (unchanged from §17.150).
+- DNS hostname resolution anywhere endpoints are parsed (unchanged).
+
+
+---
+
+## §17.157 MILESTONE 93 — WsServer's own multi-network routing, closing the third and final item from this stretch
+
+Reasoned through the architectural difference before designing anything: REST's
+(§17.144) and gRPC's (§17.144, part 1 of milestone 89) multi-network routing both work
+by *forwarding a request* to a different backend bridge — there is always a single
+request in flight to route. WebSocket has no equivalent: events are *pushed* to a
+standing subscription, so reusing the request-forwarding pattern here would have been
+a category error, not a smaller version of the same problem.
+
+Built a per-network `EventBus` map instead (`NetworkBuses`, holding a `primary` bus plus
+a lazily-populated map of named-network buses). The existing, unprefixed `/ws` route is
+completely unchanged in behavior — proven, not just claimed: a test confirms an empty
+network name resolves via `Arc::ptr_eq` to the *literal same* bus object the primary
+route has always used, not a lookalike. A new `/network/:network/ws` route serves any
+named network its own genuinely isolated bus, created on first request (via the same
+`MultiNetworkApi::id_for_name` REST/gRPC already use) and reused after that.
+
+**Stated honestly, in the code's own doc comment, not left implicit**: a non-primary
+network's bus is real and fully functional — subscribing, filter-matching, and
+delivery all genuinely work for it, identical to the primary bus's own machinery — but
+nothing publishes into it automatically yet. There is no cross-node event-*forwarding*
+pipeline that would relay a remote network's events in. This is the same "real
+primitive, not yet automatically fed" shape §17.147/150 already used for genesis and
+staking configuration before those were wired up — this increment builds exactly the
+infrastructure such a forwarding pipeline would need to publish into, once it exists.
+
+Two real linker crashes during this work (`cc` exit status 1, LLVM stack dump) were
+both confirmed via `df -h` to be pure disk-space exhaustion (100% full both times), not
+code errors — standard discipline applied consistently: check disk before assuming a
+build failure means anything about the code.
+
+**Verified with 6 new tests, each proving something distinct**: real isolation (an
+event published to the primary bus never leaks into testnet's), real shared identity
+(requesting "testnet" twice returns the identical bus, not a fresh one each call), real
+distinctness between two different named networks, the empty-name-equals-primary
+identity proof described above, that the new route genuinely exists and upgrades
+(not a 404), and a full publish-subscribe round trip through a named network's bus
+obtained the same way the router's own handler obtains it. One real, small bug caught
+by clippy and fixed (not suppressed): a leftover `mut` from an earlier draft of one
+test. All 14 pre-existing WebSocket tests confirmed unaffected.
+
+**aevor-api: 118→124, clippy 0 (in every file touched — one pre-existing,
+already-documented warning in `lib.rs`'s own constant-assertion lint remains, untouched,
+not from this work). `node` reconfirmed building clean against the changed `aevor-api`
+(node depends on `aevor-api` for `EventBus`/`Event`, neither of which changed shape).**
+
+### This closes out all three items from the "continue with these" request
+Peer-to-peer sync (§17.154), the slashing-evidence RPC (§17.155/156), and now
+`WsServer`'s multi-network routing (§17.157) are all real, tested, and — for the parts
+of each that are genuinely done — verified from clean builds, not assumed.
+
+### Explicitly not done
+- The cross-node event-forwarding pipeline that would populate a non-primary network's
+  bus automatically — the real, separate piece this milestone's own bus map is now the
+  addressable target for.
+- REST/gRPC still don't carry staking or slashing operations (§17.150/156's protocols
+  remain raw-TCP-only) — unchanged from those milestones' own stated scope.
+- Everything else already named as open across §17.150–156 (full replay protection,
+  DNS hostname resolution, real epoch-driven round timing, multi-validator lane-id
+  coordination, splitting `run_round` to avoid holding the engine mutex for a full
+  round) remains open, unchanged.

@@ -19,6 +19,10 @@ service Aevor {
 
 message SubmitTransactionRequest {
   string signed_transaction_json = 1;
+  // Which network to route to (§17.144/q7's gRPC extension) — "mainnet",
+  // "testnet", a numeric subnet ID, or empty to use the server's primary
+  // network (the exact behavior before this field existed).
+  string network = 2;
 }
 
 message SubmitTransactionResponse {
@@ -28,6 +32,8 @@ message SubmitTransactionResponse {
 
 message QueryObjectRequest {
   string id_hex = 1;
+  // Same meaning as SubmitTransactionRequest.network.
+  string network = 2;
 }
 
 message QueryObjectResponse {

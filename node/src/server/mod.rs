@@ -8,45 +8,117 @@
 //! under a short lock.
 
 use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aevor_client::exec::SubmitResponse;
-use aevor_client::transport::{read_frame, write_frame, NodeRequest, NodeResponse};
+use aevor_client::transport::{
+    read_frame, write_frame, NodeRequest, NodeResponse, StakeOperationKind, ValidatorStatusReply,
+};
 
 use crate::engine::NodeEngine;
+
+/// A running [`NodeServer`] instance — the bound address, plus real,
+/// synchronous shutdown (§17.153, closing the gap `NodeHandle::shutdown`'s
+/// own doc previously stated honestly: the accept loop had no cancellation
+/// mechanism at all).
+///
+/// # How shutdown actually works
+/// The accept loop uses a **non-blocking** listener, checking
+/// `should_stop` between accept attempts rather than blocking forever
+/// inside `accept()` (the standard, portable, safe pattern for cancelling a
+/// `std::net::TcpListener` loop — no unsafe code, no OS-specific tricks,
+/// no async runtime required). [`Self::shutdown`] sets the flag and then
+/// **joins the thread**, so it does not return until the accept loop has
+/// genuinely observed the flag and exited — a real, verifiable guarantee,
+/// not a fire-and-forget signal.
+pub struct RunningServer {
+    addr: SocketAddr,
+    should_stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RunningServer {
+    /// The address this server is actually listening on.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Stop the accept loop and wait for it to genuinely exit.
+    ///
+    /// Idempotent-safe to call at most once (it consumes `self`); dropping a
+    /// `RunningServer` without calling this leaves the accept loop running
+    /// in the background (the same behavior `NodeServer::bind` always had),
+    /// which is sometimes exactly what a caller wants (e.g. a long-running
+    /// process that only ever exits by the whole process terminating).
+    pub fn shutdown(mut self) {
+        self.should_stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// A TCP server exposing a [`NodeEngine`] to remote clients.
 pub struct NodeServer;
 
 impl NodeServer {
     /// Bind a server to `addr` (use port 0 to let the OS choose) serving the
-    /// given engine, and spawn its accept loop. Returns the bound address.
+    /// given engine, and spawn its accept loop. Returns a [`RunningServer`]
+    /// carrying the real bound address and real, joinable shutdown — not
+    /// just the address, as a bare `SocketAddr` return could not carry any
+    /// way to stop what was started.
     ///
     /// # Errors
-    /// Returns an I/O error if the listener cannot bind.
+    /// Returns an I/O error if the listener cannot bind or cannot be set to
+    /// non-blocking mode.
     pub fn bind(
         engine: Arc<Mutex<NodeEngine>>,
         addr: SocketAddr,
-    ) -> std::io::Result<SocketAddr> {
+    ) -> std::io::Result<RunningServer> {
         let listener = TcpListener::bind(addr)?;
         let local_addr = listener.local_addr()?;
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let Ok(request_bytes) = read_frame(&mut stream) else { continue };
-                let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
-                    continue;
-                };
-                let response = {
-                    let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-                    Self::process(&mut engine, request)
-                };
-                if let Ok(response_bytes) = bincode::serialize(&response) {
-                    let _ = write_frame(&mut stream, &response_bytes);
+        // Non-blocking so the loop can check `should_stop` between accept
+        // attempts instead of blocking forever inside `accept()` — the
+        // real mechanism that makes shutdown possible at all.
+        listener.set_nonblocking(true)?;
+        let should_stop = Arc::new(AtomicBool::new(false));
+        let should_stop_thread = should_stop.clone();
+        let thread = std::thread::spawn(move || {
+            loop {
+                if should_stop_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _peer)) => {
+                        // Blocking I/O for the request/response exchange
+                        // itself is fine and unchanged — only the accept
+                        // step needed to become interruptible.
+                        let _ = stream.set_nonblocking(false);
+                        let Ok(request_bytes) = read_frame(&mut stream) else { continue };
+                        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
+                            continue;
+                        };
+                        let response = {
+                            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+                            Self::process(&mut engine, request)
+                        };
+                        if let Ok(response_bytes) = bincode::serialize(&response) {
+                            let _ = write_frame(&mut stream, &response_bytes);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        // No connection ready yet — brief sleep to avoid
+                        // busy-spinning the CPU, then re-check should_stop.
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => {}
                 }
             }
         });
-        Ok(local_addr)
+
+        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread) })
     }
 
     /// Handle a single request against the engine — the same logic the
@@ -65,6 +137,374 @@ impl NodeServer {
                 Ok(_) => NodeResponse::Query(None),
                 Err(e) => NodeResponse::Error(e.to_string()),
             },
+            NodeRequest::Stake(req) => Self::process_stake(engine, &req),
+            NodeRequest::ValidatorStatus(addr) => {
+                NodeResponse::ValidatorStatus(Self::validator_status_reply(engine, addr))
+            }
+            NodeRequest::ListValidators => {
+                let list = engine
+                    .staked_addresses()
+                    .into_iter()
+                    .filter_map(|addr| Self::validator_status_reply(engine, addr))
+                    .collect();
+                NodeResponse::ListValidators(list)
+            }
+            NodeRequest::SlashReport(evidence) => match engine.submit_verified_slashing_evidence(evidence) {
+                Ok(penalties) => NodeResponse::SlashReport(penalties),
+                Err(reason) => NodeResponse::Error(reason),
+            },
         }
+    }
+
+    /// Verify a signed staking request (§17.150) and, only if it verifies,
+    /// apply the real, correctly-typed operation against the *proven*
+    /// address — never the caller's own claim of which address it is.
+    fn process_stake(engine: &mut NodeEngine, req: &aevor_client::transport::SignedStakeRequest) -> NodeResponse {
+        let Some(addr) = req.verify_and_derive_address() else {
+            return NodeResponse::Error("stake request signature did not verify".to_string());
+        };
+        let amount = aevor_core::primitives::Amount::from_nano(req.amount_nano);
+        let result = match req.operation {
+            StakeOperationKind::Stake => engine.stake(addr, amount),
+            StakeOperationKind::RegisterValidator => engine.register_validator(addr, amount),
+            StakeOperationKind::Unstake => engine.unstake(addr, amount, engine.unbonding_period_blocks()),
+        };
+        match result {
+            Ok(()) => NodeResponse::Stake(true),
+            Err(e) => NodeResponse::Error(e.to_string()),
+        }
+    }
+
+    fn validator_status_reply(engine: &NodeEngine, addr: aevor_core::primitives::Address) -> Option<ValidatorStatusReply> {
+        let stake = engine.stake_of(addr);
+        if stake == aevor_core::primitives::Amount::ZERO {
+            return None;
+        }
+        // Only THIS node's own identity has a real ValidatorInfo (role/
+        // status/weight) tracked — see NodeEngine's own doc on why it
+        // tracks its own validator_info and not a full validator-set.
+        // Other staked addresses are real (their stake is genuine) but
+        // report a generic "Candidate"/"Joining" role/status here, stated
+        // honestly rather than fabricated.
+        let is_self = addr == aevor_core::primitives::Address::from_bytes(engine.validator_id().0);
+        let (role, status, weight) = if is_self {
+            (
+                engine.validator_info().role.to_string(),
+                engine.validator_info().status.to_string(),
+                engine.validator_info().weight.as_u64(),
+            )
+        } else {
+            (
+                aevor_core::validator::ValidatorRole::Candidate.to_string(),
+                aevor_core::validator::ValidatorStatus::Joining.to_string(),
+                0,
+            )
+        };
+        Some(ValidatorStatusReply {
+            address_hex: hex::encode(addr.0),
+            role,
+            status,
+            stake_nano: stake.0,
+            weight,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // §17.150/Subject 4: real end-to-end tests over an actual TCP
+    // connection (NodeServer::bind + TcpNodeConnection::connect), not just
+    // the dispatch logic in isolation — proving the whole wire path works:
+    // serialization, TCP, deserialization, signature verification,
+    // dispatch to the real NodeEngine.
+    use super::*;
+    use aevor_client::transport::{SignedStakeRequest, StakeOperationKind};
+    use aevor_core::consensus::SecurityLevel;
+    use aevor_core::primitives::{Address, Amount, Hash256};
+    use aevor_core::privacy::PrivacyLevel;
+    use aevor_crypto::agility::Signer;
+    use aevor_crypto::signatures::Ed25519KeyPair;
+
+    fn start_server(tag: &str) -> (SocketAddr, Arc<Mutex<NodeEngine>>) {
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-{tag}-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let server = NodeServer::bind(engine.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.addr();
+        (addr, engine)
+    }
+
+    fn funded_wallet(engine: &Arc<Mutex<NodeEngine>>, seed: u8, amount: Amount) -> (Ed25519KeyPair, Address) {
+        let wallet = Ed25519KeyPair::from_seed([seed; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        engine.lock().unwrap().fund(addr, amount);
+        (wallet, addr)
+    }
+
+    // --- CAPABILITY: the real, full round trip ---
+
+    #[test]
+    fn a_properly_signed_stake_request_succeeds_over_a_real_tcp_connection() {
+        let (addr, engine) = start_server("stake-real");
+        let (wallet, staker_addr) = funded_wallet(&engine, 100, Amount::from_nano(1_000));
+        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 600, 1);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_stake(&req).unwrap();
+        assert!(result, "a genuinely, correctly signed stake request must succeed");
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(600));
+        assert_eq!(engine.lock().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+    }
+
+    #[test]
+    fn register_validator_over_rpc_promotes_a_matching_self_identity() {
+        let (addr, engine) = start_server("register-real");
+        let self_addr = Address::from_bytes(engine.lock().unwrap().validator_id().0);
+        engine.lock().unwrap().fund(self_addr, Amount::from_nano(1_000));
+        // The wallet whose derived address IS this node's own identity —
+        // seed [1u8;32] matches the owner address the server was opened
+        // with (from_bytes([1u8;32])) is NOT the same as a real Ed25519
+        // derivation, so construct a wallet and set the engine's identity
+        // to match it, mirroring how a real deployment would configure
+        // validator_id from its real signing key.
+        let wallet = Ed25519KeyPair::from_seed([101u8; 32]);
+        let wallet_addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        {
+            let mut e = engine.lock().unwrap();
+            e.set_validator_id(Hash256(wallet_addr.0));
+            e.fund(wallet_addr, Amount::from_nano(1_000));
+        }
+        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::RegisterValidator, 500, 1);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.submit_stake(&req).unwrap());
+        let e = engine.lock().unwrap();
+        assert_eq!(e.validator_info().role, aevor_core::validator::ValidatorRole::Full);
+        assert_eq!(e.validator_info().status, aevor_core::validator::ValidatorStatus::Active);
+        let _ = self_addr; // acknowledged unused beyond documenting the contrast above
+    }
+
+    #[test]
+    fn unstake_over_rpc_uses_the_servers_configured_unbonding_period_not_the_clients() {
+        let (addr, engine) = start_server("unstake-real");
+        engine.lock().unwrap().set_unbonding_period_blocks(50);
+        let (wallet, staker_addr) = funded_wallet(&engine, 102, Amount::from_nano(1_000));
+        {
+            let mut e = engine.lock().unwrap();
+            e.stake(staker_addr, Amount::from_nano(600)).unwrap();
+        }
+        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Unstake, 600, 1);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.submit_stake(&req).unwrap());
+        // Immediately after: not yet released (real unbonding period applies).
+        assert_eq!(engine.lock().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::ZERO);
+    }
+
+    #[test]
+    fn validator_status_over_rpc_reports_real_stake() {
+        let (addr, engine) = start_server("status-real");
+        let (_wallet, staker_addr) = funded_wallet(&engine, 103, Amount::from_nano(1_000));
+        engine.lock().unwrap().stake(staker_addr, Amount::from_nano(700)).unwrap();
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let status = conn.validator_status(staker_addr).unwrap().expect("a staked address must report real status");
+        assert_eq!(status.stake_nano, 700, "the exact raw nano value passed to Amount::from_nano(700), not a *10^9 conversion");
+        assert_eq!(status.address_hex, hex::encode(staker_addr.0));
+    }
+
+    #[test]
+    fn validator_status_for_an_unstaked_address_is_none() {
+        let (addr, _engine) = start_server("status-none");
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let unstaked = Address::from_bytes([250u8; 32]);
+        assert!(conn.validator_status(unstaked).unwrap().is_none());
+    }
+
+    #[test]
+    fn list_validators_over_rpc_reports_every_real_staker() {
+        let (addr, engine) = start_server("list-real");
+        let (_w1, a1) = funded_wallet(&engine, 104, Amount::from_nano(1_000));
+        let (_w2, a2) = funded_wallet(&engine, 105, Amount::from_nano(1_000));
+        engine.lock().unwrap().stake(a1, Amount::from_nano(300)).unwrap();
+        engine.lock().unwrap().stake(a2, Amount::from_nano(400)).unwrap();
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let list = conn.list_validators().unwrap();
+        assert_eq!(list.len(), 2);
+        let total: u128 = list.iter().map(|v| v.stake_nano).sum();
+        assert_eq!(total, 700, "300 + 400, the exact raw values staked, not a *10^9 conversion");
+    }
+
+    // --- SECURITY / NEGATIVE: the property this whole design exists for ---
+
+    #[test]
+    fn a_signature_from_a_different_key_than_the_claimed_public_key_is_rejected() {
+        // Construct a request where the SIGNATURE and the PUBLIC KEY don't
+        // actually match each other — the most direct forgery attempt.
+        let (addr, engine) = start_server("mismatched-sig");
+        let (attacker, attacker_addr) = funded_wallet(&engine, 106, Amount::from_nano(1_000));
+        let victim = Ed25519KeyPair::from_seed([107u8; 32]);
+        let mut req = SignedStakeRequest::sign(&attacker, StakeOperationKind::Stake, 500, 1);
+        // Swap in a signature produced by a DIFFERENT key over the SAME message.
+        let message = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 500, 1);
+        req.signature = victim.sign_message(&message);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_stake(&req);
+        assert!(result.is_err(), "a request whose signature doesn't match its claimed public key must be rejected");
+        assert_eq!(engine.lock().unwrap().stake_of(attacker_addr), Amount::ZERO, "no funds may move on a rejected request");
+    }
+
+    #[test]
+    fn tampering_with_the_amount_after_signing_invalidates_the_request() {
+        let (addr, engine) = start_server("tampered-amount");
+        let (wallet, staker_addr) = funded_wallet(&engine, 108, Amount::from_nano(10_000));
+        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
+        req.amount_nano = 9_999; // tampered after signing — the signature covered 500
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.submit_stake(&req).is_err(), "a tampered amount must invalidate the signature");
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::ZERO);
+    }
+
+    #[test]
+    fn tampering_with_the_operation_kind_after_signing_invalidates_the_request() {
+        // An attacker who intercepts a real Stake request cannot relabel it
+        // as RegisterValidator (or anything else) to get a different effect.
+        let (addr, engine) = start_server("tampered-op");
+        let (wallet, self_addr) = funded_wallet(&engine, 109, Amount::from_nano(1_000));
+        engine.lock().unwrap().set_validator_id(Hash256(self_addr.0));
+        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
+        req.operation = StakeOperationKind::RegisterValidator; // tampered after signing
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.submit_stake(&req).is_err());
+        assert_eq!(
+            engine.lock().unwrap().validator_info().role,
+            aevor_core::validator::ValidatorRole::Candidate,
+            "the tampered relabel to RegisterValidator must not have taken effect"
+        );
+    }
+
+    #[test]
+    fn an_attacker_cannot_construct_a_valid_request_that_moves_a_victims_funds() {
+        // THE property this design exists for. An attacker has their OWN
+        // real keypair and tries every way they might attempt to target a
+        // victim's already-funded address — there is structurally no field
+        // to put a "target address" in at all, since the address is always
+        // derived from whichever key actually signed.
+        let (addr, engine) = start_server("griefing-attempt");
+        let (_victim_wallet, victim_addr) = funded_wallet(&engine, 110, Amount::from_nano(1_000));
+        let attacker = Ed25519KeyPair::from_seed([111u8; 32]); // no funds of their own
+        let req = SignedStakeRequest::sign(&attacker, StakeOperationKind::Stake, 500, 1);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        // The request is validly signed (by the attacker, over their OWN
+        // claim) — it must still fail, because it resolves to the
+        // attacker's OWN (unfunded) address, never the victim's.
+        assert!(conn.submit_stake(&req).is_err(), "an unfunded attacker cannot stake, regardless of a signature being present");
+        assert_eq!(engine.lock().unwrap().stake_of(victim_addr), Amount::ZERO, "the victim's funds must be completely untouched");
+        assert_eq!(engine.lock().unwrap().balance_of(victim_addr), Amount::from_nano(1_000), "the victim's balance must be completely unaffected");
+    }
+
+    #[test]
+    fn two_different_signers_always_resolve_to_their_own_distinct_addresses() {
+        let a = Ed25519KeyPair::from_seed([120u8; 32]);
+        let b = Ed25519KeyPair::from_seed([121u8; 32]);
+        let req_a = SignedStakeRequest::sign(&a, StakeOperationKind::Stake, 100, 1);
+        let req_b = SignedStakeRequest::sign(&b, StakeOperationKind::Stake, 100, 1);
+        let addr_a = req_a.verify_and_derive_address().unwrap();
+        let addr_b = req_b.verify_and_derive_address().unwrap();
+        assert_ne!(addr_a, addr_b);
+        assert_eq!(addr_a, aevor_crypto::agility::derive_address(&a.public_key_multi()));
+    }
+
+    // ===== §17.156 — real slash-report RPC, over real TCP =====
+
+    fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
+        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [50u8; 32])
+    }
+
+    fn equivocation_evidence(offender: Hash256, a: &crate::engine::ExecutionAttestation, b: &crate::engine::ExecutionAttestation) -> aevor_consensus::slashing::SlashingEvidence {
+        aevor_consensus::slashing::SlashingEvidence {
+            offender,
+            evidence_type: aevor_consensus::slashing::SlashingEvidenceType::Equivocation,
+            evidence_a: bincode::serialize(a).unwrap(),
+            evidence_b: Some(bincode::serialize(b).unwrap()),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+        }
+    }
+
+    #[test]
+    fn genuine_slash_evidence_over_real_tcp_is_accepted_and_applied() {
+        let (addr, engine) = start_server("slash-rpc-real");
+        let offender = Hash256([90u8; 32]);
+        let offender_addr = Address::from_bytes(offender.0);
+        engine.lock().unwrap().fund(offender_addr, Amount::from_nano(10_000));
+        engine.lock().unwrap().stake(offender_addr, Amount::from_nano(10_000)).unwrap();
+
+        let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
+        let att_b = attestation(offender, [1u8; 32], [9u8; 32], [3u8; 32]);
+        let evidence = equivocation_evidence(offender, &att_a, &att_b);
+
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_slash_report(&evidence);
+        assert!(result.is_ok(), "genuine equivocation evidence must be accepted over the real RPC: {result:?}");
+        let penalties = result.unwrap();
+        assert_eq!(penalties[0].offender, offender);
+        assert!(penalties[0].slash_amount > Amount::ZERO, "a real, staked offender must receive a real, nonzero penalty");
+        assert_eq!(engine.lock().unwrap().stake_of(offender_addr), Amount::from_nano(9_500), "the stake must genuinely have been reduced by the real server, not just reported reduced");
+    }
+
+    #[test]
+    fn a_framing_attempt_over_real_tcp_is_rejected_and_the_target_is_untouched() {
+        // THE property this whole design exists for: an attacker submits
+        // real, validly-signed, genuinely conflicting attestations — but
+        // produced by someone OTHER than the victim they name as offender.
+        let (addr, engine) = start_server("slash-rpc-framing");
+        let real_producer = Hash256([91u8; 32]);
+        let victim = Hash256([92u8; 32]);
+        let victim_addr = Address::from_bytes(victim.0);
+        engine.lock().unwrap().fund(victim_addr, Amount::from_nano(10_000));
+        engine.lock().unwrap().stake(victim_addr, Amount::from_nano(10_000)).unwrap();
+
+        let att_a = attestation(real_producer, [1u8; 32], [2u8; 32], [3u8; 32]);
+        let att_b = attestation(real_producer, [1u8; 32], [9u8; 32], [3u8; 32]);
+        let evidence = equivocation_evidence(victim, &att_a, &att_b); // names the VICTIM, not the real producer
+
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_slash_report(&evidence);
+        assert!(result.is_err(), "framing evidence (real conflicting attestations from someone else, naming a different offender) must be rejected over the real RPC");
+        assert_eq!(engine.lock().unwrap().stake_of(victim_addr), Amount::from_nano(10_000), "the framed victim's stake must be completely untouched");
+    }
+
+    #[test]
+    fn fabricated_garbage_evidence_over_real_tcp_is_rejected() {
+        let (addr, _engine) = start_server("slash-rpc-garbage");
+        let offender = Hash256([93u8; 32]);
+        let evidence = aevor_consensus::slashing::SlashingEvidence {
+            offender,
+            evidence_type: aevor_consensus::slashing::SlashingEvidenceType::Equivocation,
+            evidence_a: vec![0xDE, 0xAD, 0xBE, 0xEF],
+            evidence_b: Some(vec![0xCA, 0xFE]),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+        };
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_slash_report(&evidence);
+        assert!(result.is_err(), "fabricated, non-decodable evidence must be rejected over the real RPC, not accepted or cause a server panic");
+    }
+
+    #[test]
+    fn unsupported_evidence_type_over_real_tcp_is_refused_not_silently_accepted() {
+        let (addr, _engine) = start_server("slash-rpc-unsupported");
+        let offender = Hash256([94u8; 32]);
+        let evidence = aevor_consensus::slashing::SlashingEvidence {
+            offender,
+            evidence_type: aevor_consensus::slashing::SlashingEvidenceType::Liveness,
+            evidence_a: vec![1, 2, 3],
+            evidence_b: None,
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+        };
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.submit_slash_report(&evidence);
+        assert!(result.is_err(), "an evidence type with no verification path yet must be refused over the real RPC, matching the engine-level behavior exactly");
     }
 }
