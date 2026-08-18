@@ -98,6 +98,10 @@ ecdsa         = { version = "0.16" }
 x509-parser   = { version = "0.16", features = ["verify"] }
 aws-nitro-enclaves-nsm-api = { version = "0.4" }
 serde_bytes   = { version = "0.11" }
+# Real, opt-in TLS for the node RPC protocol (§17.163) — fingerprint-pinned
+# trust model (TOFU, the same one SSH's known_hosts uses), not a CA.
+rustls        = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen         = { version = "0.13" }
 ed25519-dalek   = { version = "2", features = ["rand_core"] }
 curve25519-dalek = { version = "4", features = ["digest"] }
 bulletproofs      = { version = "5" }

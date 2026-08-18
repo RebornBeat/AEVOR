@@ -24,6 +24,15 @@ pub struct NodeConfig {
     /// `gossip_addr` is configured.
     #[serde(default)]
     pub peers: Vec<String>,
+    /// Whether the RPC listener terminates real TLS (§17.163) instead of
+    /// plaintext. `false` (the default) preserves every existing
+    /// deployment's behavior exactly. The identity (self-signed
+    /// certificate + key) is generated once and persisted under
+    /// `data_dir` — see `NodeOrchestrator::start`'s own doc — so a
+    /// restarted node keeps presenting the same fingerprint clients have
+    /// pinned, rather than a new one every time.
+    #[serde(default)]
+    pub tls: bool,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -40,6 +49,7 @@ impl Default for NodeConfig {
             listen_addr: default_listen_addr(),
             gossip_addr: None,
             peers: Vec::new(),
+            tls: false,
         }
     }
 }

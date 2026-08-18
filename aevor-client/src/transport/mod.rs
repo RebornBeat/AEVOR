@@ -210,24 +210,55 @@ pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
 /// response frame (HTTP/1.0-style). Persistent connections are a refinement.
 pub struct TcpNodeConnection {
     addr: SocketAddr,
+    /// Real, opt-in TLS (§17.163) — `None` (via [`Self::connect`]) means
+    /// plaintext, unchanged from before this existed. `Some` (via
+    /// [`Self::connect_tls`]) means every request goes over a real TLS
+    /// handshake, with the server's certificate verified against a pinned
+    /// fingerprint (`aevor_client::tls::pinned_client_config`).
+    tls_config: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
 impl TcpNodeConnection {
     /// Create a connection targeting a node's request/response address.
     #[must_use]
     pub fn connect(addr: SocketAddr) -> Self {
-        Self { addr }
+        Self { addr, tls_config: None }
+    }
+
+    /// Like [`Self::connect`], but every request is sent over a real TLS
+    /// handshake, verified against `tls_config`'s pinned fingerprint —
+    /// build one with [`crate::tls::pinned_client_config`].
+    #[must_use]
+    pub fn connect_tls(addr: SocketAddr, tls_config: std::sync::Arc<rustls::ClientConfig>) -> Self {
+        Self { addr, tls_config: Some(tls_config) }
     }
 
     fn round_trip(&self, request: &NodeRequest) -> ClientResult<NodeResponse> {
         let bytes = bincode::serialize(request)
             .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-        let mut stream = TcpStream::connect(self.addr)
-            .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-        write_frame(&mut stream, &bytes)
-            .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-        let response_bytes = read_frame(&mut stream)
-            .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+        let response_bytes = match &self.tls_config {
+            None => {
+                let mut stream = TcpStream::connect(self.addr)
+                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+                write_frame(&mut stream, &bytes)
+                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+                read_frame(&mut stream).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?
+            }
+            Some(tls_config) => {
+                let tcp_stream = TcpStream::connect(self.addr)
+                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+                // No real hostname to verify — AEVOR nodes are addressed by
+                // IP, and the whole point of pinning is that we're not
+                // relying on hostname/CA validation anyway.
+                let server_name = rustls::pki_types::ServerName::IpAddress(self.addr.ip().into());
+                let conn = rustls::ClientConnection::new(tls_config.clone(), server_name)
+                    .map_err(|e| ClientError::InvalidResponse { reason: format!("TLS handshake setup failed: {e}") })?;
+                let mut tls_stream = rustls::StreamOwned::new(conn, tcp_stream);
+                write_frame(&mut tls_stream, &bytes)
+                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+                read_frame(&mut tls_stream).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?
+            }
+        };
         bincode::deserialize(&response_bytes)
             .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })
     }

@@ -83,6 +83,11 @@ pub mod exec;
 /// Real socket transport (`TcpNodeConnection`).
 pub mod transport;
 
+/// Real, opt-in TLS for connecting to a node — fingerprint-pinned server
+/// certificate verification, the counterpart to `node::tls`'s identity
+/// generation.
+pub mod tls;
+
 // ============================================================
 // PRELUDE
 // ============================================================

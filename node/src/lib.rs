@@ -79,6 +79,11 @@ pub mod subnet;
 /// Node-side request/response server (`NodeServer`).
 pub mod server;
 
+/// Real, opt-in server-side TLS for the raw node RPC protocol —
+/// fingerprint-pinned self-signed certificate generation. Plaintext by
+/// default; a validator opts in via `NodeServer::bind_tls_with_timeout`.
+pub mod tls;
+
 /// Initialization sequence: ordered startup of all subsystems.
 pub mod init;
 

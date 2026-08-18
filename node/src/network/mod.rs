@@ -259,7 +259,9 @@ mod tests {
                 [2u8; 32],
                 [3u8; 32],
                 [4u8; 32],
+                [5u8; 32],
                 [6u8; 32],
+                [7u8; 32],
             ),
             delta: StateDelta::default(),
         };
@@ -285,6 +287,7 @@ mod tests {
 
     #[test]
     fn two_validators_over_real_tcp_converge_via_run_continuous() {
+        use aevor_crypto::agility::Signer;
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
         let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -307,7 +310,6 @@ mod tests {
         // Fund a wallet identically on both, matching what a shared genesis
         // would provide in a real deployment.
         let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
-        use aevor_crypto::agility::Signer;
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         engine_a.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
         engine_b.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));

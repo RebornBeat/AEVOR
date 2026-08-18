@@ -8,7 +8,7 @@
 //! under a short lock.
 
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aevor_client::exec::SubmitResponse;
@@ -64,11 +64,26 @@ impl RunningServer {
 pub struct NodeServer;
 
 impl NodeServer {
+    /// Default per-connection read/write timeout — long enough for a
+    /// legitimate slow network or a large frame, short enough that a
+    /// stalled or malicious connection cannot hang the server indefinitely
+    /// (previously there was no read timeout anywhere in this codebase — a
+    /// single connection that sent nothing would block forever, a
+    /// Slowloris-class gap).
+    const DEFAULT_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Maximum connections handled concurrently. Beyond this, a newly
+    /// accepted connection is dropped immediately rather than queued or
+    /// spawned, so an attacker opening many connections cannot exhaust
+    /// threads or memory past this bound.
+    const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+
     /// Bind a server to `addr` (use port 0 to let the OS choose) serving the
     /// given engine, and spawn its accept loop. Returns a [`RunningServer`]
     /// carrying the real bound address and real, joinable shutdown — not
     /// just the address, as a bare `SocketAddr` return could not carry any
-    /// way to stop what was started.
+    /// way to stop what was started. Uses [`Self::DEFAULT_CONNECTION_TIMEOUT`];
+    /// see [`Self::bind_with_timeout`] for an explicit one.
     ///
     /// # Errors
     /// Returns an I/O error if the listener cannot bind or cannot be set to
@@ -76,6 +91,27 @@ impl NodeServer {
     pub fn bind(
         engine: Arc<Mutex<NodeEngine>>,
         addr: SocketAddr,
+    ) -> std::io::Result<RunningServer> {
+        Self::bind_with_timeout(engine, addr, Self::DEFAULT_CONNECTION_TIMEOUT)
+    }
+
+    /// Like [`Self::bind`], with an explicit per-connection read/write
+    /// timeout instead of [`Self::DEFAULT_CONNECTION_TIMEOUT`].
+    ///
+    /// Each accepted connection is handled on its **own thread**
+    /// (previously the accept loop handled every request inline, so one
+    /// slow or stalled connection blocked every other client until it
+    /// finished or timed out — the second half of the same real gap the
+    /// timeout closes). [`Self::MAX_CONCURRENT_CONNECTIONS`] bounds how many
+    /// run at once.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the listener cannot bind or cannot be set to
+    /// non-blocking mode.
+    pub fn bind_with_timeout(
+        engine: Arc<Mutex<NodeEngine>>,
+        addr: SocketAddr,
+        connection_timeout: std::time::Duration,
     ) -> std::io::Result<RunningServer> {
         let listener = TcpListener::bind(addr)?;
         let local_addr = listener.local_addr()?;
@@ -85,28 +121,24 @@ impl NodeServer {
         listener.set_nonblocking(true)?;
         let should_stop = Arc::new(AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
+        let active_connections = Arc::new(AtomicUsize::new(0));
         let thread = std::thread::spawn(move || {
             loop {
                 if should_stop_thread.load(Ordering::SeqCst) {
                     return;
                 }
                 match listener.accept() {
-                    Ok((mut stream, _peer)) => {
-                        // Blocking I/O for the request/response exchange
-                        // itself is fine and unchanged — only the accept
-                        // step needed to become interruptible.
-                        let _ = stream.set_nonblocking(false);
-                        let Ok(request_bytes) = read_frame(&mut stream) else { continue };
-                        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
-                            continue;
-                        };
-                        let response = {
-                            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-                            Self::process(&mut engine, request)
-                        };
-                        if let Ok(response_bytes) = bincode::serialize(&response) {
-                            let _ = write_frame(&mut stream, &response_bytes);
+                    Ok((stream, _peer)) => {
+                        if active_connections.load(Ordering::SeqCst) >= Self::MAX_CONCURRENT_CONNECTIONS {
+                            continue; // over the bound — drop rather than queue or spawn
                         }
+                        active_connections.fetch_add(1, Ordering::SeqCst);
+                        let engine = engine.clone();
+                        let active = active_connections.clone();
+                        std::thread::spawn(move || {
+                            Self::handle_connection(stream, &engine, connection_timeout);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         // No connection ready yet — brief sleep to avoid
@@ -119,6 +151,129 @@ impl NodeServer {
         });
 
         Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread) })
+    }
+
+    /// Handle one accepted connection end to end: apply the read/write
+    /// timeout, read one request, process it, write one response. Runs on
+    /// its own thread, spawned per connection by [`Self::bind_with_timeout`].
+    fn handle_connection(
+        mut stream: std::net::TcpStream,
+        engine: &Arc<Mutex<NodeEngine>>,
+        connection_timeout: std::time::Duration,
+    ) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(connection_timeout));
+        let _ = stream.set_write_timeout(Some(connection_timeout));
+        let Ok(request_bytes) = read_frame(&mut stream) else { return };
+        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
+            return;
+        };
+        let response = {
+            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::process(&mut engine, request)
+        };
+        if let Ok(response_bytes) = bincode::serialize(&response) {
+            let _ = write_frame(&mut stream, &response_bytes);
+        }
+    }
+
+    /// Real, opt-in TLS (§17.163) — bind a server that terminates a real
+    /// TLS handshake on every accepted connection using `identity`. Uses
+    /// [`Self::DEFAULT_CONNECTION_TIMEOUT`], mirroring [`Self::bind`]'s own
+    /// relationship to [`Self::bind_with_timeout`]; see
+    /// [`Self::bind_tls_with_timeout`] for an explicit one.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the listener cannot bind, or if `identity`
+    /// cannot produce a valid `rustls::ServerConfig`.
+    pub fn bind_tls(
+        engine: Arc<Mutex<NodeEngine>>,
+        addr: SocketAddr,
+        identity: &crate::tls::SelfSignedIdentity,
+    ) -> std::io::Result<RunningServer> {
+        Self::bind_tls_with_timeout(engine, addr, Self::DEFAULT_CONNECTION_TIMEOUT, identity)
+    }
+
+    /// Real, opt-in TLS (§17.163) — bind a server that terminates a real
+    /// TLS handshake on every accepted connection using `identity`. A
+    /// genuinely separate accept loop from [`Self::bind_with_timeout`]:
+    /// the existing plaintext path is completely unaffected by this
+    /// addition, and a deployment chooses one or the other per listener.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the listener cannot bind, or if `identity`
+    /// cannot produce a valid `rustls::ServerConfig`.
+    pub fn bind_tls_with_timeout(
+        engine: Arc<Mutex<NodeEngine>>,
+        addr: SocketAddr,
+        connection_timeout: std::time::Duration,
+        identity: &crate::tls::SelfSignedIdentity,
+    ) -> std::io::Result<RunningServer> {
+        let tls_config = identity
+            .server_config()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let listener = TcpListener::bind(addr)?;
+        let local_addr = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let should_stop = Arc::new(AtomicBool::new(false));
+        let should_stop_thread = should_stop.clone();
+        let active_connections = Arc::new(AtomicUsize::new(0));
+        let thread = std::thread::spawn(move || {
+            loop {
+                if should_stop_thread.load(Ordering::SeqCst) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((tcp_stream, _peer)) => {
+                        if active_connections.load(Ordering::SeqCst) >= Self::MAX_CONCURRENT_CONNECTIONS {
+                            continue; // over the bound — drop rather than queue or spawn
+                        }
+                        let _ = tcp_stream.set_nonblocking(false);
+                        let _ = tcp_stream.set_read_timeout(Some(connection_timeout));
+                        let _ = tcp_stream.set_write_timeout(Some(connection_timeout));
+                        active_connections.fetch_add(1, Ordering::SeqCst);
+                        let engine = engine.clone();
+                        let active = active_connections.clone();
+                        let tls_config = tls_config.clone();
+                        std::thread::spawn(move || {
+                            Self::handle_tls_connection(tcp_stream, &engine, &tls_config);
+                            active.fetch_sub(1, Ordering::SeqCst);
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+
+        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread) })
+    }
+
+    /// The TLS counterpart to [`Self::handle_connection`]: complete a real
+    /// TLS handshake first, then read/process/write exactly one request
+    /// over the encrypted stream. A handshake failure (e.g. a non-TLS
+    /// client hitting a TLS listener) simply drops the connection, same as
+    /// any other malformed input on the plaintext path.
+    fn handle_tls_connection(
+        tcp_stream: std::net::TcpStream,
+        engine: &Arc<Mutex<NodeEngine>>,
+        tls_config: &Arc<rustls::ServerConfig>,
+    ) {
+        let Ok(conn) = rustls::ServerConnection::new(tls_config.clone()) else { return };
+        let mut tls_stream = rustls::StreamOwned::new(conn, tcp_stream);
+        let Ok(request_bytes) = read_frame(&mut tls_stream) else { return };
+        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
+            return;
+        };
+        let response = {
+            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::process(&mut engine, request)
+        };
+        if let Ok(response_bytes) = bincode::serialize(&response) {
+            let _ = write_frame(&mut tls_stream, &response_bytes);
+        }
     }
 
     /// Handle a single request against the engine — the same logic the
@@ -163,6 +318,11 @@ impl NodeServer {
         let Some(addr) = req.verify_and_derive_address() else {
             return NodeResponse::Error("stake request signature did not verify".to_string());
         };
+        if !engine.check_and_record_stake_nonce(addr, req.nonce) {
+            return NodeResponse::Error(
+                "stake request nonce was already used or is not greater than the last accepted one for this address (possible replay)".to_string(),
+            );
+        }
         let amount = aevor_core::primitives::Amount::from_nano(req.amount_nano);
         let result = match req.operation {
             StakeOperationKind::Stake => engine.stake(addr, amount),
@@ -420,7 +580,7 @@ mod tests {
     // ===== §17.156 — real slash-report RPC, over real TCP =====
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
-        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [50u8; 32])
+        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32])
     }
 
     fn equivocation_evidence(offender: Hash256, a: &crate::engine::ExecutionAttestation, b: &crate::engine::ExecutionAttestation) -> aevor_consensus::slashing::SlashingEvidence {
@@ -506,5 +666,229 @@ mod tests {
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let result = conn.submit_slash_report(&evidence);
         assert!(result.is_err(), "an evidence type with no verification path yet must be refused over the real RPC, matching the engine-level behavior exactly");
+    }
+
+    // ===== read-timeout + per-connection threading =====
+
+    fn start_server_with_timeout(tag: &str, timeout: std::time::Duration) -> RunningServer {
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-{tag}-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        NodeServer::bind_with_timeout(Arc::new(Mutex::new(engine)), "127.0.0.1:0".parse().unwrap(), timeout).unwrap()
+    }
+
+    #[test]
+    fn a_stalled_connection_does_not_permanently_hang_the_server() {
+        let server = start_server_with_timeout("stalled-recovers", std::time::Duration::from_millis(300));
+        let addr = server.addr();
+
+        // Open a connection and send nothing at all — the exact shape of
+        // the previously-real gap: no read timeout meant this could block
+        // the server forever.
+        let _stalled = std::net::TcpStream::connect(addr).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600)); // past the 300ms timeout
+
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        assert!(result.is_ok(), "the server must genuinely recover and serve a legitimate request after a stalled connection times out: {result:?}");
+        server.shutdown();
+    }
+
+    #[test]
+    fn a_stalled_connection_does_not_delay_a_concurrent_legitimate_one() {
+        // The threading proof, distinct from the timeout proof above: a
+        // legitimate request must succeed QUICKLY even *while* a different
+        // connection is still stalled and has not yet timed out — this can
+        // only be true if the two connections are handled on separate
+        // threads, not serially in one accept loop.
+        let server = start_server_with_timeout("stalled-concurrent", std::time::Duration::from_secs(5));
+        let addr = server.addr();
+
+        let _stalled = std::net::TcpStream::connect(addr).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50)); // let the server accept it
+
+        let start = std::time::Instant::now();
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        let elapsed = start.elapsed();
+
+        assert!(result.is_ok(), "a second, legitimate connection must be served even while a different connection is still stalled: {result:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "the legitimate request took {elapsed:?} — should be near-instant if connections are handled concurrently, not serially behind the still-stalled (5s timeout) one"
+        );
+        server.shutdown();
+    }
+
+    #[test]
+    fn many_concurrent_legitimate_requests_all_succeed() {
+        // Coverage for the threading change itself, independent of the
+        // timeout: several real requests fired at once must all be served
+        // correctly, not dropped or corrupted by concurrent handling.
+        let (addr, engine) = start_server("many-concurrent");
+        let handles: Vec<_> = (0..16u8)
+            .map(|i| {
+                let (wallet, staker_addr) = funded_wallet(&engine, 100 + i, Amount::from_nano(10_000));
+                std::thread::spawn(move || {
+                    let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
+                    let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                    (conn.submit_stake(&req), staker_addr)
+                })
+            })
+            .collect();
+        for handle in handles {
+            let (result, staker_addr) = handle.join().unwrap();
+            assert!(result.is_ok(), "every concurrent request must succeed: {result:?}");
+            assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(500));
+        }
+    }
+
+    // ===== real, server-tracked replay protection (§17.160) =====
+
+    #[test]
+    fn a_genuinely_replayed_request_is_rejected_the_second_time() {
+        let (addr, engine) = start_server("replay-basic");
+        let (wallet, staker_addr) = funded_wallet(&engine, 130, Amount::from_nano(10_000));
+        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.submit_stake(&req).unwrap(), "the first, genuine submission must succeed");
+        let replay_result = conn.submit_stake(&req);
+        assert!(replay_result.is_err(), "resubmitting the exact same request must be rejected as a replay");
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(100), "the stake must reflect only the first, genuine application");
+    }
+
+    #[test]
+    fn a_new_request_with_a_higher_nonce_still_succeeds_after_a_prior_one() {
+        let (addr, engine) = start_server("replay-higher-nonce");
+        let (wallet, staker_addr) = funded_wallet(&engine, 131, Amount::from_nano(10_000));
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let first = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
+        assert!(conn.submit_stake(&first).unwrap());
+        let second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 200, 2);
+        assert!(conn.submit_stake(&second).unwrap(), "a new request with a genuinely higher nonce must still succeed");
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(300));
+    }
+
+    #[test]
+    fn a_lower_nonce_than_previously_used_is_rejected_even_if_never_seen_verbatim_before() {
+        let (addr, engine) = start_server("replay-lower-nonce");
+        let (wallet, staker_addr) = funded_wallet(&engine, 132, Amount::from_nano(10_000));
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let higher_first = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 10);
+        assert!(conn.submit_stake(&higher_first).unwrap());
+        let lower_second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 5);
+        let result = conn.submit_stake(&lower_second);
+        assert!(result.is_err(), "a nonce lower than the last accepted one must be rejected, not just exact duplicates");
+        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(100));
+    }
+
+    #[test]
+    fn nonce_tracking_is_genuinely_per_address_not_global() {
+        let (addr, engine) = start_server("replay-per-address");
+        let (wallet_a, addr_a) = funded_wallet(&engine, 133, Amount::from_nano(10_000));
+        let (wallet_b, addr_b) = funded_wallet(&engine, 134, Amount::from_nano(10_000));
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let req_a = SignedStakeRequest::sign(&wallet_a, StakeOperationKind::Stake, 100, 1);
+        assert!(conn.submit_stake(&req_a).unwrap());
+        let req_b = SignedStakeRequest::sign(&wallet_b, StakeOperationKind::Stake, 100, 1);
+        assert!(conn.submit_stake(&req_b).unwrap(), "the same nonce VALUE from a genuinely different address must succeed");
+        assert_eq!(engine.lock().unwrap().stake_of(addr_a), Amount::from_nano(100));
+        assert_eq!(engine.lock().unwrap().stake_of(addr_b), Amount::from_nano(100));
+    }
+
+    // ===== §17.163 — real, opt-in TLS =====
+
+    fn start_tls_server(tag: &str) -> (SocketAddr, crate::tls::SelfSignedIdentity) {
+        let identity = crate::tls::SelfSignedIdentity::generate().unwrap();
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-tls-{tag}-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let server = NodeServer::bind_tls_with_timeout(
+            Arc::new(Mutex::new(engine)),
+            "127.0.0.1:0".parse().unwrap(),
+            std::time::Duration::from_secs(5),
+            &identity,
+        )
+        .unwrap();
+        let addr = server.addr();
+        (addr, identity)
+    }
+
+    #[test]
+    fn a_request_over_real_tls_with_the_correct_pinned_fingerprint_succeeds() {
+        let (addr, identity) = start_tls_server("correct-fp");
+        let tls_config = aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap();
+        let conn = aevor_client::transport::TcpNodeConnection::connect_tls(addr, tls_config);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        assert!(result.is_ok(), "a real TLS handshake with the correct pinned fingerprint must succeed: {result:?}");
+    }
+
+    #[test]
+    fn a_request_over_tls_with_the_wrong_pinned_fingerprint_is_rejected() {
+        let (addr, _identity) = start_tls_server("wrong-fp");
+        let wrong_fingerprint = [0xAAu8; 32];
+        let tls_config = aevor_client::tls::pinned_client_config(wrong_fingerprint).unwrap();
+        let conn = aevor_client::transport::TcpNodeConnection::connect_tls(addr, tls_config);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        assert!(result.is_err(), "a client pinned to the WRONG fingerprint must have its connection rejected");
+    }
+
+    #[test]
+    fn a_plaintext_client_cannot_talk_to_a_tls_listener() {
+        // Real proof the listener actually terminates TLS rather than
+        // silently accepting plaintext: a plain (non-TLS) client hitting a
+        // TLS-only listener must fail, not be quietly served.
+        let (addr, _identity) = start_tls_server("plaintext-rejected");
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        assert!(result.is_err(), "a plaintext client must not be able to talk to a TLS-only listener");
+    }
+
+    #[test]
+    fn tls_and_plaintext_listeners_operate_independently_on_the_same_engine() {
+        // The design claim from bind_tls_with_timeout's own doc: TLS is a
+        // genuinely separate accept loop, not a mode switch — the same
+        // engine can be served by both a plaintext and a TLS listener at
+        // once, each seeing the other's real effects.
+        let identity = crate::tls::SelfSignedIdentity::generate().unwrap();
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-tls-dual-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let engine = Arc::new(Mutex::new(engine));
+        let plaintext_server = NodeServer::bind(engine.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let plaintext_addr = plaintext_server.addr();
+        let tls_server = NodeServer::bind_tls_with_timeout(
+            engine.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            std::time::Duration::from_secs(5),
+            &identity,
+        )
+        .unwrap();
+        let tls_addr = tls_server.addr();
+
+        let (wallet, staker_addr) = funded_wallet(&engine, 140, Amount::from_nano(10_000));
+        let plaintext_conn = aevor_client::transport::TcpNodeConnection::connect(plaintext_addr);
+        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
+        assert!(plaintext_conn.submit_stake(&req).unwrap());
+
+        let tls_config = aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap();
+        let tls_conn = aevor_client::transport::TcpNodeConnection::connect_tls(tls_addr, tls_config);
+        let status = tls_conn.validator_status(staker_addr).unwrap();
+        assert!(status.is_some(), "a stake made over the plaintext listener must be visible through the TLS listener — same engine");
+
+        plaintext_server.shutdown();
+        tls_server.shutdown();
     }
 }

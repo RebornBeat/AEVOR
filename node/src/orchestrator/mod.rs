@@ -33,6 +33,9 @@ pub struct OrchestratorConfig {
     /// `NodeConfig`'s own field docs for exactly what each means.
     pub gossip_addr: Option<String>,
     pub peers: Vec<String>,
+    /// Whether the RPC listener terminates real TLS (§17.163) instead of
+    /// plaintext — see `NodeConfig::tls`'s own doc.
+    pub tls: bool,
 }
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
@@ -63,6 +66,7 @@ impl OrchestratorConfig {
             listen_addr: cfg.listen_addr,
             gossip_addr: cfg.gossip_addr,
             peers: cfg.peers,
+            tls: cfg.tls,
         })
     }
 }
@@ -88,6 +92,13 @@ pub struct NodeHandle {
     /// and `peers` were both configured. `None` means this node runs
     /// standalone — no different from every node in this build before this.
     sync: Option<crate::network::SyncHandle>,
+    /// The real TLS identity's fingerprint (§17.163), if `OrchestratorConfig::
+    /// tls` was enabled. `None` means the RPC listener is plaintext — the
+    /// same as every deployment before this existed. An operator needs
+    /// this to actually give clients something to pin
+    /// (`aevor_client::tls::pinned_client_config`); it is otherwise inert
+    /// information with no other way to retrieve it.
+    tls_fingerprint: Option<[u8; 32]>,
 }
 impl std::fmt::Debug for NodeHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -98,6 +109,7 @@ impl std::fmt::Debug for NodeHandle {
             .field("tee_platforms", &self.tee_platforms)
             .field("bound_addr", &self.bound_addr())
             .field("syncing", &self.sync.is_some())
+            .field("tls_fingerprint", &self.tls_fingerprint.map(hex::encode))
             .finish_non_exhaustive()
     }
 }
@@ -111,6 +123,13 @@ impl NodeHandle {
     #[must_use]
     pub fn bound_addr(&self) -> Option<std::net::SocketAddr> {
         self.server.as_ref().map(crate::server::RunningServer::addr)
+    }
+    /// This node's real TLS identity fingerprint (§17.163), if
+    /// `OrchestratorConfig::tls` was enabled — what an operator gives
+    /// clients to pin. `None` for a plaintext listener.
+    #[must_use]
+    pub fn tls_fingerprint(&self) -> Option<[u8; 32]> {
+        self.tls_fingerprint
     }
     /// Whether real peer-to-peer sync is currently running for this node
     /// (§17.154) — `false` for a standalone node with no configured peers.
@@ -211,11 +230,35 @@ impl NodeOrchestrator {
                 reason: format!("listen_addr '{}' is not a valid host:port address: {e}", self.config.listen_addr),
             })?;
         let engine = std::sync::Arc::new(std::sync::Mutex::new(engine));
-        let server = crate::server::NodeServer::bind(engine.clone(), listen_addr)
-            .map_err(|e| NodeError::InitializationFailed {
-                subsystem: "rpc-server".to_string(),
-                reason: e.to_string(),
-            })?;
+        // Real, opt-in TLS (§17.163) — the identity is loaded from, or
+        // generated fresh and persisted to, `data_dir` so a restarted node
+        // keeps presenting the SAME fingerprint. Without this, every
+        // restart would silently break every client that had pinned the
+        // previous one — the whole point of fingerprint pinning depends on
+        // the fingerprint being stable across the node's real lifetime,
+        // not just within one process run.
+        let (server, tls_fingerprint) = if self.config.tls {
+            let cert_path = self.config.data_dir.join("tls-cert.der");
+            let key_path = self.config.data_dir.join("tls-key.der");
+            let identity = crate::tls::SelfSignedIdentity::load_or_generate(&cert_path, &key_path)
+                .map_err(|e| NodeError::InitializationFailed {
+                    subsystem: "tls".to_string(),
+                    reason: e,
+                })?;
+            let server = crate::server::NodeServer::bind_tls(engine.clone(), listen_addr, &identity)
+                .map_err(|e| NodeError::InitializationFailed {
+                    subsystem: "rpc-server".to_string(),
+                    reason: e.to_string(),
+                })?;
+            (server, Some(identity.fingerprint))
+        } else {
+            let server = crate::server::NodeServer::bind(engine.clone(), listen_addr)
+                .map_err(|e| NodeError::InitializationFailed {
+                    subsystem: "rpc-server".to_string(),
+                    reason: e.to_string(),
+                })?;
+            (server, None)
+        };
 
         // Real peer-to-peer sync (§17.154) — only when both a gossip
         // address and at least one peer are configured; otherwise this
@@ -275,6 +318,7 @@ impl NodeOrchestrator {
             engine: Some(engine),
             server: Some(server),
             sync,
+            tls_fingerprint,
         })
     }
     pub fn state(&self) -> OrchestratorState { self.state }
@@ -363,6 +407,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".to_string(),
             gossip_addr: None,
             peers: Vec::new(),
+            tls: false,
         }
     }
 
@@ -396,7 +441,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -441,6 +486,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".to_string(),
             gossip_addr: None,
             peers: Vec::new(),
+            tls: false,
         }
     }
 
@@ -561,6 +607,7 @@ mod tests {
             listen_addr: "127.0.0.1:0".into(),
             gossip_addr: None,
             peers: Vec::new(),
+            tls: false,
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(
@@ -609,5 +656,52 @@ mod tests {
     fn a_node_with_no_gossip_configured_is_not_syncing() {
         let handle = NodeOrchestrator::new(unique_config("devnet", "no-gossip")).unwrap().start().unwrap();
         assert!(!handle.is_syncing(), "a node with no gossip_addr/peers configured must run standalone, exactly as every node in this build has until now");
+    }
+
+    #[test]
+    fn a_plaintext_orchestrator_reports_no_tls_fingerprint() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "no-tls")).unwrap().start().unwrap();
+        assert!(handle.tls_fingerprint().is_none(), "a node started without --tls must report no fingerprint at all, not a placeholder");
+    }
+
+    #[test]
+    fn a_tls_enabled_orchestrator_actually_serves_tls_over_the_real_bound_address() {
+        // The capstone: going through NodeOrchestrator::start() exactly as
+        // `aevor-node --tls` would, then connecting with a real,
+        // fingerprint-pinned client — not just checking that bind_tls
+        // works in isolation (already proven in node::server::tests), but
+        // that the config flag genuinely reaches it end to end.
+        let mut cfg = unique_config("devnet", "tls-e2e");
+        cfg.tls = true;
+        let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
+
+        let fingerprint = handle.tls_fingerprint().expect("a --tls node must report a real fingerprint");
+        let addr = handle.bound_addr().unwrap();
+
+        let tls_config = aevor_client::tls::pinned_client_config(fingerprint).unwrap();
+        let conn = aevor_client::transport::TcpNodeConnection::connect_tls(addr, tls_config);
+        let result = conn.validator_status(Address::from_bytes([9u8; 32]));
+        assert!(result.is_ok(), "a client pinned to the orchestrator's own reported fingerprint must successfully connect over real TLS: {result:?}");
+
+        handle.shutdown().unwrap();
+    }
+
+    #[test]
+    fn a_restarted_tls_orchestrator_presents_the_identical_fingerprint() {
+        // The actual property persistence exists for: restart the SAME
+        // node (same data_dir) and confirm the fingerprint a client
+        // already pinned still works — not a fresh, silently-different one.
+        let mut cfg = unique_config("devnet", "tls-restart");
+        cfg.tls = true;
+
+        let handle_1 = NodeOrchestrator::new(cfg.clone()).unwrap().start().unwrap();
+        let fingerprint_1 = handle_1.tls_fingerprint().unwrap();
+        handle_1.shutdown().unwrap();
+
+        let handle_2 = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
+        let fingerprint_2 = handle_2.tls_fingerprint().unwrap();
+        handle_2.shutdown().unwrap();
+
+        assert_eq!(fingerprint_1, fingerprint_2, "restarting a node with the same data_dir must present the identical fingerprint, or every client that pinned it would be silently locked out");
     }
 }

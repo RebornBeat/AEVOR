@@ -58,6 +58,14 @@ struct Cli {
     #[arg(long, global = true)]
     json_logs: bool,
 
+    /// Terminate real TLS on the RPC listener instead of plaintext
+    /// (§17.163). The self-signed identity is generated once and persisted
+    /// under the data directory, so restarts keep presenting the same
+    /// fingerprint — print it via the startup log line and give it to
+    /// clients out of band for pinning.
+    #[arg(long, global = true)]
+    tls: bool,
+
     /// Node operating mode.
     #[command(subcommand)]
     mode: Option<NodeMode>,
@@ -223,6 +231,9 @@ fn build_orchestrator_config(
     if let Some(ref data_dir) = cli.data_dir {
         node_config.data_dir = data_dir.clone();
     }
+    if cli.tls {
+        node_config.tls = true;
+    }
 
     // Determine node mode from CLI subcommand.
     let mode = determine_mode(&cli.mode);
@@ -304,6 +315,13 @@ fn log_node_info(handle: &node::orchestrator::NodeHandle) {
         tee_platforms = ?handle.active_tee_platforms(),
         "Node information"
     );
+    match handle.tls_fingerprint() {
+        Some(fingerprint) => info!(
+            fingerprint = %hex::encode(fingerprint),
+            "TLS enabled — give this fingerprint to clients out of band for pinning (aevor_client::tls::pinned_client_config)"
+        ),
+        None => info!("TLS disabled — RPC listener is plaintext"),
+    }
 }
 
 fn default_config_path() -> std::path::PathBuf {

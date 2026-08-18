@@ -33,6 +33,8 @@ pub enum TransactionType {
     Unstake,
     /// Submit a governance proposal.
     Governance,
+    /// Submit slashing evidence against a validator (§17.165).
+    Slash,
     /// Cross-chain bridge operation.
     Bridge,
     /// Create or manage a name service entry.
@@ -63,6 +65,7 @@ impl std::fmt::Display for TransactionType {
             Self::Stake => write!(f, "Stake"),
             Self::Unstake => write!(f, "Unstake"),
             Self::Governance => write!(f, "Governance"),
+            Self::Slash => write!(f, "Slash"),
             Self::Bridge => write!(f, "Bridge"),
             Self::NameService => write!(f, "NameService"),
             Self::Batch => write!(f, "Batch"),

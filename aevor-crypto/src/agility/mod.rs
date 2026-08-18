@@ -229,6 +229,16 @@ pub fn derive_address(pubkey: &MultiPublicKey) -> aevor_core::primitives::Addres
 /// [`verify_transaction`] would still return `true`. Both halves are set
 /// here, in the correct order, before `signing_bytes` is computed, so every
 /// caller of this function gets a correct, verifiable sender automatically.
+///
+/// `hash` is recomputed here too, for the same reason: a constructor like
+/// [`Transaction::new_simple`](aevor_core::transaction::Transaction::new_simple)
+/// computes its own initial hash against a placeholder sender (it cannot
+/// know the real one until a wallet signs), which would otherwise leave
+/// `hash` stale and — since the placeholder is identical across every
+/// caller — genuinely colliding between different real senders' otherwise
+/// identical-looking transactions. This is a correctness fix for `hash` as
+/// an identifier, not a security fix; the signature's own correctness never
+/// depended on it.
 #[must_use]
 pub fn sign_transaction<S: Signer>(
     mut transaction: aevor_core::transaction::Transaction,
@@ -237,6 +247,18 @@ pub fn sign_transaction<S: Signer>(
     let pubkey = wallet.public_key_multi();
     transaction.sender = derive_address(&pubkey);
     transaction.sender_public_key = pubkey;
+    // `hash` must reflect the FINAL, real sender, not whatever the
+    // caller's constructor left it as. `Transaction::new_simple`, for
+    // example, computes its initial hash against a zero-address
+    // placeholder sender (it has no way to know the real one yet) —
+    // without recomputing here, two transactions from genuinely DIFFERENT
+    // senders, with the same chain_id/nonce/payload/read-write-set, would
+    // collide into the identical hash, since `sender` was the same
+    // placeholder for both at the point their hash was first computed.
+    // This does not touch the signature's security property (already
+    // correct — `signing_bytes` below already includes the real sender);
+    // it fixes `hash` as a correct, collision-resistant identifier.
+    transaction.hash = aevor_core::primitives::Hash256(*blake3::hash(&transaction.signing_bytes()).as_bytes());
     let signature = wallet.sign_message(&transaction.signing_bytes());
     aevor_core::transaction::SignedTransaction {
         transaction,
@@ -543,5 +565,50 @@ mod tests {
         assert!(!keypair().sign_message(b"m").is_post_quantum());
         assert!(MultiSignature::new(SignatureSchemeId::MlDsa65, vec![]).is_post_quantum());
         assert!(MultiSignature::new(SignatureSchemeId::HybridEd25519MlDsa65, vec![]).is_post_quantum());
+    }
+
+    // ===== sign_transaction's hash recomputation — the real bug found and closed here =====
+
+    #[test]
+    fn sign_transaction_recomputes_the_hash_to_reflect_the_real_sender() {
+        // Transaction::new_simple computes an initial hash against a
+        // zero-address placeholder sender (it has no way to know the real
+        // one). Before this fix, sign_transaction left that hash
+        // untouched, so it never reflected the real, final sender.
+        let kp = keypair();
+        let unsigned = test_tx(kp.public_key_multi());
+        let placeholder_hash = unsigned.hash;
+        let signed = sign_transaction(unsigned, &kp);
+        assert_ne!(
+            signed.transaction.hash, placeholder_hash,
+            "the hash must be recomputed once the real sender is known, not left matching the placeholder-sender hash"
+        );
+    }
+
+    #[test]
+    fn two_different_senders_with_otherwise_identical_bodies_hash_differently() {
+        // The concrete failure mode the bug caused: two genuinely different
+        // real senders, same chain_id/nonce/payload/read-write-set, used to
+        // collide into the identical hash because `sender` was the same
+        // zero placeholder for both at the point new_simple computed it.
+        let kp_a = Ed25519KeyPair::from_seed([90u8; 32]);
+        let kp_b = Ed25519KeyPair::from_seed([91u8; 32]);
+        let tx_a = sign_transaction(test_tx(kp_a.public_key_multi()), &kp_a);
+        let tx_b = sign_transaction(test_tx(kp_b.public_key_multi()), &kp_b);
+        assert_ne!(tx_a.transaction.sender, tx_b.transaction.sender, "sanity: the two wallets must genuinely derive different senders");
+        assert_ne!(tx_a.transaction.hash, tx_b.transaction.hash, "different senders must never collide into the same tx hash");
+    }
+
+    #[test]
+    fn the_recomputed_hash_is_still_exactly_blake3_of_signing_bytes() {
+        // The fix must produce the SAME formula new_simple itself uses
+        // (BLAKE3 of signing_bytes), not a different or inconsistent one —
+        // otherwise two independent callers computing "the hash of this
+        // transaction" by the documented formula could disagree with what
+        // sign_transaction actually stamped on it.
+        let kp = keypair();
+        let signed = sign_transaction(test_tx(kp.public_key_multi()), &kp);
+        let expected = aevor_core::primitives::Hash256(*blake3::hash(&signed.transaction.signing_bytes()).as_bytes());
+        assert_eq!(signed.transaction.hash, expected);
     }
 }

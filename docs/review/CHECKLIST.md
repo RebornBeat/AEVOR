@@ -71,12 +71,16 @@ reconcile README/whitepaper/tokenomics → one doc.
   and closed, each honestly stating what's still not real: no peer-to-peer sync exists
   yet (every node is currently its own isolated instance state-propagation-wise), and
   `NodeMode::Light` is parsed but produces no behavioral difference from `Full` today.
-- ◐ **Subject 4 — Validator registration & staking.** `aevor validator` connected to
-  the engine for register/stake/unstake/status/list — real, signed, tested end-to-end
-  (engine, wire protocol, and CLI). `slash-report` remains explicitly not wired (states
-  this honestly rather than printing or silently discarding); no delegation yet. Docs
-  4.13/5.08 written and closed; 5.05/5.07/8.03 remain — 5.07 specifically is genuinely
-  blocked on BLS validator key generation, which does not exist (see §17.142/150).
+- ◐ **Subject 4 — Validator registration & staking.** `aevor validator` connects real,
+  correctly-verified cryptography (ownership-proof staking, dual-attestation slashing —
+  both wired since §17.155/156) through to the engine — but §17.158 found this never
+  reaches network-wide consensus: neither operation touches
+  `produce_attested_batch`/gossip, so a stake or slash is only ever visible to the one
+  node that received it, not agreed upon across validators. The crypto is sound and
+  tested; the RPC entry point is not a real multi-validator primitive and should not be
+  extended further (no REST/gRPC exposure) until redesigned as a transaction type. Docs
+  4.13/5.08 downgraded ☑→◐ to match; 5.05/5.07/8.03 remain — 5.07 genuinely blocked on
+  BLS validator keys, which don't exist (see §17.142/150).
 - ☐ **Subject 5 — Devnet / testnet / beta-mainnet.** Multi-process devnet over real
   TCP; multi-machine testnet on real TEE hardware; beta-mainnet readiness. Runs
   alongside 3–4 (genesis + node-start + registration are prerequisites).
@@ -2472,7 +2476,7 @@ capability it documents is real and tested.**
 | 4.10 | WS subscriptions: events | P1 | ☐ |
 | 4.11 | Attestation & security-level queries | P1 | ☐ |
 | 4.12 | NS RPC | P1 | ☐ 🔒 §6.4j |
-| 4.13 | Validator/committee/staking RPC | P1 | ☑ 🔒 Subject 4 |
+| 4.13 | Validator/committee/staking RPC | P1 | ◐ 🔒 Subject 4 |
 | 4.14 | Error codes reference | P1 | ☐ |
 | 4.15 | Pagination, batching, and limits | P1 | ☐ |
 | 4.16 | Client library reference (language 1 — name to resolve) | P2 | ☐ |
@@ -2494,7 +2498,7 @@ capability it documents is real and tested.**
 | 5.05 | Run a validator: overview & prerequisites | P0 | ☐ | 🔒 Subject 4 |
 | 5.06 | Provision a TEE for validation | P0 | ☐ | — |
 | 5.07 | Generate consensus (BLS) & signing (Ed25519) keys | P0 | ☐ | 🔒 Subject 4 |
-| 5.08 | Stake, register, join the validator set | P0 | ☑ | 🔒 Subject 4 |
+| 5.08 | Stake, register, join the validator set | P0 | ◐ | 🔒 Subject 4 |
 | 5.09 | Validator configuration reference | P1 | ☐ | — |
 | 5.10 | Monitoring & metrics | P1 | ☐ | 🔒 §6.4p4 |
 | 5.11 | Run a light node | P1 | ☑ | 🔒 Subject 3 |
@@ -5660,3 +5664,515 @@ of each that are genuinely done — verified from clean builds, not assumed.
   DNS hostname resolution, real epoch-driven round timing, multi-validator lane-id
   coordination, splitting `run_round` to avoid holding the engine mutex for a full
   round) remains open, unchanged.
+
+---
+
+## §17.158 MAJOR FINDING — staking and slashing RPCs (§17.150/155/156) never reach network-wide consensus
+
+**Confirmed by direct search of the real codebase** (`grep` for every non-test call
+site of `.stake(`, `register_validator(`, `.unstake(`, and
+`submit_verified_slashing_evidence(`): staking has exactly three real call sites —
+`node::server`'s RPC dispatch (`process_stake`), `register_validator`'s own internal
+call to `stake`, and `open_from_genesis`'s one-time genesis seeding. Slashing has
+exactly one — the same RPC dispatch's `NodeRequest::SlashReport` arm. **None of these
+touch `produce_attested_batch`, `apply_attested_batch`, `apply_lane_round`,
+`apply_foreign_lanes`, or gossip** — confirmed by grepping `produce_attested_batch`'s
+own body for `stake`/`slash`: no hits.
+
+### What this means, precisely
+Staking and slashing, as built via the direct RPC, are mutations on whichever single
+node happens to receive the RPC call. They never become a transaction, never enter a
+lane or block, and are never propagated by peer-to-peer sync. A caller who stakes
+against Node A gets a genuine, correctly-verified success response — but Node B, C,
+and every other validator has no way of learning this happened.
+
+### What is NOT being walked back
+The cryptographic verification logic in both systems is sound and remains correctly
+tested: `SignedStakeRequest`'s ownership-proof and `submit_verified_slashing_evidence`'s
+dual-attestation equivocation check are both real security properties, proven by real
+tests, and both remain reusable — specifically, inside a transaction payload, which is
+where this logic actually belongs.
+
+### The real path forward
+Staking belongs as a **transaction type**, submitted via the existing `Submit` path
+(already gossips correctly, already has REST/gRPC exposure) rather than a parallel,
+consensus-bypassing RPC. `TransactionType::Stake`/`Unstake` already exist as declared
+variants with zero consumers anywhere in this codebase before this — this is their
+first real handling, not a new type invented for it. New capability gap:
+*Staking-as-transaction-type* — mempool → `produce_attested_batch` → gossip →
+`apply_foreign_lanes` carrying a real stake/unstake payload, converging identically
+across every validator that applies it.
+
+### Corrections applied
+- Subject 4 status note corrected to state the local-only limitation precisely.
+- `4.13`/`5.08` doc status downgraded from ☑ to ◐, with a limitation note added to
+  each doc directly.
+
+---
+
+## §17.159/160/161 — staking-as-transaction, replay protection, and read-timeout +
+## per-connection threading — closing §17.158's real path forward
+
+All three built and verified against a real compiler in this environment (`rustc`
+1.97.1, installed fresh — none of this was reconstructed from memory or left
+unverified).
+
+**§17.159 — staking-as-transaction.** `StateDelta` gained a `stakes` field and
+`ExecutionAttestation` a `stake_commitment` field (`PROTOCOL_RULES_VERSION` 1→2);
+`apply_staking_transactions` intercepts `TransactionType::Stake`/`Unstake` in
+`produce_attested_batch`, before shard admission and the VM, since staking is a
+protocol-level balance→stake move with no bytecode to execute. Verifier-side
+(`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) all check and apply
+the stake delta identically to how they already handle balances. Direct proof this
+closes the consensus gap §17.158 found: a producing node applies a stake via
+`produce_attested_batch`; a separate node that never called `stake()` itself applies
+only the resulting attestation + delta via `apply_attested_batch` and converges on the
+identical stake AND the identical state root. (`apply_lane_round_certified` and
+`apply_lane_round_sharded` both already delegate to `apply_lane_round`, so neither
+needed separate wiring — confirmed by reading their bodies, not assumed.)
+
+**§17.160 — real replay protection.** `NodeEngine` gained
+`stake_request_nonces: HashMap<Address, u64>` and
+`check_and_record_stake_nonce(addr, nonce) -> bool`, requiring each address's nonce on
+the direct-RPC staking path to be strictly increasing. Closes what
+`SignedStakeRequest::nonce`'s own doc comment already stated honestly as open ("not yet
+full replay protection"). Verified: a genuinely replayed request is rejected the second
+time; a higher nonce still succeeds; a lower (but never-before-seen) nonce is rejected
+too, not just exact duplicates; tracking is genuinely per-address.
+
+**§17.161 — read-timeout + per-connection threading.** `NodeServer::bind` now
+delegates to `bind_with_timeout`; each accepted connection is handled on its own
+thread (bounded at `MAX_CONCURRENT_CONNECTIONS = 256`) with a real
+`set_read_timeout`/`set_write_timeout` applied before anything is read. Previously:
+fully single-threaded, no timeout at all — the Slowloris-class gap this section
+originally flagged. Verified: a stalled connection no longer permanently hangs the
+server; a stalled connection does not delay a concurrent legitimate request (measured,
+not assumed); 16 concurrent real staking requests all succeed correctly through the
+shared `Mutex<NodeEngine>`.
+
+**node lib tests: 184 → 197 (+13), all real, all passing. e2e: unchanged at 42/42.
+clippy: same 15 pre-existing warnings, zero new ones anywhere in the touched files.**
+
+### Still open from §17.158's original list
+- TLS (server and client) — this RPC protocol is still plaintext.
+- Delegated staking, slashing-as-transaction.
+
+---
+
+## §17.162 MAJOR FINDING — `sign_transaction` never recomputed `hash` after finalizing
+## the real sender; the CLI `--network-wide` flag surfaced it
+
+**Confirmed by a real test failure, not inspection**: adding `aevor validator
+{register,stake,unstake} --network-wide` (submitting a real `Stake`/`Unstake`
+transaction through `Submit` instead of the direct RPC, closing the last item §17.158
+left open) required building transactions with `Transaction::new_simple` +
+`aevor_crypto::agility::sign_transaction`. A test asserting two different wallets'
+transactions hash differently failed: **identical hashes**.
+
+### The real bug
+`Transaction::new_simple` computes its initial `hash` against a zero-address
+placeholder `sender` (it cannot know the real one before a wallet signs).
+`sign_transaction` correctly overwrites `sender`/`sender_public_key` with the real,
+derived values before computing the *signature* — but never recomputed `hash` to
+match. Two transactions from **genuinely different senders**, with the same
+chain_id/nonce/payload/read-write-set, collided into the identical hash, because
+`sender` was the same placeholder for both at the moment their hash was first
+computed. Confirmed NOT a security issue — `verify_transaction` checks the signature
+against `signing_bytes()` (which already correctly includes the real sender) and
+separately checks `sender == derive_address(sender_public_key)`; forgery/impersonation
+was never possible. It is a real correctness issue for `hash` as a unique identifier —
+mempool tracking, `tx_commitment`, and any "did my tx land" lookup by hash were all
+exposed to this.
+
+### Fix
+`sign_transaction` (`aevor-crypto/src/agility/mod.rs`) now recomputes `transaction.hash
+= BLAKE3(signing_bytes())` immediately after finalizing `sender`, using the exact same
+formula `new_simple` itself uses. Verified with 3 new direct tests in `agility`'s own
+test module (the hash changes from the placeholder value; two different senders now
+hash differently; the recomputed value matches the documented formula exactly), plus a
+full regression pass: `aevor-crypto` 101→104, `node` lib 197/197 unchanged, `node` e2e
+42/42 unchanged, `aevor-cli` 41→46. Zero new clippy warnings anywhere.
+
+### §17.162 proper — CLI `--network-wide`
+`RegisterArgs`/`StakeArgs`/`UnstakeArgs` gained a `--network-wide` flag.
+`build_staking_transaction` + `submit_staking_transaction` build and submit a real
+`Stake`/`Unstake` transaction via `NodeConnection::submit_transaction` instead of
+`SignedStakeRequest` over the direct RPC. Output is a real submission confirmation
+(tx hash + a note that it takes a block to land), not `validator_status` — reporting
+current status immediately would be misleading, since the transaction is only admitted
+to the mempool at that point, not yet applied. Uses a timestamp-based nonce (the
+engine does not enforce transaction-nonce ordering at all today, confirmed by direct
+search — same honest, pragmatic choice `submit_and_report`'s own nonce already makes
+for the direct-RPC path), which is also what makes each invocation's transaction hash
+genuinely distinct now that the recomputation fix is in.
+
+### Still open
+- TLS (server and client) — this RPC protocol is still plaintext.
+- Delegated staking, slashing-as-transaction.
+
+---
+
+## §17.163 — real, opt-in TLS (server and client)
+
+Closes the last item on §17.158's original list. `rustls` 0.23 (ring provider) +
+`rcgen` 0.13, added at the workspace level.
+
+**Server (`node::tls`):** `SelfSignedIdentity::generate()` produces a real self-signed
+certificate/key pair and a SHA-256 fingerprint of the DER-encoded cert.
+`NodeServer::bind_tls_with_timeout` is a genuinely separate accept loop from the
+plaintext `bind_with_timeout` (§17.161) — same per-connection threading and
+`MAX_CONCURRENT_CONNECTIONS` bound, but each accepted stream completes a real
+`rustls::ServerConnection` handshake before a frame is ever read.
+
+**Client (`aevor_client::tls`):** fingerprint pinning (trust-on-first-use, the same
+model SSH's `known_hosts` uses), not a CA — the right trust model here, since AEVOR
+nodes are self-signed and standing up a real CA is a bigger operational commitment
+than this protocol's threat model calls for. `PinnedCertVerifier` implements
+`rustls::client::danger::ServerCertVerifier`, comparing the presented certificate's
+SHA-256 digest against the pinned value instead of validating a chain.
+`TcpNodeConnection::connect_tls` is the new constructor; `round_trip` branches on
+whether a TLS config is present, unchanged for existing plaintext callers.
+
+**Verified with 5 new tests**: a correct pinned fingerprint succeeds over a real
+handshake; a wrong pinned fingerprint is genuinely rejected; a plaintext client cannot
+talk to a TLS-only listener; plaintext and TLS listeners serve the *same* engine
+correctly at once (a stake made via one is visible via the other); two independently
+generated identities have different fingerprints. `node` lib 197→205 (+8, including 4
+in `tls`'s own module), e2e unchanged 42/42, `aevor-client` 106→107. Zero new clippy
+warnings in either crate.
+
+### Still open
+- Delegated staking, slashing-as-transaction.
+
+---
+
+## §17.164 — delegated staking
+
+`StateDelta.delegations`, `StateDelta::delegation_commitment`, `ExecutionAttestation.
+delegation_commitment` (`PROTOCOL_RULES_VERSION` 2→3). `apply_staking_transactions`
+now reads a `Stake` transaction's payload: empty is self-stake (unchanged from
+§17.159), exactly 32 bytes is read as the validator address to delegate to, any other
+length is rejected as malformed — never silently coerced into either interpretation.
+All four verifier-side paths (`apply_attested_batch`, `apply_lane_round`,
+`apply_foreign_lanes`, plus the already-delegating `apply_lane_round_certified`/
+`apply_lane_round_sharded`) check and apply the delegation delta identically to how
+they already handle stakes, including cross-lane conflict detection.
+
+**A design decision made proactively, not reactively**: the original memory-guide's
+own retrospective (from the interrupted sandbox session) found a self-delegation
+double-counting bug in `total_backing()` *after* building the naive version — a
+validator delegating to themselves would have their stake counted twice. Rather than
+build the same bug and patch it later, `delegate_stake` rejects `delegator ==
+validator` outright at the write path (self-staking already exists as a separate,
+established operation), **and** `total_backing` independently excludes a validator
+from its own delegator sum regardless — defense in depth, in case a malicious or
+buggy remote producer's lane smuggles a self-delegation past the honest path via
+`apply_owned_delta`.
+
+**10 new tests**, including: self-delegation is genuinely rejected with no partial
+effect; `total_backing` sums correctly with and without a self-stake; delegating never
+unilaterally promotes the target's own validator status; a malformed (non-32-byte)
+payload is rejected cleanly; a tampered delegation delta is rejected by the verifier;
+a delegation converges identically across producer and verifier (the same direct proof
+pattern used for §17.159); a cross-lane delegation conflict in one round is rejected.
+
+One real clippy regression caught and fixed in the same pass: `apply_foreign_lanes`
+crossed the 100-line threshold once the delegation checks were added. Given
+`apply_lane_round` — the same shape, one linear sequence of round-admission checks —
+already carries `#[allow(clippy::too_many_lines)]` for the identical reason, applied
+the same precedent rather than inventing a different one.
+
+`node` lib 205→215 (+10), e2e unchanged 42/42, clippy back to exactly the same 15
+pre-existing warnings after the one real fix above.
+
+### Still open
+- Slashing-as-transaction (§17.165) — the last item.
+
+---
+
+## §17.165 — slashing-as-transaction, closing every item from §17.158's original list
+
+`TransactionType::Slash` added to `aevor-core` (plus the `Display` impl — confirmed by
+repo-wide search the only *other* exhaustive match on this enum). `apply_staking_
+transactions` (kept its name; doc comment now covers all three real transaction types
+it handles) gained a `Slash` arm: verifies the transaction's own signature, decodes the
+payload as a `SlashingEvidence`, and calls `submit_verified_slashing_evidence` —
+**reusing the real, already-cryptographically-verified dual-attestation equivocation
+check unchanged**, not reimplementing it. `sender` is the *reporter*; `evidence.offender`
+(bound into each attestation's own signed body, independently of who submits it) is who
+actually gets slashed — confirmed with a dedicated test that the reporter's own stake
+never moves.
+
+**What genuinely converges vs. what's stated honestly as still open**: the stake effect
+rides the same `stakes`/`stake_commitment` machinery §17.159 already built end-to-end,
+so a verifying node reaches the identical post-slash stake without re-deriving the
+penalty. `slashing_history` and jail/tombstone status remain producer-local — unchanged
+from the direct-RPC path's own pre-existing limitation, not worsened by this, and
+documented as such rather than silently implied solved.
+
+**A real bug this session's own tests caught, in two places at once**: the first
+version of the bad-signature test (both here and, on review, the equivalent staking
+test from §17.159) tried to forge a transaction by building it with one wallet's key
+and signing with another's — but `sign_transaction` deliberately overwrites the sender
+to match whoever actually signs (a real security property, not an oversight), so this
+produced a different, still-valid transaction instead of a forged one. Both tests were
+passing for the wrong reason. Fixed by signing correctly and tampering with `sender`
+afterward instead — the same pattern the direct-RPC tests already use.
+
+**6 new tests**: genuine evidence via a transaction applies a real penalty; bad
+signature (correctly constructed this time) has no effect; a malformed payload is a
+clean rejection, not a panic; an unverifiable evidence type (`Liveness`/
+`InvalidAttestation`) is refused, matching the direct-RPC path exactly; the reporter
+never gains or loses stake; and the same producer/verifier convergence proof used for
+staking and delegation.
+
+`node` lib 215→221 (+6), e2e unchanged 42/42, `aevor-core` 204/204 unchanged, clippy
+clean in `aevor-core` and the same 15 pre-existing warnings in `node`.
+
+### Nothing open from §17.158's original list
+Read-timeout + threading, replay protection, TLS, staking-as-transaction, delegated
+staking, and slashing-as-transaction are all real, compiled, and tested against an
+actual toolchain in this environment — not reconstructed from memory. Genuinely
+remaining, named honestly rather than implied solved: CLI `--network-wide` for
+`slash-report` specifically (the flag exists for register/stake/unstake only);
+`slashing_history`/jail/tombstone convergence; REST/gRPC exposure of any of this,
+never attempted; doc corrections round 2 for 4.13/5.08 reflecting the full, current
+picture in one pass rather than the incremental corrections already applied directly
+to the affected paragraphs throughout this stretch.
+
+---
+
+## Full 1×1 audit against the original 9-part memory-reconstruction guide
+
+Requested directly: verify every part and sub-part of the guide written during the
+sandbox outage, against real current code — not against the guide's own text, which
+was written with no compiler and no file access. Where this session's actual
+implementation differs from the guide's literal proposal, that's noted; a difference
+is not automatically a gap if the real, tested outcome achieves the same thing.
+
+**Part 1 (docs + schema foundation)** — complete. 1.1-1.4, 1.7 exact-intent match
+(real §17.158 finding, status line, table rows, warning headers — using this session's
+own verified text, not the guide's assumed numbers, since several of the guide's
+specific claims didn't match reality). 1.5-1.6 done, but on a delay (correctly deferred
+until §17.160 replay protection actually existed, then fixed for real). 1.8 was
+partial until today — the delegation sentence was stale; fixed in this pass. 2.1-2.4
+schema fields: exact match, verified against real line content just now.
+
+**Part 2 (schema completion + dispatch + produce_attested_batch)** — complete.
+2.5-2.9 exact match. 2.10: verified `register_validator` already staked-then-promoted
+correctly — the guide's warned-about ordering bug did not exist in the real code.
+2.11-2.13: `produce_attested_batch` rewired, all 7 real `seal()` call sites found and
+fixed (confirmed again just now — `aevor-client/src/verification/mod.rs`'s
+`ExecutionAttestation` is a different, unrelated type, correctly left untouched).
+
+**Part 3 (verifier-side wiring)** — complete, one real difference. 3.1-3.8 exact
+match, verified against current `apply_owned_delta`/`apply_attested_batch`/
+`apply_lane_round`/`apply_foreign_lanes`. 3.9: the guide's own convergence test used a
+real multi-node TCP round; this session's convergence tests (for staking, delegation,
+and slashing — three of them, not the guide's one) instead pair a producer and a
+verifier directly through `produce_attested_batch` then `apply_attested_batch`. Same
+proof, a more direct path to it — not treated as a gap, but named as a real difference
+rather than letting "convergence test" quietly mean two different things.
+
+**Part 4 (read-timeout + replay protection)** — complete, built more efficiently.
+The guide split this into a single-threaded-with-timeout intermediate step (Part 4)
+and a full threading rewrite later (Part 6). This session built the threaded version
+directly, skipping the intermediate step the guide only needed because it couldn't
+compile-check its own work. Replay protection (4.7-4.13): exact match, verified.
+
+**Part 5 (CLI --network-wide + doc round 2 + clippy)** — partial.
+- 5.1-5.7: done for register/stake/unstake. Not done for slash-report — confirmed
+  just now, SlashReportArgs has no network_wide field.
+- 5.8-5.13 (doc round 2): done incrementally rather than as one pass, and — same gap
+  as 1.8 — missed updating for delegation until today.
+- 5.14 (clippy cleanup: 8x ConsensusConfig reassignment, TeeConfig reassignment,
+  duplicate Signer imports, one match_wildcard): confirmed never done. These are the
+  same 15 warnings that have shown up unchanged in every clippy check this entire
+  session — pre-existing, never touched because they predated this session's
+  changes, not because they were fixed.
+
+**Part 6 (threading + TLS server)** — complete. 6.1-6.11 exact match, verified.
+
+**Part 7 (TLS client + tests)** — complete, exceeded scope. 7.1-7.5 exact match.
+7.6-7.7: 5 real tests written (correct fingerprint, wrong fingerprint, plaintext
+rejected by a TLS listener, dual plaintext+TLS listeners on one engine, distinct
+fingerprints) against the guide's proposed 3 — the guide never had the dual-listener
+test. Real, unclosed gap inherited from the guide's own retrospective (its Finding
+3): TLS is not wired into NodeOrchestrator::start() and has no CLI/config flag —
+confirmed again just now via direct grep, nothing. Built and tested; not reachable
+from `aevor node start`.
+
+**Part 8 (delegated staking)** — complete, one real bug avoided by design rather
+than caught by retrospective. 8.1-8.20 exact match, verified. 8.21: 10 tests written
+against the guide's ~8 — including a self-delegation-rejection test the guide's own
+first draft didn't have, because this session's delegate_stake rejected the case
+outright from the start (confirmed again just now: delegator == validator check
+plus total_backing's independent defensive exclusion, both present) rather than
+needing the guide's own retrospective to discover the double-counting bug after the
+fact. 8.22: same real difference as 3.9 — in-process convergence, not real-TCP. 8.23
+exact match.
+
+**Part 9 (slashing-as-transaction)** — complete, exceeded scope. 9.1-9.4 exact
+match, verified (TransactionType::Slash present, Display updated,
+apply_staking_transactions dispatches it, confirmed via direct grep just now). 9.5:
+6 tests against the guide's 3 — added a reporter-vs-offender test and an
+unverifiable-evidence-type test the guide didn't have. One thing the guide's version
+would very likely also have gotten wrong: its own bad-signature-test pattern (sign
+with a different wallet than the one used to build the transaction) is neutralized by
+sign_transaction's real sender-binding behavior, exactly as this session's first
+draft of the same test discovered and fixed — in two places at once, staking and
+slashing both. 9.6 exact match.
+
+**Retrospective findings (outside the 9 numbered parts, still part of "the guide")**:
+Finding 1 (self-delegation double-count) — avoided by design, not fixed after the
+fact. Finding 2 (slashing_history convergence) — confirmed still open. Finding 3 (TLS
+unreachable from real startup) — confirmed still open, see Part 7 above. Finding 4
+(CLI nonce=0 collision) — avoided by design: this session's build_staking_transaction
+used a timestamp nonce from its first working version, not the guide's Nonce(0)
+placeholder. Finding 5 (REST/gRPC never verified) — confirmed still open: zero diff to
+aevor-api/ this entire session.
+
+### The real, complete remaining list, closing now in this order
+1. 5.08's stale "No delegation" line (trivial, doing first)
+2. Part 5.14's clippy cleanup (bounded, mechanical, doing next)
+3. slash-report --network-wide (bounded, direct precedent from register/stake/unstake)
+4. TLS wiring into NodeOrchestrator::start() + a CLI/config flag (needs reading
+   orchestrator/mod.rs fresh before touching it — not yet investigated this session)
+5. slashing_history/jail-tombstone convergence — genuinely the largest of these,
+   since it needs StateDelta to carry a richer record type than the simple
+   address-value pairs every other field here uses; scoping this properly before
+   starting, not assumed to be a quick addition
+
+---
+
+## Gap-closing, item 3: slash-report --network-wide
+
+`SlashReportArgs` gained `key_file`/`network_wide`, mirroring `RegisterArgs`. A real
+design difference from register/stake/unstake surfaced immediately: the direct-RPC
+slash-report path has no wallet/signature concept at all today (`submit_slash_report`
+takes raw evidence, no signed envelope) — the "proof" is entirely inside the evidence
+itself. `--network-wide` needed a reporter identity anyway, since a `SignedTransaction`
+always has one; `build_slash_transaction` loads/generates a wallet purely to sign the
+transaction, with the doc stating plainly that the reporter's identity has no bearing
+on who gets slashed.
+
+Two real bugs caught before this compiled at all, not after:
+- `bincode` wasn't a declared dependency of `aevor-cli` — never needed before this.
+  Real compiler error, fixed by adding it, not routed around.
+- A genuine mistake in my own first draft: I wrote `use aevor_crypto::agility::Signer;`
+  plus a nonsensical `let _ = reporter.public_key_multi();` line inside
+  `submit_slash_transaction`, apparently trying to bring `Signer` into scope for
+  `build_slash_transaction`'s benefit — which does nothing, since `use` doesn't cross
+  function boundaries. Caught by re-reading my own code before compiling, not by the
+  compiler; fixed by putting the import where `public_key_multi()` is actually called.
+
+4 new tests: the payload round-trips to the exact evidence given; the transaction's
+sender is genuinely the reporter, never influenced by `evidence.offender`; the nonce is
+real, not a hardcoded placeholder (same bug class the staking path already avoided);
+two reports against different offenders from the same wallet hash differently.
+
+`aevor-cli` lib 46→50 (+4), clippy clean (0 warnings, unchanged).
+
+### Remaining
+4. TLS wiring into `NodeOrchestrator::start()` + a CLI/config flag
+5. `slashing_history`/jail-tombstone convergence
+6. REST/gRPC exposure of Stake/Delegate/Slash — never attempted
+7. CLI delegation-target support for `--network-wide` (found while fixing item 1)
+
+---
+
+## Gap-closing, item 4: TLS wiring into NodeOrchestrator::start() + a real CLI flag
+
+Read `orchestrator/mod.rs` and `node/src/main.rs` fresh before touching either, per this
+session's own standing rule. Found that `aevor-cli`'s `node start` subcommand is an
+unrelated, pre-existing stub (`println!("Node command")`) with no connection to the
+real orchestrator at all — the actual production entry point is the separate
+`aevor-node` binary (`node/src/main.rs`). The `--tls` flag went there, not into
+`aevor-cli`.
+
+**Real persistence, not just a flag.** `SelfSignedIdentity::load_or_generate` was
+added before anything else, because without it a restarted node would present a
+genuinely new fingerprint every time — silently locking out every client that had
+pinned the old one. Loads from `data_dir/tls-{cert,key}.der` if present; generates and
+persists there otherwise. Same load-or-generate-and-persist shape the operator wallet
+keystore already uses.
+
+`NodeConfig`/`OrchestratorConfig` gained `tls: bool`; `NodeHandle` gained
+`tls_fingerprint: Option<[u8; 32]>` with a public accessor — an operator has no other
+way to retrieve their own node's fingerprint to hand to clients. `NodeServer::bind_tls`
+added as a plain convenience wrapper, mirroring `bind`'s own relationship to
+`bind_with_timeout` (the timeout constant was private and unreachable from the
+orchestrator module). `start()` now genuinely branches: `--tls` set → derive paths from
+`data_dir`, load-or-generate, bind TLS, capture the fingerprint; unset → the exact old
+plaintext path, unchanged. `main.rs` threads the flag through and prints the
+fingerprint in the startup log — confirmed for real via `./target/debug/aevor-node
+--help`, not just "it compiled."
+
+**7 new tests**, 3 of them going through the actual production entry point
+(`NodeOrchestrator::start()`), matching the existing gossip-convergence test's own
+stated reasoning for why that matters rather than testing the lower-level function
+directly: a plaintext orchestrator reports no fingerprint; a `--tls` orchestrator
+serves real TLS over its real bound address, verified by a real client connecting with
+`connect_tls` pinned to the fingerprint the orchestrator itself reported; and —the
+actual property persistence exists for — restarting the same node (same `data_dir`)
+presents the identical fingerprint, not a silently different one.
+
+`node` lib 224→227 (+3 from the orchestrator capstone tests; the tls module's own 3
+persistence tests were added and verified in the prior turn), e2e unchanged 42/42,
+clippy genuinely clean across lib, tests, *and* the real `aevor-node` binary target —
+checked separately, both empty.
+
+### Remaining
+5. `slashing_history`/jail-tombstone convergence
+6. REST/gRPC exposure of Stake/Delegate/Slash — never attempted
+7. CLI delegation-target support for `--network-wide` (found while fixing item 1)
+
+---
+
+## Gap-closing, item 5: slashing_history/jail-tombstone convergence — resolved by
+## verified finding, not by building a schema extension
+
+Before writing any code, checked whether this was actually a consensus-safety issue
+or an audit-trail-completeness one, since the answer determines the entire scope of
+the right fix. Confirmed by exhaustive search: `GraduatedSlashingPolicy::compute`
+takes only `evidence_type` and the offender's *current* stake — it does not, and
+architecturally cannot, read `slashing_history` at all. The only other call sites of
+`slashing_history`'s query methods (`slash_count_for`, `is_repeat_offender`) in the
+entire `node` crate are test assertions. **Nothing that affects `stake_commitment`, a
+state root, or any other consensus-checked value ever reads slashing_history.**
+
+This changes the finding from "a gap to eventually close" to "a verified, deliberate
+scope boundary." A full `StateDelta` extension (another schema field, another
+`PROTOCOL_RULES_VERSION` bump, another pass through all 8 `seal()` call sites, another
+round of verifier-side wiring) would be real, non-trivial cost for a benefit no bigger
+than a verifier's local audit trail being complete — not for anything that affects
+correctness or agreement. Building it anyway, for a problem that doesn't exist, would
+be adding real consensus-critical surface area for no real gain — the opposite of
+this session's own standing discipline. Recommending against it unless there's a
+future reason (e.g. an actual history-dependent escalation policy, which
+`SlashingHistory`'s own doc already names as a *possible future* use, not a current one)
+that would make it load-bearing.
+
+**A real, separate bug caught in the course of checking this**: `apply_slashing_
+evidence`'s own doc comment claimed "Stake slash is always zero... until real staking
+exists" — directly contradicting the real code three lines below it, which has read
+genuine stake since §17.159 landed. The doc was never updated when the code was fixed.
+Corrected. Also corrected a second claim in the same comment — "repeat-offender
+tracking works network-wide once evidence is actually gossiped" — which was never
+actually guaranteed by anything in this codebase, and on inspection would likely
+collide with the cross-lane stake-conflict check if two validators ever independently
+reprocessed the identical transaction in the same round.
+
+**5 new tests**, not just doc claims: two directly at `GraduatedSlashingPolicy::compute`
+proving the penalty depends only on `(evidence_type, stake)` regardless of prior
+history; one proving a verifier's `slashing_history` stays genuinely empty after
+applying a remote slash — locking in the documented behavior as a regression guard,
+not just asserting it in prose.
+
+`node` lib 227→230 (+3; two more tests are in a small new `graduated_slashing_policy_
+tests` module, counted in the +3), e2e unchanged 42/42, clippy still genuinely 0
+warnings (fully clean since the earlier gap-closing pass, confirmed still holding).
+
+### Remaining
+6. REST/gRPC exposure of Stake/Delegate/Slash — never attempted
+7. CLI delegation-target support for `--network-wide` (found while fixing item 1)

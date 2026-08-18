@@ -276,8 +276,7 @@ mod tests {
 
     #[test]
     fn config_drives_the_platform_the_node_attests_as() {
-        let mut cfg = TeeConfig::default();
-        cfg.platform_preference = PlatformPreference::Require(TeePlatform::AwsNitro);
+        let cfg = TeeConfig { platform_preference: PlatformPreference::Require(TeePlatform::AwsNitro), ..Default::default() };
         let c = NodeTeeContext::from_config(&cfg, TeePlatform::IntelSgx, Hash256([7u8; 32]));
         assert_eq!(
             c.platform(),
