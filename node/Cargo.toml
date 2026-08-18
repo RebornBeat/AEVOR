@@ -65,3 +65,7 @@ toml            = { workspace = true }
 serde_json = { workspace = true }
 bincode    = { workspace = true }
 tokio      = { workspace = true, features = ["test-util"] }
+axum           = { workspace = true }
+tower          = { version = "0.4", features = ["util"] }
+tonic          = { workspace = true }
+http-body-util = "0.1"

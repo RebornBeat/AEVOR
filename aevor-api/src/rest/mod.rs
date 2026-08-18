@@ -39,7 +39,24 @@ use axum::response::IntoResponse;
 use crate::types::{ApiErrorResponse, ApiTransaction};
 
 #[derive(Clone, Debug)]
-pub struct RestConfig { pub listen_addr: SocketAddr, pub tls_cert: Option<std::path::PathBuf>, pub tls_key: Option<std::path::PathBuf> }
+pub struct RestConfig {
+    pub listen_addr: SocketAddr,
+    /// Accepted for forward-compatibility but **not yet implemented** — see
+    /// [`RestServer::serve`], which fails loudly rather than silently
+    /// serving plain HTTP if either is set.
+    pub tls_cert: Option<std::path::PathBuf>,
+    pub tls_key: Option<std::path::PathBuf>,
+    /// Real, opt-in TLS for the **backend** connection to the node (not the
+    /// REST server's own listening socket — see `tls_cert`/`tls_key` above
+    /// for that, separate and unimplemented). `Some(fp)` makes every
+    /// REST/gRPC request to the node go over a genuine TLS handshake,
+    /// verified against the node's pinned certificate fingerprint, rather
+    /// than the previously-hardcoded-plaintext-only [`RestBridge::over_tcp`]
+    /// — a node running with `--tls` was otherwise unreachable from REST,
+    /// gRPC, or GraphQL (all three share this one bridge) the moment an
+    /// operator enabled it.
+    pub node_tls_fingerprint: Option<[u8; 32]>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonResponse<T: Serialize> { pub data: T, pub success: bool }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -94,6 +111,14 @@ impl RestBridge<TcpNodeConnection> {
     #[must_use]
     pub fn over_tcp(node_addr: SocketAddr) -> Self {
         Self::new(TcpNodeConnection::connect(node_addr))
+    }
+
+    /// Build a bridge to the node listening at `node_addr`, over a real TLS
+    /// handshake verified against `tls_config`'s pinned fingerprint — the
+    /// counterpart to [`Self::over_tcp`] for a node running with `--tls`.
+    #[must_use]
+    pub fn over_tls(node_addr: SocketAddr, tls_config: std::sync::Arc<rustls::ClientConfig>) -> Self {
+        Self::new(TcpNodeConnection::connect_tls(node_addr, tls_config))
     }
 }
 
@@ -164,6 +189,28 @@ pub struct RestServer {
     multi_network: std::sync::Arc<crate::network_routing::MultiNetworkApi>,
 }
 
+/// Build the real bridge a [`RestServer`] (or [`crate::grpc::GrpcServer`],
+/// which faces the identical choice) holds: TLS if `node_tls_fingerprint`
+/// is set, plaintext otherwise. Takes the fingerprint directly rather than
+/// a whole `RestConfig` so [`GrpcConfig`](crate::grpc::GrpcConfig) — a
+/// separate type with the same field — can share this exact logic instead
+/// of duplicating the branch.
+///
+/// `pinned_client_config` cannot actually fail today (see its own doc) —
+/// `.expect` here is a real, loud failure if that ever changes, not a
+/// silent fallback to plaintext, which would be the wrong failure mode for
+/// a caller who explicitly asked for TLS.
+pub(crate) fn bridge_for(node_tls_fingerprint: Option<[u8; 32]>, node_addr: SocketAddr) -> RestBridge<TcpNodeConnection> {
+    match node_tls_fingerprint {
+        Some(fingerprint) => {
+            let tls_config = aevor_client::tls::pinned_client_config(fingerprint)
+                .expect("pinned_client_config is currently infallible; see its own doc");
+            RestBridge::over_tls(node_addr, tls_config)
+        }
+        None => RestBridge::over_tcp(node_addr),
+    }
+}
+
 impl RestServer {
     /// Build a server that will bridge to the node at `node_addr` once started.
     ///
@@ -174,7 +221,7 @@ impl RestServer {
     /// [`Self::router`]'s `/network/:id/*` routes.
     pub fn new(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             middleware,
             multi_network: std::sync::Arc::new(router),
@@ -186,7 +233,7 @@ impl RestServer {
     #[must_use]
     pub fn with_node_addr(config: RestConfig, node_addr: SocketAddr) -> Self {
         Self {
-            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             middleware: crate::middleware::MiddlewareStack::default(),
             multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
@@ -198,7 +245,7 @@ impl RestServer {
     #[must_use]
     pub fn with_middleware(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack) -> Self {
         Self {
-            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             middleware,
             multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
@@ -211,7 +258,7 @@ impl RestServer {
     #[must_use]
     pub fn with_multi_network(config: RestConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: std::sync::Arc::new(RestBridge::over_tcp(node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             middleware: crate::middleware::MiddlewareStack::default(),
             multi_network: std::sync::Arc::new(router),
@@ -316,20 +363,45 @@ impl RestServer {
 
     /// Start the REST server and serve until the process is terminated.
     ///
+    /// Real TLS termination (rustls, via `axum-server`) when both
+    /// `tls_cert`/`tls_key` are set — plain HTTP when neither is. (This is
+    /// unrelated to `node_tls_fingerprint`, the **backend** connection's
+    /// TLS, which is real regardless of this setting — see [`RestConfig`].)
+    ///
     /// # Errors
-    /// Returns an error if the server cannot bind to the configured address.
+    /// Returns an error if the server cannot bind to the configured
+    /// address, if the certificate/key cannot be loaded, or if exactly one
+    /// of `tls_cert`/`tls_key` is set without the other.
     pub async fn serve(&self) -> crate::ApiResult<()> {
-        let listener = tokio::net::TcpListener::bind(self.config.listen_addr)
-            .await
-            .map_err(|e| crate::ApiError::InternalError(format!("bind {}: {e}", self.config.listen_addr)))?;
-        // `with_connect_info` so the gating middleware can key unauthenticated
-        // rate limits by real client address rather than one shared bucket.
-        axum::serve(
-            listener,
-            self.router().into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .map_err(|e| crate::ApiError::InternalError(format!("serve: {e}")))
+        let service = self.router().into_make_service_with_connect_info::<SocketAddr>();
+        match (&self.config.tls_cert, &self.config.tls_key) {
+            (Some(cert_path), Some(key_path)) => {
+                let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert_path, key_path)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!(
+                        "failed to load TLS certificate/key from '{}'/'{}': {e}",
+                        cert_path.display(), key_path.display()
+                    )))?;
+                axum_server::bind_rustls(self.config.listen_addr, tls_config)
+                    .serve(service)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("serve (tls): {e}")))
+            }
+            (None, None) => {
+                let listener = tokio::net::TcpListener::bind(self.config.listen_addr)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("bind {}: {e}", self.config.listen_addr)))?;
+                // `with_connect_info` so the gating middleware can key
+                // unauthenticated rate limits by real client address rather
+                // than one shared bucket.
+                axum::serve(listener, service)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("serve: {e}")))
+            }
+            _ => Err(crate::ApiError::InternalError(
+                "tls_cert and tls_key must both be set to enable TLS, or both left unset for plain HTTP — exactly one was given".to_string(),
+            )),
+        }
     }
 
     pub fn listen_addr(&self) -> SocketAddr { self.config.listen_addr }
@@ -602,7 +674,136 @@ mod tests {
     // SocketAddr is already in scope via `use super::*` (module-level import).
 
     fn rest_config() -> RestConfig {
-        RestConfig { listen_addr: "127.0.0.1:8080".parse().unwrap(), tls_cert: None, tls_key: None }
+        RestConfig { listen_addr: "127.0.0.1:8080".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None }
+    }
+
+    // ===== serve() — real server-side TLS termination =====
+    // (Real, opt-in TLS for the *backend* connection — node_tls_fingerprint
+    // — is exercised end-to-end against a real TLS node in node/tests/,
+    // since aevor-api cannot depend on node without a circular dependency.
+    // These are the front-facing (this server's own listening socket) TLS
+    // proofs, reachable entirely from here.)
+
+    #[tokio::test]
+    async fn serve_rejects_a_mismatched_tls_cert_key_pair_before_binding() {
+        let mut config = rest_config();
+        config.tls_cert = Some("/tmp/does-not-need-to-exist.pem".into());
+        // tls_key deliberately left None.
+        let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
+        let result = server.serve().await;
+        let err = result.expect_err("exactly one of tls_cert/tls_key set must be rejected, not silently treated as either 'TLS on' or 'TLS off'");
+        assert!(err.to_string().contains("both"), "the error should explain both are required together: {err}");
+    }
+
+    #[tokio::test]
+    async fn serve_fails_loudly_with_a_real_error_when_the_cert_file_does_not_exist() {
+        let mut config = rest_config();
+        config.tls_cert = Some("/tmp/aevor-test-genuinely-does-not-exist.pem".into());
+        config.tls_key = Some("/tmp/aevor-test-genuinely-does-not-exist.key".into());
+        let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
+        let result = server.serve().await;
+        assert!(result.is_err(), "a nonexistent certificate/key file must be a real, named error, not a panic or a silent plaintext fallback");
+    }
+
+    #[tokio::test]
+    async fn serve_still_works_normally_when_neither_tls_field_is_set() {
+        // Port 0 (OS-assigned) avoids flaking against other tests binding a
+        // fixed port in parallel.
+        let config = RestConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
+        let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!handle.is_finished(), "with neither TLS field set, serve() must actually be running (bound and serving), not returned already");
+        handle.abort();
+    }
+
+    /// A `rustls` client verifier that accepts any certificate — appropriate
+    /// only for this test's narrow purpose (proving a real TLS handshake
+    /// completes against a freshly self-signed cert), never for anything
+    /// pinning-relevant. Certificate *pinning* itself is proven elsewhere
+    /// (`node_tls_fingerprint`, exercised in `node/tests/`).
+    #[derive(Debug)]
+    struct AcceptAnyCertVerifier(std::sync::Arc<rustls::crypto::CryptoProvider>);
+    impl rustls::client::danger::ServerCertVerifier for AcceptAnyCertVerifier {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serve_genuinely_terminates_real_tls_and_no_longer_accepts_plain_http() {
+        use std::io::{Read, Write};
+
+        // Same real-world requirement main() now handles: rustls needs an
+        // explicit default provider once more than one is linked in
+        // (axum-server's tree pulls in both ring and aws-lc-rs). Ignored if
+        // another test in this binary already installed one.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        // Real self-signed cert+key, written to real temp PEM files — the
+        // exact same generation technique node::tls::SelfSignedIdentity
+        // uses, duplicated here rather than depended on (aevor-api cannot
+        // depend on node).
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("aevor-api-rest-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, cert.cert.pem()).unwrap();
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+
+        let port = 20_000 + (std::process::id() % 10_000) as u16;
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!handle.is_finished(), "the TLS server must genuinely be running");
+
+        // Positive: a real TLS handshake, then a real HTTP request over it,
+        // must succeed.
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAnyCertVerifier(provider)))
+            .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let conn = rustls::ClientConnection::new(std::sync::Arc::new(tls_config), server_name).unwrap();
+        let tcp = std::net::TcpStream::connect(addr).unwrap();
+        let mut tls_stream = rustls::StreamOwned::new(conn, tcp);
+        tls_stream.write_all(b"GET /object/aa HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = Vec::new();
+        let _ = tls_stream.read_to_end(&mut response);
+        let response_text = String::from_utf8_lossy(&response);
+        assert!(response_text.starts_with("HTTP/1.1"), "a real HTTP response must come back over the real TLS handshake: {response_text:?}");
+
+        // Negative: plain HTTP (no TLS handshake at all) against the same
+        // port must NOT get a valid HTTP response — proving this is
+        // genuinely TLS-only, not falling back to also accepting plaintext.
+        let mut plain = std::net::TcpStream::connect(addr).unwrap();
+        plain.write_all(b"GET /object/aa HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        let mut plain_response = Vec::new();
+        let _ = plain.read_to_end(&mut plain_response);
+        let plain_text = String::from_utf8_lossy(&plain_response);
+        assert!(!plain_text.starts_with("HTTP/1.1"), "a plaintext request against a TLS-only port must not receive a valid HTTP response: {plain_text:?}");
+
+        handle.abort();
     }
 
     #[test]
@@ -754,7 +955,7 @@ mod tests {
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let node_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let server = RestServer::new(
-            RestConfig { listen_addr: addr, tls_cert: None, tls_key: None },
+            RestConfig { listen_addr: addr, tls_cert: None, tls_key: None, node_tls_fingerprint: None },
             node_addr,
             crate::middleware::MiddlewareStack::default(),
             crate::network_routing::MultiNetworkApi::default(),

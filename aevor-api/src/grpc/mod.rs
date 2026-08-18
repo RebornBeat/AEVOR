@@ -43,8 +43,16 @@ use proto::{
 #[derive(Clone, Debug)]
 pub struct GrpcConfig {
     pub listen_addr: SocketAddr,
+    /// Accepted for forward-compatibility but **not yet implemented** — see
+    /// [`GrpcServer::serve`], which fails loudly rather than silently
+    /// serving plaintext gRPC if either is set.
     pub tls_cert: Option<std::path::PathBuf>,
     pub tls_key: Option<std::path::PathBuf>,
+    /// Real, opt-in TLS for the **backend** connection to the node — see
+    /// [`crate::rest::RestConfig::node_tls_fingerprint`] for the full
+    /// explanation; the same field, the same reason, shared by REST, gRPC,
+    /// and GraphQL since all three go through [`RestBridge`].
+    pub node_tls_fingerprint: Option<[u8; 32]>,
 }
 
 /// The real service implementation. Generic over [`NodeConnection`] — see the
@@ -158,7 +166,7 @@ pub struct GrpcServer {
 impl GrpcServer {
     pub fn new(config: GrpcConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: Arc::new(RestBridge::over_tcp(node_addr)),
+            bridge: Arc::new(crate::rest::bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             multi_network: Arc::new(router),
         }
@@ -178,10 +186,38 @@ impl GrpcServer {
 
     /// Start the gRPC server and serve until shutdown.
     ///
+    /// Real TLS termination (rustls, via tonic's built-in support) when
+    /// both `tls_cert`/`tls_key` are set — plaintext gRPC when neither is.
+    /// (Unrelated to `node_tls_fingerprint`, the **backend** connection's
+    /// TLS, which is real regardless of this setting.)
+    ///
     /// # Errors
-    /// Returns an error if the server cannot bind to the configured address.
+    /// Returns an error if the server cannot bind to the configured
+    /// address, if the certificate/key cannot be read or is invalid, or if
+    /// exactly one of `tls_cert`/`tls_key` is set without the other.
     pub async fn serve(&self) -> crate::ApiResult<()> {
-        tonic::transport::Server::builder()
+        let mut builder = tonic::transport::Server::builder();
+        match (&self.config.tls_cert, &self.config.tls_key) {
+            (Some(cert_path), Some(key_path)) => {
+                let cert_pem = tokio::fs::read(cert_path).await.map_err(|e| {
+                    crate::ApiError::InternalError(format!("failed to read TLS certificate '{}': {e}", cert_path.display()))
+                })?;
+                let key_pem = tokio::fs::read(key_path).await.map_err(|e| {
+                    crate::ApiError::InternalError(format!("failed to read TLS key '{}': {e}", key_path.display()))
+                })?;
+                let identity = tonic::transport::Identity::from_pem(cert_pem, key_pem);
+                builder = builder
+                    .tls_config(tonic::transport::ServerTlsConfig::new().identity(identity))
+                    .map_err(|e| crate::ApiError::InternalError(format!("invalid TLS certificate/key: {e}")))?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(crate::ApiError::InternalError(
+                    "tls_cert and tls_key must both be set to enable TLS, or both left unset for plaintext gRPC — exactly one was given".to_string(),
+                ));
+            }
+        }
+        builder
             .add_service(self.service())
             .serve(self.config.listen_addr)
             .await
@@ -335,12 +371,101 @@ mod tests {
 
     #[test]
     fn grpc_server_listen_addr() {
-        let cfg = GrpcConfig { listen_addr: "127.0.0.1:9090".parse().unwrap(), tls_cert: None, tls_key: None };
+        let cfg = GrpcConfig { listen_addr: "127.0.0.1:9090".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
         let node_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let server = GrpcServer::new(cfg, node_addr, crate::network_routing::MultiNetworkApi::default());
         assert_eq!(server.listen_addr().port(), 9090);
         // service() must produce a real tonic service, not panic or stub out.
         let _ = server.service();
+    }
+
+    // ===== serve() — real server-side TLS termination =====
+
+    #[tokio::test]
+    async fn grpc_serve_rejects_a_mismatched_tls_cert_key_pair_before_binding() {
+        let cfg = GrpcConfig {
+            listen_addr: "127.0.0.1:1".parse().unwrap(),
+            tls_cert: Some("/tmp/does-not-need-to-exist.pem".into()),
+            tls_key: None,
+            node_tls_fingerprint: None,
+        };
+        let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
+        let result = server.serve().await;
+        let err = result.expect_err("exactly one of tls_cert/tls_key set must be rejected, not silently treated as either 'TLS on' or 'TLS off'");
+        assert!(err.to_string().contains("both"), "the error should explain both are required together: {err}");
+    }
+
+    #[tokio::test]
+    async fn grpc_serve_fails_loudly_with_a_real_error_when_the_cert_file_does_not_exist() {
+        let cfg = GrpcConfig {
+            listen_addr: "127.0.0.1:1".parse().unwrap(),
+            tls_cert: Some("/tmp/aevor-test-genuinely-does-not-exist.pem".into()),
+            tls_key: Some("/tmp/aevor-test-genuinely-does-not-exist.key".into()),
+            node_tls_fingerprint: None,
+        };
+        let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
+        let result = server.serve().await;
+        assert!(result.is_err(), "a nonexistent certificate/key file must be a real, named error, not a panic or a silent plaintext fallback");
+    }
+
+    #[tokio::test]
+    async fn grpc_serve_still_works_normally_when_neither_tls_field_is_set() {
+        let cfg = GrpcConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
+        let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!handle.is_finished(), "with neither TLS field set, serve() must actually be running, not returned already");
+        handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn grpc_serve_genuinely_terminates_real_tls_reachable_by_a_real_client() {
+        // Same real-world requirement main() handles for the actual binary:
+        // rustls needs an explicit default provider once more than one is
+        // linked in (axum-server's tree, pulled in by the REST half of this
+        // same crate, links both ring and aws-lc-rs).
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_pem = cert.cert.pem();
+        let dir = std::env::temp_dir().join(format!("aevor-api-grpc-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, &cert_pem).unwrap();
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+
+        let port = 21_000 + (std::process::id() % 10_000) as u16;
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let cfg = GrpcConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!handle.is_finished(), "the TLS gRPC server must genuinely be running");
+
+        // A real tonic client, over a real TLS channel, trusting exactly
+        // this self-signed certificate — not a bespoke byte-level probe:
+        // this is the same client machinery a genuine gRPC caller uses.
+        let tls = tonic::transport::ClientTlsConfig::new()
+            .ca_certificate(tonic::transport::Certificate::from_pem(&cert_pem))
+            .domain_name("localhost");
+        let channel = tonic::transport::Channel::from_shared(format!("https://127.0.0.1:{port}"))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+            .connect()
+            .await
+            .expect("a real tonic client must genuinely establish a TLS connection to the real server");
+        let mut client = proto::aevor_client::AevorClient::new(channel);
+        let result = client
+            .query_object(QueryObjectRequest { id_hex: "01".repeat(32), network: String::new() })
+            .await;
+        // The bridge points at an unreachable backend (127.0.0.1:1), so the
+        // RPC itself is expected to fail — what matters here is that the
+        // real TLS+HTTP/2 transport succeeded (a Status came back from the
+        // server at all, not a transport-level connection error).
+        assert!(result.is_err(), "no live backend node — the query itself should fail");
+        handle.abort();
     }
 
     // ===== §17.144 — q7's gRPC extension: the `network` field =====

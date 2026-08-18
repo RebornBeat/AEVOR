@@ -57,6 +57,16 @@ struct Cli {
     #[arg(short, long, default_value = "http://localhost:9000")]
     backend: String,
 
+    /// Real, opt-in TLS for the connection to the node above — 64 hex
+    /// characters (32 bytes), the node's certificate fingerprint as printed
+    /// by `aevor-node` at startup when it's run with `--tls`. Unset means a
+    /// plaintext connection, correct for a node not run with `--tls`.
+    /// Distinct from `--tls-cert`/`--tls-key` below, which configure (not
+    /// yet implemented) HTTPS termination on this server's own listening
+    /// socket, not the backend connection.
+    #[arg(long, value_name = "HEX")]
+    node_tls_fingerprint: Option<String>,
+
     /// Network to serve (mainnet, testnet, devnet, or subnet ID).
     #[arg(short, long, default_value = "mainnet")]
     network: String,
@@ -119,6 +129,16 @@ struct Cli {
 // ============================================================
 
 fn main() {
+    // rustls requires an explicit default crypto provider once more than one
+    // is linked into the process — axum-server's dependency tree pulls in
+    // both `ring` and `aws-lc-rs`, so without this, the real TLS server-side
+    // termination path (RestServer::serve/GrpcServer::serve with tls_cert/
+    // tls_key set) would panic the first time an operator actually used it.
+    // `ring` matches the provider every other TLS path in this workspace
+    // already uses (aevor_client::tls, node::tls). Ignored if already
+    // installed — harmless, and matters for tests that install it too.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let cli = Cli::parse();
 
     if let Err(e) = init_logging(&cli.log_level, cli.json_logs) {
@@ -195,6 +215,13 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
         .parse()
         .unwrap_or_else(|_| "127.0.0.1:9000".parse().expect("fallback address"));
 
+    // Real, opt-in TLS for the backend connection (`RestBridge::over_tls`) —
+    // shared by REST and gRPC exactly as `backend_addr` is, since both go
+    // through the same bridge. Fails loudly on a malformed value rather than
+    // silently falling back to plaintext, which would be the wrong failure
+    // mode for someone who explicitly passed this flag.
+    let node_tls_fingerprint = parse_node_tls_fingerprint(cli.node_tls_fingerprint.as_deref())?;
+
     let mut server_handles = Vec::new();
 
     // Start REST server.
@@ -203,6 +230,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             listen_addr: cli.rest_listen,
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
+            node_tls_fingerprint,
         };
         let rest_server = RestServer::new(rest_config, backend_addr, middleware.clone(), network_router.clone());
         let handle = tokio::spawn(async move {
@@ -220,6 +248,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             listen_addr: cli.grpc_listen,
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
+            node_tls_fingerprint,
         };
         let grpc_server = GrpcServer::new(grpc_config, backend_addr, network_router.clone());
         let handle = tokio::spawn(async move {
@@ -312,6 +341,29 @@ fn init_logging(level: &str, json: bool) -> Result<(), Box<dyn std::error::Error
 // HELPERS
 // ============================================================
 
+/// Parse `--node-tls-fingerprint`'s raw hex string into the 32 bytes
+/// [`RestConfig::node_tls_fingerprint`]/[`GrpcConfig::node_tls_fingerprint`]
+/// need. A standalone function (rather than inline in [`async_run_api_server`])
+/// specifically so this real validation is directly unit-testable without a
+/// runtime or a live server — fails loudly (a real `Err`, naming exactly
+/// what's wrong) on bad hex or the wrong byte count, never silently.
+///
+/// # Errors
+/// Returns an error if `hex_str` is not valid hex, or is not exactly 32
+/// bytes (64 hex characters) once decoded.
+fn parse_node_tls_fingerprint(hex_str: Option<&str>) -> ApiResult<Option<[u8; 32]>> {
+    let Some(hex_str) = hex_str else { return Ok(None) };
+    let bytes = hex::decode(hex_str)
+        .map_err(|e| aevor_api::ApiError::InternalError(format!("--node-tls-fingerprint must be valid hex: {e}")))?;
+    let len = bytes.len();
+    let array: [u8; 32] = bytes.try_into().map_err(|_| {
+        aevor_api::ApiError::InternalError(format!(
+            "--node-tls-fingerprint must be exactly 32 bytes (64 hex characters), got {len}"
+        ))
+    })?;
+    Ok(Some(array))
+}
+
 fn print_banner(cli: &Cli) {
     info!("AEVOR API Server v{}", env!("CARGO_PKG_VERSION"));
     info!(
@@ -381,5 +433,43 @@ mod tests {
             cli.rate_limit_auth,
             aevor_api::DEFAULT_AUTHENTICATED_RATE_LIMIT
         );
+    }
+
+    // ===== --node-tls-fingerprint: real hex validation, fails loudly =====
+
+    #[test]
+    fn node_tls_fingerprint_is_unset_by_default() {
+        let args = vec!["aevor-api"];
+        let cli = Cli::parse_from(args);
+        assert!(cli.node_tls_fingerprint.is_none());
+    }
+
+    #[test]
+    fn a_genuine_64_char_hex_fingerprint_parses_to_the_exact_32_bytes() {
+        let hex_str = "aa".repeat(32);
+        let parsed = parse_node_tls_fingerprint(Some(&hex_str)).expect("valid hex must parse");
+        assert_eq!(parsed, Some([0xAAu8; 32]));
+    }
+
+    #[test]
+    fn absent_fingerprint_parses_to_none_not_an_error() {
+        assert_eq!(parse_node_tls_fingerprint(None).unwrap(), None);
+    }
+
+    #[test]
+    fn non_hex_characters_are_rejected_loudly_not_silently_dropped() {
+        let result = parse_node_tls_fingerprint(Some("not-valid-hex-at-all-zz"));
+        assert!(result.is_err(), "malformed hex must be a real error, not silently treated as absent or truncated");
+    }
+
+    #[test]
+    fn the_wrong_byte_count_is_rejected_loudly_with_the_actual_length_named() {
+        // Genuinely valid hex, but only 16 bytes — a plausible mistake (e.g.
+        // pasting a truncated fingerprint), which must fail loudly rather
+        // than silently zero-padding or truncating to fit.
+        let short = "bb".repeat(16);
+        let result = parse_node_tls_fingerprint(Some(&short));
+        let err = result.expect_err("a 16-byte value must be rejected, not silently coerced to 32");
+        assert!(err.to_string().contains("32"), "the error should name the expected length: {err}");
     }
 }

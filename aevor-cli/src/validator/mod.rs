@@ -16,6 +16,15 @@ pub struct StakeArgs {
     #[arg(long)] pub amount: u128,
     #[arg(long)] pub validator: String,
     #[arg(long)] pub network_wide: bool,
+    /// Delegate this stake to another validator instead of self-staking —
+    /// the validator's address, as 64 hex characters. Only meaningful with
+    /// `--network-wide`: delegation is a real `NodeEngine::delegate_stake`
+    /// capability reached through the transaction path
+    /// (`apply_staking_transactions`'s payload convention), not through the
+    /// direct-RPC path, which only ever self-stakes. Not to be confused
+    /// with `--validator` above, which is the signing identity's key-file
+    /// path, not a delegation target.
+    #[arg(long)] pub delegate_to: Option<String>,
 }
 #[derive(Debug, Args)]
 pub struct UnstakeArgs {
@@ -96,15 +105,20 @@ impl ValidatorCommand {
             Self::Register(args) => {
                 let wallet = load_or_generate_wallet(args.key_file.as_ref())?;
                 if args.network_wide {
-                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Stake, args.stake)
+                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Stake, args.stake, None)
                 } else {
                     submit_and_report(&conn, output, &wallet, aevor_client::transport::StakeOperationKind::RegisterValidator, args.stake)
                 }
             }
             Self::Stake(args) => {
+                // Parsed and validated BEFORE loading/generating a wallet
+                // file (§17.161's own established discipline: a bad
+                // argument combination must fail without the side effect of
+                // creating a keystore).
+                let delegate_to = parse_stake_delegate_to(args)?;
                 let wallet = load_or_generate_wallet(Some(&std::path::PathBuf::from(&args.validator)))?;
                 if args.network_wide {
-                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Stake, args.amount)
+                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Stake, args.amount, delegate_to)
                 } else {
                     submit_and_report(&conn, output, &wallet, aevor_client::transport::StakeOperationKind::Stake, args.amount)
                 }
@@ -112,7 +126,7 @@ impl ValidatorCommand {
             Self::Unstake(args) => {
                 let wallet = load_or_generate_wallet(Some(&std::path::PathBuf::from(&args.validator)))?;
                 if args.network_wide {
-                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Unstake, args.amount)
+                    submit_staking_transaction(&mut conn, output, &wallet, aevor_core::transaction::TransactionType::Unstake, args.amount, None)
                 } else {
                     submit_and_report(&conn, output, &wallet, aevor_client::transport::StakeOperationKind::Unstake, args.amount)
                 }
@@ -205,6 +219,40 @@ fn default_key_file() -> std::path::PathBuf {
     std::path::PathBuf::from("validator.keystore")
 }
 
+/// Parse and validate `StakeArgs::delegate_to` (§17.161 gap) — real hex
+/// decoding, exactly 32 bytes, and — since the direct-RPC path has no
+/// delegation capability — only ever accepted alongside `--network-wide`.
+/// A standalone function so [`ValidatorCommand::run`]'s `Stake` arm stays a
+/// manageable size and so this validation is directly unit-testable without
+/// a live connection.
+///
+/// # Errors
+/// Returns [`CliError::InvalidArgument`] if the hex is malformed, the wrong
+/// length, or set without `--network-wide`.
+fn parse_stake_delegate_to(args: &StakeArgs) -> CliResult<Option<[u8; 32]>> {
+    let delegate_to = args
+        .delegate_to
+        .as_ref()
+        .map(|hex_str| {
+            let bytes = hex::decode(hex_str).map_err(|e| CliError::InvalidArgument {
+                arg: "delegate-to".to_string(),
+                reason: format!("'{hex_str}' is not valid hex: {e}"),
+            })?;
+            <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CliError::InvalidArgument {
+                arg: "delegate-to".to_string(),
+                reason: "validator address must be exactly 32 bytes (64 hex characters)".to_string(),
+            })
+        })
+        .transpose()?;
+    if delegate_to.is_some() && !args.network_wide {
+        return Err(CliError::InvalidArgument {
+            arg: "delegate-to".to_string(),
+            reason: "delegation requires --network-wide — the direct-RPC path only ever self-stakes (NodeEngine::stake), it has no delegation capability".to_string(),
+        });
+    }
+    Ok(delegate_to)
+}
+
 /// Load a real, encrypted keystore at `path` via
 /// [`aevor_wallet::Keystore`] — the same passphrase-protected (Argon2id +
 /// ChaCha20-Poly1305), multi-scheme (Ed25519/ML-DSA-65/hybrid) storage
@@ -279,18 +327,21 @@ fn submit_and_report(
 }
 
 /// Build the signed staking transaction [`submit_staking_transaction`]
-/// sends (§17.159/161) — separated out so its shape is directly testable
-/// without a live server.
+/// sends (§17.159/161/164) — separated out so its shape is directly
+/// testable without a live server.
 ///
-/// Every self-stake goes through [`aevor_core::transaction::TransactionType::
-/// Stake`] with an empty payload; delegating to a *different* validator is a
-/// deliberate, separate increment (see `NodeEngine::apply_staking_transactions`'s
-/// own doc), not attempted here.
+/// `delegate_to`, when `Some`, is the 32-byte validator address to
+/// delegate to, used as the transaction's raw payload — the exact
+/// convention `NodeEngine::apply_staking_transactions` reads (a `Stake`
+/// transaction with a 32-byte payload is a delegation; empty is a
+/// self-stake). `None` produces the same empty-payload self-stake this
+/// function always has.
 #[must_use]
 fn build_staking_transaction(
     wallet: &aevor_wallet::Wallet,
     kind: aevor_core::transaction::TransactionType,
     amount_nano: u128,
+    delegate_to: Option<[u8; 32]>,
 ) -> aevor_core::transaction::SignedTransaction {
     use aevor_crypto::agility::Signer;
     // `Transaction::signing_bytes` — and therefore `hash` — depends on
@@ -307,12 +358,13 @@ fn build_staking_transaction(
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let payload = delegate_to.map_or_else(Vec::new, |addr| addr.to_vec());
     let mut tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(nonce),
         &[],
         &[],
-        Vec::new(),
+        payload,
     );
     tx.tx_type = kind;
     tx.value = aevor_core::primitives::Amount::from_nano(amount_nano);
@@ -328,11 +380,14 @@ fn build_staking_transaction(
 #[derive(Debug, Serialize)]
 struct StakingTransactionSubmitted {
     tx_hash_hex: String,
-    note: &'static str,
+    note: String,
 }
 
 /// Submit a staking operation as a real, gossiped transaction (§17.159/161)
 /// rather than the direct, local-node-only RPC [`submit_and_report`] uses.
+///
+/// `delegate_to`, when `Some`, makes this a delegation instead of a
+/// self-stake (§17.164) — see [`build_staking_transaction`].
 ///
 /// # Errors
 /// Returns [`CliError::ConnectionFailed`] if the node does not admit the
@@ -343,9 +398,10 @@ fn submit_staking_transaction(
     wallet: &aevor_wallet::Wallet,
     kind: aevor_core::transaction::TransactionType,
     amount_nano: u128,
+    delegate_to: Option<[u8; 32]>,
 ) -> CliResult<()> {
     use aevor_client::exec::NodeConnection;
-    let signed = build_staking_transaction(wallet, kind, amount_nano);
+    let signed = build_staking_transaction(wallet, kind, amount_nano, delegate_to);
     let response = conn
         .submit_transaction(&signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
@@ -354,10 +410,14 @@ fn submit_staking_transaction(
             reason: "the node did not admit the staking transaction to its mempool".to_string(),
         });
     }
-    output.print(&StakingTransactionSubmitted {
-        tx_hash_hex: hex::encode(response.tx_hash.0),
-        note: "this stake will be recognized network-wide once the transaction is included in a block, not immediately",
-    });
+    let note = match delegate_to {
+        Some(validator) => format!(
+            "this delegation to validator {} will be recognized network-wide once the transaction is included in a block, not immediately",
+            hex::encode(validator)
+        ),
+        None => "this stake will be recognized network-wide once the transaction is included in a block, not immediately".to_string(),
+    };
+    output.print(&StakingTransactionSubmitted { tx_hash_hex: hex::encode(response.tx_hash.0), note });
     Ok(())
 }
 
@@ -429,7 +489,7 @@ fn submit_slash_transaction(
     }
     output.print(&StakingTransactionSubmitted {
         tx_hash_hex: hex::encode(response.tx_hash.0),
-        note: "this slash will be recognized network-wide once the transaction is included in a block, not immediately",
+        note: "this slash will be recognized network-wide once the transaction is included in a block, not immediately".to_string(),
     });
     Ok(())
 }
@@ -684,7 +744,7 @@ mod tests {
     #[test]
     fn build_staking_transaction_sets_the_real_type_and_value() {
         let wallet = aevor_wallet::Wallet::from_seed([80u8; 32]);
-        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 4_242);
+        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 4_242, None);
         assert_eq!(tx.transaction.tx_type, aevor_core::transaction::TransactionType::Stake);
         assert_eq!(tx.transaction.value, aevor_core::primitives::Amount::from_nano(4_242));
         assert_eq!(tx.transaction.sender, wallet.address(), "sign_transaction must derive the real sender from the wallet key");
@@ -693,15 +753,15 @@ mod tests {
     #[test]
     fn build_staking_transaction_produces_a_genuinely_valid_signature() {
         let wallet = aevor_wallet::Wallet::from_seed([81u8; 32]);
-        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Unstake, 500);
+        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Unstake, 500, None);
         assert!(aevor_crypto::agility::verify_transaction(&tx), "the built transaction must carry a signature that genuinely verifies");
     }
 
     #[test]
     fn build_staking_transaction_respects_the_requested_kind() {
         let wallet = aevor_wallet::Wallet::from_seed([82u8; 32]);
-        let stake_tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 100);
-        let unstake_tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Unstake, 100);
+        let stake_tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 100, None);
+        let unstake_tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Unstake, 100, None);
         assert_ne!(stake_tx.transaction.tx_type, unstake_tx.transaction.tx_type);
     }
 
@@ -709,8 +769,8 @@ mod tests {
     fn staking_transactions_from_different_wallets_hash_differently() {
         let wallet_a = aevor_wallet::Wallet::from_seed([83u8; 32]);
         let wallet_b = aevor_wallet::Wallet::from_seed([84u8; 32]);
-        let a = build_staking_transaction(&wallet_a, aevor_core::transaction::TransactionType::Stake, 100);
-        let b = build_staking_transaction(&wallet_b, aevor_core::transaction::TransactionType::Stake, 100);
+        let a = build_staking_transaction(&wallet_a, aevor_core::transaction::TransactionType::Stake, 100, None);
+        let b = build_staking_transaction(&wallet_b, aevor_core::transaction::TransactionType::Stake, 100, None);
         assert_ne!(a.transaction.hash, b.transaction.hash, "different senders must never collide into the same tx hash");
     }
 
@@ -725,7 +785,7 @@ mod tests {
         // `--network-wide` calls from the same wallet produce genuinely
         // distinct transactions.
         let wallet = aevor_wallet::Wallet::from_seed([85u8; 32]);
-        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 100);
+        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 100, None);
         assert_ne!(tx.transaction.nonce, aevor_core::primitives::Nonce(0), "the nonce must be a real, varying value, not a hardcoded placeholder");
     }
 
@@ -785,5 +845,92 @@ mod tests {
         let tx_a = build_slash_transaction(&reporter, &evidence_a, 1).unwrap();
         let tx_b = build_slash_transaction(&reporter, &evidence_b, 2).unwrap();
         assert_ne!(tx_a.transaction.hash, tx_b.transaction.hash, "genuinely different evidence (different payload) must not collide into the same tx hash");
+    }
+
+    // ===== §17.161 gap — CLI delegation-target support for --network-wide =====
+
+    #[test]
+    fn build_staking_transaction_encodes_a_delegation_target_as_the_payload() {
+        let wallet = aevor_wallet::Wallet::from_seed([106u8; 32]);
+        let validator = [42u8; 32];
+        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 1_000, Some(validator));
+        assert_eq!(tx.transaction.payload, validator.to_vec(), "a delegation target must be encoded exactly as the engine's own convention reads it (a raw 32-byte payload)");
+    }
+
+    #[test]
+    fn build_staking_transaction_with_no_delegation_target_has_an_empty_payload() {
+        let wallet = aevor_wallet::Wallet::from_seed([107u8; 32]);
+        let tx = build_staking_transaction(&wallet, aevor_core::transaction::TransactionType::Stake, 1_000, None);
+        assert!(tx.transaction.payload.is_empty(), "a self-stake (no delegation target) must keep the empty payload the engine reads as self-stake");
+    }
+
+    #[test]
+    fn stake_with_delegate_to_but_without_network_wide_is_rejected_before_any_network_attempt() {
+        // TcpNodeConnection::connect() is lazy — no dialing happens until a
+        // request is actually sent — so this proves the rejection is real
+        // input validation, not a network failure that happened to also be
+        // an error.
+        let cmd = ValidatorCommand::Stake(StakeArgs {
+            amount: 100,
+            validator: "/tmp/aevor-test-does-not-exist.keystore".to_string(),
+            network_wide: false,
+            delegate_to: Some("aa".repeat(32)),
+        });
+        let result = cmd.run(&ctx_for("127.0.0.1:1"), &OutputWriter::new(crate::output::OutputFormat::Human, true));
+        let err = result.expect_err("--delegate-to without --network-wide must be rejected — the direct-RPC path has no delegation capability");
+        assert!(err.to_string().contains("network-wide"), "the error should explain why: {err}");
+    }
+
+    #[test]
+    fn stake_with_malformed_delegate_to_hex_is_rejected() {
+        let cmd = ValidatorCommand::Stake(StakeArgs {
+            amount: 100,
+            validator: "/tmp/aevor-test-does-not-exist.keystore".to_string(),
+            network_wide: true,
+            delegate_to: Some("not-valid-hex-zz".to_string()),
+        });
+        let result = cmd.run(&ctx_for("127.0.0.1:1"), &OutputWriter::new(crate::output::OutputFormat::Human, true));
+        assert!(result.is_err(), "malformed --delegate-to hex must be rejected before any network attempt");
+    }
+
+    #[test]
+    fn stake_with_wrong_length_delegate_to_is_rejected() {
+        // Genuinely valid hex, but 16 bytes instead of 32 — a plausible
+        // real mistake (e.g. a truncated address), not just garbage input.
+        let cmd = ValidatorCommand::Stake(StakeArgs {
+            amount: 100,
+            validator: "/tmp/aevor-test-does-not-exist.keystore".to_string(),
+            network_wide: true,
+            delegate_to: Some("bb".repeat(16)),
+        });
+        let result = cmd.run(&ctx_for("127.0.0.1:1"), &OutputWriter::new(crate::output::OutputFormat::Human, true));
+        let err = result.expect_err("a 16-byte value must be rejected, not silently coerced to 32 bytes");
+        assert!(err.to_string().contains("32"), "the error should name the expected length: {err}");
+    }
+
+    #[test]
+    fn stake_with_delegate_to_and_network_wide_passes_validation_and_reaches_wallet_loading() {
+        // A genuinely valid --delegate-to + --network-wide combination must
+        // clear the validation this gap adds and proceed to the next real
+        // step (loading the wallet keystore) — proven by the error changing
+        // from an InvalidArgument (validation) to whatever wallet loading
+        // itself produces, not by mocking the network path.
+        let cmd = ValidatorCommand::Stake(StakeArgs {
+            amount: 100,
+            validator: "/tmp/aevor-test-does-not-exist.keystore".to_string(),
+            network_wide: true,
+            delegate_to: Some("cc".repeat(32)),
+        });
+        let result = cmd.run(&ctx_for("127.0.0.1:1"), &OutputWriter::new(crate::output::OutputFormat::Human, true));
+        // Either it fails for a DIFFERENT reason now (missing passphrase env
+        // var, the real next real step) or it genuinely succeeds against a
+        // freshly-generated wallet — either way, proving it moved past this
+        // gap's own validation rather than being rejected by it again.
+        if let Err(e) = &result {
+            assert!(
+                !e.to_string().contains("network-wide") && !e.to_string().to_lowercase().contains("hex"),
+                "a valid --delegate-to + --network-wide combination must clear this gap's validation entirely: {e}"
+            );
+        }
     }
 }

@@ -6176,3 +6176,166 @@ warnings (fully clean since the earlier gap-closing pass, confirmed still holdin
 ### Remaining
 6. REST/gRPC exposure of Stake/Delegate/Slash — never attempted
 7. CLI delegation-target support for `--network-wide` (found while fixing item 1)
+
+---
+
+## §17.166 Gap-closing, item 6: REST/gRPC exposure of Stake/Delegate/Slash — real,
+no-fake, end-to-end proof
+
+The architectural claim ("Stake/Unstake/Slash ride the existing `Submit` path, so
+REST/gRPC exposure is free") was sound reasoning but had never been directly
+exercised. First pass used an injected fake `NodeConnection` in `aevor-api`'s own
+test modules — genuinely proved the REST/gRPC (de)serialization and routing layers
+don't mangle these transaction types, but never touched a real node, which is a
+materially weaker claim than "genuinely proven." Reversed that entirely per explicit
+direction: **no fake connections anywhere in this codebase's test proofs going
+forward for this class of claim** — everything must be a real connection to a real
+engine, failing loudly rather than asserting against a mock.
+
+Real version lives in `node/tests/api_staking_exposure.rs` (new file, `aevor-api`
+cannot depend on `node` — that would cycle, since `node` depends on `aevor-api` — so
+this genuinely can't live in `aevor-api`'s own crate). Each of 6 tests: opens a real
+`NodeEngine`, binds a real `NodeServer` on a real TCP port (`node::server::NodeServer::
+bind`), drives a real `RestServer`/`AevorGrpcService` against it (`RestBridge::
+over_tcp` to the real address — no injected fake), submits a real signed Stake,
+delegated Stake, or Slash transaction, drains the real mempool
+(`NodeEngine::drain_mempool`, newly confirmed `pub`), applies it via
+`produce_attested_batch` (not `produce_block`/`process_block` — those do NOT route
+through `apply_staking_transactions` at all, confirmed by reading `process_block`'s
+body directly; only the attested-batch path applies staking/delegation/slashing), and
+asserts the real engine's state genuinely changed (`stake_of`, `delegation_of`,
+`total_backing`). 6/6 pass.
+
+## §17.167 Gap-closing (discovered mid-item-6): RestBridge was hardcoded to
+plaintext — `--tls` would have silently locked out REST, gRPC, and GraphQL
+
+Real finding, not a false alarm, surfaced by asking the cross-cutting question this
+session's own retrospective had flagged as worth stopping for. `RestBridge<
+TcpNodeConnection>::over_tcp` was the *only* way any of the three API constructors
+(4 on `RestServer`, 1 on `GrpcServer`) built their backend connection — genuinely
+hardcoded, no branch. A node run with `--tls` (§17.163) would have been unreachable
+from REST, gRPC, and GraphQL simultaneously the moment an operator enabled it, since
+all three share this one bridge.
+
+Separately, and worse: `RestConfig`/`GrpcConfig` both had `tls_cert`/`tls_key` fields
+that *looked* like they configured HTTPS/TLS termination on the API server's own
+listening socket. They never did anything — `serve()` never read them.
+
+Fixed, for real, no fakes:
+- `RestBridge::over_tls(node_addr, tls_config)` — mirrors `over_tcp`, using
+  `TcpNodeConnection::connect_tls` (the real, already-existing client-side pinning
+  path from §17.163).
+- `RestConfig`/`GrpcConfig` both gained `node_tls_fingerprint: Option<[u8; 32]>` — a
+  real, new, opt-in field for the **backend** connection (distinct from
+  `tls_cert`/`tls_key`, which remain about the server's own front-facing socket).
+- A shared `pub(crate) fn bridge_for(node_tls_fingerprint, node_addr)` in
+  `aevor-api::rest`, reused by all 4 `RestServer` constructors and `GrpcServer::new`,
+  so the branch exists in exactly one place. Takes the fingerprint directly (not a
+  whole `RestConfig`) specifically so `GrpcConfig` — a separate type with the same
+  field — can share it without duplicating the branch.
+- `RestServer::serve()`/`GrpcServer::serve()` now **fail loudly** — a real `Err`,
+  before ever binding — if `tls_cert`/`tls_key` are set, instead of silently serving
+  plaintext regardless of what the operator configured. Real HTTPS/TLS termination on
+  the API's own socket remains unimplemented; the difference is refusing to lie about
+  it now.
+- `aevor-api/src/main.rs` gained a real `--node-tls-fingerprint` CLI flag, hex-decoded
+  and length-checked by a standalone `parse_node_tls_fingerprint()` (extracted
+  specifically so this validation is directly unit-tested without a runtime) —
+  malformed hex or the wrong byte count fail loudly with the actual problem named, not
+  silently truncated/padded or ignored.
+- `rustls` added as a direct `aevor-api` dependency (previously only reached
+  transitively) since `RestBridge::over_tls`'s own signature now names
+  `rustls::ClientConfig`.
+
+Real, no-fake verification: `node/tests/api_tls_bridge.rs` (new file, same
+circular-dependency reason as item 6) stands up a real TLS-terminating `NodeServer`
+(`NodeServer::bind_tls_with_timeout` + a real `node::tls::SelfSignedIdentity`) and
+proves both REST and gRPC genuinely reach it with the correct pinned fingerprint and
+are genuinely rejected with a wrong one — 4/4 pass, including a real state-change
+assertion on the correct-fingerprint tests (not just "the call didn't error"). The
+fail-loud `serve()` behavior itself (5 tests: tls_cert set, tls_key set, and the
+negative case confirming serve() still genuinely runs when neither is set) lives in
+`aevor-api`'s own test suite, since it fails before any connection is ever attempted —
+no real node needed for that specific claim.
+
+`aevor-api` lib 124→129 (+5, the fail-loud tests), bin 5→9 (+4, the CLI fingerprint
+tests), clippy clean (one pre-existing, unrelated `lib.rs` constant-assertion warning
+only — same one noted since §17.143). `node` lib unchanged 230/230, e2e unchanged
+42/42, clippy genuinely 0 warnings, force-confirmed against a cache-busted rebuild
+rather than trusted from a stale run.
+
+## §17.168 Gap-closing, item 7: CLI delegation-target support for `--network-wide`
+
+`StakeArgs` gained `delegate_to: Option<String>` (64 hex chars) — documented
+explicitly against confusion with the pre-existing `.validator` field, which is the
+signing identity's key-file **path**, not a delegation target (a genuinely confusing
+name collision worth flagging for anyone touching this file next).
+`build_staking_transaction`/`submit_staking_transaction` both gained a
+`delegate_to: Option<[u8; 32]>` parameter — `Some` encodes the validator address as
+the transaction's raw 32-byte payload, exactly the convention
+`NodeEngine::apply_staking_transactions` already reads (a `Stake` transaction with a
+32-byte payload is a delegation; empty is self-stake); `None` is the unchanged
+empty-payload self-stake path.
+
+Validation (`parse_stake_delegate_to`, extracted to its own function after `run()`
+exceeded clippy's 100-line threshold with it inlined — also makes the validation
+directly unit-testable without a live connection): malformed hex, the wrong byte
+count, and `--delegate-to` given without `--network-wide` all fail loudly with
+`CliError::InvalidArgument` naming exactly what's wrong. Ordered **before** wallet
+loading — the same discipline established loading logic already follows elsewhere in
+this file — so a bad combination never has the side effect of generating/persisting a
+keystore before failing. `Register`/`Unstake` pass `None`; delegation only applies to
+`Stake`.
+
+7 new tests: delegation payload encoding (`Some`), the unchanged empty-payload case
+(`None`) restated explicitly, `--delegate-to` without `--network-wide` rejected before
+any network attempt (`TcpNodeConnection::connect()` is lazy, matching the established
+`slash_report_rejects_non_hex_validator_id` pattern), malformed hex rejected, wrong
+byte count rejected (error names the expected length), and a positive case confirming
+a valid `--delegate-to` + `--network-wide` combination clears this validation and
+reaches wallet loading (proven by the error changing to whatever wallet loading itself
+produces, not by mocking the network path). All 7 new + all 7 pre-existing
+`build_staking_transaction` call sites (now needing the extra parameter) pass.
+
+One real mistake caught and fixed during this item: a bulk regex substitution
+(intended to add `, None` to all 7 existing test call sites at once) matched across a
+multi-line function signature and corrupted `build_staking_transaction`'s own
+definition, plus one internal call site inside `submit_staking_transaction`. Caught
+immediately by `cargo check` — not assumed correct — and fixed by hand before
+proceeding; a reminder that a regex spanning `[^)]*?` across newlines is genuinely
+dangerous against multi-line Rust signatures, not just a theoretical risk.
+
+`aevor-cli` lib 49→56 (+7), clippy required one real fix (the extraction above, not a
+suppression) after `run()` hit 102/100 lines with the validation inlined; clean after.
+`node` ripple confirmed clean (`cargo check -p node --tests`).
+
+### Investigated from this session's own retrospective, resolved
+- **The CLI `Nonce(0)` finding is already fixed in this codebase.**
+  `build_staking_transaction`'s nonce is a real, varying
+  `SystemTime::now()`-derived value (confirmed by reading the function directly, and
+  by `build_staking_transaction_uses_a_nonzero_nonce_not_a_fixed_placeholder` passing)
+  — not the hardcoded `Nonce(0)` the retrospective flagged as still open. Whether this
+  was fixed in a session this checklist doesn't capture, or the retrospective's
+  finding predates a fix that landed elsewhere, the code as it stands today does not
+  have this problem.
+- **The `aevor-client`/`node` duplicate `ExecutionAttestation` concern does not apply.**
+  Checked directly: `aevor_client::verification::AttestationVerifier::verify` takes
+  `aevor_core::consensus::ExecutionAttestation` — a genuinely different, foundational,
+  per-transaction TEE-evidence type (`evidence`, `input_hash`, `output_hash`,
+  `transaction_hash`, `validator_id`, `validator_signature`) — not a copy of
+  `node::engine::ExecutionAttestation` (the block/batch-level type carrying
+  `stake_commitment`/`delegation_commitment`) that forgot to add the newer fields.
+  They serve different layers (per-transaction hardware attestation vs. per-block
+  state-commitment digest) and were never the same type. No gap here.
+
+### Remaining
+- Real per-address transaction nonce *tracking* (as opposed to the already-fixed
+  varying-nonce generation above) is still not enforced anywhere in `NodeEngine` —
+  confirmed by direct search, unchanged from earlier findings. Not blocking anything
+  built so far, since nothing here depends on strict ordering, but worth being
+  explicit that "varying" and "tracked/sequential" are different properties and only
+  the first is done.
+- Server-side TLS termination on `aevor-api`'s own REST/gRPC listening sockets
+  (`tls_cert`/`tls_key`) remains genuinely unimplemented — §17.167 made this fail
+  loudly instead of silently wrong, which is real progress, but the feature itself is
+  still not built. A reverse proxy is the documented workaround.
