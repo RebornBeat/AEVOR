@@ -4,7 +4,7 @@
 
 **A blockchain for mathematical trust, parallel scale, and private computation.**
 
-*Proof of Uncorruption · Dual-DAG parallel execution · Mixed Privacy · One chain, many languages*
+*Proof of Uncorruption · Dual-DAG parallel execution + Execution DAG · Mixed Privacy · One chain, many languages*
 
 </div>
 
@@ -15,7 +15,7 @@
 AEVOR is a next-generation blockchain designed to deliver capabilities that are usually mutually exclusive — strong security, high throughput, decentralization, privacy, and interoperability — by rethinking the two bottlenecks that constrain most chains: sequential execution and probabilistic finality.
 
 - **Proof of Uncorruption (PoU).** Correctness is established by verifying hardware attestations that computation ran untampered inside a Trusted Execution Environment, rather than by accumulating probabilistic confirmations. Finality is fast and mathematical.
-- **Dual-DAG parallel execution.** Transactions that don't touch the same state run in parallel. Conflicts are detected *before* execution and cleanly rejected — no speculation, no rollback. Blocks are produced concurrently (no single-leader bottleneck) and branches resolve deterministically.
+- **Dual-DAG parallel execution, plus a third structure for the VM.** Transactions that don't touch the same state run in parallel (Micro-DAG). Conflicts are detected *before* execution and cleanly rejected — no speculation, no rollback. Blocks are produced concurrently (no single-leader bottleneck) and branches resolve deterministically (Macro-DAG). A third, VM-specific structure — the Execution DAG — records the causal call structure inside a transaction's own execution, so an attestation can verify not just where execution ended but the path it took to get there; its data model and commitment are built and tested, and wiring it to populate automatically during live execution is the current top-priority open item alongside hardware-attested execution itself.
 - **Mixed Privacy.** Privacy is a per-object property with five levels, from fully public to secret-shared across parties. Public tokens, confidential payroll, and sealed-bid auctions coexist on one chain.
 - **One chain, many languages.** A single canonical bytecode is what the network executes; Move, a Rust dialect, WebAssembly, and EVM-compatible front-ends all compile down to it.
 
@@ -28,7 +28,8 @@ For the full vision, technology, economics, and honest status, see the **[Whitep
 | Capability | What it means |
 |---|---|
 | **Proof of Uncorruption** | Hardware-attested execution across five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), verified against real roots of trust. |
-| **Parallel execution** | Micro-DAG (parallel transactions via pre-execution conflict rejection) + Macro-DAG (concurrent block production, deterministic fork resolution). |
+| **Parallel execution** | Micro-DAG (parallel transactions via pre-execution conflict rejection, uniform across every transaction type) + Macro-DAG (concurrent block production, deterministic fork resolution) + Execution DAG (VM cross-contract causal record, bound into the same attestation — built and tested, automatic population not yet wired). |
+| **Selectable Merkle backend** | Sorted (fast batch-apply, for validators executing blocks) or sparse (fast individual proofs, for light-client-facing nodes) — a measured, per-role deployment choice, not one default. |
 | **Five privacy levels** | Public · Protected · Private · Confidential (TEE) · Secret-Shared (MPC), as a native object property. |
 | **Post-quantum ready** | Ed25519, ML-DSA-65, and hybrid signatures; quantum-safe account migration without a new wallet. |
 | **Byte-fair economics** | Intrinsic gas of 100 + 1/byte — larger (post-quantum) signatures priced exactly by the data they add. |
@@ -106,13 +107,15 @@ cargo +stable clippy
 
 **AEVOR is real, extensively-tested software — and it is not yet a finished mainnet.** Both are true, and we state them plainly.
 
-**Working and validated end-to-end today** (exercised by the end-to-end suite): the execution engine (parallel execution with pre-execution conflict rejection), the Dual-DAG structures, durable state storage with authenticated Merkle proofs, the cryptography (classical/post-quantum/hybrid signatures, aggregate finality, key migration), the wallet, and the integrating node with its real network server.
+**Working and validated end-to-end today** (exercised by the end-to-end suite): the execution engine (parallel execution with pre-execution conflict rejection), the Dual-DAG structures, durable state storage with authenticated Merkle proofs (both sorted and sparse backends), the cryptography (classical/post-quantum/hybrid signatures, aggregate finality, key migration), the wallet, the integrating node with its real network server, and the full application interface layer — REST, gRPC, GraphQL, and WebSocket, each with real authentication, rate limiting, connection reuse and pooling, and opt-in TLS. Staking, delegation, and slashing are real transaction types flowing through this same interface and consensus path.
 
-**Built, unit-tested, and being progressively connected:** hardware-attested execution (wiring the TEE engine into the execution/consensus path so Proof of Uncorruption produces a live guarantee — the top priority), multi-validator consensus, full privacy enforcement, the additional language front-ends, the application interface layer (API/client/CLI → node), the full network stack, and cross-chain bridges.
+**Built, unit-tested, and being progressively connected:** hardware-attested execution (wiring the TEE engine into the execution/consensus path so Proof of Uncorruption produces a live guarantee — the top priority), the Execution DAG's automatic population during live execution (second priority — the structure, commitment, and attestation binding are real; nothing yet instantiates it as transactions run), multi-validator consensus at real network scale, full privacy enforcement, the additional language front-ends, hardware-acceleration paths (AES-NI/ARM Crypto/SIMD — implemented and tested, not yet called from the execution path), the full network stack, and cross-chain bridges.
+
+**Not yet built, stated plainly rather than implied by unused fields:** peer-to-peer value transfer. `Transaction.value` and `TransactionOutput.owner` are real fields, but no settlement path today reads a transaction's declared recipient and credits them — every settlement path debits a sender and credits the producing validator. This is a deliberate, undesigned-yet protocol decision (account-ledger vs. object-model transfer, with real consequences for sharding), not a quick patch, and it is on the roadmap as its own task.
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 
-**Roadmap, in order:** wire hardware-attested execution end-to-end → stand up a multi-validator devnet/testnet and benchmark on real hardware → connect the interface layer and language front-ends → wire full privacy, the complete network stack, and bridges → public beta and mainnet.
+**Roadmap, in order:** wire hardware-attested execution end-to-end → wire the Execution DAG's automatic population → stand up a multi-validator devnet/testnet at real scale and benchmark on real hardware → design and build peer-to-peer transfer with its own conservation-invariant tests → connect the remaining language front-ends, full privacy, the complete network stack, and bridges → public beta and mainnet.
 
 ---
 

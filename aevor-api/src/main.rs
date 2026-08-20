@@ -265,6 +265,8 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
         let ws_config = WsConfig {
             listen_addr: cli.ws_listen,
             max_subscriptions_per_connection: aevor_api::MAX_WS_SUBSCRIPTIONS_PER_CONNECTION,
+            tls_cert: cli.tls_cert.clone(),
+            tls_key: cli.tls_key.clone(),
         };
         let ws_server = WsServer::new(ws_config, middleware.clone(), network_router.clone());
         let handle = tokio::spawn(async move {

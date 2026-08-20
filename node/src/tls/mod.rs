@@ -93,6 +93,19 @@ impl SelfSignedIdentity {
     /// # Errors
     /// Returns an error string if `rustls` rejects the certificate/key pair.
     pub fn server_config(&self) -> Result<Arc<rustls::ServerConfig>, String> {
+        // rustls needs an explicit default crypto provider once more than
+        // one is linked into the process. `node` itself only links `ring`
+        // (the workspace's `rustls` feature set), but `aevor-api` (a `node`
+        // dependency, for the WebSocket event bus) also links `axum-server`,
+        // whose own dependency tree pulls in `aws-lc-rs` too — so any
+        // binary or test that links `node` now has both providers present
+        // and needs one selected explicitly, even though `node`'s own code
+        // never asked for `aws-lc-rs`. Fixed here, at the point of use,
+        // rather than requiring every caller (production startup, every
+        // test) to remember to do it — the same reasoning `aevor-api::main`
+        // uses for the identical real panic on its own TLS paths. Ignored
+        // if already installed by something else in the same process.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![self.cert_der.clone()], self.key_der.clone_key())

@@ -62,18 +62,14 @@ impl<C: NodeConnection + Send + Sync + 'static> Query<C> {
     /// Query an object by its 64-character hex id. The returned value's
     /// Merkle proof is verified before this resolver returns — the same
     /// guarantee the REST `GET /object/:id` route makes, via the same
-    /// [`RestBridge::query_object`].
-    // `async` is required by async-graphql's Object trait, not optional here —
-    // RestBridge::query_object is synchronous today, but the resolver signature
-    // must stay async regardless (a future async bridge call must not require
-    // touching every call site's signature).
-    #[allow(clippy::unused_async)]
+    /// [`RestBridge::query_object_async`].
     async fn object(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<ObjectResult> {
-        let bridge = ctx.data::<Arc<RestBridge<C>>>()?;
+        let bridge = ctx.data::<Arc<RestBridge<C>>>()?.clone();
         let bytes = crate::rest::hex_decode_32(&id)
             .ok_or_else(|| GqlError::new("object id must be 64 hex characters"))?;
         let reply = bridge
-            .query_object(ObjectId(Hash256(bytes)))
+            .query_object_async(ObjectId(Hash256(bytes)))
+            .await
             .map_err(|e| GqlError::new(e.to_string()))?;
         Ok(match reply.value {
             Some(v) => ObjectResult { found: true, value_hex: Some(hex::encode(v)) },
@@ -89,18 +85,16 @@ impl<C: NodeConnection + Send + Sync + 'static> Mutation<C> {
     /// Submit an already-signed transaction, given as its JSON serialization
     /// (the same shape as REST's `POST /tx` body's `transaction` field). Never
     /// constructs or signs a transaction on the caller's behalf — identical
-    /// guarantee to the REST path, via the same [`RestBridge::submit`].
-    // Same reasoning as `object` above: async-graphql requires this signature.
-    #[allow(clippy::unused_async)]
+    /// guarantee to the REST path, via the same [`RestBridge::submit_async`].
     async fn submit_transaction(
         &self,
         ctx: &Context<'_>,
         signed_transaction_json: String,
     ) -> async_graphql::Result<SubmitResult> {
-        let bridge = ctx.data::<Arc<RestBridge<C>>>()?;
+        let bridge = ctx.data::<Arc<RestBridge<C>>>()?.clone();
         let tx: SignedTransaction = serde_json::from_str(&signed_transaction_json)
             .map_err(|e| GqlError::new(format!("invalid transaction JSON: {e}")))?;
-        let reply = bridge.submit(&tx).map_err(|e| GqlError::new(e.to_string()))?;
+        let reply = bridge.submit_async(tx).await.map_err(|e| GqlError::new(e.to_string()))?;
         Ok(SubmitResult {
             admitted: reply.admitted,
             tx_hash: hex::encode(reply.tx_hash.0),

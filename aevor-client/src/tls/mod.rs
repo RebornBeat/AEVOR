@@ -87,6 +87,13 @@ impl rustls::client::danger::ServerCertVerifier for PinnedCertVerifier {
 /// (e.g. rejecting an all-zero fingerprint) can be added without changing
 /// the signature.
 pub fn pinned_client_config(expected_fingerprint: [u8; 32]) -> Result<Arc<rustls::ClientConfig>, String> {
+    // See node::tls::SelfSignedIdentity::server_config's identical comment:
+    // rustls needs an explicit default crypto provider once more than one
+    // is linked into the final binary, which happens whenever anything
+    // downstream also links aevor-api's axum-server (aws-lc-rs) alongside
+    // this crate's own ring-only usage. Fixed at the point of use so every
+    // caller is protected automatically.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let config = rustls::ClientConfig::builder()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedCertVerifier::new(expected_fingerprint)))

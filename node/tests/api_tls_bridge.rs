@@ -12,7 +12,7 @@
 //! operator's REST/gRPC process would.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use aevor_api::grpc::proto::aevor_server::Aevor;
 use aevor_api::grpc::proto::SubmitTransactionRequest;
@@ -44,11 +44,11 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 /// Stand up a real engine behind a real, TLS-terminating `NodeServer`.
 /// Returns the engine handle, the server's real bound address, and the
 /// real generated identity (whose `fingerprint` is what a caller pins).
-fn real_tls_node(tag: &str) -> (Arc<Mutex<NodeEngine>>, SocketAddr, SelfSignedIdentity) {
+fn real_tls_node(tag: &str) -> (Arc<RwLock<NodeEngine>>, SocketAddr, SelfSignedIdentity) {
     let dir = temp_dir(tag);
     let engine = NodeEngine::open(dir, Address::from_bytes([1u8; 32]), PrivacyLevel::Public, SecurityLevel::Minimal)
         .expect("node opens");
-    let engine = Arc::new(Mutex::new(engine));
+    let engine = Arc::new(RwLock::new(engine));
     let identity = SelfSignedIdentity::generate().expect("real certificate generation");
     let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let server = NodeServer::bind_tls_with_timeout(
@@ -78,7 +78,7 @@ async fn rest_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let (engine, node_addr, identity) = real_tls_node("rest-tls-correct");
     let wallet = Ed25519KeyPair::from_seed([61u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
 
     let config = RestConfig {
         listen_addr: node_addr,
@@ -100,7 +100,7 @@ async fn rest_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let parsed: JsonResponse<SubmitReply> = serde_json::from_slice(&bytes).unwrap();
     assert!(parsed.data.admitted);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     assert_eq!(pending.len(), 1, "the transaction must have genuinely crossed the real TLS connection into the real node's mempool");
     eng.produce_attested_batch(pending).expect("batch must apply");
@@ -143,7 +143,7 @@ async fn grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let (engine, node_addr, identity) = real_tls_node("grpc-tls-correct");
     let wallet = Ed25519KeyPair::from_seed([63u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
 
     let cfg = GrpcConfig {
         listen_addr: node_addr,
@@ -155,7 +155,7 @@ async fn grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let svc: AevorGrpcService<TcpNodeConnection> = AevorGrpcService::new(
         Arc::new(aevor_api::rest::RestBridge::over_tls(
             node_addr,
-            aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap(),
+            &aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap(),
         )),
     );
     // `server.service()` above is real production wiring (proves GrpcServer
@@ -170,7 +170,7 @@ async fn grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
         .into_inner();
     assert!(resp.admitted);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     assert_eq!(pending.len(), 1);
     eng.produce_attested_batch(pending).expect("batch must apply");
@@ -186,7 +186,7 @@ async fn grpc_over_tls_with_the_wrong_pinned_fingerprint_is_rejected() {
     let svc: AevorGrpcService<TcpNodeConnection> = AevorGrpcService::new(
         Arc::new(aevor_api::rest::RestBridge::over_tls(
             node_addr,
-            aevor_client::tls::pinned_client_config(wrong_fingerprint).unwrap(),
+            &aevor_client::tls::pinned_client_config(wrong_fingerprint).unwrap(),
         )),
     );
     let json = serde_json::to_string(&self_stake_tx(&wallet)).unwrap();

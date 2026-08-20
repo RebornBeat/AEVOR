@@ -83,7 +83,7 @@ pub struct NodeHandle {
     /// case a handle exists without a successful `start()`, kept `Option`
     /// rather than unwrapped so tests can construct a bare handle without
     /// spinning up a real engine.
-    engine: Option<std::sync::Arc<std::sync::Mutex<crate::engine::NodeEngine>>>,
+    engine: Option<std::sync::Arc<std::sync::RwLock<crate::engine::NodeEngine>>>,
     /// The real, running RPC server (§17.153) — carries both the bound
     /// address and genuine, joinable shutdown. `None` for the same reason
     /// `engine` can be.
@@ -141,7 +141,7 @@ impl NodeHandle {
     /// genuine `start()` — lets a caller (or a test) verify the actual
     /// running state directly, not just the handle's display fields.
     #[must_use]
-    pub fn engine(&self) -> Option<&std::sync::Arc<std::sync::Mutex<crate::engine::NodeEngine>>> {
+    pub fn engine(&self) -> Option<&std::sync::Arc<std::sync::RwLock<crate::engine::NodeEngine>>> {
         self.engine.as_ref()
     }
     /// Shut down this node handle — genuinely (§17.153, closing the gap
@@ -229,7 +229,7 @@ impl NodeOrchestrator {
                 node_type: format!("{}", self.config.mode),
                 reason: format!("listen_addr '{}' is not a valid host:port address: {e}", self.config.listen_addr),
             })?;
-        let engine = std::sync::Arc::new(std::sync::Mutex::new(engine));
+        let engine = std::sync::Arc::new(std::sync::RwLock::new(engine));
         // Real, opt-in TLS (§17.163) — the identity is loaded from, or
         // generated fresh and persisted to, `data_dir` so a restarted node
         // keeps presenting the SAME fingerprint. Without this, every
@@ -502,7 +502,7 @@ mod tests {
     fn start_produces_a_handle_with_a_real_usable_engine() {
         let handle = NodeOrchestrator::new(unique_config("devnet", "engine")).unwrap().start().unwrap();
         let engine_arc = handle.engine().expect("a genuine start() must report a real engine");
-        let engine = engine_arc.lock().unwrap();
+        let engine = engine_arc.write().unwrap();
         // A real, queryable NodeEngine, not a placeholder — height starts
         // at genesis (0), matching a freshly-opened engine.
         assert_eq!(engine.height(), 0);
@@ -530,12 +530,12 @@ mod tests {
         let addr = Address::from_bytes([77u8; 32]);
 
         {
-            let mut dev_engine = dev.engine().unwrap().lock().unwrap();
+            let mut dev_engine = dev.engine().unwrap().write().unwrap();
             dev_engine.fund(addr, small_stake);
             assert!(dev_engine.stake(addr, small_stake).is_ok(), "1 AVR must clear devnet's low minimum stake");
         }
         {
-            let mut main_engine = main.engine().unwrap().lock().unwrap();
+            let mut main_engine = main.engine().unwrap().write().unwrap();
             main_engine.fund(addr, small_stake);
             assert!(main_engine.stake(addr, small_stake).is_err(), "1 AVR must NOT clear mainnet's much higher minimum stake");
         }
@@ -644,8 +644,8 @@ mod tests {
         // Real wall-clock wait for real rounds over real sockets.
         std::thread::sleep(std::time::Duration::from_millis(2500));
 
-        let root_a = handle_a.engine().unwrap().lock().unwrap().state_root();
-        let root_b = handle_b.engine().unwrap().lock().unwrap().state_root();
+        let root_a = handle_a.engine().unwrap().write().unwrap().state_root();
+        let root_b = handle_b.engine().unwrap().write().unwrap().state_root();
         assert_eq!(root_a, root_b, "two full orchestrators, started exactly as aevor node start would, must converge");
 
         handle_a.shutdown().unwrap();

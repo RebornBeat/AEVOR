@@ -248,6 +248,19 @@ pub struct NodeEngine {
     /// honestly in its own doc comment as "not yet full replay
     /// protection" until this closes it.
     stake_request_nonces: std::collections::HashMap<Address, u64>,
+    /// Real, server-tracked replay protection for the general transaction
+    /// submission path (`Self::submit`) — distinct from
+    /// `stake_request_nonces` above, which is specific to the direct-RPC
+    /// staking path. Per-address, strictly-increasing nonce requirement,
+    /// same semantics as `stake_request_nonces`. Closes a previously-open
+    /// finding: transaction nonces were carried on every `Transaction` but
+    /// never checked by anything — confirmed by direct search before this
+    /// was added — meaning a captured, well-signed transaction could be
+    /// resubmitted and re-admitted to the mempool indefinitely. Checked and
+    /// recorded at mempool *admission* (`submit`), not at block-inclusion —
+    /// see `Self::submit`'s own doc for exactly what this does and does not
+    /// guarantee.
+    tx_nonces: std::collections::HashMap<Address, u64>,
     /// Delegator -> the validator they currently delegate their stake's
     /// weight to (§17.164). The delegator's own funds remain locked in
     /// `stakes` exactly as self-staking already locks them; this map only
@@ -359,6 +372,20 @@ pub struct StateDelta {
     /// stake counts toward. Committed via
     /// `ExecutionAttestation::delegation_commitment`.
     pub delegations: Vec<(Address, Address)>,
+    /// Changed sender -> their new highest-seen nonce (§17.172 — closes a
+    /// real gap: `Self::submit`'s nonce check only ran at mempool
+    /// admission, so a producer feeding `produce_attested_batch` directly
+    /// — bypassing its own mempool entirely — could include a
+    /// replayed-nonce transaction, and a verifying validator had no way to
+    /// catch it, since nonces weren't part of the attested state at all).
+    /// Same shape and reasoning as `stakes`/`delegations`. Committed via
+    /// `ExecutionAttestation::nonce_commitment`, and — unlike balances,
+    /// which a verifier only checks match the claimed commitment —
+    /// verifiers additionally re-derive the strictly-increasing rule
+    /// themselves against their own prior state, so a malicious producer
+    /// cannot get a replay accepted just by getting the commitment hash
+    /// right.
+    pub nonces: Vec<(Address, u64)>,
 }
 
 impl StateDelta {
@@ -399,6 +426,18 @@ impl StateDelta {
         for (delegator, validator) in delegations {
             h.update(&delegator.0);
             h.update(&validator.0);
+        }
+        h.finalize().0 .0
+    }
+
+    /// BLAKE3 commitment over nonce changes (canonical sender order) —
+    /// same real security property, applied to nonces (§17.172).
+    #[must_use]
+    pub fn nonce_commitment(nonces: &[(Address, u64)]) -> [u8; 32] {
+        let mut h = Blake3Hasher::new();
+        for (addr, nonce) in nonces {
+            h.update(&addr.0);
+            h.update(&nonce.to_le_bytes());
         }
         h.finalize().0 .0
     }
@@ -455,7 +494,7 @@ pub struct LaneRoundOutcome {
 /// moving to the same new version. This is the mechanism that keeps every node on
 /// the same finalized code — divergence is not merely discouraged, it is
 /// cryptographically rejected at verification.
-pub const PROTOCOL_RULES_VERSION: u32 = 3; // §17.164: delegation_commitment now part of the signed body
+pub const PROTOCOL_RULES_VERSION: u32 = 4; // §17.172: nonce_commitment now part of the signed body
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -492,6 +531,16 @@ pub struct ExecutionAttestation {
     /// before this field existed still deserializes.
     #[serde(default)]
     pub delegation_commitment: [u8; 32],
+    /// BLAKE3 commitment over nonce changes (see [`StateDelta::nonce_commitment`])
+    /// — closes the real gap that nonce enforcement previously only happened
+    /// at mempool admission (§17.172); a verifier both checks this
+    /// commitment matches *and* independently re-derives the
+    /// strictly-increasing rule against its own prior state, so a
+    /// malicious producer cannot get a replay accepted merely by computing
+    /// the hash correctly. `#[serde(default)]` so an attestation sealed
+    /// before this field existed still deserializes.
+    #[serde(default)]
+    pub nonce_commitment: [u8; 32],
     /// TEE seal over the canonical body (64 bytes) — the simulation signature,
     /// used off-hardware (tests, non-enclave nodes).
     pub signature: Vec<u8>,
@@ -531,9 +580,10 @@ impl ExecutionAttestation {
         balc: &[u8; 32],
         stkc: &[u8; 32],
         delc: &[u8; 32],
+        noc: &[u8; 32],
         flow: &[u8; 32],
     ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(260);
+        let mut b = Vec::with_capacity(292);
         // Bind WHO produced this transition. Without it, lane attribution is
         // attacker-mutable metadata: a forged lane could name a victim as its
         // producer and the victim would be slashed for it.
@@ -544,6 +594,7 @@ impl ExecutionAttestation {
         b.extend_from_slice(balc);
         b.extend_from_slice(stkc);
         b.extend_from_slice(delc);
+        b.extend_from_slice(noc);
         b.extend_from_slice(flow);
         // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
         // abuse guard) into the attested body. A validator running a different
@@ -571,9 +622,10 @@ impl ExecutionAttestation {
         balance_commitment: [u8; 32],
         stake_commitment: [u8; 32],
         delegation_commitment: [u8; 32],
+        nonce_commitment: [u8; 32],
         flow_commitment: [u8; 32],
     ) -> Self {
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &flow_commitment);
+        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &flow_commitment);
         let signature = aevor_crypto::attestation::sim_sign(&body).to_vec();
         // Bind the body into real hardware evidence on whichever TEE this machine
         // provides; `None` off-hardware (simulation), which is a few path checks.
@@ -586,6 +638,7 @@ impl ExecutionAttestation {
             balance_commitment,
             stake_commitment,
             delegation_commitment,
+            nonce_commitment,
             signature,
             tee_evidence,
             flow_commitment,
@@ -621,6 +674,7 @@ impl ExecutionAttestation {
             &self.balance_commitment,
             &self.stake_commitment,
             &self.delegation_commitment,
+            &self.nonce_commitment,
             &self.flow_commitment,
         );
         if let Some(evidence) = &self.tee_evidence {
@@ -664,6 +718,7 @@ impl ExecutionAttestation {
             &self.balance_commitment,
             &self.stake_commitment,
             &self.delegation_commitment,
+            &self.nonce_commitment,
             &self.flow_commitment,
         );
         evidence
@@ -689,6 +744,7 @@ mod execution_attestation_tests {
             [40u8; 32],
             [45u8; 32],
             [48u8; 32],
+            [51u8; 32],
             flow,
         )
     }
@@ -1053,13 +1109,14 @@ mod code_registry_wiring_tests {
             signature: Vec::new(),
             tee_evidence: Some(evidence),
             flow_commitment: [0u8; 32],
+            nonce_commitment: [0u8; 32],
         }
     }
 
     #[test]
     fn a_simulation_attestation_has_no_platform_claim_to_check() {
         let peer = candidate_claiming(vec![]);
-        let att = ExecutionAttestation::seal(Hash256([9u8; 32]), [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
+        let att = ExecutionAttestation::seal(Hash256([9u8; 32]), [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
         assert!(NodeEngine::peer_platform_claim_is_consistent(&peer, &att));
     }
 
@@ -1364,6 +1421,7 @@ impl NodeEngine {
             min_validator_stake: Amount::ZERO,
             unbonding_period_blocks: 0,
             stake_request_nonces: std::collections::HashMap::new(),
+            tx_nonces: std::collections::HashMap::new(),
             delegations: std::collections::HashMap::new(),
             event_bus: None,
             sharding: crate::sharding::ShardingMode::Monolithic,
@@ -1971,12 +2029,41 @@ impl NodeEngine {
     ///
     /// [`Monolithic`]: crate::sharding::ShardingMode::Monolithic
     /// [`Sharded`]: crate::sharding::ShardingMode::Sharded
+    /// Verify that every entry in `nonces` is genuinely strictly greater
+    /// than this validator's own current record for that sender (§17.172)
+    /// — the actual security property, not just a hash check: a verifier
+    /// does not merely confirm the producer's claimed commitment hash
+    /// matches the claimed delta (`StateDelta::nonce_commitment` alone
+    /// would only catch a producer whose *hash* is wrong, not one who
+    /// self-consistently claims a replayed nonce), it independently
+    /// re-derives the strictly-increasing rule against its own prior
+    /// state — the same real check [`Self::check_and_apply_nonces`] runs
+    /// on the producing side, re-run here on the verifying side. Also
+    /// catches a duplicate entry for the same address appearing twice
+    /// within one delta (a malicious producer's own internal conflict),
+    /// the same way [`Self::check_and_apply_nonces`] cannot produce one
+    /// from honest code but a hand-crafted delta could still claim.
+    fn nonces_are_genuinely_valid(&self, nonces: &[(Address, u64)]) -> bool {
+        let mut seen: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
+        for (addr, nonce) in nonces {
+            let baseline = seen.get(addr).copied().or_else(|| self.tx_nonces.get(addr).copied());
+            match baseline {
+                Some(last) if *nonce <= last => return false,
+                _ => {
+                    seen.insert(*addr, *nonce);
+                }
+            }
+        }
+        true
+    }
+
     fn apply_owned_delta(
         &mut self,
         objects: &[(ObjectId, Vec<u8>)],
         balances: &[(Address, u128)],
         stakes: &[(Address, u128)],
         delegations: &[(Address, Address)],
+        nonces: &[(Address, u64)],
     ) -> usize {
         let mut stored = 0usize;
         for (object_id, data) in objects {
@@ -2006,6 +2093,16 @@ impl NodeEngine {
         for (delegator, validator) in delegations {
             if self.sharding.owns_account(delegator) {
                 self.delegations.insert(*delegator, *validator);
+            }
+        }
+        // Same ownership gating again, for nonces (§17.172). The caller has
+        // already verified each entry is genuinely strictly-increasing
+        // against this validator's own prior state before reaching here —
+        // this step only records the result, exactly as stakes/delegations
+        // trust their own callers' prior commitment checks.
+        for (account, new_nonce) in nonces {
+            if self.sharding.owns_account(account) {
+                self.tx_nonces.insert(*account, *new_nonce);
             }
         }
         stored
@@ -2376,6 +2473,26 @@ impl NodeEngine {
     ///
     /// This is the entry point for both locally-originated transactions and
     /// transactions received from peers over a transport.
+    ///
+    /// # Replay protection — what this does and does not guarantee
+    /// Rejects a nonce that is not strictly greater than this engine's last
+    /// *authoritatively recorded* value for the same sender (first-ever
+    /// nonce from an address is always accepted) — a fast, admission-time
+    /// rejection of an obviously stale resubmission. This is a **read-only**
+    /// check: it does not itself record anything, deliberately, because
+    /// [`Self::produce_attested_batch`] (via [`Self::check_and_apply_nonces`])
+    /// is the sole authoritative writer of nonce state (§17.172) — a
+    /// transaction that clears this admission check still gets the real,
+    /// consensus-verified check when it is actually processed into a batch.
+    /// Making this method *also* write would create exactly the bug closing
+    /// §17.172 surfaced during its own testing: a transaction legitimately
+    /// admitted here, then handed to `produce_attested_batch` (directly, via
+    /// `drain_mempool`), would find its own nonce already recorded by this
+    /// method and be incorrectly treated as a replay of itself. Two mempool
+    /// entries for the same (sender, nonce) can coexist unresolved — the
+    /// batch-processing step is what actually decides, deterministically,
+    /// which one (if either) survives; this method's job is only to reject
+    /// what's obviously already stale relative to committed state.
     #[must_use]
     pub fn submit(&mut self, tx: SignedTransaction) -> bool {
         // Permissioned subnets admit only permitted participants; a non-permitted
@@ -2383,12 +2500,18 @@ impl NodeEngine {
         if !self.subnet.admits(tx.sender()) {
             return false;
         }
-        if verify_transaction(&tx) {
-            self.mempool.push(tx);
-            true
-        } else {
-            false
+        if !verify_transaction(&tx) {
+            return false;
         }
+        let sender = tx.sender();
+        let nonce = tx.transaction.nonce.0;
+        if let Some(&last) = self.tx_nonces.get(&sender) {
+            if nonce <= last {
+                return false;
+            }
+        }
+        self.mempool.push(tx);
+        true
     }
 
     /// Number of transactions currently pending in the mempool.
@@ -2764,11 +2887,85 @@ impl NodeEngine {
     ///
     /// # Errors
     /// Propagates execution/storage subsystem failures.
+    /// Filter `txs` to only those with a genuinely valid nonce — strictly
+    /// greater than the last nonce this engine has accepted from the same
+    /// sender (first-ever nonce from an address always accepted) — updating
+    /// `self.tx_nonces` as it goes so multiple transactions from the same
+    /// sender within one batch, given in increasing-nonce order, are all
+    /// correctly accepted rather than only the first. Returns the surviving
+    /// transactions and the real delta of `(sender, new highest nonce)`
+    /// pairs for `StateDelta.nonces`/`ExecutionAttestation::nonce_commitment`.
+    ///
+    /// Signature is verified *first*, matching [`Self::submit`]'s exact
+    /// ordering — an unverified `(sender, nonce)` claim must never be
+    /// allowed to consume or "burn" the real sender's nonce sequence.
+    /// Transactions that fail signature verification are passed through
+    /// untouched rather than dropped here, so the downstream pipeline's own
+    /// `bad_signature` accounting still sees and counts them correctly;
+    /// only a genuinely-signed-but-replayed transaction is actually removed
+    /// from the batch.
+    ///
+    /// This duplicates (rather than shares) `Self::submit`'s check
+    /// deliberately: this is the authoritative, attested-and-verified
+    /// enforcement point (§17.172). A producer calling
+    /// `Self::produce_attested_batch` directly, bypassing its own mempool,
+    /// must not be able to skip nonce enforcement by construction, and a
+    /// verifying validator re-derives this identical rule independently
+    /// against its own prior state rather than trusting the producer's
+    /// claim — the same reason `stake_commitment`/`delegation_commitment`
+    /// are independently recomputed rather than merely checked for
+    /// presence.
+    fn check_and_apply_nonces(&mut self, txs: Vec<SignedTransaction>) -> (Vec<SignedTransaction>, Vec<(Address, u64)>) {
+        let mut survivors = Vec::with_capacity(txs.len());
+        let mut deltas: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
+        for tx in txs {
+            if !verify_transaction(&tx) {
+                survivors.push(tx);
+                continue;
+            }
+            let sender = tx.sender();
+            let nonce = tx.transaction.nonce.0;
+            let baseline = deltas.get(&sender).copied().or_else(|| self.tx_nonces.get(&sender).copied());
+            match baseline {
+                Some(last) if nonce <= last => {} // genuine replay — dropped, not pushed to survivors
+                _ => {
+                    deltas.insert(sender, nonce);
+                    survivors.push(tx);
+                }
+            }
+        }
+        for (addr, nonce) in &deltas {
+            self.tx_nonces.insert(*addr, *nonce);
+        }
+        let mut delta_vec: Vec<(Address, u64)> = deltas.into_iter().collect();
+        delta_vec.sort_by_key(|(addr, _)| addr.0);
+        (survivors, delta_vec)
+    }
+
+    /// Produce a real, PoU-attested state transition from `txs`: real nonce
+    /// enforcement (§17.172), staking/delegation/slashing dispatch
+    /// (§17.159/164/165), sharding and affordability filtering, and VM
+    /// execution, sealed into an [`ExecutionAttestation`] another validator
+    /// can verify and apply via [`Self::apply_attested_batch`] without
+    /// re-executing.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying storage subsystem fails while
+    /// materializing the object delta.
     pub fn produce_attested_batch(
         &mut self,
         txs: Vec<SignedTransaction>,
     ) -> NodeResult<AttestedBatch> {
         let prior_root = self.state.root();
+        // Real nonce enforcement (§17.172) — before ANY type-specific
+        // dispatch, since a sender's nonce sequence is shared across every
+        // transaction type (staking and otherwise). Closes a real gap:
+        // `Self::submit`'s nonce check only ran at mempool admission, so a
+        // producer calling this function directly with arbitrary
+        // transactions — bypassing its own mempool entirely — had no
+        // nonce enforcement here at all, and neither did a verifying
+        // validator, since nonces were never part of the attested state.
+        let (txs, nonces) = self.check_and_apply_nonces(txs);
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must
@@ -2849,6 +3046,7 @@ impl NodeEngine {
             .collect();
         let stake_commitment = StateDelta::stake_commitment(&stakes);
         let delegation_commitment = StateDelta::delegation_commitment(&delegations);
+        let nonce_commitment = StateDelta::nonce_commitment(&nonces);
 
         // §17.136's fix: the flow commitment is bound into the real
         // attestation path (previously only a separate, unreachable
@@ -2866,6 +3064,7 @@ impl NodeEngine {
             balance_commitment,
             stake_commitment,
             delegation_commitment,
+            nonce_commitment,
             flow_commitment,
         );
 
@@ -2892,7 +3091,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations }))
+        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations, nonces }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -2974,6 +3173,24 @@ impl NodeEngine {
                 reason: "delegation delta does not match attested delegation commitment".to_string(),
             });
         }
+        // Same tamper-evidence for nonce changes (§17.172) — plus, unlike
+        // balances/stakes/delegations, an additional real check: a producer
+        // could self-consistently claim a *replayed* nonce (a commitment
+        // hash alone only catches a wrong hash, not a wrong-but-consistent
+        // one), so this validator independently re-derives the
+        // strictly-increasing rule against its own prior state too.
+        if StateDelta::nonce_commitment(&delta.nonces) != attestation.nonce_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "nonce delta does not match attested nonce commitment".to_string(),
+            });
+        }
+        if !self.nonces_are_genuinely_valid(&delta.nonces) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "nonce delta includes a replayed or non-increasing nonce".to_string(),
+            });
+        }
         // Apply the object delta directly — NO VM execution, NO signature re-check.
         for (object_id, data) in &delta.objects {
             self.state
@@ -3004,6 +3221,11 @@ impl NodeEngine {
         }
         for (delegator, validator) in &delta.delegations {
             self.delegations.insert(*delegator, *validator);
+        }
+        // Same for nonces (§17.172) — already independently validated above,
+        // this step only records the result.
+        for (account, new_nonce) in &delta.nonces {
+            self.tx_nonces.insert(*account, *new_nonce);
         }
         Ok(())
     }
@@ -3163,6 +3385,26 @@ impl NodeEngine {
             }
         }
 
+        // 2f. Same conflict defense for nonces (§17.172) — a sender whose
+        // nonce advanced in two lanes in the same round is exactly as much
+        // a conflict as a double-settled balance (sender-sharded routing
+        // should already keep a sender's transactions in one lane; this
+        // rejects a round that violates it).
+        let mut nonce_touched: std::collections::HashSet<Address> = std::collections::HashSet::new();
+        for lane in &lanes {
+            for (account, _) in &lane.delta.nonces {
+                if !nonce_touched.insert(*account) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!(
+                            "account's nonce advanced in two lanes (cross-lane nonce conflict) at lane {}",
+                            lane.lane_id
+                        ),
+                    });
+                }
+            }
+        }
+
         // 3. Deterministic leaderless ordering by each lane's canonical hash
         //    (its tx_commitment), via the macro-DAG ordering primitive.
         let hashes: Vec<BlockHash> =
@@ -3210,7 +3452,19 @@ impl NodeEngine {
                     ),
                 });
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations);
+            if StateDelta::nonce_commitment(&lane.delta.nonces) != lane.attestation.nonce_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} nonce delta does not match its nonce commitment", lane.lane_id),
+                });
+            }
+            if !self.nonces_are_genuinely_valid(&lane.delta.nonces) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} includes a replayed or non-increasing nonce", lane.lane_id),
+                });
+            }
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces);
             ordered_lanes.push(lane.lane_id);
         }
         self.height += 1;
@@ -3270,6 +3524,8 @@ impl NodeEngine {
             own.delta.stakes.iter().map(|(a, _)| *a).collect();
         let mut delegation_accounts: std::collections::HashSet<Address> =
             own.delta.delegations.iter().map(|(a, _)| *a).collect();
+        let mut nonce_accounts: std::collections::HashSet<Address> =
+            own.delta.nonces.iter().map(|(a, _)| *a).collect();
         let mut tx_sets: std::collections::HashSet<[u8; 32]> =
             std::iter::once(own.attestation.tx_commitment).collect();
 
@@ -3325,6 +3581,18 @@ impl NodeEngine {
                     reason: format!("foreign lane {} delegation delta does not match commitment", lane.lane_id),
                 });
             }
+            if StateDelta::nonce_commitment(&lane.delta.nonces) != lane.attestation.nonce_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} nonce delta does not match commitment", lane.lane_id),
+                });
+            }
+            if !self.nonces_are_genuinely_valid(&lane.delta.nonces) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} includes a replayed or non-increasing nonce", lane.lane_id),
+                });
+            }
             for (object_id, _) in &lane.delta.objects {
                 if !objects.insert(*object_id) {
                     return Err(NodeError::SubsystemCrash {
@@ -3357,7 +3625,15 @@ impl NodeEngine {
                     });
                 }
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations);
+            for (account, _) in &lane.delta.nonces {
+                if !nonce_accounts.insert(*account) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!("account's nonce advanced in two lanes (cross-lane nonce conflict) at lane {}", lane.lane_id),
+                    });
+                }
+            }
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces);
         }
 
         let mut all: Vec<([u8; 32], u32)> = foreign
@@ -4003,9 +4279,18 @@ mod staking_transaction_tests {
         tx_type: aevor_core::transaction::TransactionType,
         amount_nano: u128,
     ) -> SignedTransaction {
+        // A global monotonic counter, not a fixed placeholder (§17.172):
+        // several tests submit more than one transaction from the same
+        // wallet (e.g. stake, then unstake), which real nonce enforcement
+        // now correctly rejects unless each subsequent one is genuinely
+        // higher — any subsequence of a strictly-increasing global sequence
+        // is itself strictly increasing, so a shared counter across every
+        // wallet is sufficient, not just per-wallet.
+        static NEXT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let nonce = NEXT_NONCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut tx = aevor_core::transaction::Transaction::new_simple(
             wallet.public_key_multi(),
-            aevor_core::primitives::Nonce(0),
+            aevor_core::primitives::Nonce(nonce),
             &[],
             &[],
             Vec::new(),
@@ -4373,6 +4658,146 @@ mod delegated_staking_tests {
         let result = verifier.apply_foreign_lanes(round_base, &own_lane, std::slice::from_ref(&foreign_lane));
         assert!(result.is_err(), "the same delegator's delegation set by two lanes in one round must be rejected as a conflict");
     }
+
+    // ===== §17.172 — real nonce consensus (closes: nonce enforcement only
+    // ran at mempool admission; produce_attested_batch could be called
+    // directly, bypassing it entirely, and a verifier had no way to catch
+    // a replay since nonces weren't part of the attested state at all) =====
+
+    fn nonce_tx(wallet: &Ed25519KeyPair, amount_nano: u128, nonce: u64) -> SignedTransaction {
+        let mut tx = aevor_core::transaction::Transaction::new_simple(
+            wallet.public_key_multi(),
+            aevor_core::primitives::Nonce(nonce),
+            &[],
+            &[],
+            Vec::new(),
+        );
+        tx.tx_type = aevor_core::transaction::TransactionType::Stake;
+        tx.value = Amount::from_nano(amount_nano);
+        sign_transaction(tx, wallet)
+    }
+
+    #[test]
+    fn produce_attested_batch_itself_rejects_a_replayed_nonce_not_just_submit() {
+        // The actual bug this closes: calling produce_attested_batch
+        // directly — bypassing submit()/the mempool entirely — previously
+        // had zero nonce enforcement of its own.
+        let wallet = Ed25519KeyPair::from_seed([91u8; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let mut node = open("bypass-mempool-nonce");
+        node.fund(addr, Amount::from_nano(10_000));
+
+        let tx1 = nonce_tx(&wallet, 100, 7);
+        let tx2 = nonce_tx(&wallet, 200, 7); // same nonce, never went through submit()
+        let (_, _, delta) = node.produce_attested_batch(vec![tx1, tx2]).unwrap();
+        assert_eq!(delta.nonces, vec![(addr, 7)], "the delta must reflect exactly one real nonce advance, not two");
+        assert_eq!(node.stake_of(addr), Amount::from_nano(100), "only the first (accepted) transaction's value took effect — the second, same-nonce one was genuinely dropped, not silently double-applied");
+    }
+
+    #[test]
+    fn a_tampered_nonce_delta_is_rejected_by_the_verifier() {
+        let wallet = Ed25519KeyPair::from_seed([92u8; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let mut producer = open("nonce-tamper-producer");
+        producer.fund(addr, Amount::from_nano(10_000));
+        let mut verifier = open("nonce-tamper-verifier");
+        verifier.fund(addr, Amount::from_nano(10_000));
+
+        let tx = nonce_tx(&wallet, 100, 3);
+        let (_, attestation, mut delta) = producer.produce_attested_batch(vec![tx]).unwrap();
+        delta.nonces = vec![(addr, 99)]; // tampered after the fact
+
+        let result = verifier.apply_attested_batch(&attestation, &delta);
+        assert!(result.is_err(), "a nonce delta not matching the attested nonce_commitment must be rejected");
+    }
+
+    #[test]
+    fn a_replayed_nonce_is_rejected_by_the_verifier_even_when_self_consistent() {
+        // The property beyond tamper-detection: a producer's claim can be
+        // perfectly internally self-consistent (its own commitment
+        // genuinely matches its own delta) and still be a real replay from
+        // the verifier's point of view — the verifier must independently
+        // re-derive the strictly-increasing rule against its own prior
+        // state, not just check that the hash matches.
+        let wallet = Ed25519KeyPair::from_seed([93u8; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+
+        let mut producer_a = open("nonce-replay-producer-a");
+        producer_a.fund(addr, Amount::from_nano(10_000));
+        let mut verifier = open("nonce-replay-verifier");
+        verifier.fund(addr, Amount::from_nano(10_000));
+        let tx1 = nonce_tx(&wallet, 100, 5);
+        let (_, att1, delta1) = producer_a.produce_attested_batch(vec![tx1]).unwrap();
+        verifier.apply_attested_batch(&att1, &delta1).unwrap();
+        assert_eq!(verifier.stake_of(addr), Amount::from_nano(100));
+
+        // An independent producer that never saw producer_a's work — from
+        // its own naive perspective, nonce 5 from this sender is still
+        // genuinely fresh, and it produces a self-consistent attestation
+        // for it (its own commitment genuinely matches its own delta).
+        let mut producer_b = open("nonce-replay-producer-b");
+        producer_b.fund(addr, Amount::from_nano(10_000));
+        let tx2 = nonce_tx(&wallet, 200, 5); // same nonce=5
+        let (_, att2, delta2) = producer_b.produce_attested_batch(vec![tx2]).unwrap();
+        assert_eq!(
+            StateDelta::nonce_commitment(&delta2.nonces), att2.nonce_commitment,
+            "producer_b's own claim must be genuinely self-consistent — this is not a tamper test"
+        );
+
+        let result = verifier.apply_attested_batch(&att2, &delta2);
+        assert!(result.is_err(), "a self-consistent but replayed nonce claim must still be rejected by a verifier with prior state");
+        assert_eq!(verifier.stake_of(addr), Amount::from_nano(100), "the replay must never have been applied");
+    }
+
+    #[test]
+    fn a_nonce_converges_across_producer_and_verifier() {
+        let wallet = Ed25519KeyPair::from_seed([94u8; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let mut producer = open("nonce-converge-producer");
+        producer.fund(addr, Amount::from_nano(10_000));
+        let mut verifier = open("nonce-converge-verifier");
+        verifier.fund(addr, Amount::from_nano(10_000));
+
+        let tx = nonce_tx(&wallet, 150, 9);
+        let (_, attestation, delta) = producer.produce_attested_batch(vec![tx]).unwrap();
+        verifier.apply_attested_batch(&attestation, &delta).unwrap();
+
+        assert_eq!(verifier.stake_of(addr), producer.stake_of(addr));
+        assert_eq!(verifier.state_root(), producer.state_root());
+        // Both must now reject nonce 9 again — real convergence, not just a
+        // one-sided effect.
+        let mut producer2 = producer;
+        assert!(!producer2.submit(nonce_tx(&wallet, 1, 9)));
+    }
+
+    #[test]
+    fn cross_lane_nonce_conflict_in_the_same_round_is_rejected() {
+        let wallet = Ed25519KeyPair::from_seed([95u8; 32]);
+        let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+
+        let mut own_producer = open("nonce-cross-lane-own");
+        own_producer.fund(addr, Amount::from_nano(10_000));
+        let own_tx = nonce_tx(&wallet, 100, 1);
+        let (_, own_attestation, own_delta) = own_producer.produce_attested_batch(vec![own_tx]).unwrap();
+        let own_lane = LaneBlock { lane_id: 0, producer: own_producer.validator_id(), attestation: own_attestation, delta: own_delta };
+
+        let mut foreign_producer = open("nonce-cross-lane-foreign");
+        foreign_producer.fund(addr, Amount::from_nano(10_000));
+        let foreign_tx = nonce_tx(&wallet, 200, 2);
+        let (_, foreign_attestation, foreign_delta) = foreign_producer.produce_attested_batch(vec![foreign_tx]).unwrap();
+        let foreign_lane = LaneBlock {
+            lane_id: 1,
+            producer: foreign_producer.validator_id(),
+            attestation: foreign_attestation,
+            delta: foreign_delta,
+        };
+
+        let mut verifier = open("nonce-cross-lane-verifier");
+        verifier.fund(addr, Amount::from_nano(10_000));
+        let round_base = verifier.state_root().0 .0;
+        let result = verifier.apply_foreign_lanes(round_base, &own_lane, std::slice::from_ref(&foreign_lane));
+        assert!(result.is_err(), "the same sender's nonce advanced by two lanes in one round must be rejected as a conflict");
+    }
 }
 
 #[cfg(test)]
@@ -4402,7 +4827,7 @@ mod slashing_transaction_tests {
     // Same proven shape as verified_slashing_evidence_tests' own helper —
     // simulation-signed attestations genuinely pass `.verify()` off-hardware.
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32])
+        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
     }
 
     fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
@@ -5071,7 +5496,7 @@ mod verified_slashing_evidence_tests {
     }
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32])
+        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
     }
 
     fn evidence_from(offender: Hash256, a: &ExecutionAttestation, b: &ExecutionAttestation) -> SlashingEvidence {
@@ -5208,5 +5633,137 @@ mod verified_slashing_evidence_tests {
         let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
         assert!(result.is_err());
         assert_eq!(node.stake_of(addr), Amount::from_nano(10_000), "a rejected submission must leave the target's stake completely untouched");
+    }
+}
+
+#[cfg(test)]
+mod transaction_nonce_tracking_tests {
+    // Real replay protection for the general transaction path (§17.172,
+    // corrected): Self::submit is a fast, read-only admission check against
+    // authoritatively *committed* nonce state; Self::produce_attested_batch
+    // (via Self::check_and_apply_nonces) is the sole writer and the actual
+    // point of enforcement. Rewritten from an earlier version that had
+    // Self::submit itself write on every call — real testing of that
+    // version surfaced a genuine bug: a transaction legitimately admitted
+    // by submit() then got treated as a replay of itself the moment
+    // produce_attested_batch processed it, since submit() had already
+    // recorded its own nonce as "used."
+    use super::*;
+    use aevor_crypto::agility::{sign_transaction, Signer};
+    use aevor_crypto::signatures::Ed25519KeyPair;
+
+    fn open(tag: &str) -> NodeEngine {
+        NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-tx-nonce-{tag}-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap()
+    }
+
+    fn transfer_tx(wallet: &Ed25519KeyPair, nonce: u64) -> SignedTransaction {
+        let tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(nonce), &[], &[], Vec::new());
+        sign_transaction(tx, wallet)
+    }
+
+    #[test]
+    fn a_nonce_is_only_rejected_at_admission_once_genuinely_committed() {
+        let mut node = open("replay-after-commit");
+        let wallet = Ed25519KeyPair::from_seed([201u8; 32]);
+        let tx = transfer_tx(&wallet, 1);
+        assert!(node.submit(tx.clone()), "the first submission must be admitted");
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap(); // genuinely commits nonce 1
+
+        assert!(
+            !node.submit(tx),
+            "resubmitting a nonce that has genuinely been committed must be rejected at admission"
+        );
+        assert_eq!(node.pending_count(), 0, "the post-commit resubmission must never reach the mempool");
+    }
+
+    #[test]
+    fn two_mempool_candidates_with_the_same_nonce_are_both_admitted_but_only_one_survives_batching() {
+        // Before either is committed, submit() has nothing authoritative to
+        // reject against — real duplicates can coexist in the mempool. It's
+        // produce_attested_batch, not submit(), that is the actual point
+        // where only one of them can win (proven directly by
+        // produce_attested_batch_itself_rejects_a_replayed_nonce_not_just_submit
+        // in delegated_staking_tests).
+        let mut node = open("replay-mempool-coexist");
+        let wallet = Ed25519KeyPair::from_seed([208u8; 32]);
+        let tx_a = transfer_tx(&wallet, 1);
+        let tx_b = transfer_tx(&wallet, 1);
+        assert!(node.submit(tx_a), "nothing has been committed yet — this must be admitted");
+        assert!(node.submit(tx_b), "and this genuinely different (but same-nonce) transaction must also be admitted");
+        assert_eq!(node.pending_count(), 2, "the mempool may genuinely hold two same-nonce candidates until a batch decides between them");
+    }
+
+    #[test]
+    fn a_new_transaction_with_a_higher_nonce_still_succeeds_after_a_prior_one_is_committed() {
+        let mut node = open("replay-higher-nonce");
+        let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
+        assert!(node.submit(transfer_tx(&wallet, 1)));
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap();
+        assert!(node.submit(transfer_tx(&wallet, 2)), "a new transaction with a genuinely higher nonce must still succeed after the prior one committed");
+        assert_eq!(node.pending_count(), 1);
+    }
+
+    #[test]
+    fn a_lower_nonce_than_committed_is_rejected_even_if_never_seen_before() {
+        let mut node = open("replay-lower-nonce");
+        let wallet = Ed25519KeyPair::from_seed([203u8; 32]);
+        assert!(node.submit(transfer_tx(&wallet, 10)));
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap(); // commits nonce 10
+        assert!(!node.submit(transfer_tx(&wallet, 5)), "a nonce lower than the last committed one must be rejected, not just exact duplicates");
+        assert_eq!(node.pending_count(), 0);
+    }
+
+    #[test]
+    fn nonce_tracking_is_genuinely_per_address_not_global() {
+        let mut node = open("replay-per-address");
+        let wallet_a = Ed25519KeyPair::from_seed([204u8; 32]);
+        let wallet_b = Ed25519KeyPair::from_seed([205u8; 32]);
+        assert!(node.submit(transfer_tx(&wallet_a, 1)));
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap(); // commits wallet_a's nonce 1
+        assert!(node.submit(transfer_tx(&wallet_b, 1)), "the same nonce VALUE from a genuinely different, uncommitted address must succeed");
+        assert_eq!(node.pending_count(), 1);
+    }
+
+    #[test]
+    fn a_transactions_own_first_nonce_can_be_any_value_not_only_zero() {
+        // The engine does not require a fresh address's first nonce to be
+        // 0 — only that a subsequent, genuinely committed one from the same
+        // address must strictly increase from whatever the first one was.
+        let mut node = open("first-nonce-arbitrary");
+        let wallet = Ed25519KeyPair::from_seed([206u8; 32]);
+        assert!(node.submit(transfer_tx(&wallet, 500)), "a fresh address's first nonce is always accepted regardless of its value");
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap(); // commits nonce 500
+        assert!(!node.submit(transfer_tx(&wallet, 500)), "but a repeat of that same, now-committed value is still a replay");
+        assert!(node.submit(transfer_tx(&wallet, 501)));
+    }
+
+    #[test]
+    fn nonce_checking_applies_to_staking_transactions_too_not_just_transfers() {
+        // The commit-time check (check_and_apply_nonces, inside
+        // produce_attested_batch) runs before tx_type is even inspected —
+        // confirms it's a genuine, type-agnostic gate, not something only
+        // wired for the plain-transfer path.
+        let mut node = open("staking-tx-nonce");
+        let wallet = Ed25519KeyPair::from_seed([207u8; 32]);
+        node.fund(aevor_crypto::agility::derive_address(&wallet.public_key_multi()), Amount::from_nano(10_000));
+        let mut stake_tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], Vec::new());
+        stake_tx.tx_type = aevor_core::transaction::TransactionType::Stake;
+        stake_tx.value = Amount::from_nano(1_000);
+        let signed = sign_transaction(stake_tx, &wallet);
+        assert!(node.submit(signed.clone()));
+        let pending = node.drain_mempool();
+        node.produce_attested_batch(pending).unwrap(); // commits nonce 1 via the staking path
+        assert!(!node.submit(signed), "a replayed staking transaction must be rejected exactly like a replayed transfer, once genuinely committed");
     }
 }

@@ -118,11 +118,12 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         let tx: SignedTransaction = serde_json::from_str(&req.signed_transaction_json)
             .map_err(|e| Status::invalid_argument(format!("invalid transaction JSON: {e}")))?;
         let reply = if req.network.is_empty() {
-            self.bridge.submit(&tx).map_err(|e| Status::internal(e.to_string()))?
+            self.bridge.clone().submit_async(tx).await.map_err(|e| Status::internal(e.to_string()))?
         } else {
             self.multi_network_bridge_for(&req.network)
                 .map_err(|e| *e)?
-                .submit(&tx)
+                .submit_async(tx)
+                .await
                 .map_err(|e| Status::internal(e.to_string()))?
         };
         Ok(Response::new(SubmitTransactionResponse {
@@ -143,11 +144,12 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
             .ok_or_else(|| Status::invalid_argument("object id must be 64 hex characters"))?;
         let id = ObjectId(Hash256(bytes));
         let reply = if req.network.is_empty() {
-            self.bridge.query_object(id).map_err(|e| Status::internal(e.to_string()))?
+            self.bridge.clone().query_object_async(id).await.map_err(|e| Status::internal(e.to_string()))?
         } else {
             self.multi_network_bridge_for(&req.network)
                 .map_err(|e| *e)?
-                .query_object(id)
+                .query_object_async(id)
+                .await
                 .map_err(|e| Status::internal(e.to_string()))?
         };
         Ok(match reply.value {

@@ -24,7 +24,7 @@
 //! not mangle or reject them first.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use aevor_api::grpc::proto::aevor_server::Aevor;
 use aevor_api::grpc::proto::SubmitTransactionRequest;
@@ -58,11 +58,11 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 /// own doc, dropping it without calling `shutdown()` leaves the accept loop
 /// running in the background for the rest of this short-lived test process,
 /// exactly the same convention `node/tests/end_to_end.rs` already relies on.
-fn real_node(tag: &str) -> (Arc<Mutex<NodeEngine>>, SocketAddr) {
+fn real_node(tag: &str) -> (Arc<RwLock<NodeEngine>>, SocketAddr) {
     let dir = temp_dir(tag);
     let engine = NodeEngine::open(dir, Address::from_bytes([1u8; 32]), PrivacyLevel::Public, SecurityLevel::Minimal)
         .expect("node opens");
-    let engine = Arc::new(Mutex::new(engine));
+    let engine = Arc::new(RwLock::new(engine));
     let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let server = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).expect("server binds");
     let addr = server.addr();
@@ -84,8 +84,8 @@ fn staking_tx(wallet: &Ed25519KeyPair, tx_type: TransactionType, payload: Vec<u8
 /// `slashing_transaction_tests` module builds: two attestations from the
 /// same producer/prior_root that disagree on `new_root`.
 fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
-    let att_a = ExecutionAttestation::seal(offender, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32]);
-    let att_b = ExecutionAttestation::seal(offender, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32]);
+    let att_a = ExecutionAttestation::seal(offender, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32]);
+    let att_b = ExecutionAttestation::seal(offender, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32]);
     SlashingEvidence {
         offender,
         evidence_type: SlashingEvidenceType::Equivocation,
@@ -104,7 +104,7 @@ async fn rest_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-stake");
     let wallet = Ed25519KeyPair::from_seed([31u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
     let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 4_000, 0);
@@ -125,7 +125,7 @@ async fn rest_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     // above genuinely reached over TCP — proving this isn't just "REST
     // returned 200", but that the transaction actually landed in the real
     // node's real mempool.
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     assert_eq!(pending.len(), 1, "the transaction REST admitted must genuinely be sitting in the real node's mempool");
     eng.produce_attested_batch(pending).expect("batch must apply");
@@ -137,7 +137,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-delegate");
     let wallet = Ed25519KeyPair::from_seed([32u8; 32]);
     let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(delegator, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(delegator, Amount::from_nano(10_000));
     let validator = Address::from_bytes([44u8; 32]);
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
@@ -152,7 +152,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), axum::http::StatusCode::OK);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
     assert_eq!(eng.delegation_of(delegator), Some(validator), "the real node must record the delegation the REST call carried");
@@ -165,7 +165,7 @@ async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let offender = Hash256([77u8; 32]);
     let offender_addr = Address::from_bytes(offender.0);
     {
-        let mut eng = engine.lock().unwrap();
+        let mut eng = engine.write().unwrap();
         eng.fund(offender_addr, Amount::from_nano(10_000));
         eng.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
     }
@@ -185,7 +185,7 @@ async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), axum::http::StatusCode::OK, "REST must genuinely admit a real Slash transaction");
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
     assert!(
@@ -207,7 +207,7 @@ async fn grpc_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("grpc-stake");
     let wallet = Ed25519KeyPair::from_seed([34u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
 
     let svc = grpc_service_over(node_addr);
     let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 3_000, 0);
@@ -219,7 +219,7 @@ async fn grpc_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
         .into_inner();
     assert!(resp.admitted);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     assert_eq!(pending.len(), 1);
     eng.produce_attested_batch(pending).expect("batch must apply");
@@ -231,7 +231,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("grpc-delegate");
     let wallet = Ed25519KeyPair::from_seed([35u8; 32]);
     let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.lock().unwrap().fund(delegator, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(delegator, Amount::from_nano(10_000));
     let validator = Address::from_bytes([55u8; 32]);
 
     let svc = grpc_service_over(node_addr);
@@ -244,7 +244,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
         .into_inner();
     assert!(resp.admitted);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
     assert_eq!(eng.delegation_of(delegator), Some(validator));
@@ -257,7 +257,7 @@ async fn grpc_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let offender = Hash256([88u8; 32]);
     let offender_addr = Address::from_bytes(offender.0);
     {
-        let mut eng = engine.lock().unwrap();
+        let mut eng = engine.write().unwrap();
         eng.fund(offender_addr, Amount::from_nano(10_000));
         eng.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
     }
@@ -275,11 +275,46 @@ async fn grpc_submits_a_real_slash_that_takes_effect_on_the_real_node() {
         .into_inner();
     assert!(resp.admitted);
 
-    let mut eng = engine.lock().unwrap();
+    let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
     assert!(
         eng.stake_of(offender_addr) < Amount::from_nano(10_000),
         "the offender's real stake on the real node must have genuinely been reduced by a gRPC-submitted slash"
+    );
+}
+
+// ============================================================
+// Connection pooling — RestBridge::over_tcp/over_tls hold a real pool of
+// independent connections, not one, so concurrent callers don't all queue
+// behind a single client-side connection (additional to, and distinct
+// from, connection *reuse* proven in api_tls_bridge.rs — reuse means one
+// connection survives across many requests; pooling means many requests
+// can be genuinely in flight to the node at once).
+// ============================================================
+
+#[tokio::test]
+async fn rest_bridge_pool_spreads_across_multiple_real_connections_and_reuses_them() {
+    let dir = temp_dir("pool-proof");
+    let engine = NodeEngine::open(dir, Address::from_bytes([1u8; 32]), PrivacyLevel::Public, SecurityLevel::Minimal).expect("node opens");
+    let engine = Arc::new(RwLock::new(engine));
+    let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let server = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).expect("server binds");
+    let node_addr = server.addr();
+
+    let bridge = Arc::new(RestBridge::over_tcp(node_addr));
+    assert_eq!(server.connections_accepted(), 0, "no connection yet");
+
+    // 20 sequential requests, round-robin across an 8-connection pool,
+    // must touch every slot at least once (0..7 repeats within the first 8
+    // calls) and then genuinely reuse each one on every later visit.
+    for _ in 0..20 {
+        let result = bridge.clone().query_object_async(aevor_core::primitives::ObjectId(Hash256([0u8; 32]))).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    assert_eq!(
+        server.connections_accepted(), 8,
+        "20 requests through a real 8-connection pool must accept exactly 8 real connections — proving the pool genuinely spreads across independent connections (not silently collapsing to one) and genuinely reuses each one afterward (not opening a new one per request, which would show 20)"
     );
 }

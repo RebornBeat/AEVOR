@@ -176,7 +176,7 @@ impl ValidatorNetwork {
     /// # Known limitation, stated honestly rather than hidden
     /// Each round holds `engine`'s lock for its *entire* duration, including
     /// [`run_round`]'s internal poll-and-wait for peers' lanes — so any other
-    /// caller sharing the same `Arc<Mutex<NodeEngine>>` (notably the RPC
+    /// caller sharing the same `Arc<RwLock<NodeEngine>>` (notably the RPC
     /// server, `node::server::NodeServer`) is blocked from handling requests
     /// for up to `cfg.poll * cfg.max_polls` per round. Splitting `run_round`
     /// into a produce-and-broadcast phase (needs the lock only briefly) and a
@@ -191,7 +191,7 @@ impl ValidatorNetwork {
     #[must_use]
     pub fn run_continuous(
         self,
-        engine: std::sync::Arc<std::sync::Mutex<NodeEngine>>,
+        engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
         cfg: RoundConfig,
         round_interval: std::time::Duration,
     ) -> SyncHandle {
@@ -210,10 +210,10 @@ impl ValidatorNetwork {
                     return;
                 }
                 let my_txs = {
-                    let mut e = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut e = engine.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                     e.drain_mempool()
                 };
-                let mut e = engine.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut e = engine.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let _ = network.run_round(&mut e, &cfg, my_txs);
                 // A round's outcome (converged, or quorum-timeout) is
                 // deliberately not treated as fatal — a timed-out round
@@ -261,6 +261,7 @@ mod tests {
                 [4u8; 32],
                 [5u8; 32],
                 [6u8; 32],
+                [8u8; 32],
                 [7u8; 32],
             ),
             delta: StateDelta::default(),
@@ -304,15 +305,15 @@ mod tests {
         let net_a = ValidatorNetwork::bind(addr_a, vec![addr_b]).unwrap();
         let net_b = ValidatorNetwork::bind(addr_b, vec![addr_a]).unwrap();
 
-        let engine_a = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("conv-a")));
-        let engine_b = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("conv-b")));
+        let engine_a = std::sync::Arc::new(std::sync::RwLock::new(temp_engine("conv-a")));
+        let engine_b = std::sync::Arc::new(std::sync::RwLock::new(temp_engine("conv-b")));
 
         // Fund a wallet identically on both, matching what a shared genesis
         // would provide in a real deployment.
         let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-        engine_a.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
-        engine_b.lock().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
+        engine_a.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
+        engine_b.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
 
         let round_interval = std::time::Duration::from_millis(50);
         let cfg_a = RoundConfig {
@@ -337,7 +338,7 @@ mod tests {
                 &wallet,
             )
         };
-        assert!(engine_a.lock().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
+        assert!(engine_a.write().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
 
         let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, round_interval);
         let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, round_interval);
@@ -349,10 +350,10 @@ mod tests {
         handle_a.shutdown();
         handle_b.shutdown();
 
-        let root_a = engine_a.lock().unwrap().state_root();
-        let root_b = engine_b.lock().unwrap().state_root();
+        let root_a = engine_a.write().unwrap().state_root();
+        let root_b = engine_b.write().unwrap().state_root();
         assert_eq!(root_a, root_b, "two validators driven purely by run_continuous over real TCP must converge to the same state root");
-        assert_eq!(engine_a.lock().unwrap().height(), engine_b.lock().unwrap().height(), "and the same height");
+        assert_eq!(engine_a.write().unwrap().height(), engine_b.write().unwrap().height(), "and the same height");
     }
 
     #[test]
@@ -360,7 +361,7 @@ mod tests {
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
         let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let net = ValidatorNetwork::bind(SocketAddr::new(lo, 0), vec![]).unwrap();
-        let engine = std::sync::Arc::new(std::sync::Mutex::new(temp_engine("shutdown-proof")));
+        let engine = std::sync::Arc::new(std::sync::RwLock::new(temp_engine("shutdown-proof")));
         let cfg = RoundConfig {
             lane_id: 0,
             producer: aevor_core::primitives::Hash256([1u8; 32]),
@@ -370,11 +371,11 @@ mod tests {
         };
         let handle = net.run_continuous(engine.clone(), cfg, std::time::Duration::from_millis(20));
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let height_before_shutdown = engine.lock().unwrap().height();
+        let height_before_shutdown = engine.write().unwrap().height();
         handle.shutdown(); // joins — genuinely waits for the loop to exit
-        let height_at_shutdown = engine.lock().unwrap().height();
+        let height_at_shutdown = engine.write().unwrap().height();
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let height_after_waiting = engine.lock().unwrap().height();
+        let height_after_waiting = engine.write().unwrap().height();
         assert!(height_before_shutdown > 0, "sanity: the loop must have actually run at least one round before shutdown");
         assert_eq!(
             height_at_shutdown, height_after_waiting,

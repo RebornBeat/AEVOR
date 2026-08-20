@@ -204,10 +204,61 @@ pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Either kind of stream a [`TcpNodeConnection`] can hold open, so
+/// [`TcpNodeConnection::round_trip`] can reuse whichever one it already has
+/// without the caller needing to know which.
+enum PersistentStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Read for PersistentStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for PersistentStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
 /// A `NodeConnection` that talks to a node over TCP.
 ///
-/// Each call opens a short connection, sends one request frame, and reads one
-/// response frame (HTTP/1.0-style). Persistent connections are a refinement.
+/// Holds one real, persistent connection open and reuses it across calls —
+/// established lazily on first use, transparently reconnected on any
+/// failure (including the server closing an idle connection after its own
+/// read timeout, which is expected and not treated as an error). This
+/// closes what used to be a real, named simplification here ("each call
+/// opens a short connection... persistent connections are a refinement"):
+/// opening a fresh TCP connection — and, with TLS on, a full handshake —
+/// for every single request is the dominant per-request cost at any real
+/// request rate, several orders of magnitude more than the actual node-side
+/// work (signature verification and a mempool push) it's paying for. The
+/// wire protocol already supported this — [`node::server::NodeServer`]'s own
+/// `handle_connection`/`handle_tls_connection` loop over a connection until
+/// the client closes it or goes idle past the configured timeout; only the
+/// client was closing after one round trip regardless.
+///
+/// The inner `Mutex` is not for cross-thread contention (callers needing
+/// genuine concurrent access already go through [`crate::exec::NodeConnection`]
+/// implementors wrapped in their own outer lock, e.g. `RestBridge`'s
+/// `Mutex<C>`) — it exists so a `&self` method ([`NodeConnection::query_object`]
+/// takes `&self`, not `&mut self`) can still update the held connection,
+/// without changing that trait's signature.
 pub struct TcpNodeConnection {
     addr: SocketAddr,
     /// Real, opt-in TLS (§17.163) — `None` (via [`Self::connect`]) means
@@ -216,13 +267,14 @@ pub struct TcpNodeConnection {
     /// handshake, with the server's certificate verified against a pinned
     /// fingerprint (`aevor_client::tls::pinned_client_config`).
     tls_config: Option<std::sync::Arc<rustls::ClientConfig>>,
+    stream: std::sync::Mutex<Option<PersistentStream>>,
 }
 
 impl TcpNodeConnection {
     /// Create a connection targeting a node's request/response address.
     #[must_use]
     pub fn connect(addr: SocketAddr) -> Self {
-        Self { addr, tls_config: None }
+        Self { addr, tls_config: None, stream: std::sync::Mutex::new(None) }
     }
 
     /// Like [`Self::connect`], but every request is sent over a real TLS
@@ -230,19 +282,15 @@ impl TcpNodeConnection {
     /// build one with [`crate::tls::pinned_client_config`].
     #[must_use]
     pub fn connect_tls(addr: SocketAddr, tls_config: std::sync::Arc<rustls::ClientConfig>) -> Self {
-        Self { addr, tls_config: Some(tls_config) }
+        Self { addr, tls_config: Some(tls_config), stream: std::sync::Mutex::new(None) }
     }
 
-    fn round_trip(&self, request: &NodeRequest) -> ClientResult<NodeResponse> {
-        let bytes = bincode::serialize(request)
-            .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-        let response_bytes = match &self.tls_config {
+    fn connect_new(&self) -> ClientResult<PersistentStream> {
+        match &self.tls_config {
             None => {
-                let mut stream = TcpStream::connect(self.addr)
+                let stream = TcpStream::connect(self.addr)
                     .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-                write_frame(&mut stream, &bytes)
-                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-                read_frame(&mut stream).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?
+                Ok(PersistentStream::Plain(stream))
             }
             Some(tls_config) => {
                 let tcp_stream = TcpStream::connect(self.addr)
@@ -253,11 +301,37 @@ impl TcpNodeConnection {
                 let server_name = rustls::pki_types::ServerName::IpAddress(self.addr.ip().into());
                 let conn = rustls::ClientConnection::new(tls_config.clone(), server_name)
                     .map_err(|e| ClientError::InvalidResponse { reason: format!("TLS handshake setup failed: {e}") })?;
-                let mut tls_stream = rustls::StreamOwned::new(conn, tcp_stream);
-                write_frame(&mut tls_stream, &bytes)
-                    .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
-                read_frame(&mut tls_stream).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?
+                Ok(PersistentStream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp_stream))))
             }
+        }
+    }
+
+    /// One request/response over `stream`, real I/O, no reconnect logic —
+    /// [`Self::round_trip`] is what decides whether a failure here means
+    /// "reconnect and retry."
+    fn try_once(stream: &mut PersistentStream, bytes: &[u8]) -> ClientResult<Vec<u8>> {
+        write_frame(stream, bytes).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+        read_frame(stream).map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })
+    }
+
+    fn round_trip(&self, request: &NodeRequest) -> ClientResult<NodeResponse> {
+        let bytes = bincode::serialize(request)
+            .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })?;
+        let mut guard = self.stream.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(self.connect_new()?);
+        }
+        // The common, fast path: reuse the connection already open. Any
+        // failure here — the server timed out an idle connection, a
+        // transient network error, the very first use of a never-connected
+        // stream is impossible by construction above — gets exactly one
+        // real reconnect-and-retry, not a silent swallow and not an
+        // unbounded retry loop.
+        let response_bytes = if let Ok(bytes) = Self::try_once(guard.as_mut().expect("just set above"), &bytes) {
+            bytes
+        } else {
+            *guard = Some(self.connect_new()?);
+            Self::try_once(guard.as_mut().expect("just set above"), &bytes)?
         };
         bincode::deserialize(&response_bytes)
             .map_err(|e| ClientError::InvalidResponse { reason: e.to_string() })

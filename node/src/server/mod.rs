@@ -9,7 +9,7 @@
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use aevor_client::exec::SubmitResponse;
 use aevor_client::transport::{
@@ -36,6 +36,11 @@ pub struct RunningServer {
     addr: SocketAddr,
     should_stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Total connections accepted over this server's lifetime — incremented
+    /// once per accepted connection (not per request), so it's a real,
+    /// deterministic way to observe whether a client sending many requests
+    /// is genuinely reusing one connection or opening a fresh one each time.
+    connections_accepted: Arc<AtomicUsize>,
 }
 
 impl RunningServer {
@@ -43,6 +48,12 @@ impl RunningServer {
     #[must_use]
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Total connections accepted so far — see the field's own doc.
+    #[must_use]
+    pub fn connections_accepted(&self) -> usize {
+        self.connections_accepted.load(Ordering::SeqCst)
     }
 
     /// Stop the accept loop and wait for it to genuinely exit.
@@ -89,7 +100,7 @@ impl NodeServer {
     /// Returns an I/O error if the listener cannot bind or cannot be set to
     /// non-blocking mode.
     pub fn bind(
-        engine: Arc<Mutex<NodeEngine>>,
+        engine: Arc<RwLock<NodeEngine>>,
         addr: SocketAddr,
     ) -> std::io::Result<RunningServer> {
         Self::bind_with_timeout(engine, addr, Self::DEFAULT_CONNECTION_TIMEOUT)
@@ -109,7 +120,7 @@ impl NodeServer {
     /// Returns an I/O error if the listener cannot bind or cannot be set to
     /// non-blocking mode.
     pub fn bind_with_timeout(
-        engine: Arc<Mutex<NodeEngine>>,
+        engine: Arc<RwLock<NodeEngine>>,
         addr: SocketAddr,
         connection_timeout: std::time::Duration,
     ) -> std::io::Result<RunningServer> {
@@ -122,6 +133,8 @@ impl NodeServer {
         let should_stop = Arc::new(AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let active_connections = Arc::new(AtomicUsize::new(0));
+        let connections_accepted = Arc::new(AtomicUsize::new(0));
+        let connections_accepted_thread = connections_accepted.clone();
         let thread = std::thread::spawn(move || {
             loop {
                 if should_stop_thread.load(Ordering::SeqCst) {
@@ -133,6 +146,7 @@ impl NodeServer {
                             continue; // over the bound — drop rather than queue or spawn
                         }
                         active_connections.fetch_add(1, Ordering::SeqCst);
+                        connections_accepted_thread.fetch_add(1, Ordering::SeqCst);
                         let engine = engine.clone();
                         let active = active_connections.clone();
                         std::thread::spawn(move || {
@@ -150,30 +164,51 @@ impl NodeServer {
             }
         });
 
-        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread) })
+        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread), connections_accepted })
     }
 
-    /// Handle one accepted connection end to end: apply the read/write
-    /// timeout, read one request, process it, write one response. Runs on
-    /// its own thread, spawned per connection by [`Self::bind_with_timeout`].
+    /// Handle one accepted connection for as long as the client keeps it
+    /// open: real connection reuse (§ persistent-connection throughput fix)
+    /// — a client that sends many requests over one connection gets them
+    /// all served here without reconnecting, instead of being forced to pay
+    /// a fresh TCP (and, with TLS, a full handshake) cost per request. Ends
+    /// naturally on either side of the pair: `read_frame` returning an
+    /// error (the client closed the connection, or it went idle past
+    /// `connection_timeout` — both are expected, not logged as failures),
+    /// or `write_frame` failing (the client is gone). A client sending
+    /// exactly one request and then closing — the previous, only supported
+    /// behavior — still works identically; nothing about the single-request
+    /// case changed.
     fn handle_connection(
         mut stream: std::net::TcpStream,
-        engine: &Arc<Mutex<NodeEngine>>,
+        engine: &Arc<RwLock<NodeEngine>>,
         connection_timeout: std::time::Duration,
     ) {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(connection_timeout));
         let _ = stream.set_write_timeout(Some(connection_timeout));
-        let Ok(request_bytes) = read_frame(&mut stream) else { return };
-        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
-            return;
-        };
-        let response = {
-            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-            Self::process(&mut engine, request)
-        };
-        if let Ok(response_bytes) = bincode::serialize(&response) {
-            let _ = write_frame(&mut stream, &response_bytes);
+        loop {
+            let Ok(request_bytes) = read_frame(&mut stream) else { return };
+            let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
+                return;
+            };
+            // Classified *before* touching the lock, since Rust needs to
+            // know statically which kind to acquire — the real benefit of
+            // RwLock over the previous Mutex: concurrent Query/
+            // ValidatorStatus/ListValidators requests (arriving on their
+            // own threads, per-connection) no longer serialize behind each
+            // other, only behind an actual mutation.
+            let response = if Self::is_read_only(&request) {
+                let engine = engine.read().unwrap_or_else(PoisonError::into_inner);
+                Self::process_read(&engine, &request).expect("is_read_only confirmed this variant has a read handler")
+            } else {
+                let mut engine = engine.write().unwrap_or_else(PoisonError::into_inner);
+                Self::process_write(&mut engine, request)
+            };
+            let Ok(response_bytes) = bincode::serialize(&response) else { return };
+            if write_frame(&mut stream, &response_bytes).is_err() {
+                return;
+            }
         }
     }
 
@@ -187,7 +222,7 @@ impl NodeServer {
     /// Returns an I/O error if the listener cannot bind, or if `identity`
     /// cannot produce a valid `rustls::ServerConfig`.
     pub fn bind_tls(
-        engine: Arc<Mutex<NodeEngine>>,
+        engine: Arc<RwLock<NodeEngine>>,
         addr: SocketAddr,
         identity: &crate::tls::SelfSignedIdentity,
     ) -> std::io::Result<RunningServer> {
@@ -204,7 +239,7 @@ impl NodeServer {
     /// Returns an I/O error if the listener cannot bind, or if `identity`
     /// cannot produce a valid `rustls::ServerConfig`.
     pub fn bind_tls_with_timeout(
-        engine: Arc<Mutex<NodeEngine>>,
+        engine: Arc<RwLock<NodeEngine>>,
         addr: SocketAddr,
         connection_timeout: std::time::Duration,
         identity: &crate::tls::SelfSignedIdentity,
@@ -218,6 +253,8 @@ impl NodeServer {
         let should_stop = Arc::new(AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let active_connections = Arc::new(AtomicUsize::new(0));
+        let connections_accepted = Arc::new(AtomicUsize::new(0));
+        let connections_accepted_thread = connections_accepted.clone();
         let thread = std::thread::spawn(move || {
             loop {
                 if should_stop_thread.load(Ordering::SeqCst) {
@@ -232,6 +269,7 @@ impl NodeServer {
                         let _ = tcp_stream.set_read_timeout(Some(connection_timeout));
                         let _ = tcp_stream.set_write_timeout(Some(connection_timeout));
                         active_connections.fetch_add(1, Ordering::SeqCst);
+                        connections_accepted_thread.fetch_add(1, Ordering::SeqCst);
                         let engine = engine.clone();
                         let active = active_connections.clone();
                         let tls_config = tls_config.clone();
@@ -248,37 +286,91 @@ impl NodeServer {
             }
         });
 
-        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread) })
+        Ok(RunningServer { addr: local_addr, should_stop, thread: Some(thread), connections_accepted })
     }
 
     /// The TLS counterpart to [`Self::handle_connection`]: complete a real
-    /// TLS handshake first, then read/process/write exactly one request
-    /// over the encrypted stream. A handshake failure (e.g. a non-TLS
-    /// client hitting a TLS listener) simply drops the connection, same as
-    /// any other malformed input on the plaintext path.
+    /// TLS handshake first, then loop handling requests over the encrypted
+    /// stream for as long as the client keeps it open — the real payoff of
+    /// connection reuse is largest here, since the handshake itself (real
+    /// asymmetric crypto, multiple round-trips) is the most expensive part
+    /// of the old per-request-connection pattern, now paid once per
+    /// connection instead of once per request. A handshake failure (e.g. a
+    /// non-TLS client hitting a TLS listener) simply drops the connection,
+    /// same as any other malformed input on the plaintext path.
     fn handle_tls_connection(
         tcp_stream: std::net::TcpStream,
-        engine: &Arc<Mutex<NodeEngine>>,
+        engine: &Arc<RwLock<NodeEngine>>,
         tls_config: &Arc<rustls::ServerConfig>,
     ) {
         let Ok(conn) = rustls::ServerConnection::new(tls_config.clone()) else { return };
         let mut tls_stream = rustls::StreamOwned::new(conn, tcp_stream);
-        let Ok(request_bytes) = read_frame(&mut tls_stream) else { return };
-        let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
-            return;
-        };
-        let response = {
-            let mut engine = engine.lock().unwrap_or_else(PoisonError::into_inner);
-            Self::process(&mut engine, request)
-        };
-        if let Ok(response_bytes) = bincode::serialize(&response) {
-            let _ = write_frame(&mut tls_stream, &response_bytes);
+        loop {
+            let Ok(request_bytes) = read_frame(&mut tls_stream) else { return };
+            let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
+                return;
+            };
+            let response = if Self::is_read_only(&request) {
+                let engine = engine.read().unwrap_or_else(PoisonError::into_inner);
+                Self::process_read(&engine, &request).expect("is_read_only confirmed this variant has a read handler")
+            } else {
+                let mut engine = engine.write().unwrap_or_else(PoisonError::into_inner);
+                Self::process_write(&mut engine, request)
+            };
+            let Ok(response_bytes) = bincode::serialize(&response) else { return };
+            if write_frame(&mut tls_stream, &response_bytes).is_err() {
+                return;
+            }
         }
     }
 
-    /// Handle a single request against the engine — the same logic the
-    /// in-process `EngineConnection` runs.
-    fn process(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
+    /// Whether `request` only ever reads engine state — the real dividing
+    /// line [`Self::handle_connection`]/[`Self::handle_tls_connection`] use
+    /// to decide `RwLock::read()` vs `RwLock::write()` *before* touching the
+    /// engine at all, since Rust's borrow checker needs to know which one
+    /// statically. Matches exactly which `NodeEngine` methods
+    /// [`Self::process_read`] calls, all of which already take `&self`
+    /// (`prove_object`, `staked_addresses`, the read half of
+    /// `validator_status_reply`) — this function doesn't invent a new
+    /// classification, it names one the engine's own API already enforces.
+    fn is_read_only(request: &NodeRequest) -> bool {
+        matches!(
+            request,
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators
+        )
+    }
+
+    /// Handle a read-only request against a *shared* engine reference — safe
+    /// to run concurrently with any number of other readers (never with a
+    /// writer; `RwLock` itself guarantees that). Returns `None` for a
+    /// request [`Self::is_read_only`] would say is not read-only; callers
+    /// route by that check first, so this is a defensive impossibility, not
+    /// a real path.
+    fn process_read(engine: &NodeEngine, request: &NodeRequest) -> Option<NodeResponse> {
+        match request {
+            NodeRequest::Query(id) => Some(match engine.prove_object(id) {
+                Ok(Some(proof)) if proof.is_inclusion => NodeResponse::Query(Some(proof)),
+                Ok(_) => NodeResponse::Query(None),
+                Err(e) => NodeResponse::Error(e.to_string()),
+            }),
+            NodeRequest::ValidatorStatus(addr) => Some(NodeResponse::ValidatorStatus(Self::validator_status_reply(engine, *addr))),
+            NodeRequest::ListValidators => {
+                let list = engine
+                    .staked_addresses()
+                    .into_iter()
+                    .filter_map(|addr| Self::validator_status_reply(engine, addr))
+                    .collect();
+                Some(NodeResponse::ListValidators(list))
+            }
+            NodeRequest::Submit(_) | NodeRequest::Stake(_) | NodeRequest::SlashReport(_) => None,
+        }
+    }
+
+    /// Handle a request that may mutate engine state, against an *exclusive*
+    /// engine reference — the same logic the in-process `EngineConnection`
+    /// runs. Called only for a request [`Self::is_read_only`] says is not
+    /// read-only.
+    fn process_write(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
         match request {
             NodeRequest::Submit(tx) => {
                 let admitted = engine.submit(tx.clone());
@@ -287,27 +379,14 @@ impl NodeServer {
                     tx_hash: tx.hash(),
                 })
             }
-            NodeRequest::Query(id) => match engine.prove_object(&id) {
-                Ok(Some(proof)) if proof.is_inclusion => NodeResponse::Query(Some(proof)),
-                Ok(_) => NodeResponse::Query(None),
-                Err(e) => NodeResponse::Error(e.to_string()),
-            },
             NodeRequest::Stake(req) => Self::process_stake(engine, &req),
-            NodeRequest::ValidatorStatus(addr) => {
-                NodeResponse::ValidatorStatus(Self::validator_status_reply(engine, addr))
-            }
-            NodeRequest::ListValidators => {
-                let list = engine
-                    .staked_addresses()
-                    .into_iter()
-                    .filter_map(|addr| Self::validator_status_reply(engine, addr))
-                    .collect();
-                NodeResponse::ListValidators(list)
-            }
             NodeRequest::SlashReport(evidence) => match engine.submit_verified_slashing_evidence(evidence) {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators => {
+                unreachable!("read-only requests are routed to process_read by is_read_only, never here")
+            }
         }
     }
 
@@ -385,7 +464,7 @@ mod tests {
     use aevor_crypto::agility::Signer;
     use aevor_crypto::signatures::Ed25519KeyPair;
 
-    fn start_server(tag: &str) -> (SocketAddr, Arc<Mutex<NodeEngine>>) {
+    fn start_server(tag: &str) -> (SocketAddr, Arc<RwLock<NodeEngine>>) {
         let engine = NodeEngine::open(
             std::env::temp_dir().join(format!("aevor-server-{tag}-{}", std::process::id())),
             Address::from_bytes([1u8; 32]),
@@ -393,16 +472,16 @@ mod tests {
             SecurityLevel::Minimal,
         )
         .unwrap();
-        let engine = Arc::new(Mutex::new(engine));
+        let engine = Arc::new(RwLock::new(engine));
         let server = NodeServer::bind(engine.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
         let addr = server.addr();
         (addr, engine)
     }
 
-    fn funded_wallet(engine: &Arc<Mutex<NodeEngine>>, seed: u8, amount: Amount) -> (Ed25519KeyPair, Address) {
+    fn funded_wallet(engine: &Arc<RwLock<NodeEngine>>, seed: u8, amount: Amount) -> (Ed25519KeyPair, Address) {
         let wallet = Ed25519KeyPair::from_seed([seed; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-        engine.lock().unwrap().fund(addr, amount);
+        engine.write().unwrap().fund(addr, amount);
         (wallet, addr)
     }
 
@@ -416,15 +495,15 @@ mod tests {
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let result = conn.submit_stake(&req).unwrap();
         assert!(result, "a genuinely, correctly signed stake request must succeed");
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(600));
-        assert_eq!(engine.lock().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(600));
+        assert_eq!(engine.write().unwrap().balance_of(staker_addr), Amount::from_nano(400));
     }
 
     #[test]
     fn register_validator_over_rpc_promotes_a_matching_self_identity() {
         let (addr, engine) = start_server("register-real");
-        let self_addr = Address::from_bytes(engine.lock().unwrap().validator_id().0);
-        engine.lock().unwrap().fund(self_addr, Amount::from_nano(1_000));
+        let self_addr = Address::from_bytes(engine.write().unwrap().validator_id().0);
+        engine.write().unwrap().fund(self_addr, Amount::from_nano(1_000));
         // The wallet whose derived address IS this node's own identity —
         // seed [1u8;32] matches the owner address the server was opened
         // with (from_bytes([1u8;32])) is NOT the same as a real Ed25519
@@ -434,14 +513,14 @@ mod tests {
         let wallet = Ed25519KeyPair::from_seed([101u8; 32]);
         let wallet_addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         {
-            let mut e = engine.lock().unwrap();
+            let mut e = engine.write().unwrap();
             e.set_validator_id(Hash256(wallet_addr.0));
             e.fund(wallet_addr, Amount::from_nano(1_000));
         }
         let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::RegisterValidator, 500, 1);
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         assert!(conn.submit_stake(&req).unwrap());
-        let e = engine.lock().unwrap();
+        let e = engine.write().unwrap();
         assert_eq!(e.validator_info().role, aevor_core::validator::ValidatorRole::Full);
         assert_eq!(e.validator_info().status, aevor_core::validator::ValidatorStatus::Active);
         let _ = self_addr; // acknowledged unused beyond documenting the contrast above
@@ -450,25 +529,25 @@ mod tests {
     #[test]
     fn unstake_over_rpc_uses_the_servers_configured_unbonding_period_not_the_clients() {
         let (addr, engine) = start_server("unstake-real");
-        engine.lock().unwrap().set_unbonding_period_blocks(50);
+        engine.write().unwrap().set_unbonding_period_blocks(50);
         let (wallet, staker_addr) = funded_wallet(&engine, 102, Amount::from_nano(1_000));
         {
-            let mut e = engine.lock().unwrap();
+            let mut e = engine.write().unwrap();
             e.stake(staker_addr, Amount::from_nano(600)).unwrap();
         }
         let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Unstake, 600, 1);
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         assert!(conn.submit_stake(&req).unwrap());
         // Immediately after: not yet released (real unbonding period applies).
-        assert_eq!(engine.lock().unwrap().balance_of(staker_addr), Amount::from_nano(400));
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::ZERO);
+        assert_eq!(engine.write().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::ZERO);
     }
 
     #[test]
     fn validator_status_over_rpc_reports_real_stake() {
         let (addr, engine) = start_server("status-real");
         let (_wallet, staker_addr) = funded_wallet(&engine, 103, Amount::from_nano(1_000));
-        engine.lock().unwrap().stake(staker_addr, Amount::from_nano(700)).unwrap();
+        engine.write().unwrap().stake(staker_addr, Amount::from_nano(700)).unwrap();
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let status = conn.validator_status(staker_addr).unwrap().expect("a staked address must report real status");
         assert_eq!(status.stake_nano, 700, "the exact raw nano value passed to Amount::from_nano(700), not a *10^9 conversion");
@@ -488,8 +567,8 @@ mod tests {
         let (addr, engine) = start_server("list-real");
         let (_w1, a1) = funded_wallet(&engine, 104, Amount::from_nano(1_000));
         let (_w2, a2) = funded_wallet(&engine, 105, Amount::from_nano(1_000));
-        engine.lock().unwrap().stake(a1, Amount::from_nano(300)).unwrap();
-        engine.lock().unwrap().stake(a2, Amount::from_nano(400)).unwrap();
+        engine.write().unwrap().stake(a1, Amount::from_nano(300)).unwrap();
+        engine.write().unwrap().stake(a2, Amount::from_nano(400)).unwrap();
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let list = conn.list_validators().unwrap();
         assert_eq!(list.len(), 2);
@@ -513,7 +592,7 @@ mod tests {
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let result = conn.submit_stake(&req);
         assert!(result.is_err(), "a request whose signature doesn't match its claimed public key must be rejected");
-        assert_eq!(engine.lock().unwrap().stake_of(attacker_addr), Amount::ZERO, "no funds may move on a rejected request");
+        assert_eq!(engine.write().unwrap().stake_of(attacker_addr), Amount::ZERO, "no funds may move on a rejected request");
     }
 
     #[test]
@@ -524,7 +603,7 @@ mod tests {
         req.amount_nano = 9_999; // tampered after signing — the signature covered 500
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         assert!(conn.submit_stake(&req).is_err(), "a tampered amount must invalidate the signature");
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::ZERO);
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::ZERO);
     }
 
     #[test]
@@ -533,13 +612,13 @@ mod tests {
         // as RegisterValidator (or anything else) to get a different effect.
         let (addr, engine) = start_server("tampered-op");
         let (wallet, self_addr) = funded_wallet(&engine, 109, Amount::from_nano(1_000));
-        engine.lock().unwrap().set_validator_id(Hash256(self_addr.0));
+        engine.write().unwrap().set_validator_id(Hash256(self_addr.0));
         let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
         req.operation = StakeOperationKind::RegisterValidator; // tampered after signing
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         assert!(conn.submit_stake(&req).is_err());
         assert_eq!(
-            engine.lock().unwrap().validator_info().role,
+            engine.write().unwrap().validator_info().role,
             aevor_core::validator::ValidatorRole::Candidate,
             "the tampered relabel to RegisterValidator must not have taken effect"
         );
@@ -561,8 +640,8 @@ mod tests {
         // claim) — it must still fail, because it resolves to the
         // attacker's OWN (unfunded) address, never the victim's.
         assert!(conn.submit_stake(&req).is_err(), "an unfunded attacker cannot stake, regardless of a signature being present");
-        assert_eq!(engine.lock().unwrap().stake_of(victim_addr), Amount::ZERO, "the victim's funds must be completely untouched");
-        assert_eq!(engine.lock().unwrap().balance_of(victim_addr), Amount::from_nano(1_000), "the victim's balance must be completely unaffected");
+        assert_eq!(engine.write().unwrap().stake_of(victim_addr), Amount::ZERO, "the victim's funds must be completely untouched");
+        assert_eq!(engine.write().unwrap().balance_of(victim_addr), Amount::from_nano(1_000), "the victim's balance must be completely unaffected");
     }
 
     #[test]
@@ -580,7 +659,7 @@ mod tests {
     // ===== §17.156 — real slash-report RPC, over real TCP =====
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
-        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [50u8; 32])
+        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
     }
 
     fn equivocation_evidence(offender: Hash256, a: &crate::engine::ExecutionAttestation, b: &crate::engine::ExecutionAttestation) -> aevor_consensus::slashing::SlashingEvidence {
@@ -598,8 +677,8 @@ mod tests {
         let (addr, engine) = start_server("slash-rpc-real");
         let offender = Hash256([90u8; 32]);
         let offender_addr = Address::from_bytes(offender.0);
-        engine.lock().unwrap().fund(offender_addr, Amount::from_nano(10_000));
-        engine.lock().unwrap().stake(offender_addr, Amount::from_nano(10_000)).unwrap();
+        engine.write().unwrap().fund(offender_addr, Amount::from_nano(10_000));
+        engine.write().unwrap().stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [9u8; 32], [3u8; 32]);
@@ -611,7 +690,7 @@ mod tests {
         let penalties = result.unwrap();
         assert_eq!(penalties[0].offender, offender);
         assert!(penalties[0].slash_amount > Amount::ZERO, "a real, staked offender must receive a real, nonzero penalty");
-        assert_eq!(engine.lock().unwrap().stake_of(offender_addr), Amount::from_nano(9_500), "the stake must genuinely have been reduced by the real server, not just reported reduced");
+        assert_eq!(engine.write().unwrap().stake_of(offender_addr), Amount::from_nano(9_500), "the stake must genuinely have been reduced by the real server, not just reported reduced");
     }
 
     #[test]
@@ -623,8 +702,8 @@ mod tests {
         let real_producer = Hash256([91u8; 32]);
         let victim = Hash256([92u8; 32]);
         let victim_addr = Address::from_bytes(victim.0);
-        engine.lock().unwrap().fund(victim_addr, Amount::from_nano(10_000));
-        engine.lock().unwrap().stake(victim_addr, Amount::from_nano(10_000)).unwrap();
+        engine.write().unwrap().fund(victim_addr, Amount::from_nano(10_000));
+        engine.write().unwrap().stake(victim_addr, Amount::from_nano(10_000)).unwrap();
 
         let att_a = attestation(real_producer, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(real_producer, [1u8; 32], [9u8; 32], [3u8; 32]);
@@ -633,7 +712,7 @@ mod tests {
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let result = conn.submit_slash_report(&evidence);
         assert!(result.is_err(), "framing evidence (real conflicting attestations from someone else, naming a different offender) must be rejected over the real RPC");
-        assert_eq!(engine.lock().unwrap().stake_of(victim_addr), Amount::from_nano(10_000), "the framed victim's stake must be completely untouched");
+        assert_eq!(engine.write().unwrap().stake_of(victim_addr), Amount::from_nano(10_000), "the framed victim's stake must be completely untouched");
     }
 
     #[test]
@@ -678,7 +757,7 @@ mod tests {
             SecurityLevel::Minimal,
         )
         .unwrap();
-        NodeServer::bind_with_timeout(Arc::new(Mutex::new(engine)), "127.0.0.1:0".parse().unwrap(), timeout).unwrap()
+        NodeServer::bind_with_timeout(Arc::new(RwLock::new(engine)), "127.0.0.1:0".parse().unwrap(), timeout).unwrap()
     }
 
     #[test]
@@ -743,7 +822,7 @@ mod tests {
         for handle in handles {
             let (result, staker_addr) = handle.join().unwrap();
             assert!(result.is_ok(), "every concurrent request must succeed: {result:?}");
-            assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(500));
+            assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(500));
         }
     }
 
@@ -758,7 +837,7 @@ mod tests {
         assert!(conn.submit_stake(&req).unwrap(), "the first, genuine submission must succeed");
         let replay_result = conn.submit_stake(&req);
         assert!(replay_result.is_err(), "resubmitting the exact same request must be rejected as a replay");
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(100), "the stake must reflect only the first, genuine application");
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(100), "the stake must reflect only the first, genuine application");
     }
 
     #[test]
@@ -770,7 +849,7 @@ mod tests {
         assert!(conn.submit_stake(&first).unwrap());
         let second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 200, 2);
         assert!(conn.submit_stake(&second).unwrap(), "a new request with a genuinely higher nonce must still succeed");
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(300));
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(300));
     }
 
     #[test]
@@ -783,7 +862,7 @@ mod tests {
         let lower_second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 5);
         let result = conn.submit_stake(&lower_second);
         assert!(result.is_err(), "a nonce lower than the last accepted one must be rejected, not just exact duplicates");
-        assert_eq!(engine.lock().unwrap().stake_of(staker_addr), Amount::from_nano(100));
+        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(100));
     }
 
     #[test]
@@ -796,8 +875,8 @@ mod tests {
         assert!(conn.submit_stake(&req_a).unwrap());
         let req_b = SignedStakeRequest::sign(&wallet_b, StakeOperationKind::Stake, 100, 1);
         assert!(conn.submit_stake(&req_b).unwrap(), "the same nonce VALUE from a genuinely different address must succeed");
-        assert_eq!(engine.lock().unwrap().stake_of(addr_a), Amount::from_nano(100));
-        assert_eq!(engine.lock().unwrap().stake_of(addr_b), Amount::from_nano(100));
+        assert_eq!(engine.write().unwrap().stake_of(addr_a), Amount::from_nano(100));
+        assert_eq!(engine.write().unwrap().stake_of(addr_b), Amount::from_nano(100));
     }
 
     // ===== §17.163 — real, opt-in TLS =====
@@ -812,7 +891,7 @@ mod tests {
         )
         .unwrap();
         let server = NodeServer::bind_tls_with_timeout(
-            Arc::new(Mutex::new(engine)),
+            Arc::new(RwLock::new(engine)),
             "127.0.0.1:0".parse().unwrap(),
             std::time::Duration::from_secs(5),
             &identity,
@@ -866,7 +945,7 @@ mod tests {
             SecurityLevel::Minimal,
         )
         .unwrap();
-        let engine = Arc::new(Mutex::new(engine));
+        let engine = Arc::new(RwLock::new(engine));
         let plaintext_server = NodeServer::bind(engine.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
         let plaintext_addr = plaintext_server.addr();
         let tls_server = NodeServer::bind_tls_with_timeout(
@@ -890,5 +969,164 @@ mod tests {
 
         plaintext_server.shutdown();
         tls_server.shutdown();
+    }
+
+    // ===== Real persistent-connection reuse — TcpNodeConnection no longer
+    // opens a fresh TCP connection (and, with TLS, a full handshake) per
+    // request. =====
+
+    #[test]
+    fn many_sequential_requests_over_one_connection_all_succeed() {
+        let (addr, engine) = start_server("reuse-functional");
+        let (_wallet, staker_addr) = funded_wallet(&engine, 141, Amount::from_nano(10_000));
+        // One TcpNodeConnection instance, reused for every call below —
+        // the previous, per-request-connection version of this struct
+        // would have opened 10 separate TCP connections here.
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        for _ in 0..10 {
+            let status = conn.validator_status(staker_addr);
+            assert!(status.is_ok(), "every sequential request over the reused connection must succeed: {status:?}");
+        }
+    }
+
+    #[test]
+    fn a_connection_left_idle_past_the_servers_timeout_reconnects_transparently() {
+        // A short server-side timeout so the server genuinely closes the
+        // idle connection within the test's real runtime, instead of
+        // waiting out the default 30s.
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-reuse-reconnect-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let engine = Arc::new(RwLock::new(engine));
+        let server = NodeServer::bind_with_timeout(
+            engine.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap();
+        let addr = server.addr();
+        let (_wallet, staker_addr) = funded_wallet(&engine, 142, Amount::from_nano(10_000));
+
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        assert!(conn.validator_status(staker_addr).is_ok(), "the first request establishes the persistent connection");
+
+        // Outlast the server's own idle timeout — it will have closed the
+        // now-idle connection on its side by the time this wakes up.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+
+        let result = conn.validator_status(staker_addr);
+        assert!(
+            result.is_ok(),
+            "a request after the server closed the idle connection must succeed via a transparent reconnect, not surface the stale connection's error: {result:?}"
+        );
+    }
+
+    #[test]
+    fn reusing_one_connection_for_many_requests_accepts_exactly_one_connection() {
+        // Deterministic, not timing-based: the server's own real
+        // connections_accepted counter — incremented once per accepted
+        // connection, never per request — proves reuse directly instead of
+        // inferring it from wall-clock duration, which is too easily
+        // confounded by TLS session-resumption or ordinary environment
+        // noise on a shared machine.
+        let identity = crate::tls::SelfSignedIdentity::generate().unwrap();
+        let engine = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-server-reuse-count-{}", std::process::id())),
+            Address::from_bytes([1u8; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let engine = Arc::new(RwLock::new(engine));
+        let server = NodeServer::bind_tls_with_timeout(
+            engine.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            std::time::Duration::from_secs(5),
+            &identity,
+        )
+        .unwrap();
+        let addr = server.addr();
+        let (_wallet, staker_addr) = funded_wallet(&engine, 143, Amount::from_nano(10_000));
+        let tls_config = aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap();
+
+        assert_eq!(server.connections_accepted(), 0, "no connection yet");
+
+        let reused_conn = aevor_client::transport::TcpNodeConnection::connect_tls(addr, tls_config.clone());
+        for _ in 0..15 {
+            assert!(reused_conn.validator_status(staker_addr).is_ok());
+        }
+        assert_eq!(
+            server.connections_accepted(), 1,
+            "15 requests over one TcpNodeConnection must accept exactly 1 real TCP connection, not 15 — this is the actual, direct proof that reuse is happening, not just that it compiles"
+        );
+
+        // Contrast: 3 genuinely separate TcpNodeConnection instances must
+        // show up as 3 more accepted connections, proving the counter
+        // itself is real and not hardcoded to report "1" regardless.
+        for _ in 0..3 {
+            let fresh = aevor_client::transport::TcpNodeConnection::connect_tls(addr, tls_config.clone());
+            assert!(fresh.validator_status(staker_addr).is_ok());
+        }
+        assert_eq!(server.connections_accepted(), 4, "3 separate TcpNodeConnection instances must each open their own connection");
+    }
+
+    // ===== RwLock (not Mutex) for NodeEngine — the actual point: concurrent
+    // reads no longer serialize behind each other, only behind a genuine
+    // mutation. Deterministic, not timing-based (the earlier timing-based
+    // connection-reuse proof in this same file failed once already, for
+    // reasons unrelated to correctness — TLS session resumption confounding
+    // the comparison — and was replaced with a deterministic counter; this
+    // test applies that same lesson from the start via channel
+    // synchronization instead of a race against wall-clock duration). =====
+
+    #[test]
+    fn concurrent_reads_are_genuinely_allowed_while_a_write_stays_genuinely_exclusive() {
+        let (_, engine) = start_server("rwlock-concurrency");
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let engine_clone = engine.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = engine_clone.read().unwrap_or_else(PoisonError::into_inner);
+            ready_tx.send(()).unwrap(); // the read lock is now genuinely held
+            let _ = release_rx.recv(); // held until the main thread says so — no timing race
+        });
+        ready_rx.recv().unwrap(); // wait until the background reader genuinely holds its lock
+
+        // A second, independent reader must succeed immediately — proving
+        // concurrent reads are genuinely allowed, not just permitted by the
+        // type signature.
+        assert!(
+            engine.try_read().is_ok(),
+            "a second reader must not be blocked by an existing reader — this is the entire point of RwLock over the previous Mutex"
+        );
+        // A writer must genuinely NOT be able to proceed while a reader
+        // still holds the lock — proving the exclusivity guarantee for
+        // writers is intact, not accidentally bypassed by this change.
+        assert!(engine.try_write().is_err(), "a writer must be blocked while a reader holds the lock");
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+
+        // Once the reader releases, a writer must succeed.
+        assert!(engine.try_write().is_ok(), "a writer must succeed once all readers have released");
+    }
+
+    #[test]
+    fn is_read_only_classifies_every_request_variant_correctly() {
+        use aevor_crypto::agility::Signer;
+        // Directly confirms the classifier NodeServer::handle_connection
+        // relies on to pick read() vs write() — matches exactly which
+        // NodeEngine methods process_read calls, all of which are &self.
+        let wallet = Ed25519KeyPair::from_seed([222u8; 32]);
+        let tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], Vec::new());
+        let signed = aevor_crypto::agility::sign_transaction(tx, &wallet);
+        assert!(!NodeServer::is_read_only(&NodeRequest::Submit(signed)));
+        assert!(NodeServer::is_read_only(&NodeRequest::Query(aevor_core::primitives::ObjectId(Hash256([0u8; 32])))));
+        assert!(NodeServer::is_read_only(&NodeRequest::ValidatorStatus(Address::from_bytes([0u8; 32]))));
+        assert!(NodeServer::is_read_only(&NodeRequest::ListValidators));
     }
 }

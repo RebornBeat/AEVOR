@@ -528,10 +528,10 @@ fn client_submits_and_queries_over_real_socket() {
     use aevor_client::transport::TcpNodeConnection;
     use node::server::NodeServer;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, RwLock};
 
     let dir = temp_dir("client-socket");
-    let engine = Arc::new(Mutex::new(open_node(&dir)));
+    let engine = Arc::new(RwLock::new(open_node(&dir)));
     let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
     let server = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).unwrap();
     let server_addr = server.addr();
@@ -547,7 +547,7 @@ fn client_submits_and_queries_over_real_socket() {
 
     // Node produces a block from its mempool (locking the shared engine).
     {
-        let mut eng = engine.lock().unwrap();
+        let mut eng = engine.write().unwrap();
         let out = eng.produce_block().unwrap();
         assert_eq!(out.accepted, 1);
     }

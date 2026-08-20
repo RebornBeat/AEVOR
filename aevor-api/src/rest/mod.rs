@@ -99,36 +99,75 @@ pub struct QueryReply {
 /// makes the bridge testable at all — a hard-coded `TcpNodeConnection` field
 /// could only be tested over a live port.
 ///
-/// `Mutex`-guarded because `submit_transaction` takes `&mut self` (each round
-/// trip is a request/response pair) while an HTTP framework serves requests
-/// concurrently across many callers.
+/// Holds a small pool of independent connections, not one — every request
+/// through a bridge previously serialized behind one shared connection
+/// (client-side, distinct from and additional to §17.171's fix, which made
+/// each individual connection reusable rather than reconnecting per
+/// request; §17.173's `RwLock` conversion, which allows the *node* to
+/// process concurrent reads, still can't help if every request has to wait
+/// in line to reach the node in the first place). `Mutex`-guarded per slot
+/// because `submit_transaction` takes `&mut self` while an HTTP framework
+/// serves requests concurrently across many callers; round-robin selection
+/// spreads concurrent callers across the pool instead of all queueing on
+/// one connection.
 pub struct RestBridge<C: NodeConnection> {
-    connection: Mutex<C>,
+    connections: Vec<Mutex<C>>,
+    next: std::sync::atomic::AtomicUsize,
 }
 
+/// Real connections held per bridge for the production TCP/TLS
+/// constructors ([`RestBridge::over_tcp`]/[`RestBridge::over_tls`]).
+/// [`RestBridge::new`] (used by tests and any other `NodeConnection`
+/// implementor) remains a pool of exactly one, unchanged from before this —
+/// pooling is additive to the production path, not a breaking change to
+/// the generic one.
+const POOL_SIZE: usize = 8;
+
 impl RestBridge<TcpNodeConnection> {
-    /// Build a bridge to the node listening at `node_addr`.
+    /// Build a bridge to the node listening at `node_addr`, backed by a
+    /// real pool of [`POOL_SIZE`] independent connections.
     #[must_use]
     pub fn over_tcp(node_addr: SocketAddr) -> Self {
-        Self::new(TcpNodeConnection::connect(node_addr))
+        Self::pooled((0..POOL_SIZE).map(|_| TcpNodeConnection::connect(node_addr)).collect())
     }
 
-    /// Build a bridge to the node listening at `node_addr`, over a real TLS
-    /// handshake verified against `tls_config`'s pinned fingerprint — the
-    /// counterpart to [`Self::over_tcp`] for a node running with `--tls`.
+    /// Like [`Self::over_tcp`], but every connection in the pool goes over
+    /// a real TLS handshake, verified against `tls_config`'s pinned
+    /// fingerprint — the counterpart to [`Self::over_tcp`] for a node
+    /// running with `--tls`.
     #[must_use]
-    pub fn over_tls(node_addr: SocketAddr, tls_config: std::sync::Arc<rustls::ClientConfig>) -> Self {
-        Self::new(TcpNodeConnection::connect_tls(node_addr, tls_config))
+    pub fn over_tls(node_addr: SocketAddr, tls_config: &std::sync::Arc<rustls::ClientConfig>) -> Self {
+        Self::pooled((0..POOL_SIZE).map(|_| TcpNodeConnection::connect_tls(node_addr, tls_config.clone())).collect())
+    }
+
+    fn pooled(connections: Vec<TcpNodeConnection>) -> Self {
+        Self {
+            connections: connections.into_iter().map(Mutex::new).collect(),
+            next: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 }
 
 impl<C: NodeConnection> RestBridge<C> {
-    /// Build a bridge over any [`NodeConnection`] implementation.
+    /// Build a bridge over any single [`NodeConnection`] implementation — a
+    /// pool of exactly one. Real production pooling is
+    /// [`RestBridge::over_tcp`]/[`RestBridge::over_tls`]'s job specifically;
+    /// this constructor's behavior is unchanged from before pooling existed,
+    /// so every existing generic/test caller is unaffected.
     #[must_use]
     pub fn new(connection: C) -> Self {
         Self {
-            connection: Mutex::new(connection),
+            connections: vec![Mutex::new(connection)],
+            next: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Select the next connection in the pool, round-robin. `Relaxed` is
+    /// enough — this only needs to spread load, not establish any ordering
+    /// or synchronization guarantee between callers.
+    fn next_connection(&self) -> &Mutex<C> {
+        let idx = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % self.connections.len();
+        &self.connections[idx]
     }
 
     /// Forward an already-signed transaction to the node.
@@ -138,7 +177,7 @@ impl<C: NodeConnection> RestBridge<C> {
     /// reports an error.
     pub fn submit(&self, tx: &SignedTransaction) -> ClientResult<SubmitReply> {
         let mut conn = self
-            .connection
+            .next_connection()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let response = conn.submit_transaction(tx)?;
@@ -158,7 +197,7 @@ impl<C: NodeConnection> RestBridge<C> {
     /// verify, or a transport error.
     pub fn query_object(&self, id: ObjectId) -> ClientResult<QueryReply> {
         let conn = self
-            .connection
+            .next_connection()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match conn.query_object(id)? {
@@ -174,6 +213,49 @@ impl<C: NodeConnection> RestBridge<C> {
             }
             None => Ok(QueryReply { value: None }),
         }
+    }
+}
+
+impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
+    /// Async wrapper around [`Self::submit`] — moves the blocking node I/O
+    /// (a real TCP round-trip, `connection: Mutex<C>`) onto tokio's
+    /// blocking-task thread pool via `spawn_blocking`, rather than running
+    /// it directly on an async runtime's worker thread.
+    ///
+    /// Every real caller of this bridge (REST's `handle_submit`, gRPC's
+    /// `submit_transaction`, GraphQL's submit mutation) runs on tokio —
+    /// calling `Self::submit` directly from any of them, as this crate
+    /// originally did throughout, blocks that worker thread for the entire
+    /// round-trip. Under axum/tonic's default multi-threaded runtime this is
+    /// a real throughput problem (fewer worker threads free to handle other
+    /// concurrent requests, not a correctness bug), but on any
+    /// fewer-worker-thread runtime it degrades toward exactly the same
+    /// blocking-inside-async deadlock class the `#[tokio::test]` fix
+    /// elsewhere in this file's own test suite had to diagnose and fix —
+    /// the node layer is thread-per-connection (`std::net`, deliberately not
+    /// tokio, see `node::server::NodeServer`'s own doc), so this crate's
+    /// async layer needs to cross that boundary correctly, not assume it
+    /// away.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::submit`] returns.
+    pub async fn submit_async(self: std::sync::Arc<Self>, tx: SignedTransaction) -> ClientResult<SubmitReply> {
+        tokio::task::spawn_blocking(move || self.submit(&tx))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking submit task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::query_object`] — see [`Self::submit_async`]'s
+    /// doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::query_object`] returns.
+    pub async fn query_object_async(self: std::sync::Arc<Self>, id: ObjectId) -> ClientResult<QueryReply> {
+        tokio::task::spawn_blocking(move || self.query_object(id))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking query task panicked: {e}") })?
     }
 }
 
@@ -205,7 +287,7 @@ pub(crate) fn bridge_for(node_tls_fingerprint: Option<[u8; 32]>, node_addr: Sock
         Some(fingerprint) => {
             let tls_config = aevor_client::tls::pinned_client_config(fingerprint)
                 .expect("pinned_client_config is currently infallible; see its own doc");
-            RestBridge::over_tls(node_addr, tls_config)
+            RestBridge::over_tls(node_addr, &tls_config)
         }
         None => RestBridge::over_tcp(node_addr),
     }
@@ -549,7 +631,7 @@ async fn handle_submit<C: NodeConnection + Send + Sync + 'static>(
     axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
     axum::extract::Json(req): axum::extract::Json<SubmitRequest>,
 ) -> impl axum::response::IntoResponse {
-    match bridge.submit(&req.transaction) {
+    match bridge.submit_async(req.transaction).await {
         Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
@@ -572,7 +654,7 @@ async fn handle_query<C: NodeConnection + Send + Sync + 'static>(
             .into_response();
     };
     let id = ObjectId(Hash256(bytes));
-    match bridge.query_object(id) {
+    match bridge.query_object_async(id).await {
         Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
@@ -598,7 +680,7 @@ async fn handle_submit_multi(
         )
             .into_response();
     };
-    match bridge.submit(&req.transaction) {
+    match bridge.submit_async(req.transaction).await {
         Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
@@ -632,7 +714,7 @@ async fn handle_query_multi(
             .into_response();
     };
     let id = ObjectId(Hash256(bytes));
-    match bridge.query_object(id) {
+    match bridge.query_object_async(id).await {
         Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
@@ -802,6 +884,64 @@ mod tests {
         let _ = plain.read_to_end(&mut plain_response);
         let plain_text = String::from_utf8_lossy(&plain_response);
         assert!(!plain_text.starts_with("HTTP/1.1"), "a plaintext request against a TLS-only port must not receive a valid HTTP response: {plain_text:?}");
+
+        handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graphql_is_genuinely_reachable_over_the_same_tls_termination_as_rest() {
+        use std::io::{Read, Write};
+        // The exact item left open when TLS termination was first built:
+        // proven here directly rather than left as "very likely already
+        // correct" — GraphQL is merged into the identical axum Router REST
+        // serves (`.merge(graphql_route)` in Self::router), so the same
+        // TLS listener necessarily covers it, but that's a code-reading
+        // argument, not a proof, until a real GraphQL request actually
+        // completes over a real TLS handshake.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("aevor-api-graphql-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, cert.cert.pem()).unwrap();
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+
+        let port = 23_000 + (std::process::id() % 10_000) as u16;
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!handle.is_finished(), "the TLS server must genuinely be running");
+
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAnyCertVerifier(provider)))
+            .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let conn = rustls::ClientConnection::new(std::sync::Arc::new(tls_config), server_name).unwrap();
+        let tcp = std::net::TcpStream::connect(addr).unwrap();
+        let mut tls_stream = rustls::StreamOwned::new(conn, tcp);
+        let body = r#"{"query":"{ object(id: \"aa\") { found } }"}"#;
+        let request = format!(
+            "POST /graphql HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tls_stream.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let _ = tls_stream.read_to_end(&mut response);
+        let response_text = String::from_utf8_lossy(&response);
+        assert!(
+            response_text.starts_with("HTTP/1.1"),
+            "a real GraphQL response must come back over the same real TLS handshake REST uses: {response_text:?}"
+        );
+        assert!(
+            response_text.contains("\"data\"") || response_text.contains("\"errors\""),
+            "the response body must genuinely be GraphQL's own JSON shape, not some other route: {response_text:?}"
+        );
 
         handle.abort();
     }
@@ -1477,5 +1617,59 @@ mod tests {
         let app = multi_network_server(router);
         let resp = app.oneshot(multi_object_req("mainnet", &"01".repeat(32))).await.unwrap();
         assert_ne!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    // ===== submit_async/query_object_async genuinely offload blocking I/O =====
+    // Every real handler (REST, gRPC, GraphQL) previously called
+    // RestBridge::submit/query_object directly — synchronous, blocking node
+    // I/O run straight on whatever tokio worker thread was executing that
+    // handler. This proves the fix, not just that it compiles: on a
+    // single-threaded runtime (the same #[tokio::test] default that caused
+    // the real deadlock this file's own TLS proof test had to diagnose and
+    // fix), a concurrently spawned task must keep making progress *during*
+    // a slow submit_async call — impossible if that call were still
+    // blocking the runtime's one and only thread directly.
+
+    /// Blocks for a short, real duration inside `submit_transaction` —
+    /// standing in for a real node's network round-trip — so a test can
+    /// observe whether that blocking stalls the whole runtime or not.
+    struct SlowConnection;
+    impl NodeConnection for SlowConnection {
+        fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
+        }
+        fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test] // deliberately the single-threaded default, not multi_thread
+    async fn submit_async_does_not_stall_a_single_threaded_runtime() {
+        let bridge = std::sync::Arc::new(RestBridge::new(SlowConnection));
+        let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let ticks_clone = ticks.clone();
+        // A concurrent task that ticks every 20ms — on a single-threaded
+        // runtime, this can only advance while the submit call below is NOT
+        // blocking that runtime's one thread directly.
+        let heartbeat = tokio::spawn(async move {
+            for _ in 0..15 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                ticks_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+
+        let tx = signed_tx();
+        let result = bridge.submit_async(tx).await;
+        assert!(result.is_ok());
+
+        heartbeat.await.unwrap();
+        // With the old, direct-blocking code this would be 0 (the 200ms
+        // sleep would have monopolized the runtime's single thread,
+        // starving the heartbeat task entirely before it ever got polled).
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the heartbeat task must have genuinely made progress concurrently with submit_async's blocking node I/O, proving it was offloaded rather than run directly on the runtime thread"
+        );
     }
 }

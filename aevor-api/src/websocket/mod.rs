@@ -25,7 +25,19 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
-pub struct WsConfig { pub listen_addr: SocketAddr, pub max_subscriptions_per_connection: usize }
+pub struct WsConfig {
+    pub listen_addr: SocketAddr,
+    pub max_subscriptions_per_connection: usize,
+    /// Real, opt-in TLS termination on this server's own listening socket —
+    /// closes the gap that REST and gRPC both got genuine TLS termination
+    /// (§17.169) while WebSocket had no TLS capability at all, not even a
+    /// fail-loud stub. Same shape and semantics as
+    /// [`crate::rest::RestConfig::tls_cert`]/`tls_key`: both set together
+    /// enables real TLS via `axum-server`; neither set is the unchanged
+    /// plaintext path; exactly one set is a real, immediate error.
+    pub tls_cert: Option<std::path::PathBuf>,
+    pub tls_key: Option<std::path::PathBuf>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SubscriptionFilter { pub event_types: Vec<String>, pub addresses: Vec<String> }
@@ -237,15 +249,42 @@ impl WsServer {
 
     /// Start the WebSocket server and serve until shutdown.
     ///
+    /// Real TLS termination (rustls, via `axum-server`) when both
+    /// `tls_cert`/`tls_key` are set — plain `ws://` when neither is. Same
+    /// pattern as [`crate::rest::RestServer::serve`]; see that method's doc
+    /// for the reasoning.
+    ///
     /// # Errors
-    /// Returns an error if the server cannot bind to the configured address.
+    /// Returns an error if the server cannot bind to the configured
+    /// address, if the certificate/key cannot be loaded, or if exactly one
+    /// of `tls_cert`/`tls_key` is set without the other.
     pub async fn serve(&self) -> crate::ApiResult<()> {
-        let listener = tokio::net::TcpListener::bind(self.config.listen_addr)
-            .await
-            .map_err(|e| crate::ApiError::InternalError(format!("bind {}: {e}", self.config.listen_addr)))?;
-        axum::serve(listener, self.router().into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .map_err(|e| crate::ApiError::InternalError(format!("serve: {e}")))
+        let service = self.router().into_make_service_with_connect_info::<SocketAddr>();
+        match (&self.config.tls_cert, &self.config.tls_key) {
+            (Some(cert_path), Some(key_path)) => {
+                let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert_path, key_path)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!(
+                        "failed to load TLS certificate/key from '{}'/'{}': {e}",
+                        cert_path.display(), key_path.display()
+                    )))?;
+                axum_server::bind_rustls(self.config.listen_addr, tls_config)
+                    .serve(service)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("serve (tls): {e}")))
+            }
+            (None, None) => {
+                let listener = tokio::net::TcpListener::bind(self.config.listen_addr)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("bind {}: {e}", self.config.listen_addr)))?;
+                axum::serve(listener, service)
+                    .await
+                    .map_err(|e| crate::ApiError::InternalError(format!("serve: {e}")))
+            }
+            _ => Err(crate::ApiError::InternalError(
+                "tls_cert and tls_key must both be set to enable TLS, or both left unset for plain ws:// — exactly one was given".to_string(),
+            )),
+        }
     }
 }
 
@@ -322,7 +361,7 @@ mod tests {
     use crate::{middleware::MiddlewareStack, network_routing::MultiNetworkApi};
 
     fn ws_config() -> WsConfig {
-        WsConfig { listen_addr: "127.0.0.1:9000".parse().unwrap(), max_subscriptions_per_connection: 50 }
+        WsConfig { listen_addr: "127.0.0.1:9000".parse().unwrap(), max_subscriptions_per_connection: 50, tls_cert: None, tls_key: None }
     }
 
     #[test]
@@ -335,6 +374,125 @@ mod tests {
     fn ws_server_max_subscriptions_per_connection() {
         let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
         assert_eq!(server.max_subscriptions_per_connection(), 50);
+    }
+
+    // ===== serve() — real server-side TLS termination (closes the gap that
+    // WebSocket had zero TLS capability while REST/gRPC both got it) =====
+
+    #[tokio::test]
+    async fn ws_serve_rejects_a_mismatched_tls_cert_key_pair_before_binding() {
+        let mut config = ws_config();
+        config.tls_cert = Some("/tmp/does-not-need-to-exist.pem".into());
+        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let result = server.serve().await;
+        let err = result.expect_err("exactly one of tls_cert/tls_key set must be rejected");
+        assert!(err.to_string().contains("both"), "the error should explain both are required together: {err}");
+    }
+
+    #[tokio::test]
+    async fn ws_serve_fails_loudly_with_a_real_error_when_the_cert_file_does_not_exist() {
+        let mut config = ws_config();
+        config.tls_cert = Some("/tmp/aevor-test-genuinely-does-not-exist.pem".into());
+        config.tls_key = Some("/tmp/aevor-test-genuinely-does-not-exist.key".into());
+        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let result = server.serve().await;
+        assert!(result.is_err(), "a nonexistent certificate/key file must be a real, named error, not a panic or a silent plaintext fallback");
+    }
+
+    #[tokio::test]
+    async fn ws_serve_still_works_normally_when_neither_tls_field_is_set() {
+        let mut config = ws_config();
+        config.listen_addr = "127.0.0.1:0".parse().unwrap();
+        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!handle.is_finished(), "with neither TLS field set, serve() must actually be running, not returned already");
+        handle.abort();
+    }
+
+    /// A `rustls` client verifier that accepts any certificate — appropriate
+    /// only for this test's narrow purpose (proving a real TLS handshake
+    /// completes), never for anything pinning-relevant. A local copy of the
+    /// identical helper in `rest::tests`, which is private to that module.
+    #[derive(Debug)]
+    struct AcceptAnyCertVerifier(std::sync::Arc<rustls::crypto::CryptoProvider>);
+    impl rustls::client::danger::ServerCertVerifier for AcceptAnyCertVerifier {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ws_serve_genuinely_terminates_real_tls_and_a_real_websocket_upgrade_completes_over_it() {
+        use std::io::{Read, Write};
+
+        // Same requirement main() handles for the real binary: rustls needs
+        // an explicit default provider once more than one is linked in
+        // (axum-server's tree links both ring and aws-lc-rs).
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let dir = std::env::temp_dir().join(format!("aevor-api-ws-tls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, cert.cert.pem()).unwrap();
+        std::fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+
+        let port = 22_000 + (std::process::id() % 10_000) as u16;
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let mut config = ws_config();
+        config.listen_addr = addr;
+        config.tls_cert = Some(cert_path);
+        config.tls_key = Some(key_path);
+        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let handle = tokio::spawn(async move { server.serve().await });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!handle.is_finished(), "the TLS WebSocket server must genuinely be running");
+
+        // A real TLS handshake, then a real HTTP Upgrade request (the
+        // WebSocket handshake itself) riding over it, using the same raw
+        // rustls primitives the REST TLS proof test uses.
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let tls_config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(AcceptAnyCertVerifier(provider)))
+            .with_no_client_auth();
+        let server_name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let conn = rustls::ClientConnection::new(std::sync::Arc::new(tls_config), server_name).unwrap();
+        let tcp = std::net::TcpStream::connect(addr).unwrap();
+        let mut tls_stream = rustls::StreamOwned::new(conn, tcp);
+        let key = "dGhlIHNhbXBsZSBub25jZQ=="; // a fixed, valid base64 Sec-WebSocket-Key
+        tls_stream
+            .write_all(format!(
+                "GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
+            ).as_bytes())
+            .unwrap();
+        let mut response = [0u8; 512];
+        let n = tls_stream.read(&mut response).unwrap();
+        let response_text = String::from_utf8_lossy(&response[..n]);
+        assert!(
+            response_text.starts_with("HTTP/1.1 101"),
+            "a real WebSocket upgrade must genuinely complete over the real TLS handshake: {response_text:?}"
+        );
+
+        handle.abort();
     }
 
     #[test]

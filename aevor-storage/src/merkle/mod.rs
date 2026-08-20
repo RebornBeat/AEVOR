@@ -37,8 +37,13 @@ pub struct MerkleProver {
     leaf_hashes: std::collections::BTreeMap<Vec<u8>, Hash256>,
     /// Cached root, invalidated on any mutation, so repeated `root()`/`prove()`
     /// calls between writes (the engine computes the root several times per
-    /// block) don't rebuild the tree.
-    cached_root: std::cell::Cell<Option<MerkleRoot>>,
+    /// block) don't rebuild the tree. `RwLock`, not `Cell`: this needs to be
+    /// `Sync` so `NodeEngine` (which owns a `MerkleProver`) can itself be
+    /// shared under a `RwLock` rather than only a `Mutex` — a plain `Cell`
+    /// gave interior mutability for the single-threaded-under-exclusive-lock
+    /// case, but is unsound the moment multiple threads can hold `&Self`
+    /// concurrently, which `RwLock::read()` on the outer engine now allows.
+    cached_root: std::sync::RwLock<Option<MerkleRoot>>,
 }
 
 impl MerkleProver {
@@ -48,7 +53,7 @@ impl MerkleProver {
         Self {
             entries: std::collections::BTreeMap::new(),
             leaf_hashes: std::collections::BTreeMap::new(),
-            cached_root: std::cell::Cell::new(Some(MerkleRoot::EMPTY)),
+            cached_root: std::sync::RwLock::new(Some(MerkleRoot::EMPTY)),
         }
     }
 
@@ -57,14 +62,14 @@ impl MerkleProver {
         let leaf = Self::leaf_hash(&key.0, &value.0);
         self.entries.insert(key.0.clone(), value);
         self.leaf_hashes.insert(key.0.clone(), leaf);
-        self.cached_root.set(None);
+        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Remove a key.
     pub fn remove(&mut self, key: &StorageKey) {
         self.entries.remove(&key.0);
         self.leaf_hashes.remove(&key.0);
-        self.cached_root.set(None);
+        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Look up a value.
@@ -137,7 +142,7 @@ impl MerkleProver {
     /// Current Merkle root.
     #[must_use]
     pub fn root(&self) -> MerkleRoot {
-        if let Some(cached) = self.cached_root.get() {
+        if let Some(cached) = *self.cached_root.read().unwrap_or_else(std::sync::PoisonError::into_inner) {
             return cached;
         }
         let levels = self.levels();
@@ -145,7 +150,7 @@ impl MerkleProver {
             Some(top) if !top.is_empty() => MerkleRoot::from_hash(top[0]),
             _ => MerkleRoot::EMPTY,
         };
-        self.cached_root.set(Some(root));
+        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(root);
         root
     }
 
