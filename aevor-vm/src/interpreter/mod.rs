@@ -31,6 +31,15 @@ pub struct ExecutionOutcome {
     pub tee_attested: bool,
     /// Final VM state (gas used, call depth, TEE-active flag).
     pub final_state: VmState,
+    /// Object ids genuinely written via `Instruction::ObjWrite` during this
+    /// execution — including by any nested nested `CallContract` callee,
+    /// whose own writes are folded in here too. Precise, not a whole-
+    /// transaction flag: lets a caller distinguish "the VM itself already
+    /// persisted this specific object" from "this object was only declared,
+    /// never actually touched by bytecode" (Subject 6 / WU-23 fix — see
+    /// `ComposedExecutor::process_program_batch_and_trace`'s own doc for
+    /// why the distinction matters).
+    pub written_objects: Vec<aevor_core::primitives::ObjectId>,
 }
 
 /// A deterministic interpreter for the `AevorVM` instruction set.
@@ -228,6 +237,7 @@ impl Interpreter {
             gas_used: self.meter.consumed(),
             tee_attested: self.attested,
             final_state: self.state.clone(),
+            written_objects: Vec::new(),
         })
     }
 
@@ -361,6 +371,7 @@ impl Interpreter {
     ) -> VmResult<ExecutionOutcome> {
         let mut pc = 0usize;
         let mut steps = 0u64;
+        let mut written_objects: Vec<aevor_core::primitives::ObjectId> = Vec::new();
 
         while pc < program.len() {
             steps += 1;
@@ -509,6 +520,7 @@ impl Interpreter {
                         },
                     };
                     objects.write(&aevor_storage::objects::ObjectRecord { metadata, data })?;
+                    written_objects.push(id);
                     self.stack.push(1);
                 }
                 Instruction::CallContract => {
@@ -613,15 +625,12 @@ impl Interpreter {
                     // independent allowance.
                     self.meter.charge(nested.meter.consumed())?;
 
-                    match nested_result {
-                        Ok(outcome) => {
-                            if let Some(tracer) = state.tracer.as_deref_mut() {
-                                tracer.record_call(this_call_parent, call_hash);
-                            }
-                            self.stack.push(outcome.return_value);
-                        }
-                        Err(e) => return Err(e),
+                    let outcome = nested_result?;
+                    if let Some(tracer) = state.tracer.as_deref_mut() {
+                        tracer.record_call(this_call_parent, call_hash);
                     }
+                    written_objects.extend(outcome.written_objects);
+                    self.stack.push(outcome.return_value);
                 }
                 Instruction::CurrentHeight => {
                     self.stack.push(block_context.height.0);
@@ -647,6 +656,7 @@ impl Interpreter {
             gas_used: self.meter.consumed(),
             tee_attested: self.attested,
             final_state: self.state.clone(),
+            written_objects,
         })
     }
 

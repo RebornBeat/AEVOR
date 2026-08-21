@@ -101,6 +101,7 @@ dependencies = [
  "aevor-consensus",
  "aevor-core",
  "aevor-crypto",
+ "aevor-vm",
  "aevor-wallet",
  "bincode",
  "clap",

@@ -318,3 +318,49 @@ async fn rest_bridge_pool_spreads_across_multiple_real_connections_and_reuses_th
         "20 requests through a real 8-connection pool must accept exactly 8 real connections — proving the pool genuinely spreads across independent connections (not silently collapsing to one) and genuinely reuses each one afterward (not opening a new one per request, which would show 20)"
     );
 }
+
+// ============================================================
+// Subject 6 / WU-23, s6.7 (REST/gRPC half) — proves empirically, not just
+// by reading the code, that a Deploy transaction is already submittable
+// through the existing generic submit endpoint with zero new REST-side
+// code: NodeRequest::Submit never discriminates by tx_type.
+// ============================================================
+
+#[tokio::test]
+async fn rest_submits_a_real_deploy_that_takes_effect_on_the_real_node() {
+    let (engine, node_addr) = real_node("rest-deploy");
+    let wallet = Ed25519KeyPair::from_seed([51u8; 32]);
+    let deployer = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    engine.write().unwrap().fund(deployer, Amount::from_nano(10_000));
+
+    let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
+    let bytecode = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(55)]);
+    let deploy_nonce = 7u64;
+    let tx = staking_tx(&wallet, TransactionType::Deploy, bytecode, 0, deploy_nonce);
+    let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
+    let req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/tx")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), axum::http::StatusCode::OK, "REST must admit a real Deploy transaction exactly like any other — it never discriminates by tx_type");
+    let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+    let parsed: JsonResponse<SubmitReply> = serde_json::from_slice(&bytes).unwrap();
+    assert!(parsed.data.admitted);
+
+    let mut eng = engine.write().unwrap();
+    let pending = eng.drain_mempool();
+    assert_eq!(pending.len(), 1, "the Deploy transaction REST admitted must genuinely be sitting in the real node's mempool");
+    eng.produce_attested_batch(pending).expect("batch must apply");
+
+    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+    hasher.update(b"aevor-deploy-v1");
+    hasher.update(&deployer.0);
+    hasher.update(&deploy_nonce.to_be_bytes());
+    let deployed_address = Address(hasher.finalize().0 .0);
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&deployed_address);
+    let proof = eng.prove_object(&code_id).expect("prove_object must not error").expect("the deployed contract's code must genuinely exist after a REST-submitted Deploy transaction was applied");
+    assert!(proof.is_inclusion);
+}

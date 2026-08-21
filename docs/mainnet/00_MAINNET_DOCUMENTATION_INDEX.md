@@ -251,6 +251,7 @@ The authoritative reference; distills `WHITEPAPER.md` + `aevor-review/04`, `08`.
 - P2 · 10.09 Consensus messages & flow
 - P2 · 10.10 Cryptographic primitives spec (note the layering: crypto commitment vs zk range-proof/proof-systems)
 - P2 · 10.11 AevorVM instruction set & execution
+- P2 · 10.11c Program deployment & cross-contract invocation architecture (Subject 6 / WU-23 — `Instruction::CallContract`, contract code as a gated object, `Deploy` transaction dispatch)
 - P2 · 10.12 NS protocol & DNSSEC
 - P2 · 10.13 Networking & gossip protocol (incl. erasure-coded data availability + measured-latency peer scoring with eclipse-diversity)
 - P2 · 10.14 Wire formats & serialization

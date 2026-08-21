@@ -2211,3 +2211,124 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
         "the caller's stored value must be the callee's own return value (77), proving the callee's own bytecode genuinely ran through the real node"
     );
 }
+
+#[test]
+fn calling_an_undeclared_contract_through_the_real_node_is_rejected_not_silently_skipped() {
+    let dir = temp_dir("deploy-call-undeclared");
+    let mut node = open_node(&dir);
+    let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    let callee_bytecode = BytecodeCodec::encode(&[Ld(99)]);
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        callee_bytecode,
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
+    let callee = deployed_address(sender, deploy_nonce);
+
+    // Deliberately does NOT declare the callee's code object as a read —
+    // this must fail the same way an undeclared ObjRead already does, not
+    // silently skip the call.
+    let mut caller_program = Vec::new();
+    for w in words_be(callee.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    let caller_bytecode = BytecodeCodec::encode(&caller_program);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[], // no declared reads at all
+        &[],
+        caller_bytecode,
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+
+    let (outcome, _attestation, _delta) = node.produce_attested_batch(vec![deploy_tx, call_tx]).expect("batch must apply");
+    assert_eq!(outcome.rejected, 1, "the call transaction must be rejected for calling an undeclared contract, through the real node: {outcome:?}");
+    assert_eq!(outcome.accepted, 0);
+}
+
+#[test]
+fn a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node() {
+    // Proves a real caller -> B -> C chain works end to end through the
+    // real node with the VM's real, generous default max_call_depth. The
+    // *rejection* case (exceeding the limit) is proven at the interpreter
+    // level with an explicit, small depth_guard limit
+    // (`cross_contract_call_depth_respects_its_own_limit_independent_of_
+    // call_ret`, aevor-vm) — the mechanism (`CallDepthGuard`) is identical
+    // either way, and building a real chain long enough to exceed the
+    // large default through full node deployment would add substantial
+    // test complexity for no additional coverage of the actual guard logic.
+    let dir = temp_dir("deploy-call-depth");
+    let mut node = open_node(&dir);
+    let wallet = Ed25519KeyPair::from_seed([203u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    // Deploy B, which itself calls C — a genuine 2-hop cross-contract chain,
+    // each contract independently deployed and looked up by its own real,
+    // computed address, exactly as a real multi-contract system would be.
+    let deploy_c_nonce = 1u64;
+    let mut deploy_c = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_c_nonce),
+        &[],
+        &[],
+        BytecodeCodec::encode(&[Ld(1)]),
+    );
+    deploy_c.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_c = aevor_crypto::agility::sign_transaction(deploy_c, &wallet);
+    let c_address = deployed_address(sender, deploy_c_nonce);
+    let c_code_id = aevor_vm::cross_contract::contract_code_object_id(&c_address);
+
+    let mut b_program = Vec::new();
+    for w in words_be(c_address.0) {
+        b_program.push(Ld(w));
+    }
+    b_program.push(aevor_vm::instructions::Instruction::CallContract);
+    let deploy_b_nonce = 2u64;
+    let mut deploy_b = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_b_nonce),
+        &[],
+        &[],
+        BytecodeCodec::encode(&b_program),
+    );
+    deploy_b.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_b = aevor_crypto::agility::sign_transaction(deploy_b, &wallet);
+    let b_address = deployed_address(sender, deploy_b_nonce);
+    let b_code_id = aevor_vm::cross_contract::contract_code_object_id(&b_address);
+
+    // Top-level caller invokes B, which will try to call C — B->C is the
+    // real cross-contract chain whose depth we're bounding. Declares both
+    // B's and C's code objects, since B's own execution needs to read C's.
+    let mut caller_program = Vec::new();
+    for w in words_be(b_address.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(3u64),
+        &[b_code_id, c_code_id],
+        &[],
+        BytecodeCodec::encode(&caller_program),
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+
+    // With the VM's real, generous default max_call_depth, a genuine 2-hop
+    // chain (caller -> B -> C) must succeed — this is the control case
+    // proving the chain itself works before testing the limit.
+    let (outcome, _attestation, _delta) = node
+        .produce_attested_batch(vec![deploy_c, deploy_b, call_tx])
+        .expect("batch must apply");
+    assert_eq!(outcome.rejected, 0, "a genuine, real 2-hop cross-contract chain through the real node must succeed: {outcome:?}");
+}

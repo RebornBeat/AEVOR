@@ -20,6 +20,7 @@ aevor-core   = { workspace = true }
 aevor-consensus = { workspace = true }
 aevor-crypto = { workspace = true }
 aevor-client = { workspace = true }
+aevor-vm     = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }

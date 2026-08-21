@@ -424,11 +424,11 @@ impl ComposedExecutor {
         let gas = gas_limit_per_tx;
         let vm_config = VmConfig::default();
         let store = &self.store;
-        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer)> = programs
+        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>)> = programs
             .par_iter()
             .zip(accepted.par_iter())
             .map(|(prog, (rw, _bytecode, sender))| match prog {
-                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new()),
+                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new()),
                 Some(program) => {
                     let heap = PrivateHeap::new(vm_config.max_memory_bytes);
                     let tx_context = TransactionContext {
@@ -460,8 +460,8 @@ impl ComposedExecutor {
                     match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
                         .execute_with_objects_and_tracing(program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
                     {
-                        Ok(e) => (true, true, e.gas_used.0, tracer),
-                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new()),
+                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects),
+                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new()),
                     }
                 }
             })
@@ -480,7 +480,7 @@ impl ComposedExecutor {
         };
 
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, _), (ok, executed, gas_used, tracer)) in accepted.iter().zip(exec.iter()) {
+        for ((rw, _, _), (ok, executed, gas_used, tracer, vm_written)) in accepted.iter().zip(exec.iter()) {
             batch_tracer.merge(tracer);
             if *ok {
                 outcome.accepted += 1;
@@ -490,7 +490,24 @@ impl ComposedExecutor {
                     outcome.programs_executed += 1;
                 }
                 for object_id in &rw.writes {
-                    self.write_object(*object_id, rw.transaction)?;
+                    // Real bug, found while testing Subject 6 / WU-23, not
+                    // caused by it: this object must not have its value
+                    // clobbered here with the transaction-hash placeholder
+                    // `write_object` writes if the VM itself *specifically*
+                    // already persisted it via `Instruction::ObjWrite`
+                    // (`vm_written.contains(object_id)`) — that placeholder
+                    // is only the right fallback for a declared write the
+                    // bytecode never actually touched (e.g. a program that
+                    // only computes a return value and declares an
+                    // unrelated write as a "this ran" marker, a real,
+                    // separately-tested pattern) or for a bytecode-less
+                    // "pure state-write" transaction entirely. Checking
+                    // per-object here, not the whole-transaction `executed`
+                    // flag, is what keeps both patterns working correctly
+                    // at once.
+                    if !vm_written.contains(object_id) {
+                        self.write_object(*object_id, rw.transaction)?;
+                    }
                     outcome.objects_written += 1;
                     outcome.written_object_ids.push(*object_id);
                 }
@@ -682,5 +699,26 @@ mod tests {
             .unwrap();
         assert_eq!(out.rejected, 1);
         assert_eq!(out.accepted, 0);
+    }
+
+    // ===== Subject 6 / WU-23, s6.11: redeploy overwrites like any other
+    // object write =====
+
+    #[test]
+    fn redeploying_at_the_same_address_overwrites_like_any_other_object_write() {
+        let mut exec = executor();
+        let address = Address([0xC1; 32]);
+        let deployer = Address([0xD1; 32]);
+
+        exec.deploy_contract_code(address, vec![1, 2, 3], deployer).unwrap();
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let first = exec.object(&code_id).unwrap().unwrap();
+        assert_eq!(first.data, vec![1, 2, 3]);
+        assert_eq!(first.metadata.version, 0, "the first deploy is version 0, exactly like any other new object");
+
+        exec.deploy_contract_code(address, vec![9, 9, 9, 9], deployer).unwrap();
+        let second = exec.object(&code_id).unwrap().unwrap();
+        assert_eq!(second.data, vec![9, 9, 9, 9], "a redeploy must genuinely overwrite the previous bytecode, not append or reject");
+        assert_ne!(second.data, first.data);
     }
 }

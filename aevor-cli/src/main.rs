@@ -96,6 +96,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: ValidatorCommand,
     },
+    /// Contract deployment and invocation (Subject 6 / WU-23).
+    Contract {
+        /// Contract subcommand.
+        #[command(subcommand)]
+        cmd: aevor_cli::contract::ContractCommand,
+    },
     /// Network administration: subnets, bridges, peers.
     Network {
         /// Network subcommand.
@@ -198,6 +204,7 @@ fn dispatch(
         match command {
             Commands::Node { cmd } => cmd.run(&ctx, &output),
             Commands::Validator { cmd } => cmd.run(&ctx, &output),
+            Commands::Contract { cmd } => cmd.run(&ctx, &output),
             Commands::Network { cmd } => cmd.run(&ctx, &output),
             Commands::Governance { cmd } => cmd.run(&ctx, &output),
             Commands::Tee { cmd } => cmd.run(&ctx, &output),

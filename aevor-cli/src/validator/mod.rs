@@ -203,7 +203,7 @@ impl ValidatorCommand {
 /// `host:port` address — the same honest limitation
 /// `MultiNetworkApi::connect` documents: DNS hostnames are not resolved
 /// here.
-fn parse_endpoint(endpoint: &str) -> CliResult<std::net::SocketAddr> {
+pub(crate) fn parse_endpoint(endpoint: &str) -> CliResult<std::net::SocketAddr> {
     let without_scheme = endpoint
         .strip_prefix("http://")
         .or_else(|| endpoint.strip_prefix("https://"))
@@ -266,7 +266,7 @@ fn parse_stake_delegate_to(args: &StakeArgs) -> CliResult<Option<[u8; 32]>> {
 /// Returns [`CliError::MissingConfig`] if the keystore passphrase
 /// environment variable is unset, or [`CliError::IoError`] if the keystore
 /// cannot be read, decrypted, or written.
-fn load_or_generate_wallet(path: Option<&std::path::PathBuf>) -> CliResult<aevor_wallet::Wallet> {
+pub(crate) fn load_or_generate_wallet(path: Option<&std::path::PathBuf>) -> CliResult<aevor_wallet::Wallet> {
     let Some(path) = path else {
         // No path at all: ephemeral wallet for this invocation only —
         // never persisted, so no passphrase is needed for it.
