@@ -2078,6 +2078,26 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | v18 | e2e `contract-upgrade` | — | ☐ | — |
 | v19 | Index Part 3/10 Execution Pipeline | — | — | ☐ |
 
+### (v-S6) Subject 6 — program deployment & invocation (new; found while working WU-08; own unit WU-23)
+| # | Sub-item | code | e2e | doc |
+|---|---|---|---|---|
+| s6.1 | Contract code as a gated object (`ObjectId = BLAKE3("aevor-contract-code" ‖ address)`), same `GatedObjectStore` every other object uses | ☐ | ☐ | ☐ |
+| s6.2 | `Instruction::CallContract` — additive (does not alter `Call`/`Ret`'s existing same-program semantics or break existing tests that use them without an address) | ☐ | ☐ | ☐ |
+| s6.3 | Nested interpreter dispatch on `CallContract`, gated by the same declared `ReadWriteSet` an undeclared `ObjRead` already enforces | ☐ | ☐ | ☐ |
+| s6.4 | `TransactionType::Deploy` dispatch in `ComposedExecutor`, intercepted before general execution (same shape as staking) | ☐ | ☐ | ☐ |
+| s6.5 | Address return threaded through the transaction outcome/receipt | ☐ | ☐ | ☐ |
+| s6.6 | `CrossContractTracer` wired at the real dispatch point (closes WU-08 A1–A5 for real, not the empty case only) | ☐ | ☐ | ☐ |
+| s6.7 | Submission path (CLI `aevor contract deploy` + REST/gRPC) | ☐ | ☐ | ☐ |
+| s6.8 | e2e `contract_deployed_and_looked_up_by_returned_address` | — | ☐ | — |
+| s6.9 | e2e `cross_contract_call_reads_callees_real_bytecode_and_executes_it` | — | ☐ | — |
+| s6.10 | e2e (security/negative) `calling_an_undeclared_contract_is_rejected_not_silently_skipped` | — | ☐ | — |
+| s6.11 | e2e `redeploying_at_the_same_address_overwrites_like_any_other_object_write` | — | ☐ | — |
+| s6.12 | e2e `cross_contract_call_depth_respects_max_call_depth` | — | ☐ | — |
+| s6.13 | e2e `execution_dag_commitment_reflects_a_real_cross_contract_call_and_independent_replay_matches` (= `v16`, finally closeable for real) | — | ☐ | — |
+| s6.14 | e2e `a_transaction_that_never_calls_another_contract_still_produces_the_well_defined_empty_flow_commitment` | — | ☐ | — |
+| s6.15 | Docs 3.05 (deploy, currently 🔒), 3.17 (upgrade, currently 🔒), new deploy/invoke Index entry | — | — | ☐ |
+
+
 ### (w) aevor-consensus — wire multi-validator PoU + resolve overlaps
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
@@ -2789,6 +2809,7 @@ reverse-mapped.** Each now gets a work unit below.
 | G-13 | **TEE platform migration path** (validator moves platform without losing identity/stake) | 6.21 | WU-21 |
 | G-14 | **Archive/RPC-node operating mode as a product** (retention policy, query surface) | 4.20, 5.18 | WU-21 |
 | G-15 | **The dApp suite itself** (§4 lists it; no §6.4 clause binds it to code+e2e+doc) | 11.17–11.21, 3.24–3.30 | WU-22 |
+| G-21 | **Subject 6 — program deployment & invocation.** Confirmed via direct code reading, not assumed: `ContractRegistry`/`AevorVm::deploy`/`lookup` are real and tested but `AevorVm::execute` never consults them; `Instruction::Call` in the interpreter has no address operand at all (increments `call_depth`, checks overflow — same-program recursion tracking, not cross-*contract* dispatch); `TransactionType::Deploy`/`Call` are defined with zero consumers anywhere (identical shape to G-18). This is the concrete blocker behind WU-08's `v4`/`v13` (§17.109 A1–A5, the Execution DAG's automatic population) and WU-10's `c4` — found while working WU-08, the same way G-18 was found while working WU-04. | **WU-23 (new)** |
 
 **Also confirmed as NOT gaps** (checked, and each has a real home): data-residency (exists in
 `aevor-tee::service`), disaster recovery (torn-tail recovery in `aevor-storage`), per-platform performance
@@ -3191,6 +3212,68 @@ Each app is its own triple (code + e2e incl. abuse tests + doc). Phases:
 
 ---
 
+### WU-23 · ⚠ G-21 Subject 6 — program deployment & invocation (new, found while working WU-08)
+⚠ Before starting: this unit exists because WU-08's v4/v13 (§17.109 A1–A5, wiring the Execution DAG's automatic
+population) is directly blocked on it — a producing contract cannot cause a *cross-contract* call for
+`CrossContractTracer` to record until this unit gives the interpreter something real to dispatch to. Read
+§17.127 Finding 4 before writing a single line: object access here MUST be gated by the transaction's declared
+`ReadWriteSet` from the very first commit — this is not a suggestion, it is what keeps the pre-execution
+conflict-rejection guarantee true. Grounded in direct code reading, not assumption: `s6.4`'s design (below)
+deliberately reuses the *existing*, already-gated `ObjRead`/`ObjWrite`/`GatedObjectStore` machinery rather than
+inventing a separate, ungated registry access path, specifically to satisfy this constraint by construction
+rather than by discipline.
+*Parent: Subject 6 (top-level, no prior §6.4 letter) · Unblocks: WU-08 v4/v13 (A1–A5), WU-10 c4, WU-22 Phase 1's
+TEE-aaS Deploy module (z12), docs 3.05/3.17*
+
+**CODE**
+- s6.1 **Contract code as a gated object, not a separate registry.** A deployed contract's bytecode is stored
+  as an `ObjectRecord` at `ObjectId = BLAKE3("aevor-contract-code" ‖ address)` (domain-separated so it can
+  never collide with a regular data object a contract stores at the same-looking key) inside the *same*
+  `GatedObjectStore` every other object already lives in. Reuses existing persistence, existing Merkle
+  coverage, existing conflict detection — no new subsystem, no new consensus story.
+- s6.2 **`Instruction::CallContract`, additive, not a change to `Call`.** A new instruction, not a
+  reinterpretation of the existing `Call`/`Ret` pair (which is same-program recursion/stack-depth tracking,
+  real, tested, and used by existing tests that never push an address — changing `Call` itself would silently
+  break them). Pops 4 stack words for the target address, in the *exact* big-endian/word-order convention
+  `ObjRead`/`ObjWrite`/`words_to_object_id` already establish — not a new convention.
+- s6.3 **Nested dispatch in the interpreter.** On `CallContract`: derive the code-object id (s6.1), read it
+  through the *same* `GatedObjectStore::read` the caller's own `ObjRead` would use (so an undeclared callee
+  fails exactly like an undeclared object read already does — `VmError::UndeclaredObjectAccess`, not a silent
+  no-op), then recursively invoke a new `Interpreter` on the callee's bytecode, sharing the gas budget and
+  respecting `max_call_depth` the same way same-program `Call` already does.
+- s6.4 **`TransactionType::Deploy` dispatch.** Intercepted in `ComposedExecutor` before general bytecode
+  execution — the same "handle before the general path, not inside it" shape `apply_staking_transactions`
+  already established for staking — computing `deployed_address = BLAKE3("aevor-deploy" ‖ sender ‖ nonce)`
+  (deterministic, reuses the same (sender, nonce) pair that already uniquely identifies the transaction; no
+  new counter or randomness source) and writing the code object via the same gated `write()` path, so a Deploy
+  transaction must itself declare that write in its `ReadWriteSet` exactly like any other write.
+- s6.5 **Address return.** The computed address is threaded back through the transaction's outcome/receipt so
+  the deployer can learn it — extending whatever the per-transaction result record already is, the same way
+  `StakingTxResult` already carries a typed result back for staking transactions.
+- s6.6 **`CrossContractTracer` wired at the real dispatch point (closes WU-08's A1–A5).** The moment s6.3's
+  nested dispatch actually happens is the *only* genuine cross-contract call site in the system — `record_call`
+  is invoked exactly there, automatically, per batch, with per-lane tracers merged the same way stakes/
+  delegations/nonces already merge across lanes this session. This sub-item is deliberately listed here
+  rather than re-opening WU-08, since it has no meaning independent of s6.1–s6.4 existing.
+- s6.7 **Submission path.** CLI (`aevor contract deploy <bytecode-file>`) and the existing REST/gRPC surface
+  gain a Deploy submission path, matching the shape Subject 4's staking submission already has.
+
+**E2E** — s6.8 `contract_deployed_and_looked_up_by_returned_address` · s6.9
+`cross_contract_call_reads_callees_real_bytecode_and_executes_it` · s6.10
+`calling_an_undeclared_contract_is_rejected_not_silently_skipped` (security/negative — the direct proof Finding
+4's gate is real) · s6.11 `redeploying_at_the_same_address_overwrites_like_any_other_object_write` · s6.12
+`cross_contract_call_depth_respects_max_call_depth` · s6.13
+`execution_dag_commitment_reflects_a_real_cross_contract_call_and_independent_replay_matches` (this is
+§15's `v16`, finally closeable for real, not just the seam) · s6.14
+`a_transaction_that_never_calls_another_contract_still_produces_the_well_defined_empty_flow_commitment`
+
+**DOCS** — 3.05 Building, testing, deploying a contract (currently `🔒 Subject 6`, P0) · 3.17 Upgrading
+contracts (currently `🔒 Subject 6`, P2 — upgrade semantics beyond redeploy-at-same-address are still open,
+tracked separately under WU-08's own `v6` lifecycle item, not claimed here) · a new Index entry for the
+deploy/invoke path itself (node → Deploy dispatch → `ContractRegistry`-as-object → `CallContract` dispatch)
+
+---
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering
@@ -3227,20 +3310,23 @@ determinism & cross-platform conformance *(also in WU-12)*
 | 5 | **WU-05 storage stores** | state layer completeness; feeds indexing/query |
 | 6 | **WU-06 network stack** | throughput must keep up with parallel execution |
 | 7 | **WU-07 multi-validator PoU** | 🔒 devnet; the remaining half of the consensus story |
-| 8 | **WU-08 execution framework remainder** | scheduler/pipeline scaling |
+| 7b | **WU-23 Subject 6 — program deployment & invocation** ⚠ *(inserted; found while working WU-08, same as G-18 was found while working WU-04)* | direct blocker for WU-08's v4/v13 (A1–A5) and WU-10's c4 — must land before either can genuinely close, not after |
+| 8 | **WU-08 execution framework remainder** | scheduler/pipeline scaling; v4/v13's Execution-DAG auto-population now unblocked by WU-23 |
 | 9 | **WU-09 metrics** | observability + removes the DP over-engineering |
-| 10 | **WU-10 VM cleanup + gas + proof scope** | removes dead scope; locks the gas story |
+| 10 | **WU-10 VM cleanup + gas + proof scope** | removes dead scope; locks the gas story; c4 now unblocked by WU-23 |
 | 11 | **WU-11 MPC Mode A** | after WU-02 gives it ObjectId |
 | 12 | **WU-12 multi-frontend compiler** | the developer-surface unlock |
 | 13 | **WU-13 governance** · 14 **WU-14 NS** · 15 **WU-15 bridge + chains** | platform services |
 | 16 | **WU-16 threshold tuning + sharding** | 🔒 multi-core hardware |
 | 17 | **WU-17 Oracle · WU-18 Agentic · WU-19 Cross-Chain TEE Access** | ⚠ absent capabilities, now planned |
 | 18 | **WU-20 SDKs · WU-21 the ten smaller gaps** | ⚠ newly found |
-| 19 | **WU-22 dApp suite** | last, each app its own triple |
+| 19 | **WU-22 dApp suite** | last, each app its own triple; Phase 1 DeFi still separately gated on G-18 (peer-to-peer transfer), now also genuinely able to deploy contracts via WU-23 |
 | 20 | **§17.99 code-independent docs (~95)** | final wave |
 
-**Totals: 22 work units + 1 doc wave · ~342 §6.4 sub-items + 15 newly-found capability gaps · 246 docs ·
-every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is omitted — each appears in exactly one unit.**
+**Totals: 23 work units + 1 doc wave · ~342 §6.4 sub-items + 16 newly-found capability gaps (G-21 added: Subject
+6) · 246+ docs · every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is omitted — each appears in exactly
+one unit. G-18 (peer-to-peer transfer) remains recorded without a fixed slot per its own note (§17.123) — a
+separate, still-open sequencing decision, not resolved by WU-23's insertion here.**
 
 
 ### §17.101 m60 benchmark
@@ -6833,3 +6919,43 @@ roadmap line reordered to match.
   performed -- the whitepaper's scaling additions were deliberately written to avoid citing specific
   throughput figures this session did not personally reproduce, rather than propagate unverified numbers
   from elsewhere into a formal document.
+
+---
+
+## §17.177 WU-23 s6.6: real, automatic tracing wired through the actual node path
+
+`ComposedExecutor::process_program_batch_and_trace` (thin-wrapper pattern, `process_program_batch`
+unchanged) builds a real per-transaction `CrossContractTracer`/`CallDepthGuard`, threads
+`CrossCallState` through `execute_with_objects_and_tracing`, and merges across the parallel batch.
+`EnclaveExecutor::execute_attested` was refactored to genuinely self-trace (a shared
+`seal_attested_outcome` helper now serves both it and `execute_attested_with_flow`) rather than default
+to a manually-empty flow. `node::engine`'s own attestation path (`BatchApplied` gained a real
+`flow_commitment` field; `verify_execute_commit` now calls the traced variant; `produce_attested_batch`
+uses the real value instead of a hardcoded `ExecutionDag::new()` placeholder) is wired the same way.
+
+Verified before committing: `node` lib 247/247, `aevor-execution` lib 108/108, all three integration
+suites (7/7, 4/4, 42/42) -- confirmed genuinely green with the new node-level test *stashed out*, not
+just present. `execute_attested_defaults_to_the_empty_flow` (an existing test) still passes exactly as
+before, confirming the refactor preserves the well-defined empty case for every transaction that makes
+no cross-contract call -- which is every transaction in every test before this unit.
+
+### A real, uncommitted, honestly-open failure -- not papered over
+A new node-level test (`deploy_then_call_from_another_transaction_through_the_real_node_produces_a_
+real_flow_commitment`, `node/tests/end_to_end.rs`) was written to prove the full story end to end:
+deploy a contract, call it from a second transaction, verify the caller's own stored value is genuinely
+the callee's return value. **It fails** -- the caller's observed value is a large, hash-shaped number,
+not the expected `77`. Not yet diagnosed with certainty; the leading hypothesis is a stack-chaining
+assumption between `CallContract`'s result and the immediately-following `ObjWrite` that was never
+independently verified (the passing interpreter-level unit tests proved `CallContract`'s own return
+value in isolation, never proved chaining it into a subsequent instruction). Left uncommitted rather
+than fixed on the spot or committed broken -- per this project's own standing rule, a work unit's tests
+are not marked done until they genuinely pass, and a failing test is reported, not hidden.
+
+### Remaining for WU-23
+- The failing test above, undiagnosed.
+- `s6.7` (submission path: CLI + REST/gRPC) -- not started.
+- `s6.11` (redeploy-overwrite e2e), and confirming `s6.9`/`s6.10`/`s6.12` have genuine node-level coverage
+  beyond the interpreter-level tests already passing.
+- Docs 3.05, 3.17, and the new deploy/invoke Index entry -- not started.
+- `§15`'s `s6.x` table not yet updated to reflect what's real above (deferred until the failing test is
+  resolved, so the marks reflect a genuinely working state, not a partial one).

@@ -180,6 +180,12 @@ impl Interpreter {
                 Instruction::Ret => {
                     self.state.call_depth = self.state.call_depth.saturating_sub(1);
                 }
+                Instruction::CallContract => {
+                    return Err(VmError::ContractAbort {
+                        code: 7,
+                        message: "CallContract requires execute_with_objects".into(),
+                    });
+                }
                 // Alloc: grow linear memory by one slot; push its handle (index).
                 Instruction::Alloc => {
                     let handle = u64::try_from(self.memory.len()).unwrap_or(u64::MAX);
@@ -305,7 +311,15 @@ impl Interpreter {
     /// (object access, §6.4c6), [`VmError::MemoryCapacityExceeded`] (§6.4c8),
     /// and [`VmError::PrivacyViolation`] if a privacy-requiring object is
     /// accessed outside an active TEE context.
-    #[allow(clippy::too_many_lines)]
+    ///
+    /// Thin wrapper: identical to calling
+    /// [`Self::execute_with_objects_and_tracing`] with `cross_call: None` —
+    /// no cross-contract call tracking, `Instruction::CallContract` fails
+    /// exactly as it does in [`Self::execute`] (needs an object store, and
+    /// this call site has one, but not the cross-call state that tracks
+    /// depth/tracing across a chain of calls). Kept unchanged so every
+    /// existing caller of this method keeps working exactly as before
+    /// (Subject 6 / WU-23 — additive, not a breaking signature change).
     pub fn execute_with_objects(
         &mut self,
         program: &[Instruction],
@@ -313,6 +327,37 @@ impl Interpreter {
         tx_context: &crate::context::TransactionContext,
         private_heap: &crate::memory::PrivateHeap,
         block_context: &crate::context::BlockContext,
+    ) -> VmResult<ExecutionOutcome> {
+        self.execute_with_objects_and_tracing(program, objects, tx_context, private_heap, block_context, None)
+    }
+
+    /// Same as [`Self::execute_with_objects`], with an additional, optional
+    /// [`crate::cross_contract::CrossCallState`] that makes
+    /// `Instruction::CallContract` a real, working cross-contract call
+    /// instead of an error: looks the callee's code up through the *same*
+    /// gated `objects` store (an undeclared callee fails exactly like an
+    /// undeclared `ObjRead` already does — [`VmError::UndeclaredObjectAccess`],
+    /// not silently), recursively executes it with the remaining gas budget,
+    /// and — if `cross_call.tracer` is `Some` — records the call in the
+    /// Execution DAG via [`crate::cross_contract::CrossContractTracer::
+    /// record_call`], the one and only place that call happens automatically
+    /// today (Subject 6 / WU-23, closing §17.109 A1–A5 for real).
+    ///
+    /// # Errors
+    /// Everything [`Self::execute_with_objects`] can return, plus
+    /// [`VmError::ModuleNotFound`] if the callee address has no deployed
+    /// code, and [`VmError::StackOverflow`] if the cross-contract call
+    /// chain (tracked independently of same-program `Call`/`Ret` depth via
+    /// `cross_call.depth_guard`) exceeds its configured limit.
+    #[allow(clippy::too_many_lines)]
+    pub fn execute_with_objects_and_tracing(
+        &mut self,
+        program: &[Instruction],
+        objects: &mut crate::objects::GatedObjectStore<'_>,
+        tx_context: &crate::context::TransactionContext,
+        private_heap: &crate::memory::PrivateHeap,
+        block_context: &crate::context::BlockContext,
+        mut cross_call: Option<crate::cross_contract::CrossCallState<'_>>,
     ) -> VmResult<ExecutionOutcome> {
         let mut pc = 0usize;
         let mut steps = 0u64;
@@ -466,6 +511,118 @@ impl Interpreter {
                     objects.write(&aevor_storage::objects::ObjectRecord { metadata, data })?;
                     self.stack.push(1);
                 }
+                Instruction::CallContract => {
+                    let w3 = self.pop()?;
+                    let w2 = self.pop()?;
+                    let w1 = self.pop()?;
+                    let w0 = self.pop()?;
+                    let callee_id = Self::words_to_object_id(w0, w1, w2, w3);
+                    let callee = aevor_core::primitives::Address(callee_id.0 .0);
+
+                    let Some(state) = cross_call.as_mut() else {
+                        // No cross-call state at all -- CallContract needs
+                        // somewhere to track cross-contract depth
+                        // independently of same-program Call/Ret depth,
+                        // even when tracing itself is off (a caller that
+                        // wants CallContract to work must go through
+                        // execute_with_objects_and_tracing, not the plain
+                        // wrapper -- refused cleanly rather than dispatched
+                        // with no depth bound at all).
+                        return Err(VmError::ContractAbort {
+                            code: 8,
+                            message: "CallContract requires execute_with_objects_and_tracing (cross-call state), not execute_with_objects".into(),
+                        });
+                    };
+
+                    if !state.depth_guard.enter() {
+                        if let Some(tracer) = state.tracer.as_deref_mut() {
+                            tracer.record_depth_rejection();
+                        }
+                        return Err(VmError::StackOverflow {
+                            depth: state.depth_guard.current_depth,
+                        });
+                    }
+
+                    let code_id = crate::cross_contract::contract_code_object_id(&callee);
+                    let record = match objects.read(&code_id) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            state.depth_guard.exit();
+                            return Err(e);
+                        }
+                    };
+                    let Some(record) = record else {
+                        state.depth_guard.exit();
+                        return Err(VmError::ModuleNotFound {
+                            module_id: format!("{callee:?}"),
+                        });
+                    };
+                    let callee_program = match crate::bytecode::BytecodeCodec::decode(&record.data) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            state.depth_guard.exit();
+                            return Err(e);
+                        }
+                    };
+
+                    // Deterministically identify this call before running
+                    // it, so the hash reflects what was *attempted*
+                    // consistently regardless of outcome. Advancing the
+                    // shared index now (not just on success) also means a
+                    // depth-rejected or failed call can never accidentally
+                    // reuse an index a later, different call also uses.
+                    let call_index = *state.next_call_index;
+                    *state.next_call_index += 1;
+                    let call_hash = crate::cross_contract::CrossCallState::call_hash(
+                        state.current_contract,
+                        callee,
+                        call_index,
+                    );
+                    let this_call_parent = state.parent;
+
+                    let remaining_gas = self.meter.remaining();
+                    let mut nested = Self::new(remaining_gas, self.max_call_depth);
+                    let nested_result = {
+                        // The callee's own recursive record_call chain
+                        // treats *this* call's hash as its parent, and its
+                        // own address becomes `current_contract` for
+                        // whatever it calls next.
+                        let nested_cross_call = crate::cross_contract::CrossCallState {
+                            current_contract: Some(callee),
+                            depth_guard: state.depth_guard,
+                            parent: call_hash,
+                            next_call_index: state.next_call_index,
+                            tracer: state.tracer.as_deref_mut(),
+                        };
+                        nested.execute_with_objects_and_tracing(
+                            &callee_program,
+                            objects,
+                            tx_context,
+                            private_heap,
+                            block_context,
+                            Some(nested_cross_call),
+                        )
+                    };
+                    state.depth_guard.exit();
+
+                    // Charge the caller for whatever the callee actually
+                    // consumed -- the callee's meter was seeded with the
+                    // caller's *remaining* budget, not a fresh one, so this
+                    // reflects real, shared gas accounting across the whole
+                    // call chain rather than each level getting its own
+                    // independent allowance.
+                    self.meter.charge(nested.meter.consumed())?;
+
+                    match nested_result {
+                        Ok(outcome) => {
+                            if let Some(tracer) = state.tracer.as_deref_mut() {
+                                tracer.record_call(this_call_parent, call_hash);
+                            }
+                            self.stack.push(outcome.return_value);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
                 Instruction::CurrentHeight => {
                     self.stack.push(block_context.height.0);
                 }
@@ -575,7 +732,7 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, Call, CurrentHeight, Div, Free, Jmp, Jz, Ld, Mul, Nop, ObjRead, ObjWrite, Pop,
+        Add, Alloc, Call, CallContract, CurrentHeight, Div, Free, Jmp, Jz, Ld, Mul, Nop, ObjRead, ObjWrite, Pop,
         Ret, St, Sub, TeeAttest, TeeEnter, TeeExit,
     };
     use aevor_dag::dependency::ReadWriteSet;
@@ -1291,5 +1448,194 @@ mod tests {
         let bytes = crate::bytecode::BytecodeCodec::encode(&prog);
         let decoded = crate::bytecode::BytecodeCodec::decode(&bytes).unwrap();
         assert_eq!(decoded, prog, "roundtrip must be exact after the opcode renumbering");
+    }
+
+    // ===== Subject 6 / WU-23: CallContract — a genuine cross-contract call,
+    // not just a same-program depth counter. =====
+
+    fn addr_words(n: u8) -> [Instruction; 4] {
+        // Same encoding oid_words uses — Address and ObjectId are both
+        // structurally [u8; 32], and CallContract pops its target the exact
+        // same big-endian, most-significant-word-first way ObjRead/ObjWrite
+        // already do.
+        oid_words(n)
+    }
+
+    fn deploy_bytecode(store: &mut ObjectStore, address: aevor_core::primitives::Address, program: &[Instruction]) {
+        let code_id = crate::cross_contract::contract_code_object_id(&address);
+        let data = crate::bytecode::BytecodeCodec::encode(program);
+        store.put(&aevor_storage::objects::ObjectRecord {
+            metadata: aevor_storage::objects::ObjectMetadata {
+                id: code_id,
+                owner: address,
+                privacy_level: aevor_core::privacy::PrivacyLevel::Public,
+                version: 0,
+                content_hash: aevor_core::primitives::Hash256(*blake3::hash(&data).as_bytes()),
+                size_bytes: data.len(),
+            },
+            data,
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_deployed_contract_is_genuinely_called_and_its_own_bytecode_runs() {
+        let callee = aevor_core::primitives::Address([7u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        // Callee: push 42, return it — genuinely different from anything
+        // the caller itself pushes, so a passing test proves the callee's
+        // OWN bytecode actually ran, not just that CallContract no-opped.
+        deploy_bytecode(&mut store, callee, &[Ld(42)]);
+
+        let declared = rw(vec![], vec![]); // reads only needs .reads OR .writes; use reads below
+        let declared = ReadWriteSet { transaction: declared.transaction, reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![] };
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let mut program = addr_words(7).to_vec();
+        program.push(CallContract);
+        let mut interp = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64);
+        let out = interp
+            .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+            .unwrap();
+        assert_eq!(out.return_value, 42, "the callee's own bytecode must have genuinely run and pushed its own value");
+    }
+
+    #[test]
+    fn calling_an_undeclared_contract_is_rejected_not_silently_skipped() {
+        let callee = aevor_core::primitives::Address([8u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        deploy_bytecode(&mut store, callee, &[Ld(99)]);
+
+        // Deliberately does NOT declare the callee's code object.
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let mut program = addr_words(8).to_vec();
+        program.push(CallContract);
+        let mut interp = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64);
+        let err = interp
+            .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+            .unwrap_err();
+        assert!(matches!(err, VmError::UndeclaredObjectAccess { .. }), "an undeclared callee must fail exactly like an undeclared ObjRead, not silently skip the call: {err:?}");
+    }
+
+    #[test]
+    fn calling_a_nonexistent_contract_is_a_real_named_error() {
+        let never_deployed = aevor_core::primitives::Address([9u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&never_deployed)], writes: vec![] };
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let mut program = addr_words(9).to_vec();
+        program.push(CallContract);
+        let mut interp = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64);
+        let err = interp
+            .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+            .unwrap_err();
+        assert!(matches!(err, VmError::ModuleNotFound { .. }), "calling an address with no deployed code must be a real, named error: {err:?}");
+    }
+
+    #[test]
+    fn cross_contract_call_depth_respects_its_own_limit_independent_of_call_ret() {
+        // A -> B -> C, each just calling the next; depth guard max = 2 must
+        // reject the third (C).
+        let a = aevor_core::primitives::Address([10u8; 32]);
+        let b = aevor_core::primitives::Address([11u8; 32]);
+        let c = aevor_core::primitives::Address([12u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let mut prog_b = addr_words(12).to_vec(); // B calls C
+        prog_b.push(CallContract);
+        deploy_bytecode(&mut store, b, &prog_b);
+        deploy_bytecode(&mut store, c, &[Ld(1)]); // C would just return 1 if ever reached
+
+        let all_ids: Vec<_> = [a, b, c].iter().map(crate::cross_contract::contract_code_object_id).collect();
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: all_ids, writes: vec![] };
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(1); // only 1 cross-contract hop allowed
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let mut program = addr_words(11).to_vec(); // top level calls B
+        program.push(CallContract);
+        let mut interp = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64);
+        let err = interp
+            .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+            .unwrap_err();
+        assert!(matches!(err, VmError::StackOverflow { .. }), "B calling C must be rejected once the cross-contract depth guard's own limit (1) is exceeded: {err:?}");
+    }
+
+    #[test]
+    fn a_real_cross_contract_call_is_recorded_in_the_execution_dag_and_replay_matches() {
+        let callee = aevor_core::primitives::Address([13u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        deploy_bytecode(&mut store, callee, &[Ld(5)]);
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![] };
+
+        let run_once = || {
+            let mut store2 = ObjectStore::new(Box::new(MemoryBackend::default()));
+            deploy_bytecode(&mut store2, callee, &[Ld(5)]);
+            let mut gate = fresh_gated(&mut store2, &declared);
+            let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+            let mut next_call_index = 0u64;
+            let mut tracer = crate::cross_contract::CrossContractTracer::new();
+            let tx_hash = aevor_core::primitives::Hash256([0x42u8; 32]);
+            tracer.begin_transaction(tx_hash);
+            let cross_call = crate::cross_contract::CrossCallState {
+                current_contract: None,
+                depth_guard: &mut depth_guard,
+                parent: tx_hash,
+                next_call_index: &mut next_call_index,
+                tracer: Some(&mut tracer),
+            };
+            let mut program = addr_words(13).to_vec();
+            program.push(CallContract);
+            let mut interp = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64);
+            interp.execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call)).unwrap();
+            tracer.commitment()
+        };
+
+        let commitment_a = run_once();
+        let commitment_b = run_once();
+        assert_eq!(commitment_a, commitment_b, "the same real call, run independently twice (producer + verifier), must produce the identical commitment");
+        assert_ne!(commitment_a, crate::cross_contract::CrossContractTracer::new().commitment(), "a genuine call must produce a commitment different from a tracer that recorded nothing");
+    }
+
+    #[test]
+    fn a_transaction_that_never_calls_another_contract_produces_the_well_defined_empty_commitment() {
+        let mut tracer = crate::cross_contract::CrossContractTracer::new();
+        tracer.begin_transaction(aevor_core::primitives::Hash256([0x42u8; 32]));
+        // No CallContract in this program at all -- begin_transaction alone
+        // must not commit anything (lazy registration, §17.127 Finding 2).
+        let out = run(&[Ld(1), Ld(2), Add], 1000).unwrap();
+        assert_eq!(out.return_value, 3);
+        assert_eq!(tracer.commitment(), crate::cross_contract::CrossContractTracer::new().commitment(), "a transaction that never calls another contract must contribute nothing whatsoever to the flow commitment, matching CrossContractTracer's own documented lazy-registration guarantee");
     }
 }

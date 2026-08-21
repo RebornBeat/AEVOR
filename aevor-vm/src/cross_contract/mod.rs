@@ -74,10 +74,75 @@ impl CallDepthGuard {
     pub fn exit(&mut self) { self.current_depth = self.current_depth.saturating_sub(1); }
 }
 
-/// Records cross-contract invocations as a causal chain in the Execution DAG.
-///
-/// # Why the VM needs this
-///
+/// Where a deployed contract's bytecode lives in the *same* gated object
+/// store every other object lives in (Subject 6 / WU-23, `s6.1`) — not a
+/// separate, ungated registry. Domain-separated so this can never collide
+/// with a regular data object a contract legitimately stores at a
+/// same-looking key.
+#[must_use]
+pub fn contract_code_object_id(address: &Address) -> aevor_core::primitives::ObjectId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"aevor-contract-code-v1");
+    hasher.update(&address.0);
+    aevor_core::primitives::ObjectId(Hash256(*hasher.finalize().as_bytes()))
+}
+
+/// Everything a nested cross-contract call needs to carry forward through
+/// [`crate::interpreter::Interpreter::execute_with_objects_and_tracing`],
+/// bundled so the method's signature doesn't grow a new parameter every
+/// time a new piece of cross-call state is needed (Subject 6 / WU-23).
+pub struct CrossCallState<'a> {
+    /// This interpreter's own contract address — `None` for a top-level
+    /// transaction script that is not itself a deployed contract; `Some`
+    /// once execution has entered a callee via `Instruction::CallContract`.
+    pub current_contract: Option<Address>,
+    /// Shared across the *whole* call chain (top-level interpreter plus
+    /// every nested one), so cross-contract recursion is limited
+    /// independently of same-program `Call`/`Ret` recursion, which
+    /// `Interpreter::max_call_depth` already governs on its own.
+    pub depth_guard: &'a mut CallDepthGuard,
+    /// The Execution DAG's causal parent for the *next* call this
+    /// interpreter makes: the transaction hash for a top-level call, or the
+    /// previous call's own `call_hash` for a nested one — so a chain
+    /// A calls B calls C commits as two edges (A,B) and (B,C), not two
+    /// independent children of A. See [`CrossContractTracer::record_call`].
+    pub parent: Hash256,
+    /// Monotonically increasing across the whole call chain, not reset per
+    /// nested interpreter, so two genuinely separate calls to the *same*
+    /// callee within one transaction still get distinct `call_hash` values
+    /// (multiplicity preservation — see `CHECKLIST.md` §17.127 Finding 2;
+    /// this is exactly the property the additive-hash fix protects, and it
+    /// only holds if callers like this one actually produce distinct hashes
+    /// for distinct calls).
+    pub next_call_index: &'a mut u64,
+    /// `None` means tracing is off entirely — the thin wrapper
+    /// [`crate::interpreter::Interpreter::execute_with_objects`] passes
+    /// `None`, so every existing caller keeps today's untraced behavior
+    /// unchanged.
+    pub tracer: Option<&'a mut CrossContractTracer>,
+}
+
+impl CrossCallState<'_> {
+    /// Deterministically identify one specific call: `BLAKE3(caller ‖
+    /// callee ‖ call_index)`. Matches the intent `CrossContractReceipt::
+    /// call_hash`'s own doc already states ("hash of caller, callee,
+    /// function, args") adapted to raw bytecode, which has no named
+    /// function/argument list of its own — the call index is what plays
+    /// that distinguishing role here instead, and is exactly what makes two
+    /// separate calls to the same callee produce two different hashes
+    /// rather than one that silently stands for both.
+    #[must_use]
+    pub fn call_hash(caller_address: Option<Address>, callee: Address, call_index: u64) -> Hash256 {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"aevor-cross-contract-call-v1");
+        hasher.update(&caller_address.map_or([0u8; 32], |a| a.0));
+        hasher.update(&callee.0);
+        hasher.update(&call_index.to_be_bytes());
+        Hash256(*hasher.finalize().as_bytes())
+    }
+}
+
+
 /// The Execution DAG (`aevor_dag::execution_dag`) proves *how* a result was
 /// reached — the causal chain of invocations, not just the final state root.
 /// Cross-contract calls are **where causal edges originate**: when contract A

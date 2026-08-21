@@ -1333,6 +1333,13 @@ struct BatchApplied {
     /// Per-accepted-transaction execution gas, keyed by tx hash (for per-sender
     /// fee settlement).
     accepted_tx_gas: Vec<(Hash256, u64)>,
+    /// Real, automatically-traced Execution DAG commitment for this batch
+    /// (Subject 6 / WU-23, closing §17.109 A1–A5) — a batch whose
+    /// transactions never call another contract gets the identical
+    /// well-defined empty commitment every batch got before this existed
+    /// (lazy registration), while a batch with genuine cross-contract calls
+    /// now gets a real one, with no caller needing to trace anything itself.
+    flow_commitment: [u8; 32],
 }
 
 /// Real, per-transaction result of a staking-type transaction (§17.159) —
@@ -1348,6 +1355,18 @@ enum StakingTxResult {
         /// or `None` for a plain self-stake.
         delegated_to: Option<Address>,
     },
+    BadSignature,
+    Rejected,
+}
+
+/// Real, per-transaction result of a Deploy transaction (Subject 6 / WU-23,
+/// `s6.4`/`s6.5`) — `Accepted` carries the deployed contract's real,
+/// deterministically-computed address, so the deployer genuinely learns
+/// where their contract now lives rather than having to guess or track it
+/// separately.
+#[derive(Debug)]
+enum DeployTxResult {
+    Accepted { address: Address },
     BadSignature,
     Rejected,
 }
@@ -2761,6 +2780,63 @@ impl NodeEngine {
         (passthrough, staking_results)
     }
 
+    /// Intercept `TransactionType::Deploy` before the general bytecode-
+    /// execution path — the same "handled before, not inside" shape
+    /// [`Self::apply_staking_transactions`] already established, because a
+    /// deploy transaction has no bytecode of its own to *run*: it carries
+    /// bytecode to be written, not a program to execute (Subject 6 / WU-23,
+    /// `s6.4`/`s6.5`).
+    ///
+    /// The deployed address is deterministic —
+    /// `BLAKE3("aevor-deploy-v1" ‖ sender ‖ nonce)` — reusing the exact
+    /// (sender, nonce) pair that already uniquely identifies this
+    /// transaction, rather than a new counter or randomness source. This
+    /// means a verifier can independently recompute the same address a
+    /// producer claims, the same property every other deterministic
+    /// derivation in this engine (nonce commitments, stake commitments)
+    /// already has.
+    fn apply_deploy_transactions(
+        &mut self,
+        txs: Vec<SignedTransaction>,
+    ) -> (Vec<SignedTransaction>, Vec<(Hash256, DeployTxResult)>) {
+        let mut passthrough = Vec::with_capacity(txs.len());
+        let mut deploy_results = Vec::new();
+        for tx in txs {
+            if tx.transaction.tx_type != aevor_core::transaction::TransactionType::Deploy {
+                passthrough.push(tx);
+                continue;
+            }
+            let hash = tx.transaction.hash;
+            if !verify_transaction(&tx) {
+                deploy_results.push((hash, DeployTxResult::BadSignature));
+                continue;
+            }
+            let sender = tx.transaction.sender;
+            // Empty payload or bytecode that doesn't even decode is
+            // rejected here, at admission — the same principle
+            // `apply_staking_transactions` already applies to a malformed
+            // delegation payload: fail the deploy cleanly rather than
+            // write unusable bytes a later CallContract would just fail
+            // on anyway.
+            if tx.transaction.payload.is_empty()
+                || aevor_vm::bytecode::BytecodeCodec::decode(&tx.transaction.payload).is_err()
+            {
+                deploy_results.push((hash, DeployTxResult::Rejected));
+                continue;
+            }
+            let mut hasher = Blake3Hasher::new();
+            hasher.update(b"aevor-deploy-v1");
+            hasher.update(&sender.0);
+            hasher.update(&tx.transaction.nonce.0.to_be_bytes());
+            let address = Address(hasher.finalize().0 .0);
+            match self.executor.deploy_contract_code(address, tx.transaction.payload.clone(), sender) {
+                Ok(()) => deploy_results.push((hash, DeployTxResult::Accepted { address })),
+                Err(_) => deploy_results.push((hash, DeployTxResult::Rejected)),
+            }
+        }
+        (passthrough, deploy_results)
+    }
+
     /// Shared core: signature gate → DAG conflict rejection → VM execution →
     /// commit written objects into the state tree. Used by both the full path
     /// (`process_block`) and the producing side of the attested path
@@ -2831,10 +2907,10 @@ impl NodeEngine {
         let determinism = self.runtime.determinism_for(seed);
         let executor = &mut self.executor;
         let valid_ref = &valid;
-        let outcome = self
+        let (outcome, tracer) = self
             .runtime
             .execute(&determinism, move |_ctx| {
-                executor.process_program_batch(valid_ref, gas_limit, &block_context)
+                executor.process_program_batch_and_trace(valid_ref, gas_limit, &block_context)
             })
             .map_err(|e| NodeError::SubsystemCrash {
                 subsystem: "tee_runtime".to_string(),
@@ -2876,6 +2952,7 @@ impl NodeEngine {
             tx_hashes,
             tx_senders,
             accepted_tx_gas: outcome.accepted_tx_gas.clone(),
+            flow_commitment: tracer.commitment().0,
         })
     }
 
@@ -2971,6 +3048,11 @@ impl NodeEngine {
         // protocol-level balance→stake move, not a VM operation, and must
         // not touch the normal balance-settlement machinery.
         let (txs, staking_results) = self.apply_staking_transactions(txs);
+        // Real program deployment as a transaction type (Subject 6 / WU-23,
+        // s6.4) — the same "handled before, not inside" shape staking
+        // already has, for the same reason: a deploy transaction is data to
+        // be written, not a program to execute.
+        let (txs, deploy_results) = self.apply_deploy_transactions(txs);
         // Same abuse guard + per-sender fee metadata as the plain block path.
         // Shard-aware execution: a sharded validator executes only the
         // transactions it coordinates (monolithic executes all).
@@ -2989,6 +3071,34 @@ impl NodeEngine {
                 }
             })? {
                 objects.push((*object_id, record.data));
+            }
+        }
+        // Deployed contract code (Subject 6 / WU-23, s6.4) is written
+        // directly by `apply_deploy_transactions`, outside
+        // `verify_execute_commit`'s normal write tracking — it must still
+        // ride in this same delta, or a verifying validator would never
+        // receive the deployed code and could never independently confirm
+        // or call it.
+        for (_, result) in &deploy_results {
+            if let DeployTxResult::Accepted { address } = result {
+                let code_id = aevor_vm::cross_contract::contract_code_object_id(address);
+                if let Some(record) = self.executor.object(&code_id).map_err(|e| NodeError::SubsystemCrash {
+                    subsystem: "storage".to_string(),
+                    reason: e.to_string(),
+                })? {
+                    // Explicit, not assumed: Deploy bypasses
+                    // verify_execute_commit entirely (it has no bytecode of
+                    // its own to run), so it does not benefit from whatever
+                    // mechanism keeps self.state in sync with self.executor
+                    // for normal, interpreter-driven writes. Inserted
+                    // directly here, the same call apply_owned_delta itself
+                    // makes for a verifying validator, so the producer's
+                    // own state_root() genuinely reflects this deployment
+                    // rather than silently lagging behind what
+                    // self.executor already has.
+                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.data.clone()));
+                    objects.push((code_id, record.data));
+                }
             }
         }
 
@@ -3050,11 +3160,17 @@ impl NodeEngine {
 
         // §17.136's fix: the flow commitment is bound into the real
         // attestation path (previously only a separate, unreachable
-        // mechanism had it). Honestly the well-defined empty-DAG commitment
-        // for now — the current bytecode ISA has no cross-contract-call
-        // instruction yet, so there is no real causal flow to bind until
-        // that capability exists (§17.109).
-        let flow_commitment = aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
+        // Real Execution DAG commitment (Subject 6 / WU-23, closing
+        // §17.109 A1-A5): traced automatically inside
+        // verify_execute_commit's own call into
+        // process_program_batch_and_trace, not computed here. A batch
+        // whose transactions never call another contract gets the
+        // identical well-defined empty commitment every batch got before
+        // CallContract existed (lazy registration) — this is not a
+        // behavior change for the overwhelming majority of transactions,
+        // only a batch with a genuine cross-contract call now gets a real,
+        // non-empty one.
+        let flow_commitment = applied.flow_commitment;
 
         let attestation = ExecutionAttestation::seal(
             self.validator_id,

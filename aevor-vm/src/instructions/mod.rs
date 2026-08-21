@@ -47,6 +47,17 @@ pub enum Instruction {
     /// words (the object id, same encoding as `ObjRead`), gated by the
     /// transaction's declared writes specifically. Pushes 1 on success.
     ObjWrite,
+    /// Call another deployed contract by address (Subject 6 / WU-23,
+    /// §6.4v7). Pops 4 stack words (the target address, same big-endian
+    /// encoding `ObjRead`/`ObjWrite` use for object ids) and recursively
+    /// executes that contract's bytecode. Additive, not a reinterpretation
+    /// of `Call`: `Call`/`Ret` remain exactly the same-program recursion/
+    /// stack-depth pair they always were, used by existing programs that
+    /// never push an address before calling. The target contract's code is
+    /// read through the same declared-`ReadWriteSet` gate `ObjRead` already
+    /// enforces — an undeclared callee fails the same way an undeclared
+    /// object read already does, not silently.
+    CallContract,
     // ── Block context (§6.4c7/block) ──────────────────────────
     /// Push the current block height onto the stack. Real time-based
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
@@ -74,7 +85,7 @@ impl Instruction {
             Self::Jmp | Self::Jz              =>   4,
             Self::Alloc                        => 300,
             Self::Free                         => 100,
-            Self::ObjRead                      => 800,
+            Self::ObjRead | Self::CallContract        => 800,
             Self::ObjWrite                     => 5000,
             Self::CurrentHeight                =>  50,
             Self::TeeEnter | Self::TeeExit     => 500,
@@ -84,7 +95,7 @@ impl Instruction {
 
     /// Returns `true` if this instruction modifies control flow.
     pub fn is_branch(&self) -> bool {
-        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret)
+        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret | Self::CallContract)
     }
 
     /// Returns `true` if this instruction requires TEE context.

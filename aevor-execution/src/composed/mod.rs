@@ -221,6 +221,53 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))
     }
 
+    /// Deploy a contract's bytecode (Subject 6 / WU-23, `s6.4`): writes it
+    /// directly to `aevor_vm::cross_contract::contract_code_object_id(&address)`
+    /// in the *same* store [`Self::process_program_batch`]'s
+    /// `GatedObjectStore` reads from during `Instruction::CallContract` —
+    /// not a separate registry, so a contract deployed here is immediately
+    /// callable, and persists exactly the way every other object does
+    /// (this executor's own store is a field on `NodeEngine`, held for its
+    /// whole lifetime, not reconstructed per block).
+    ///
+    /// Direct, not through the interpreter: a deploy transaction has no
+    /// bytecode of its own to *run* (it is data to be written, not a
+    /// program to execute) — the same reason staking transactions are
+    /// dispatched before reaching this executor at all, rather than
+    /// expressed as bytecode. Overwrites any existing code at `address`
+    /// (redeploy), matching how `ObjWrite` overwrites any other object.
+    ///
+    /// # Errors
+    /// Returns an error if the storage write fails.
+    pub fn deploy_contract_code(
+        &mut self,
+        address: Address,
+        bytecode: Vec<u8>,
+        deployer: Address,
+    ) -> crate::ExecutionResult<()> {
+        let id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&bytecode);
+        let content_hash = hasher.finalize().0;
+        let record = ObjectRecord {
+            metadata: aevor_storage::objects::ObjectMetadata {
+                id,
+                owner: deployer,
+                privacy_level: PrivacyLevel::Public,
+                version: 0,
+                content_hash,
+                size_bytes: bytecode.len(),
+            },
+            data: bytecode,
+        };
+        self.store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&record)
+            .map(|_| ())
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
     /// Enumerate all committed objects as `(id, data)`.
     ///
     /// Used to rebuild the authenticated state tree on node startup, and for
@@ -260,17 +307,48 @@ impl ComposedExecutor {
     /// guarantee that already makes parallel VM execution sound — so lock
     /// contention is real but brief.
     ///
+    /// Thin wrapper: identical to calling
+    /// [`Self::process_program_batch_and_trace`] and discarding its
+    /// [`CrossContractTracer`] — kept unchanged so every existing caller of
+    /// this method keeps working exactly as before (Subject 6 / WU-23 —
+    /// additive, not a breaking signature change).
+    ///
     /// # Errors
     /// Returns an error if bytecode decoding hits an internal error or a storage
     /// write fails. (Normal execution failures are recorded as rejections, not
     /// returned as errors.)
-    #[allow(clippy::too_many_lines)]
     pub fn process_program_batch(
         &mut self,
         txs: &[(ReadWriteSet, Vec<u8>, Address)],
         gas_limit_per_tx: GasAmount,
         block_context: &BlockContext,
     ) -> crate::ExecutionResult<ProgramOutcome> {
+        self.process_program_batch_and_trace(txs, gas_limit_per_tx, block_context)
+            .map(|(outcome, _tracer)| outcome)
+    }
+
+    /// Same as [`Self::process_program_batch`], but each transaction's
+    /// execution is genuinely traced for cross-contract calls (Subject 6 /
+    /// WU-23, closing §17.109 A1–A5 for real): a fresh
+    /// [`CrossContractTracer`] and [`CallDepthGuard`] per transaction (lazy
+    /// registration means one that never calls another contract
+    /// contributes nothing — see `CrossContractTracer::begin_transaction`'s
+    /// own doc), merged into one batch-level tracer after the parallel pass
+    /// completes (mergeable by construction, no synchronization point
+    /// needed mid-batch — see `CHECKLIST.md` §17.127 Finding 2). The
+    /// returned tracer's `commitment()` is what a caller (`EnclaveExecutor`)
+    /// binds into the attestation automatically, instead of requiring one
+    /// supplied externally.
+    ///
+    /// # Errors
+    /// Same as [`Self::process_program_batch`].
+    #[allow(clippy::too_many_lines)]
+    pub fn process_program_batch_and_trace(
+        &mut self,
+        txs: &[(ReadWriteSet, Vec<u8>, Address)],
+        gas_limit_per_tx: GasAmount,
+        block_context: &BlockContext,
+    ) -> crate::ExecutionResult<(ProgramOutcome, aevor_vm::cross_contract::CrossContractTracer)> {
         // PASS 1 (sequential, deterministic): pre-execution conflict rejection.
         // A transaction conflicts with the accepted set iff any of its writes
         // touches an accepted write or read, or any of its reads touches an
@@ -346,11 +424,11 @@ impl ComposedExecutor {
         let gas = gas_limit_per_tx;
         let vm_config = VmConfig::default();
         let store = &self.store;
-        let exec: Vec<(bool, bool, u64)> = programs
+        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer)> = programs
             .par_iter()
             .zip(accepted.par_iter())
             .map(|(prog, (rw, _bytecode, sender))| match prog {
-                None => (true, false, 0u64),
+                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new()),
                 Some(program) => {
                     let heap = PrivateHeap::new(vm_config.max_memory_bytes);
                     let tx_context = TransactionContext {
@@ -361,11 +439,29 @@ impl ComposedExecutor {
                     };
                     let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut gate = GatedObjectStore::new(&mut guard, rw);
+                    // A fresh tracer + depth guard per transaction — lazy
+                    // registration means a transaction that never calls
+                    // another contract contributes nothing, so this is
+                    // free for the overwhelming majority of transactions
+                    // that don't use CallContract at all. Merged into one
+                    // batch-level tracer after this parallel pass
+                    // completes (Subject 6 / WU-23, s6.6).
+                    let mut tracer = aevor_vm::cross_contract::CrossContractTracer::new();
+                    tracer.begin_transaction(rw.transaction);
+                    let mut depth_guard = aevor_vm::cross_contract::CallDepthGuard::new(vm_config.max_call_depth);
+                    let mut next_call_index = 0u64;
+                    let cross_call = aevor_vm::cross_contract::CrossCallState {
+                        current_contract: None,
+                        depth_guard: &mut depth_guard,
+                        parent: rw.transaction,
+                        next_call_index: &mut next_call_index,
+                        tracer: Some(&mut tracer),
+                    };
                     match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
-                        .execute_with_objects(program, &mut gate, &tx_context, &heap, block_context)
+                        .execute_with_objects_and_tracing(program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
                     {
-                        Ok(e) => (true, true, e.gas_used.0),
-                        Err(_) => (false, false, 0),
+                        Ok(e) => (true, true, e.gas_used.0, tracer),
+                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new()),
                     }
                 }
             })
@@ -383,7 +479,9 @@ impl ComposedExecutor {
             accepted_tx_gas: Vec::new(),
         };
 
-        for ((rw, _, _), (ok, executed, gas_used)) in accepted.iter().zip(exec.iter()) {
+        let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
+        for ((rw, _, _), (ok, executed, gas_used, tracer)) in accepted.iter().zip(exec.iter()) {
+            batch_tracer.merge(tracer);
             if *ok {
                 outcome.accepted += 1;
                 outcome.total_gas_used += *gas_used;
@@ -406,7 +504,7 @@ impl ComposedExecutor {
             }
         }
 
-        Ok(outcome)
+        Ok((outcome, batch_tracer))
     }
 }
 

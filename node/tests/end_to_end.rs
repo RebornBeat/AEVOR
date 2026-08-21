@@ -2109,3 +2109,105 @@ fn parallel_conflict_detection_matches_sequential_above_threshold() {
         "the parallel pass must catch a double-spend as reliably as the sequential one"
     );
 }
+
+// ===== Subject 6 / WU-23: deploy, then a genuine cross-contract call, all
+// through the real node — the test that proves this all connects, not just
+// that each piece works in isolation. =====
+
+fn deployed_address(sender: Address, nonce: u64) -> Address {
+    // Independently recomputes the exact same derivation
+    // apply_deploy_transactions uses — exactly what a real caller or
+    // verifier would do, not a shortcut into node internals.
+    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+    hasher.update(b"aevor-deploy-v1");
+    hasher.update(&sender.0);
+    hasher.update(&nonce.to_be_bytes());
+    Address(hasher.finalize().0 .0)
+}
+
+/// Split a 32-byte id into 4 big-endian u64 words, in the exact order to
+/// `Ld`-push so the last one pushed (the most-significant word) ends up on
+/// top of the stack — matching `words_to_object_id`'s own pop order
+/// (`w3` popped first) in `aevor-vm`'s interpreter.
+fn words_be(bytes: [u8; 32]) -> [u64; 4] {
+    [
+        u64::from_be_bytes(bytes[0..8].try_into().unwrap()),
+        u64::from_be_bytes(bytes[8..16].try_into().unwrap()),
+        u64::from_be_bytes(bytes[16..24].try_into().unwrap()),
+        u64::from_be_bytes(bytes[24..32].try_into().unwrap()),
+    ]
+}
+
+#[test]
+fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_real_flow_commitment() {
+    let dir = temp_dir("deploy-call");
+    let mut node = open_node(&dir);
+    let wallet = Ed25519KeyPair::from_seed([201u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    // 1. Deploy a callee that just returns 77 — a value distinct from
+    // anything the caller itself pushes, so a passing test proves the
+    // callee's own bytecode genuinely ran.
+    let callee_bytecode = BytecodeCodec::encode(&[Ld(77)]);
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        callee_bytecode,
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
+
+    let callee = deployed_address(sender, deploy_nonce);
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&callee);
+
+    // 2. Caller: push callee's address (4 words) -> CallContract (pushes the
+    // callee's return value) -> push an observable object's id (4 words) ->
+    // ObjWrite, so the test can verify the caller genuinely received the
+    // callee's return value by reading that object back afterward, not just
+    // that CallContract didn't error.
+    let observable = obj(50);
+    let mut caller_program = Vec::new();
+    for w in words_be(callee.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    for w in words_be(observable.0 .0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let caller_bytecode = BytecodeCodec::encode(&caller_program);
+    let call_nonce = 2u64;
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(call_nonce),
+        &[code_id],
+        &[observable],
+        caller_bytecode,
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+
+    let (outcome, attestation, _delta) = node.produce_attested_batch(vec![deploy_tx, call_tx]).expect("batch must apply");
+    assert_eq!(outcome.rejected, 0, "neither the deploy nor the real cross-contract call should be rejected: {outcome:?}");
+
+    let empty_commitment = aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
+    assert_ne!(
+        attestation.flow_commitment, empty_commitment,
+        "a batch with a genuine cross-contract call must not attest the same commitment as a batch with none"
+    );
+
+    // The caller's observable object must genuinely hold the callee's own
+    // return value (77), proven by reading it back through the real,
+    // Merkle-proven state — not just that CallContract didn't error.
+    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist after a successful write");
+    assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(
+        u64::from_be_bytes(value_bytes), 77,
+        "the caller's stored value must be the callee's own return value (77), proving the callee's own bytecode genuinely ran through the real node"
+    );
+}

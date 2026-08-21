@@ -255,16 +255,21 @@ impl EnclaveExecutor {
     }
 
     /// Execute a program batch **inside the enclave** and produce an attestation
-    /// bound to the resulting outcome — with no causal-flow claim.
+    /// bound to the resulting outcome, with a genuinely, automatically computed
+    /// flow commitment (Subject 6 / WU-23, closing §17.109 A1–A5 for real).
     ///
-    /// This is the core Proof-of-Uncorruption flow: conflict rejection and
-    /// parallel execution happen exactly as in the non-attested path, then the
-    /// outcome is digested and that digest is sealed into an attestation report
-    /// alongside the enclave measurement and a caller-supplied freshness nonce.
-    ///
-    /// The flow commitment is the empty-DAG value — see
+    /// Prior to WU-23, this always used the empty-DAG value regardless of what
+    /// the batch actually did, because nothing instrumented the interpreter's
+    /// own call sites. Now it calls
+    /// [`crate::composed::ComposedExecutor::process_program_batch_and_trace`]
+    /// directly, so a batch whose transactions never call another contract —
+    /// every batch before this unit, and the overwhelming majority after it —
+    /// gets the *identical* well-defined empty commitment as before (lazy
+    /// registration; see `CrossContractTracer::begin_transaction`'s own doc),
+    /// while a batch that genuinely makes cross-contract calls now gets a real
+    /// one automatically, with no caller needing to trace anything itself. See
     /// [`execute_attested_with_flow`](Self::execute_attested_with_flow) for a
-    /// batch whose cross-contract calls should be attested as well.
+    /// caller that wants to supply (or add to) the flow explicitly instead.
     ///
     /// # Errors
     /// Returns [`ExecutionError`] if the enclave environment is not compliant,
@@ -277,7 +282,22 @@ impl EnclaveExecutor {
         nonce: [u8; 32],
         block_context: &BlockContext,
     ) -> ExecutionResult<AttestedOutcome> {
-        self.execute_attested_with_flow(txs, gas_limit_per_tx, nonce, &ExecutionDag::new(), block_context)
+        if nonce == [0u8; 32] {
+            return Err(ExecutionError::TeeAllocationFailed {
+                reason: "attestation nonce must be non-zero for freshness".to_string(),
+            });
+        }
+        let determinism = self.runtime.determinism_for(nonce);
+        let inner = &mut self.inner;
+        let (outcome, tracer) = self
+            .runtime
+            .execute(&determinism, move |_ctx| {
+                inner.process_program_batch_and_trace(txs, gas_limit_per_tx, block_context)
+            })
+            .map_err(|e| ExecutionError::TeeAllocationFailed {
+                reason: format!("enclave refused execution: {e}"),
+            })??;
+        Ok(self.seal_attested_outcome(outcome, tracer.commitment(), nonce))
     }
 
     /// Execute a program batch **inside the enclave**, and attest **both** the
@@ -293,12 +313,12 @@ impl EnclaveExecutor {
     /// fails to verify — exactly as an attestation for a different outcome
     /// already fails today.
     ///
-    /// `flow` is caller-supplied rather than derived internally, because the
-    /// interpreter does not yet instrument its own call sites to build one
-    /// automatically (`CHECKLIST.md` §6.4v pipeline work) — a caller that traced
-    /// its own cross-contract calls (e.g. via
-    /// `aevor_vm::cross_contract::CrossContractTracer`) supplies the resulting
-    /// [`ExecutionDag`] here, or an empty one if the batch made no such calls.
+    /// `flow` is caller-supplied here rather than automatically derived, unlike
+    /// [`execute_attested`](Self::execute_attested) — for a caller that wants to
+    /// assert a *specific* flow (testing an attacker-supplied commitment
+    /// mismatch, for instance) or supply causal facts beyond what this batch's
+    /// own execution captures, rather than the batch's own genuine, traced
+    /// behavior.
     ///
     /// # Errors
     /// Same conditions as [`execute_attested`](Self::execute_attested).
@@ -333,7 +353,16 @@ impl EnclaveExecutor {
                 reason: format!("enclave refused execution: {e}"),
             })??;
 
-        let flow_commitment = flow.commitment();
+        Ok(self.seal_attested_outcome(outcome, flow.commitment(), nonce))
+    }
+
+    /// Shared by [`Self::execute_attested`]/[`Self::execute_attested_with_flow`]:
+    /// build the placeholder attestation, compute the real digest binding
+    /// `flow_commitment` alongside the outcome, then seal the final report —
+    /// the only difference between the two callers is *how* `flow_commitment`
+    /// was obtained (traced automatically vs. supplied by the caller), not
+    /// anything about how it gets bound in.
+    fn seal_attested_outcome(&self, outcome: ProgramOutcome, flow_commitment: Hash256, nonce: [u8; 32]) -> AttestedOutcome {
         let attested = AttestedOutcome {
             outcome,
             // Placeholder attestation replaced below once digest() can see both
@@ -357,10 +386,10 @@ impl EnclaveExecutor {
             ..attested.attestation
         });
 
-        Ok(AttestedOutcome {
+        AttestedOutcome {
             attestation: report,
             ..attested
-        })
+        }
     }
 }
 

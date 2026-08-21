@@ -58,6 +58,7 @@ impl BytecodeCodec {
     const OP_TEE_ENTER: u8 = 0x11;
     const OP_TEE_EXIT: u8 = 0x12;
     const OP_TEE_ATTEST: u8 = 0x13;
+    const OP_CALL_CONTRACT: u8 = 0x14;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -88,6 +89,7 @@ impl BytecodeCodec {
                 Instruction::TeeEnter => out.push(Self::OP_TEE_ENTER),
                 Instruction::TeeExit => out.push(Self::OP_TEE_EXIT),
                 Instruction::TeeAttest => out.push(Self::OP_TEE_ATTEST),
+                Instruction::CallContract => out.push(Self::OP_CALL_CONTRACT),
             }
         }
         out
@@ -134,6 +136,7 @@ impl BytecodeCodec {
                 Self::OP_TEE_ENTER => Instruction::TeeEnter,
                 Self::OP_TEE_EXIT => Instruction::TeeExit,
                 Self::OP_TEE_ATTEST => Instruction::TeeAttest,
+                Self::OP_CALL_CONTRACT => Instruction::CallContract,
                 other => {
                     return Err(crate::VmError::BytecodeVerificationFailed(format!(
                         "unknown opcode 0x{other:02X}"
