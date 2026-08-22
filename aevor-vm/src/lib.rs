@@ -139,10 +139,7 @@ pub mod stdlib;
 /// use aevor_vm::prelude::*;
 /// ```
 pub mod prelude {
-    pub use crate::vm::{
-        AevorVm, VmConfig, VmState, ExecutionSession,
-        VmCapabilities, ContractRegistry,
-    };
+    pub use crate::vm::{VmConfig, VmState};
     pub use crate::move_runtime::{
         MoveRuntime, MoveModule, MoveFunction, MoveValue, MoveType,
         ResourceTable, TypeParameters, ModuleMetadata,

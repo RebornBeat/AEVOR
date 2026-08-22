@@ -659,7 +659,7 @@ mod tests {
     // ===== §17.156 — real slash-report RPC, over real TCP =====
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
-        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
+        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
     }
 
     fn equivocation_evidence(offender: Hash256, a: &crate::engine::ExecutionAttestation, b: &crate::engine::ExecutionAttestation) -> aevor_consensus::slashing::SlashingEvidence {

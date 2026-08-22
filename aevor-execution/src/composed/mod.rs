@@ -79,6 +79,11 @@ pub struct ComposedExecutor {
     rejections: RejectionLog,
     owner: Address,
     privacy: PrivacyLevel,
+    /// Real hardware-resource limit on concurrent TEE-requiring execution
+    /// (WU-08 `v3b`, §17.190) — defaults to 4, matching
+    /// `crate::scheduler::ResourceBudget`'s own default `max_tee_slots`,
+    /// which this gives its first real consumer.
+    tee_slots: crate::scheduler::TeeSlotLimiter,
 }
 
 impl ComposedExecutor {
@@ -92,6 +97,7 @@ impl ComposedExecutor {
             rejections: RejectionLog::new(),
             owner,
             privacy,
+            tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
         }
     }
 
@@ -109,6 +115,7 @@ impl ComposedExecutor {
             rejections: RejectionLog::new(),
             owner,
             privacy,
+            tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
         }
     }
 
@@ -249,16 +256,188 @@ impl ComposedExecutor {
         let mut hasher = Blake3Hasher::new();
         hasher.update(&bytecode);
         let content_hash = hasher.finalize().0;
+        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Real version increment on redeploy (WU-08 v6, §17.186 finding B),
+        // matching write_object's own established pattern exactly — this
+        // was previously hardcoded to 0 unconditionally, inconsistent with
+        // how every other object's redeploy/overwrite already behaves.
+        let previous = guard
+            .get(&id)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
+        let version = previous.map_or(0, |r| r.metadata.version + 1);
         let record = ObjectRecord {
             metadata: aevor_storage::objects::ObjectMetadata {
                 id,
                 owner: deployer,
                 privacy_level: PrivacyLevel::Public,
-                version: 0,
+                version,
                 content_hash,
                 size_bytes: bytecode.len(),
             },
             data: bytecode,
+        };
+        guard
+            .put(&record)
+            .map(|_| ())
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// Upgrade a previously-deployed contract's bytecode **in place, at the
+    /// same address** — the real, missing counterpart to
+    /// [`Self::deploy_contract_code`] that WU-08 `v6.1`/`v6.2` needed
+    /// (§17.186). Unlike a fresh deploy, this targets an *existing*
+    /// contract explicitly and requires the caller to genuinely be its
+    /// recorded owner — the real security requirement `v6.2` named:
+    /// without this check, redeploying at a shared address would let
+    /// anyone who can compute that address overwrite anyone else's
+    /// contract.
+    ///
+    /// # Errors
+    /// Returns [`crate::ExecutionError::VmFailed`] if no contract is
+    /// currently deployed at `address` (there is nothing to upgrade — use
+    /// [`Self::deploy_contract_code`] for a fresh deployment instead), if
+    /// `upgrader` is not that contract's recorded owner, or if the storage
+    /// operation itself fails.
+    pub fn upgrade_contract_code(
+        &mut self,
+        address: Address,
+        new_bytecode: Vec<u8>,
+        upgrader: Address,
+    ) -> crate::ExecutionResult<()> {
+        let id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = guard
+            .get(&id)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
+        let Some(previous) = previous else {
+            return Err(crate::ExecutionError::VmFailed(format!(
+                "cannot upgrade: no contract is currently deployed at {address:?}"
+            )));
+        };
+        if previous.metadata.owner != upgrader {
+            return Err(crate::ExecutionError::VmFailed(format!(
+                "cannot upgrade: {upgrader:?} is not the recorded owner of the contract at {address:?}"
+            )));
+        }
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&new_bytecode);
+        let content_hash = hasher.finalize().0;
+        let record = ObjectRecord {
+            metadata: aevor_storage::objects::ObjectMetadata {
+                id,
+                owner: previous.metadata.owner,
+                privacy_level: previous.metadata.privacy_level,
+                version: previous.metadata.version + 1,
+                content_hash,
+                size_bytes: new_bytecode.len(),
+            },
+            data: new_bytecode,
+        };
+        guard
+            .put(&record)
+            .map(|_| ())
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// The verifying-validator counterpart to [`Self::deploy_contract_code`]/
+    /// [`Self::upgrade_contract_code`]: writes contract code directly by its
+    /// already-computed `code_id` and its real, carried owner, for a
+    /// validator that is applying a *received* delta (from
+    /// `apply_owned_delta`/`apply_foreign_lanes`) rather than processing
+    /// the `Deploy`/`Upgrade` transaction itself. A verifying validator only
+    /// ever has the id — `contract_code_object_id`'s hash is one-way, so it
+    /// cannot recover the original address to call either of those methods
+    /// directly (Subject 6 / WU-23 follow-up, §17.182: found and fixed
+    /// after confirming directly that `apply_owned_delta` never wrote
+    /// anything into this executor's own store at all, for *any* object,
+    /// only into `self.state` — meaning a validator that did not itself
+    /// process a `Deploy` transaction could never locally execute
+    /// `CallContract` into that contract, in *any* sharding mode).
+    ///
+    /// `owner` is now an explicit, carried parameter (§17.188 follow-up),
+    /// not a null placeholder: without the real owner, a verifying
+    /// validator's own copy of any contract would never match `v6.2`'s
+    /// ownership check, silently rejecting every legitimate upgrade
+    /// attempted on any validator other than the original deployer — a real
+    /// bug, caught while re-checking this mechanism after wiring `Upgrade`
+    /// dispatch, not shipped.
+    ///
+    /// # Errors
+    /// Returns an error if the storage write fails.
+    pub fn write_contract_code_by_id(
+        &mut self,
+        code_id: ObjectId,
+        bytecode: Vec<u8>,
+        owner: Address,
+    ) -> crate::ExecutionResult<()> {
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&bytecode);
+        let content_hash = hasher.finalize().0;
+        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = guard
+            .get(&code_id)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
+        let version = previous.map_or(0, |r| r.metadata.version + 1);
+        let record = ObjectRecord {
+            metadata: aevor_storage::objects::ObjectMetadata {
+                id: code_id,
+                owner,
+                privacy_level: PrivacyLevel::Public,
+                version,
+                content_hash,
+                size_bytes: bytecode.len(),
+            },
+            data: bytecode,
+        };
+        guard
+            .put(&record)
+            .map(|_| ())
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// The verifying-validator counterpart for **any regular object** — the
+    /// generic version of [`Self::write_contract_code_by_id`] (§17.191):
+    /// found while investigating `WU-16`'s sharded-mode scope, the exact
+    /// same bug class `§17.182` found and fixed for contract code
+    /// specifically applies to every regular object. `apply_owned_delta`/
+    /// `apply_attested_batch` previously only ever wrote a received object
+    /// into `self.state`, never into this executor's own store — meaning a
+    /// validator that only ever applied another producer's attestation
+    /// could never itself read an object it didn't write locally, in *any*
+    /// deployment, including the default `Monolithic` one. Confirmed
+    /// directly with a real, two-genuinely-separate-`NodeEngine` test
+    /// before this fix: reading a cross-validator-received object came
+    /// back `0` (not found) instead of the real value.
+    ///
+    /// Takes the full metadata explicitly — `owner`, `privacy_level`, and
+    /// `version` — rather than defaulting any of it, since a wrong
+    /// `privacy_level` in particular would be a genuine security gap (the
+    /// interpreter's own privacy gate checks this field), not just a
+    /// cosmetic mismatch.
+    ///
+    /// # Errors
+    /// Returns an error if the storage write fails.
+    pub fn write_object_by_id(
+        &mut self,
+        id: ObjectId,
+        data: Vec<u8>,
+        owner: Address,
+        privacy_level: PrivacyLevel,
+        version: u64,
+    ) -> crate::ExecutionResult<()> {
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&data);
+        let content_hash = hasher.finalize().0;
+        let record = ObjectRecord {
+            metadata: aevor_storage::objects::ObjectMetadata {
+                id,
+                owner,
+                privacy_level,
+                version,
+                content_hash,
+                size_bytes: data.len(),
+            },
+            data,
         };
         self.store
             .lock()
@@ -293,7 +472,8 @@ impl ComposedExecutor {
     ///
     /// The full canonical path: DAG conflict detection rejects conflicting
     /// transactions before execution; each surviving transaction's bytecode is
-    /// decoded and run on `AevorVm`; if execution **fails** (out of gas, abort,
+    /// decoded and run on the interpreter (`aevor_vm::interpreter::Interpreter`);
+    /// if execution **fails** (out of gas, abort,
     /// etc.) the transaction is rejected and **no state is committed** (never a
     /// partial commit); only on a verified successful execution are its writes
     /// persisted. Transactions with empty bytecode are treated as pure
@@ -424,12 +604,26 @@ impl ComposedExecutor {
         let gas = gas_limit_per_tx;
         let vm_config = VmConfig::default();
         let store = &self.store;
+        let tee_slots = &self.tee_slots;
         let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>)> = programs
             .par_iter()
             .zip(accepted.par_iter())
             .map(|(prog, (rw, _bytecode, sender))| match prog {
                 None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new()),
                 Some(program) => {
+                    // Real hardware-resource limiting (WU-08 v3b, §17.190):
+                    // held for the whole execution, not just the exact
+                    // TeeEnter/TeeExit span — conservative, but correct,
+                    // since knowing precisely when a program exits TEE
+                    // context would need instrumenting the interpreter
+                    // itself, a larger change than this unit's real,
+                    // narrow scope. A program with no TEE instruction at
+                    // all never touches this — acquire only runs for
+                    // programs that genuinely need it.
+                    let _tee_guard = program
+                        .iter()
+                        .any(aevor_vm::instructions::Instruction::requires_tee)
+                        .then(|| tee_slots.acquire());
                     let heap = PrivateHeap::new(vm_config.max_memory_bytes);
                     let tx_context = TransactionContext {
                         sender: *sender,
@@ -720,5 +914,67 @@ mod tests {
         let second = exec.object(&code_id).unwrap().unwrap();
         assert_eq!(second.data, vec![9, 9, 9, 9], "a redeploy must genuinely overwrite the previous bytecode, not append or reject");
         assert_ne!(second.data, first.data);
+        assert_eq!(second.metadata.version, 1, "a redeploy must genuinely increment version like any other object write does (WU-08 v6, §17.186 finding B — this was previously hardcoded to 0 unconditionally)");
+    }
+
+    // ===== WU-08 v6.1/v6.2: real contract upgrades with ownership enforcement =====
+
+    #[test]
+    fn upgrading_as_the_real_owner_succeeds_and_genuinely_replaces_the_bytecode() {
+        let mut exec = executor();
+        let address = Address([0xE1; 32]);
+        let owner = Address([0xF1; 32]);
+        exec.deploy_contract_code(address, vec![1, 2, 3], owner).unwrap();
+
+        exec.upgrade_contract_code(address, vec![9, 9], owner).unwrap();
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let record = exec.object(&code_id).unwrap().unwrap();
+        assert_eq!(record.data, vec![9, 9], "the upgrade must genuinely replace the bytecode");
+        assert_eq!(record.metadata.version, 1, "an upgrade increments version exactly like any other write");
+        assert_eq!(record.metadata.owner, owner, "the owner must be preserved across a genuine upgrade, not reset");
+    }
+
+    #[test]
+    fn upgrading_as_a_different_sender_is_rejected_not_silently_allowed() {
+        // The real security requirement v6.2 named: without this check,
+        // redeploying at a shared address would let anyone who can compute
+        // that address overwrite anyone else's contract.
+        let mut exec = executor();
+        let address = Address([0xE2; 32]);
+        let real_owner = Address([0xF2; 32]);
+        let attacker = Address([0xBA; 32]);
+        exec.deploy_contract_code(address, vec![1, 2, 3], real_owner).unwrap();
+
+        let result = exec.upgrade_contract_code(address, vec![0xFF; 4], attacker);
+        assert!(result.is_err(), "an upgrade attempt from a non-owner must be rejected, not silently allowed");
+
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let record = exec.object(&code_id).unwrap().unwrap();
+        assert_eq!(record.data, vec![1, 2, 3], "a rejected upgrade must leave the original bytecode genuinely untouched");
+        assert_eq!(record.metadata.version, 0, "a rejected upgrade must not have incremented the version either");
+    }
+
+    #[test]
+    fn upgrading_a_never_deployed_address_is_rejected() {
+        let mut exec = executor();
+        let never_deployed = Address([0xE3; 32]);
+        let someone = Address([0xF3; 32]);
+        let result = exec.upgrade_contract_code(never_deployed, vec![1], someone);
+        assert!(result.is_err(), "upgrading an address nothing was ever deployed to must fail -- there is nothing to upgrade");
+    }
+
+    #[test]
+    fn two_genuine_upgrades_in_a_row_each_increment_version_again() {
+        let mut exec = executor();
+        let address = Address([0xE4; 32]);
+        let owner = Address([0xF4; 32]);
+        exec.deploy_contract_code(address, vec![1], owner).unwrap();
+        exec.upgrade_contract_code(address, vec![2], owner).unwrap();
+        exec.upgrade_contract_code(address, vec![3], owner).unwrap();
+
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let record = exec.object(&code_id).unwrap().unwrap();
+        assert_eq!(record.data, vec![3], "the second upgrade must genuinely win, not the first");
+        assert_eq!(record.metadata.version, 2, "two real upgrades after the initial deploy must reach version 2 (0 -> 1 -> 2)");
     }
 }

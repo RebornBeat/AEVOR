@@ -2060,21 +2060,22 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 |---|---|---|---|---|
 | v1 | Wire `multi_tee` (distributed execution + cross-platform consistency) | ☑ **m49** *(consolidated to canonical)* | ☑ | ☑ *(06.08)* |
 | v2 | Wire `privacy_boundaries` (mixed-privacy execution across the 5 levels) | ☐ | ☐ | ☐ |
-| v3 | Wire `scheduler` (resource-aware lane scheduling + priority — further scaling) | ☐ | ☐ | ☐ |
-| v4 | Wire `pipeline` (7-stage) | ☑ *(superseded, not built as its own thing — see `v13`: the pipeline module is scaffolding only, no working multi-stage execution logic; the decision was to wire v3/v5/v6 directly into `ComposedExecutor` instead of evolving into this)* | ☐ | ☐ |
-| v5 | Wire `aggregation` (fuller) | ☐ | ☐ | ☐ |
-| v6 | Wire `lifecycle` (contract lifecycle + upgrades) — see the `v6.x` granular breakdown immediately below; this row is the summary, not the authoritative scope | ☐ *(Subject 6 lock lifted by WU-23 — deploy/invoke exist now; upgrade semantics specifically remain unbuilt, honestly documented in 3.17)* | ☐ | ☐ |
+| v3 | Wire `scheduler` (resource-aware lane scheduling + priority — further scaling) | ☑ *(re-scoped, not "wired" — §17.185: `ParallelScheduler`'s own naive round-robin is confirmed strictly worse than rayon's existing work-stealing for general load balancing, not a capability gap needing to be filled; the one genuinely unserved need this investigation surfaced, TEE hardware-slot limiting, is broken out as its own real item, `v3b`, immediately below)* | ☐ | ☐ |
+| v3b | TEE hardware-slot limiting for parallel execution — the one real, unserved need `v3`'s investigation surfaced (§17.185) | ☑ *(§17.190: `TeeSlotLimiter`, a real, hand-rolled counting semaphore giving `ResourceBudget.max_tee_slots` its first real consumer, wired into `ComposedExecutor`'s parallel closure — a program with any TEE instruction acquires a slot before executing, held for the whole execution, released automatically via RAII even on panic)* | ☑ | ☐ |
+| v4 | Wire `pipeline` (7-stage) | ☑ *(superseded, not built as its own thing — see `v13`: the pipeline module is scaffolding only, no working multi-stage execution logic; §17.185 found this is the same shape as `v3`/`v5` too, not an isolated case)* | ☐ | ☐ |
+| v5 | Wire `aggregation` (fuller) | ☑ *(re-scoped, not "wired" — §17.185: confirmed entirely superseded, not partially wired — `ResultAggregator`'s own `state_root` field is hardcoded `Hash256::ZERO`, never computed, while `node::engine::produce_attested_batch` already independently aggregates real gas totals and computes a real state root via an actual Merkle tree; nothing here does anything `node::engine` doesn't already do for real, recommended for removal, not integration)* | — | ☐ |
+| v6 | Wire `lifecycle` (contract lifecycle + upgrades) — see the `v6.x` granular breakdown immediately below; this row is the summary, not the authoritative scope | ☑ *(§17.188: `v6.1`-`v6.5` all resolved — real `TransactionType::Upgrade` dispatch, real ownership enforcement, address stability, and state-vs-code separation by construction, all proven through the real node. `3.17` needs rewriting to match — it currently describes upgrading as unbuilt, which is now stale. `lifecycle`'s own types (`UpgradeRecord`, etc.) were a useful conceptual starting point per §17.185 but were not directly reused as Rust types — the real mechanism turned out simpler: overwrite the existing gated code-object in place, not a parallel record-tracking structure)* | ☑ | ☐ |
 
 ### (v6.x) Contract lifecycle & upgrades — granular breakdown (the three concrete gaps `3.17` itself
 identified while being written, not assumed; per this checklist's own rule that a doc exposing real,
 unbuilt requirements gets those requirements captured as sub-items, not left as prose alone)
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
-| v6.1 | A stable contract identity separate from the deploying (sender, nonce) pair — some form of proxy/implementation-pointer pattern, so a contract's address can remain fixed across upgrades while the bytecode behind it changes | ☐ | ☐ | ☐ |
-| v6.2 | Ownership/permission enforcement for who may redeploy at a shared, already-owned address — a real security requirement, not an optional nicety: without it, redeploy-as-upgrade would let anyone who can compute an address overwrite anyone else's contract | ☐ | ☐ | ☐ |
-| v6.3 | Explicit handling of a contract's accumulated state versus its bytecode during an upgrade — deciding and documenting which one an upgrade actually replaces | ☐ | ☐ | ☐ |
-| v6.4 | e2e (security/negative) `upgrading_a_contract_without_ownership_permission_is_rejected` — cannot be written meaningfully until `v6.2` exists | — | ☐ | — |
-| v6.5 | e2e `upgrading_a_contract_preserves_its_identity_while_changing_its_bytecode` — cannot be written meaningfully until `v6.1` exists | — | ☐ | — |
+| v6.1 | A stable contract identity separate from the deploying (sender, nonce) pair — some form of proxy/implementation-pointer pattern, so a contract's address can remain fixed across upgrades while the bytecode behind it changes | ☑ *(§17.188: resolved more directly than originally envisioned — not via a separate proxy/implementation-pointer address, but by allowing `Instruction::CallContract`'s target address itself to remain fixed while its underlying code-object is overwritten in place, gated by ownership. Proven: the same address is used for deploy, upgrade, and a subsequent call in `upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytecode`)* | ☑ | ☐ |
+| v6.2 | Ownership/permission enforcement for who may redeploy at a shared, already-owned address — a real security requirement, not an optional nicety: without it, redeploy-as-upgrade would let anyone who can compute an address overwrite anyone else's contract | ☑ *(§17.188: `ComposedExecutor::upgrade_contract_code` reads the existing record's recorded owner and rejects if the caller doesn't match, before ever writing; proven directly with a real rejection test where the original bytecode is confirmed genuinely untouched afterward)* | ☑ | ☐ |
+| v6.3 | Explicit handling of a contract's accumulated state versus its bytecode during an upgrade — deciding and documenting which one an upgrade actually replaces | ☑ *(§17.188: resolved by construction, not just by convention — `upgrade_contract_code` only ever touches the code-object-id `contract_code_object_id(&address)`; a contract's own accumulated data objects live at entirely different, unrelated ids that nothing in the upgrade path ever references, so an upgrade categorically cannot touch them)* | — | ☐ |
+| v6.4 | e2e (security/negative) `upgrading_a_contract_without_ownership_permission_is_rejected` — cannot be written meaningfully until `v6.2` exists | — | ☑ *(`upgrading_as_a_different_sender_through_the_real_node_is_rejected`, node-level, plus `upgrading_as_a_different_sender_is_rejected_not_silently_allowed`, `aevor-execution`-level)* | — |
+| v6.5 | e2e `upgrading_a_contract_preserves_its_identity_while_changing_its_bytecode` — cannot be written meaningfully until `v6.1` exists | — | ☑ *(`upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytecode`, node-level, plus 3 supporting `aevor-execution`-level tests)* | — |
 
 | v7 | Wire `cross_contract` (→ the Execution-DAG) | ☐ | ☐ | ☐ |
 | v8 | Rename `rollback` → `rejection` | ☑ **m55** | ☑ | ☐ |
@@ -2203,7 +2204,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 |---|---|---|---|---|
 | aa1 | Wire the `aevor_tee` edge at the integration point | ☑ **m48** | ☑ | ☐ |
 | aa2 | Wire the `aevor_network` edge (pluggable transport per §6.4y) | ☐ | ☐ | ☐ |
-| aa3 | Wire **sharded mode** (`sharding` is monolithic today — deterministic object→shard + cross-shard coordination already built) | ☐ | ☐ | ☐ |
+| aa3 | Wire **sharded mode** (`sharding` is monolithic today — deterministic object→shard + cross-shard coordination already built) | ☑ *(§17.191/§17.192: confirmed already far more built and tested than this row implied; the real remaining gap — cross-validator object sync, affecting every deployment mode — found and fixed; literal multi-shard scenario proven directly)* | ☑ | ☐ |
 | aa4 | Benchmark cross-shard cost | ☐ | — | ☐ |
 | aa5 | Keep the selective MerkleBackend | ☑ | ☑ | ◐ |
 | aa6 | Tune `PARALLEL_CONFLICT_THRESHOLD` (= x2) | ☐ | ☐ | ☐ |
@@ -2219,7 +2220,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 
 | # | Doc to create | Status |
 |---|---|---|
-| 6.5a | **Execution Composition doc** — `node → aevor-execution::ComposedExecutor → aevor-vm` | ☐ |
+| 6.5a | **Execution Composition doc** — `node → aevor-execution::ComposedExecutor → aevor-vm` | ☑ written — `part10-protocol/6.5a-execution-composition.md` |
 | 6.5b | **Crate-boundary / wiring map doc** — who owns which capability, wired vs standalone (parallel↔aevor-dag, privacy↔subnet, move_runtime↔aevor-move overlaps) | ☑ written m63 — `part10-protocol/6.5b-crate-boundary-and-wiring-map.md` |
 | 6.5c | **Double DAG doc** — Object DAG (aevor-dag, wired) + Execution DAG (aevor-vm `ExecutionDagTracer`, unwired) + the wiring decision | ◐ *(02.03 covers dual-DAG; Execution-DAG half owed with u1)* |
 | 6.5d | **Gas/tokenomics correlation doc** — VM execution gas + intrinsic gas → the sweet-spot numbers, and which crate owns intrinsic gas. **Also fix stale comment `composed/mod.rs:17`** | ☐ |
@@ -2470,7 +2471,7 @@ capability it documents is real and tested.**
 | 3.08 | Privacy-aware programming (five levels) | P1 | ☐ | 🔒 §6.4h |
 | 3.09 | Confidential computation with TEE | P1 | ☐ | — |
 | 3.10 | Confidential amounts with range proofs (Bulletproofs) | P1 | ☐ | 🔒 §6.4f3 |
-| 3.11 | Parallelism-friendly contract design | P1 | ☐ | — |
+| 3.11 | Parallelism-friendly contract design | P1 | ☑ written — `part03-developers/3.11-parallelism-friendly-contract-design.md` | — |
 | 3.12 | Events & subscriptions | P1 | ☐ | 🔒 Subject 2 |
 | 3.13 | Client SDKs overview (per language) | P1 | ☐ | 🔒 Subject 7 |
 | 3.14 | Error handling & transaction lifecycle for devs | P1 | ☐ | 🔒 §6.4r1 |
@@ -2705,7 +2706,7 @@ capability it documents is real and tested.**
 
 | # | Doc | Status |
 |---|---|---|
-| 6.5a | Execution Composition (`node → ComposedExecutor → aevor-vm`) | ☐ |
+| 6.5a | Execution Composition (`node → ComposedExecutor → aevor-vm`) | ☑ written |
 | 6.5b | Crate-boundary / wiring map (who owns which capability, wired vs standalone) | ☑ m63 |
 | 6.5c | Double DAG (Object DAG + Execution DAG + the wiring decision) | ◐ *(02.03; Execution half owed)* |
 | 6.5d | Gas/tokenomics correlation (+ fix stale comment `composed/mod.rs:17`) | ☐ |
@@ -2822,6 +2823,7 @@ reverse-mapped.** Each now gets a work unit below.
 | G-14 | **Archive/RPC-node operating mode as a product** (retention policy, query surface) | 4.20, 5.18 | WU-21 |
 | G-15 | **The dApp suite itself** (§4 lists it; no §6.4 clause binds it to code+e2e+doc) | 11.17–11.21, 3.24–3.30 | WU-22 |
 | G-21 | **Subject 6 — program deployment & invocation.** Confirmed via direct code reading, not assumed: `ContractRegistry`/`AevorVm::deploy`/`lookup` are real and tested but `AevorVm::execute` never consults them; `Instruction::Call` in the interpreter has no address operand at all (increments `call_depth`, checks overflow — same-program recursion tracking, not cross-*contract* dispatch); `TransactionType::Deploy`/`Call` are defined with zero consumers anywhere (identical shape to G-18). This is the concrete blocker behind WU-08's `v4`/`v13` (§17.109 A1–A5, the Execution DAG's automatic population) and WU-10's `c4` — found while working WU-08, the same way G-18 was found while working WU-04. | -- | **WU-23 ☑ closed** |
+| G-22 | **`aevor-vm::jit`/`stdlib`/`privacy` confirmed genuinely orphaned today** — found while re-verifying the `c4` removal didn't drop anything needed (§17.187). Checked precisely by crate-qualified path (`aevor_vm::jit`, etc.), not module name alone. A much older, pre-session changelog entry listed these alongside `parallel`/`tee_integration` (already removed since — confirmed via `lib.rs`) and `ContractRegistry` (removed this session). Not yet investigated for the same compare-superset treatment (duplicate vs. genuinely needed vs. safe to remove) — flagged, not acted on, since it wasn't this pass's target. | -- | **not yet assigned to a work unit** |
 
 **Also confirmed as NOT gaps** (checked, and each has a real home): data-residency (exists in
 `aevor-tee::service`), disaster recovery (torn-tail recovery in `aevor-storage`), per-platform performance
@@ -2974,7 +2976,7 @@ messages & flow · 10.07 security-level state machine · 2.11 hybrid trust (PoU 
 
 ---
 
-### WU-08 · Execution framework remainder
+### WU-08 · Execution framework remainder · ☑ CLOSED (§17.185, §17.188, §17.189, §17.190)
 ⚠ Before starting: read §17.127 Findings 2, 3, and 4 — this unit is the most heavily constrained by prior findings of any remaining unit. Finding 2: the Execution DAG's additive-hash/lazy-registration/combined-digest design is settled; `v4`/`v13` is where `CrossContractTracer` gets automatically driven (§17.109 A1-A5) — preserve the design, don't rediscover it. Finding 3: `v3`'s scheduler must never fragment conflict detection by resource/contract type. Finding 4: this unit does not itself wire object access (that's WU-10's c6-c8) but its pipeline work is adjacent — coordinate before either lands.
 *Parent clause: §6.4v (v3–v7, v13) · Unblocks: 3.11, v19*
 
@@ -3007,15 +3009,17 @@ p6 `performance` correlate with benchmarks ◐ · p8 tests for `consensus` · p9
 ---
 
 ### WU-10 · VM cleanup, gas totals, scope decisions
-⚠ Before starting: read §17.127 Findings 1, 4, 5, and 9 — the single most important placement for Finding 4 in this entire document. `c6`/`c7`/`c8` (`objects`/`context`/`memory`) is exactly where cross-contract object access gets wired for the first time — it MUST be gated by the declared `ReadWriteSet` from the very first commit, or the pre-execution conflict-rejection guarantee becomes actively false. `d1`/`d3` need Finding 1 (G-18) resolved first. G-16 acceleration work belongs here but only after WU-12 stabilizes. `c2`/`e1` removals need Finding 9's compare-superset table.
+⚠ Before starting: read §17.127 Findings 1, 4, 5, and 9 — the single most important placement for Finding 4 in this entire document. `c6`/`c7`/`c8` (`objects`/`context`/`memory`) is exactly where cross-contract object access gets wired for the first time — it MUST be gated by the declared `ReadWriteSet` from the very first commit, or the pre-execution conflict-rejection guarantee becomes actively false. `d1`/`d3` need Finding 1 (G-18) resolved first. G-16 acceleration work belongs here but only after WU-12 stabilizes. `c2`/`c4`/`e1` removals need Finding 9's compare-superset table.
 *Parent clauses: §6.4c, §6.4d, §6.4e, §6.4f*
 
-**CODE** — c1 `privacy` vs subnet policy · c2/m4 **REMOVE `move_runtime`** (dup) · c4 `ContractRegistry` 🔒
-Subject 6 · c6 `objects` · c7 `context` · c8 `memory` · c9 `jit` (JIT hot bytecode in TEE) · c10 `stdlib` ·
-d2 reconcile/remove the generic `GasEstimator` (21k) · **e1 DELETE `aevor-client::privacy`** (onion routing —
-unwanted scope) · f1 **proof-system scope DECISION** (Bulletproofs named; decide groth16/halo2/plonk/stark/
-recursive) · f2 wire the committed set, prune the rest · f3 wire confidential amounts (Bulletproofs) into the
-confidential-DeFi tx path · s3 **Pedersen union** · s4 **proof-system layering** (zk canonical)
+**CODE** — c1 `privacy` vs subnet policy · c2/m4 **REMOVE `move_runtime`** (dup) · **c4/aevor-vm::vm ☑
+REMOVED `AevorVm`/`ContractRegistry`/`VmCapabilities`/`ExecutionSession` (§17.183 — executed, not just
+documented). `VmConfig`/`VmState` kept, confirmed genuinely used elsewhere.** · c6 `objects` · c7 `context`
+· c8 `memory` · c9 `jit` (JIT hot bytecode in TEE) · c10 `stdlib` · d2 reconcile/remove the generic
+`GasEstimator` (21k) · **e1 DELETE `aevor-client::privacy`** (onion routing — unwanted scope) · f1
+**proof-system scope DECISION** (Bulletproofs named; decide groth16/halo2/plonk/stark/recursive) · f2 wire
+the committed set, prune the rest · f3 wire confidential amounts (Bulletproofs) into the confidential-DeFi
+tx path · s3 **Pedersen union** · s4 **proof-system layering** (zk canonical)
 
 **E2E** — d1 **TOTAL sweet-spot gas through the full node path (~485 / ~5,650 / 24,461)** · per-kept-module
 e2e for c1/c6/c7/c8/c9/c10 · *(+ out-of-gas halts cleanly, hostile bytecode cannot escape the VM,
@@ -3120,17 +3124,30 @@ OpenAccord on AEVOR · 11.11 SparkPool · 11.15 swap funnel & relayers
 ---
 
 ### WU-16 · Threshold tuning + sharded mode
-⚠ Before starting: read §17.127 Findings 3, 6, and 10. `x2` tuning must never fragment the single conflict detector; real N=5 sharding/verification baselines already exist in `BENCHMARK_LEDGER.md` for `x1`/`x3` — start from there; `aa11/10.19` and `5.xx/ADD-3` are the doc-alias drift pattern.
+⚠ Before starting: read §17.127 Findings 3, 6, and 10. `x2` tuning must never fragment the single conflict detector; real N=5 sharding/verification baselines already exist in `BENCHMARK_LEDGER.md` for `x1`/`x3` — start from there; `aa11/10.19` and `5.xx/ADD-3` are the doc-alias drift pattern. **New, found while reviewing WU-23's own work against sharding (§17.180): `aa3` "wire sharded mode" predates `Instruction::CallContract` entirely, and that combination has a real, verified gap — see `aa3c` below. Read it before touching `aa3`/`aa4`/`aa7`.**
 *Parent clauses: §6.4x, §6.4aa · 🔒 multi-core hardware for x1*
 
 **CODE** — x1 benchmark the crossover on **real multi-core hardware** · x2 tune
 `PARALLEL_CONFLICT_THRESHOLD` or make it adaptive/config-driven (= aa6) · x3 benchmark proving parallel beats
 sequential above the tuned point · x5 lane counts · x6 batch sizes · x7 cache sizes · aa3 **wire sharded
-mode** · aa4 benchmark cross-shard cost
+mode** · aa4 benchmark cross-shard cost · **aa3c cross-contract calls across shard boundaries — ☑ RESOLVED
+(§17.182), and turned out broader and more urgent than first scoped here:** the investigation into *why*
+this would fail revealed the real gap wasn't sharding-specific at all — `apply_owned_delta`/
+`apply_attested_batch` never wrote a deployed contract's code into `self.executor` for *any* validator that
+didn't itself run the `Deploy`, in *any* sharding mode, including the default `Monolithic` one. Fixed by
+making `contract_code` its own `StateDelta` field, applied unconditionally (no `owns_object` gate) into both
+`self.state` and `self.executor` by every validator — which resolves this shard-boundary case too, since the
+same unconditional application means a `Sharded`-mode validator now also receives every deployed contract's
+code regardless of which shard deployed it, even though it still correctly does *not* receive other shards'
+regular data objects. Proven with two genuinely separate `NodeEngine` instances, not the same one reused for
+both roles.
 
 **E2E** — aa7 `sharded-mode-cross-shard` · aa8 `light-node-checkpoint-sync` · aa9 `subnet-fee-models` · x4
 KEEP the equivalence guard ☑ · *(+ cross-shard double-spend impossible; cross-shard classification cannot be
-gamed from `00b` FA8)*
+gamed from `00b` FA8)* · **aa7b `cross_contract_call_to_a_different_shards_contract` — ☑ the cross-*validator*
+version of this is now proven (§17.182, monolithic mode); a literal multi-shard version (two `NodeEngine`s
+each in genuine `Sharded` mode, different shard assignments) remains open but is now a benchmarking/coverage
+gap, not an unresolved design question.**
 
 **DOCS** — aa11/10.19 node operations + deployment/subnet protocol · 5.xx/ADD-3 **sharding (horizontal
 scaling)** · 5.17 performance tuning · 5.11 run a light node · 7.09 subnet resource allocation & quotas
@@ -4165,8 +4182,8 @@ at the conflict-detection or scheduling layer.**
 ### v20 (buildable slice, ahead of the object-access wiring)
 | Sub-item | Expected (from §17.116's refinement) | Delivered | Gap |
 |---|---|---|---|
-| v20 (classifier half) | A cheap, static mechanism to decide fast-path vs slow-path before any transitive-closure work runs | ☑ **`aevor_vm::path_classifier::PathClassifier`** — `Call`-instruction detection, `ConstructionPath::{Fast,Slow}`, fails toward `Slow` (never `Fast`) on undecodable bytecode | none |
-| v20 (transitive-closure half) | Compute the full set of objects nested calls will touch | ☐ **NOT DONE — correctly blocked** | ⚠ needs the object/contract-registry wiring (§17.109 B3–B6), which doesn't exist yet; building the closure without it would be unverifiable |
+| v20 (classifier half) | A cheap, static mechanism to decide fast-path vs slow-path before any transitive-closure work runs | ☑ **`aevor_vm::path_classifier::PathClassifier`** — `Call`-instruction detection, `ConstructionPath::{Fast,Slow}`, fails toward `Slow` (never `Fast`) on undecodable bytecode. **A real bug found and fixed while reviewing WU-23 against this module (§17.181): built before `Instruction::CallContract` existed, `classify()` checked only for `Call`, meaning a program using *only* `CallContract` (a genuine cross-contract call) was misclassified `Fast` — exactly the direction this module's own doc says must never happen. Fixed to check both instructions; zero live impact today, since `PathClassifier` itself has zero callers anywhere outside its own module — the same "built, tested, unwired" pattern as the Execution DAG tracer and hardware acceleration before it, confirmed directly, not assumed.** | none remaining |
+| v20 (transitive-closure half) | Compute the full set of objects nested calls will touch | ☑ **CLOSED — superseded by `WU-23`'s manual-declaration model, not left pending (§17.184: the design decision finalized).** Reasoned through properly, not decided by preference: automatic computation is not merely undone, it is **provably unachievable in the general case**. Confirmed directly against the real code: `Instruction::CallContract` pops its target address from the *stack* (`self.pop()?`, four times), not from a static bytecode operand — the callee is a runtime value, potentially depending on prior computation, object reads, or arguments. Computing "everything a call chain will touch" therefore requires knowing which contract gets called, which in general requires *running* the program, not merely analyzing it — the same fundamental limit every system with dynamic dispatch has (points-to analysis is undecidable in general; this is not an AEVOR-specific gap more engineering would close). `WU-23`'s manual-declaration model is not a lesser stand-in for this — it is the correct, sound response to that limit: `GatedObjectStore` fails toward rejection on anything undeclared, never silent unsafe access, exactly the same "fail toward safe, never toward permissive" principle `PathClassifier`'s own doc already states for `v20`'s classifier half. `v21`'s security requirement (never un-gated) is fully met; `v20`'s original *convenience* goal is retired as unachievable in full generality, not abandoned for lack of effort. | ⚠ a genuinely separate, narrower, non-blocking idea identified while finalizing this: a *developer-tooling* helper (not a consensus-critical runtime mechanism) that statically detects the common, literal-target case (a fixed address immediately preceding `CallContract`, exactly the shape every test in this codebase already uses) and suggests the corresponding declaration to a contract's author at build time — real ergonomic value for the common case, correctly out of scope for consensus, not tracked as its own item since it doesn't yet have a home; a future WU can pick this up if warranted |
 | e2e | classification correctness + fails-safe | ☑ 10 tests, incl. `undecodable_bytecode_classifies_slow_never_fast`, a single call among 999 non-calls still forces `Slow` | none |
 | doc | explain the split and why it's buildable now | ☑ written | none |
 
@@ -7093,3 +7110,432 @@ rather than left to mislead a future reader who happens to open `10.02b` without
 WU-23 is now genuinely closed: all `s6.x` CODE, E2E, and DOCS rows are `☑`, matching the same standard
 every other closed unit in this document has been held to -- verified against what was actually built and
 tested, not against a summary of it.
+
+---
+
+## §17.182 A real, confirmed cross-*validator* bug (broader than the cross-shard finding it started
+from) -- found, fixed, and proven with two genuinely separate `NodeEngine` instances
+
+While reviewing WU-23 against sharding (the WU-16 `aa3c` finding above), a deeper check of exactly *why*
+cross-shard contract calls would fail revealed something more fundamental: `apply_owned_delta` -- the sole
+write path for both `apply_lane_round` and `apply_foreign_lanes` -- never wrote anything into
+`self.executor`'s own object store at all, for *any* object, in *any* sharding mode; only into `self.state`,
+and only when `self.sharding.owns_object` was true. Confirmed directly, not assumed, by re-reading its
+complete body. `apply_attested_batch` -- a separate function, not calling `apply_owned_delta` -- had the
+identical gap independently: it only ever wrote objects into `self.state`, never `self.executor`.
+
+**The real severity, corrected:** this is not specifically a sharding problem. It means a validator that did
+not itself process a `Deploy` transaction could never locally execute `Instruction::CallContract` into that
+contract -- in the default, single-shard `Monolithic` mode, exactly as much as in `Sharded` mode. Every
+`WU-23` test written so far used one `NodeEngine` instance for both deploying and calling, which is
+precisely why this was never caught: the deploying engine's own `self.executor` naturally already had what
+it needed.
+
+**The fix:** `StateDelta` gained a `contract_code: Vec<(ObjectId, Vec<u8>)>` field, deliberately separate
+from the generic `objects` field (matching the established stakes/delegations/nonces pattern -- each gets
+its own field, its own commitment). `ExecutionAttestation` gained `contract_code_commitment`;
+`PROTOCOL_RULES_VERSION` bumped 4→5. `ComposedExecutor` gained `write_contract_code_by_id`, the verifying-
+validator counterpart to `deploy_contract_code`: writes directly by an already-computed `ObjectId`, since a
+verifying validator only ever has the id, never the original address a one-way hash can't recover.
+`apply_owned_delta` and `apply_attested_batch` both now apply `contract_code` **unconditionally** -- no
+sharding gate -- into both `self.state` and `self.executor`. Deliberately unconditional: contract code is
+meant to be publicly callable by any transaction network-wide by design, unlike an account's own
+balance/stake/data, which only that account's owning shard needs. This single fix closes both the original
+cross-shard finding and the more severe cross-validator one at once, since the gating removed was the same
+gate in both paths. `apply_lane_round`/`apply_foreign_lanes`'s per-lane verification loops gained the
+matching `contract_code_commitment` check.
+
+**Proven, not asserted:** a new test, `a_validator_that_never_deployed_a_contract_can_still_call_it_after_
+applying_the_attested_batch`, uses two genuinely separate `NodeEngine` instances -- a producer that deploys,
+and a fresh verifier that only ever applies the producer's attestation and delta, never running the
+`Deploy` transaction itself -- and the verifier's own subsequent `CallContract` into that contract now
+genuinely succeeds, with the callee's real return value confirmed via `prove_object`.
+
+**A real diagnostic detour, worth recording honestly:** this test initially failed with a slice-index panic
+reading an empty value. Dwelt on fully before touching anything (per explicit instruction): traced through
+every commitment check, every call site, and confirmed the core fix's own regression suite was fully green
+*before* this test was even written, which correctly pointed suspicion at the new test rather than the fix.
+Added real diagnostics rather than guessing further: `outcome.insufficient_funds == 1` (not `rejected`, which
+the test's original assertion checked and which stayed `0`) immediately identified the actual cause --
+`fund()` only works `if self.height == 0`, and the test called it *after* `apply_attested_batch`, which had
+already advanced height to 1, making the funding call a silent no-op. Fixed by reordering (fund before
+applying), not by touching the underlying mechanism at all -- confirming the core fix was correct the whole
+time, and the failure was a test-construction mistake.
+
+Verified: `node` lib unchanged 247/247, all three integration suites (8/8, 4/4, 45→46), `aevor-execution`
+unchanged 109/109, clippy clean (one real, earned `too_many_lines` allow added to `produce_attested_batch`,
+which genuinely grew past the threshold; `aevor-execution`'s pre-existing 13 warnings confirmed unrelated to
+any of this).
+
+---
+
+## §17.183 WU-10 `c4` executed: `AevorVm`/`ContractRegistry`/`VmCapabilities`/`ExecutionSession` removed
+
+Not just documented as dead this time — actually deleted. Re-confirmed the exact scope before touching
+anything: `VmConfig`/`VmState` are genuinely used elsewhere (`ComposedExecutor`, `Interpreter`) and were
+kept untouched; `AevorVm`, `ContractRegistry`, `VmCapabilities`, and `ExecutionSession` were confirmed —
+freshly, not from memory of the earlier finding — to have zero callers anywhere outside their own module
+or the crate's own prelude re-export list (itself not a real consumer). All four removed, along with
+their six dedicated tests (which tested the removed code correctly, not incorrectly — removing them is not
+a coverage loss, since the capability they tested no longer exists to cover).
+
+Verified, not assumed: `cargo check --workspace` (all six crates) compiles clean with no follow-on
+breakage anywhere — the strongest possible confirmation that nothing depended on this code. `aevor-vm`
+164/164 (170 minus exactly the six removed tests — the arithmetic matching precisely is itself a good
+sign nothing else regressed). `aevor-execution` 109/109, `node` lib 247/247, both unchanged. Clippy clean.
+
+`move_runtime` (`c2`/`m4`, a separate, earlier-tracked duplicate) was deliberately left untouched — it
+also appears in the same prelude list, but removing it wasn't part of this request and deserves its own,
+separately-verified pass rather than being swept in incidentally.
+
+---
+
+## §17.184 `v20`'s transitive-closure question, finalized — closed as superseded, not left pending
+
+A real design decision, reasoned through rather than picked by preference, per explicit instruction to
+review and finalize before moving on.
+
+**The question:** should the system automatically compute the full set of objects a cross-contract call
+chain will touch (`v20`'s original scope), or is `WU-23`'s manual-declaration model (the caller declares
+everything upfront, `GatedObjectStore` rejects anything undeclared) the permanent design?
+
+**The deciding fact, confirmed directly against the real code, not assumed:** `Instruction::CallContract`
+pops its target address from the *stack* — `self.pop()?`, four times — not from a static bytecode operand.
+The callee is a genuine runtime value: it can depend on a prior `ObjRead`, on arithmetic, on an argument
+passed into the transaction. Computing "everything a call chain will touch" therefore requires knowing
+*which contract gets called* at every hop, which in the general case requires *executing* the program, not
+merely reading it. This is not a gap a cleverer static analysis closes — it is the same fundamental limit
+every system with dynamic dispatch has (points-to analysis is undecidable in the general case). Building
+`v20` as originally scoped would mean either (a) a best-effort approximation that is unsound the moment a
+call target isn't a compile-time literal — silently wrong in exactly the cases that matter most, since a
+trivial, always-static-target call chain barely needed automatic computation in the first place — or (b)
+actually executing the program during conflict analysis, which defeats the entire purpose of pre-execution
+conflict detection (the Micro-DAG's whole point is deciding conflicts *before* running anything).
+
+**The conclusion:** `WU-23`'s manual-declaration model is not a lesser stand-in awaiting a better answer —
+it is the correct, sound response to a limit that has no better answer. `GatedObjectStore` failing toward
+rejection on anything undeclared is exactly the same "fail toward safe, never toward permissive" principle
+already established for `PathClassifier`'s own Fast/Slow choice (`v20`'s classifier half, §17.181). `v20`
+(transitive-closure half) is closed as superseded. `v21`'s security requirement — cross-contract object
+access must never be added un-gated — was fully met from the moment `WU-23` landed; this closure simply
+makes that explicit rather than leaving `v20` looking like unfinished work with no path forward.
+
+**One narrower, genuinely separate idea surfaced while finalizing this, deliberately not folded in as part
+of the same decision:** a *developer-tooling* helper — not a consensus-critical runtime mechanism, nothing
+validators need to agree on — that statically detects the common case (a literal address immediately
+preceding `CallContract`, exactly the shape every test in this codebase already uses) and suggests the
+right declaration to a contract author at build time. Real ergonomic value for the case that's actually
+common; correctly out of scope for consensus; not yet given a home in any work unit, since it doesn't need
+one until someone picks it up.
+
+---
+
+## §17.185 `WU-08`'s `v3`/`v4`/`v5`/`v6` re-scoped — checking every module's real callers changed the
+whole picture, not just one of them
+
+Started as "wire `scheduler`/`aggregation`/`lifecycle` into `ComposedExecutor`," per `v13`'s own decision.
+Reading each module in full and checking its real callers the same way `AevorVm`/`ContractRegistry` were
+checked (§17.183) — not assumed from the module names alone — found something bigger than expected: this
+isn't three separate small integration tasks. It's the same "orphaned scaffolding, superseded by
+`ComposedExecutor`'s own, independently-built, working implementation" pattern, applying to almost the
+entire `pipeline`/`scheduler`/`aggregation`/`cross_contract` family at once, with `lifecycle` as the one
+genuine exception.
+
+**`scheduler` (`v3`):** `ParallelScheduler::schedule()` is a naive round-robin (`i % lane_count`) with no
+awareness of the `ResourceBudget` type sitting right next to it in the same file. Confirmed: rayon's own
+work-stealing (what `ComposedExecutor` actually uses via `par_iter()`) already provides better dynamic load
+balancing than a static round-robin ever could, for the general case. Wiring this in as originally scoped
+would have made things worse, not better. The one real, unserved gap this surfaced: nothing anywhere
+enforces a hardware TEE-slot limit during parallel execution — rayon has no concept of that physical
+resource constraint. Broken out as `v3b`, genuinely worth building, not blocked on anything.
+
+**`aggregation` (`v5`):** confirmed entirely superseded, not partially wired. `ResultAggregator::aggregate`'s
+own `state_root` field is hardcoded `Hash256::ZERO` — never computed, never connected to anything real. Zero
+callers anywhere outside its own module and the crate's prelude re-export list. `node::engine::
+produce_attested_batch` already independently aggregates real gas totals (`outcome.total_gas_used`) and
+computes a real state root via an actual Merkle tree. This module does nothing `node::engine` doesn't
+already do, for real, elsewhere. Recommended for removal alongside `AevorVm`/`ContractRegistry`'s fate, not
+integration — not executed in this pass, since it wasn't the specific request, but the finding is real and
+should not sit undocumented.
+
+**`pipeline` (`v4`):** already known scaffolding from `v13`'s own investigation; this pass confirmed it's
+the same shape as `scheduler`/`aggregation`, not an isolated case — `stage_count() -> 7` hardcoded, zero
+real callers.
+
+**`aevor-execution::cross_contract`:** a separate, five-line module — `CrossContractExecution { caller,
+callee }` — not to be confused with `aevor-vm::cross_contract` (the real module `WU-23` is built on).
+Zero callers anywhere, not even in the prelude. Same fate as the above.
+
+**`lifecycle` (`v6`) — the one genuine exception, not superseded:** `DeploymentRecord`, `UpgradeRecord`
+(already carrying `old_hash`/`new_hash`/`height` — exactly the shape `v6.1`/`v6.3` need), `DestroyRecord`,
+and `ContractLifecycle` are real, useful starting points for a capability that is genuinely still missing
+elsewhere in this codebase (confirmed directly, repeatedly, across this session: no ownership/permission
+enforcement, no stable-identity/proxy pattern exist anywhere). Unlike the other three, this module's
+purpose has *not* already been served by `ComposedExecutor`'s own, different implementation — it simply
+hasn't been connected to the real `Deploy`/redeploy path `WU-23` built. This is where the real remaining
+work in this cluster lives.
+
+---
+
+## §17.187 Re-verifying the `WU-10 c4` removal was genuinely correct — checked, not just re-asserted, per
+explicit request to confirm before continuing
+
+**Was every removed type a real duplicate, or did we drop a capability?** Checked precisely for each:
+
+- `ContractRegistry`/`AevorVm::deploy`/`lookup` — never persisted, never gated by a `ReadWriteSet`, never
+  visible to `CallContract`, in-memory-only. Not "a working alternative that got replaced" — a prototype
+  that was superseded before ever being connected to anything. `WU-23`'s real mechanism is a strict
+  superset of what this ever provided (persistence, gating, cross-validator sync, none of which this had).
+  **Independently confirmed correct by a much older, pre-session changelog entry** (Milestone-numbered,
+  predating this whole session): "~11 of aevor-vm's 16 modules are ORPHANED ... and the `ContractRegistry`
+  in `vm` are used nowhere outside aevor-vm/src" — this was already known, already documented, before this
+  session ever started. Also checked the stub-and-simulation register directly (`01_STUB_AND_SIMULATION_
+  REGISTER.md`, B13): its own "what it must become" plan for this exact file was building a real
+  *interpreter* — done, correctly marked DONE, unrelated to the registry. `ContractRegistry` was never
+  itself the target of any tracked, planned swap-in anywhere in this project's own history.
+- `AevorVm::execute` — confirmed a pure delegate to `Interpreter::new(...).execute(...)`, which still
+  exists and is still called directly wherever plain (non-object) execution is needed. Zero functionality
+  lost — one layer of indirection removed, not a capability.
+- `VmCapabilities::default()` — confirmed to return a **hardcoded** `{true, true, true, true}` regardless
+  of the VM's actual `VmConfig` (`enable_jit`, `enable_tee`, etc.) — disconnected from real configuration
+  entirely. Removing this doesn't lose a real capability query; it removes a type that would have given a
+  wrong answer the moment anyone used it (config disabled, capability still claimed enabled).
+- `ExecutionSession` — confirmed unused even *within* its own file; `AevorVm`'s own fields never held one.
+  The clearest case: nothing, anywhere, ever depended on this.
+
+**Two stale doc-comment references found and fixed while checking, not left for later:** one in
+`aevor-execution/src/composed/mod.rs` (already inaccurate *before* the removal — `process_program_batch`
+has always called the interpreter directly, never `AevorVm`), one in `aevor-vm/src/objects/mod.rs` and the
+matching published guide (`docs/guides/part10-protocol/c6-gated-object-store.md`) — historically accurate
+but referencing a name that no longer exists, reworded to name the still-real `Interpreter::execute` path
+instead of the removed wrapper.
+
+**A new, related finding surfaced while checking documentation for stale references, worth recording even
+though it wasn't this pass's target:** that same older changelog entry listed several *other* `aevor-vm`
+modules as orphaned at the time — `parallel`, `privacy`, `tee_integration`, `jit`, `stdlib`, alongside
+`move_runtime` (already separately tracked as `c2`) and `ContractRegistry` (now removed). Checked each
+precisely by crate-qualified path (`aevor_vm::parallel`, etc.), not by module name alone, since other
+crates have their own same-named modules that would otherwise produce false matches. `parallel` and
+`tee_integration` have *already* been removed since that entry — confirmed via `lib.rs`, they are no
+longer even declared — good news, correctly handled by earlier work already. **`jit`, `stdlib`, and
+`privacy` (aevor-vm's own — distinct from `aevor-tee`/`aevor-move`'s same-named modules) remain genuinely
+orphaned today, confirmed by the same precise check, and are not yet tracked anywhere as their own item.**
+Not investigated further in this pass — flagged here so it isn't lost, not silently expanded into scope
+that wasn't requested.
+
+---
+
+## §17.188 WU-08 `v6` (contract lifecycle & upgrades) resolved — `v6.1` through `v6.5`, all proven through
+the real node
+
+`TransactionType::Upgrade` added (compiles clean workspace-wide; confirmed nothing else exhaustively
+matches this enum). Dispatched in `node::engine::apply_upgrade_transactions`, the same "handled before, not
+inside" shape `Deploy` already established — the target address and new bytecode are carried in `payload`
+as `address (32 bytes) ‖ new_bytecode`, the same structured-payload convention staking's delegation target
+already uses. Ownership verification lives in the new `ComposedExecutor::upgrade_contract_code`: reads the
+existing record, rejects if nothing is deployed at the target address, rejects if the caller isn't the
+recorded owner, only then writes with a correctly incremented version (fixing finding B along the way —
+`deploy_contract_code`/`write_contract_code_by_id` both previously hardcoded version to 0 unconditionally,
+now genuinely increment on any redeploy or upgrade). Upgraded code rides the same `contract_code` delta
+field `§17.182`'s cross-validator fix built, applied the identical unconditional way.
+
+**`v6.1` (stable identity) resolved more simply than originally scoped, not by building the proxy pattern
+`3.17` proposed as a workaround.** The address itself stays fixed across an upgrade — `upgrade_contract_code`
+targets the *existing* code-object-id directly, gated by ownership, rather than requiring a separate
+proxy/implementation-pointer address pointing at a swappable target. Proven directly: the same address is
+used across deploy, upgrade, and a subsequent call in `upgrading_as_the_real_owner_through_the_real_node_
+genuinely_changes_the_bytecode`, and the call's result changes from the original bytecode's value to the
+upgraded one.
+
+**`v6.3` (state-vs-code separation) resolved by construction, not by policy someone has to remember.**
+`upgrade_contract_code` only ever touches `contract_code_object_id(&address)` — a contract's own
+accumulated data objects live at entirely different, unrelated ids that nothing in the upgrade path ever
+references. An upgrade cannot touch a contract's data even by mistake, because the mechanism has no path to
+it at all.
+
+**Real, negative-case testing, not just the happy path:** `upgrading_as_a_different_sender_through_the_
+real_node_is_rejected` confirms the attacker's transaction is genuinely not accepted (`outcome.accepted ==
+0`), then confirms — by actually calling the contract afterward — that the original bytecode still runs
+unchanged, not just that the upgrade attempt returned an error.
+
+Verified: `aevor-execution` 109→113 (4 new: real owner succeeds, non-owner rejected, upgrading a
+never-deployed address rejected, two upgrades in a row each increment version again), `node` lib unchanged
+247/247, all three integration suites (8/8, 4/4, 46→48), clippy clean throughout.
+
+**`3.17` ("Upgrading Contracts") is now stale and needs rewriting** — it currently, correctly for when it
+was written, describes upgrading as unbuilt and offers a state/logic-split workaround. That's no longer
+true; the doc needs to describe the real mechanism instead, per this project's own "no doc describes
+something that does not exist" rule working in the other direction now (a doc must not describe something
+that *does* exist as though it doesn't, either).
+
+---
+
+## §17.189 A real bug caught before it shipped: owner metadata never crossed validators, silently breaking
+`v6.2`'s ownership check the moment it went live
+
+Found by pausing to reconsider after marking `v6.1`/`v6.2` done, rather than moving straight to docs —
+`v6.2`'s ownership check being live changed what the earlier owner-metadata finding actually meant.
+Before `Upgrade` existed, a verifying validator's synced copy of a contract recording a null owner
+(§17.182's original, smaller finding) was cosmetic — nothing read it. The moment `v6.2`'s real ownership
+check went live, this stopped being cosmetic: `contract_code`'s delta never carried the owner, only the
+code-object-id and bytecode, so **every validator's synced copy of every contract recorded a null owner**,
+meaning the legitimate owner's own upgrade would be rejected on any validator except the one that
+originally produced the `Deploy` — the identical class of cross-validator bug `§17.182` found, just for
+ownership rather than the bytecode itself.
+
+**The fix:** `contract_code` now carries `(ObjectId, Vec<u8>, Address)` — owner included, not just id and
+bytecode. Threaded through `contract_code_commitment` (now hashes the owner too, so a producer can't claim
+a commitment for a different owner than it actually recorded), `write_contract_code_by_id` (now takes an
+explicit owner parameter instead of defaulting to null), `apply_owned_delta`, and both of
+`apply_attested_batch`'s and `produce_attested_batch`'s materialization loops (both now read the real owner
+from `record.metadata.owner` rather than assuming one).
+
+**Proven, not just fixed:** `the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_
+the_deploy` uses the same two-genuinely-separate-`NodeEngine` pattern that caught `§17.182` in the first
+place — a producer deploys, a fresh verifier only ever applies the attestation, and the *real owner* then
+successfully upgrades the contract *on the verifier*, with the upgraded bytecode confirmed to genuinely run
+afterward. This test initially failed on a wrong assertion (`outcome.accepted`, which `Upgrade` — like
+`Deploy` — never touches, since both are intercepted before `verify_execute_commit`'s own counters exist),
+not because the fix itself was wrong; corrected the assertion, confirmed the real proof (the call afterward)
+already passed, and the test is now genuinely green for the right reason.
+
+Verified: `node` lib unchanged 247/247, all three integration suites (8/8, 4/4, 49/49), `aevor-execution`
+unchanged 113/113, clippy clean.
+
+---
+
+## §17.190 WU-08 `v3b` resolved: real TEE hardware-slot limiting, giving `ResourceBudget.max_tee_slots`
+its first genuine consumer
+
+`scheduler::TeeSlotLimiter`/`TeeSlotGuard`: a standard counting semaphore, hand-rolled over
+`Mutex`/`Condvar` rather than pulled in as a new dependency — deliberately synchronous, matching
+`ComposedExecutor`'s own rayon-based parallel execution model, so a slot can be acquired directly from
+inside a rayon closure without needing an async runtime in scope. RAII: the guard releases automatically
+on drop, including through a panic unwinding the held section, so a slot can never be silently leaked.
+
+Wired into `ComposedExecutor`'s existing parallel closure: a program with any `requires_tee` instruction
+acquires a slot before executing (checked via `Instruction::requires_tee`, already real and already
+correct — this unit only needed a consumer, not a new check), held for the whole execution rather than the
+exact `TeeEnter`/`TeeExit` span, since knowing precisely when a program exits TEE context would mean
+instrumenting the interpreter itself — a larger change than this unit's real, narrow scope warranted. A
+program with no TEE instruction at all never touches this path.
+
+**Proven with real, deterministic concurrency, not a timing assumption:** 8 threads race for 2 slots; a
+shared atomic tracks the highest concurrency any thread ever actually observed while holding one. Confirmed
+both that it never exceeds the configured maximum *and* that real concurrency actually reaches it (2, not
+suspiciously staying under by accident) — proving the limiter is a genuine bound, not merely a lock that
+happens to never get contended in this test. Two further tests: a panicking holder still releases its slot
+(RAII, not a manual release call that could be skipped), and a misconfigured limit of 0 clamps to 1 rather
+than deadlocking every TEE-requiring transaction forever.
+
+Verified: `aevor-execution` 113→116, `node` lib unchanged 247/247 (confirms the wiring didn't disturb the
+shared parallel execution path anything else depends on), all three integration suites unchanged (8/8,
+4/4, 49/49), clippy clean.
+
+---
+
+## §17.191 A major, previously-undiscovered bug found while investigating `WU-16`'s real scope — not
+about sharding at all, and far more severe
+
+**`WU-16`'s real, existing scope, checked directly rather than assumed:** the sharding module
+(`node::sharding`) is far more built out than the earlier framing suggested — real, tested logic for
+deterministic partitioning (`ShardAssignment`), ownership (`ShardingMode::owns_object`/`owns_account`),
+coordination-free single-executor selection (`CrossShard::coordinator`), and shard-local conflict
+certificate completeness (`ShardConflictCertificate::covers_all_shards`), with 6 passing unit tests. Real,
+substantial multi-engine sharded-mode tests already exist too:
+`sharded_mode_partitions_state_across_validators`, `shard_aware_execution_partitions_work_exactly_once`,
+`cross_shard_delta_ships_all_writes_while_storing_only_owned`, and three more covering security and
+certificate completeness. `aa3` ("wire sharded mode") was not the blank slate the earlier framing implied.
+
+**What that closer reading actually surfaced, by asking a more precise question:** does
+`cross_shard_delta_ships_all_writes_while_storing_only_owned` prove a *receiving* validator can genuinely
+*use* what it receives, or only that the delta ships correctly? It only proves the latter. Checking that
+question directly led to the real finding: the exact same bug class `§17.182` found and fixed for
+contract code specifically — `apply_owned_delta`/`apply_attested_batch` only ever writing a received
+object into `self.state`, never into the executing engine's own `ComposedExecutor` store — applies to
+**every regular object**, not just contract code. And critically, this is **not sharding-specific**: it
+affects any multi-validator deployment, including the default `Monolithic` mode, for any data a
+transaction writes.
+
+**Confirmed with a real test before writing any fix**, per explicit instruction to dwell before modifying:
+two genuinely separate `NodeEngine` instances — one writes a plain object via `ObjWrite`, the other applies
+the attestation and tries to read that same object back via a plain `ObjRead` in its own subsequent
+transaction. It read back `0` (not found), not the real value — proving the bug directly rather than
+inferring it from code alone.
+
+**The fix:** `StateDelta.objects` extended from `(ObjectId, Vec<u8>)` to `(ObjectId, Vec<u8>, Address,
+PrivacyLevel, u64)` — owner, privacy level, and version, the full metadata needed to genuinely reconstruct
+an object elsewhere, the same shape correction already made for `contract_code` in `§17.182`, applied here
+to the far more widely-used generic field. New `ComposedExecutor::write_object_by_id` (the generic
+counterpart to `write_contract_code_by_id`) takes this metadata explicitly rather than defaulting any of
+it — a wrong `privacy_level` in particular would be a genuine security gap (the interpreter's own privacy
+gate checks this field), not a cosmetic mismatch. Wired into both `apply_owned_delta` and
+`apply_attested_batch`'s object-application loops. Every destructuring call site this touched across
+`node::engine`, `end_to_end.rs`, and `benchmarks.rs` fixed and confirmed compiling (`cargo check --tests`
+covers `benchmarks.rs` without running it, consistent with not running benchmarks this session).
+
+**Proven fixed, not just patched:** the same test that failed before the fix now genuinely passes.
+
+Verified: `node` lib unchanged 247/247, all three integration suites (8/8, 4/4, 49→50 — including every
+existing sharded-mode test, confirming this fix is backward compatible with the real sharding scope
+already built), `aevor-execution` unchanged 116/116, clippy clean.
+
+### `aa3` closed — the literal multi-shard case, resolved (§17.192)
+
+The narrower remaining piece identified above is now done:
+`a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_delta` — two genuine
+`NodeEngine`s, each in real `Sharded` mode with different shard assignments (not two `Monolithic` engines
+standing in for "different validators"), shard 0 coordinates and executes a genuine cross-shard
+transaction (writing objects in both shards), shard 1 receives its own portion and genuinely reads it back
+correctly in its own subsequent transaction.
+
+**A real architectural clarification found while building this test, not assumed going in:** the first
+attempt used `apply_attested_batch`, which failed with `"applied delta does not reproduce attested new
+root"` — not a bug, but the wrong mechanism. `apply_attested_batch` checks that re-applying a delta
+reproduces the *exact* global state root the producer computed, which is the correct check when both sides
+hold the same full state (the default `Monolithic` case `§17.189`'s test already used correctly) but the
+*wrong* one for a genuinely sharded validator, whose own state tree only ever holds a subset of the
+coordinator's by design — their roots are expected to differ, not match. `apply_lane_round` — which
+verifies the attestation's own validity rather than asserting a specific resulting root — is the correct
+mechanism for this scenario, and is what the fix uses. Worth stating plainly for future work: **use
+`apply_attested_batch` when the applying validator holds the same state as the producer; use
+`apply_lane_round`/`apply_foreign_lanes` when it doesn't (sharded, or genuinely multi-lane).**
+
+Verified: `node` lib unchanged 247/247, all three integration suites (8/8, 4/4, 50→51), clippy clean.
+
+`aa4` (benchmark cross-shard cost) and `aa7`/`aa8`/`aa9` (the remaining named e2e items) remain open —
+genuinely separate from the correctness question this closes.
+
+---
+
+## §17.193 Finding C closed: `aevor contract invoke`, the missing CLI command to call a deployed contract
+
+New `InvokeArgs`/`ContractCommand::Invoke`: takes a target address and a bytecode file (your own, since
+what to do with a call's result is specific to what you're calling — unlike deploy, this command doesn't
+construct calling bytecode for you), plus `--read`/`--write` for any additional objects your bytecode
+touches. Automatically declares the callee's code object as a read via
+`contract_code_object_id`, so the caller doesn't have to compute it by hand.
+
+Uses `Transaction::new_simple`'s own default `TransactionType::Call` — confirmed directly this is already
+the default, not something requiring an explicit override, unlike `Deploy`/`Upgrade` which each set their
+own type. Being a plain `Call` transaction, this rides the most well-tested path in the whole system —
+submission needs no new proof the way `Deploy`'s did, since every `CallContract` test this whole session
+already used exactly this transaction shape.
+
+A real, self-caused bug found and fixed while checking clippy, not left in: an earlier edit this session
+had accidentally orphaned a doc comment's opening line, leaving unbalanced backticks a stray warning
+caught. Fixed in place.
+
+11 real tests (5 new): the transaction's real type and declared read/write sets, a genuinely verifiable
+signature, hex parsing round-trips a real address and rejects malformed/wrong-length input, the callee's
+code object is confirmed auto-declared (reaching the connection-attempt stage, not failing on local
+validation), and a malformed address is rejected before ever attempting to connect.
+
+`3.05` updated with real CLI usage for invoking, matching `3.11`'s own declare-exactly-what-you-touch
+guidance.
+
+Verified: `aevor-cli` lib 61→67 (includes contract module's 6→11 plus the binary's own unchanged 5/5),
+clippy clean (the one real warning from this session's own earlier edit, found and fixed).
+
+This closes finding C — the last item from the original ordered list (`c4` → `v20` → `WU-08` → `WU-16` →
+A/B/C) is now done. A and B were fixed as part of `WU-08`'s `v6` resolution (`§17.188`/`§17.189`).

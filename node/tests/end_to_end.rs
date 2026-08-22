@@ -1840,7 +1840,7 @@ fn cross_shard_delta_ships_all_writes_while_storing_only_owned() {
     let owned_in_delta = delta
         .objects
         .iter()
-        .filter(|(id, _)| assignment.shard_of_object(id) == 0)
+        .filter(|(id, ..)| assignment.shard_of_object(id) == 0)
         .count();
     assert!(owned_in_delta <= delta.objects.len());
     // Every object it wrote and owns is readable from its state; the rest are not
@@ -2331,4 +2331,488 @@ fn a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node() {
         .produce_attested_batch(vec![deploy_c, deploy_b, call_tx])
         .expect("batch must apply");
     assert_eq!(outcome.rejected, 0, "a genuine, real 2-hop cross-contract chain through the real node must succeed: {outcome:?}");
+}
+
+#[test]
+fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_the_attested_batch() {
+    // The real bug found and fixed at §17.182: apply_owned_delta/
+    // apply_attested_batch previously never wrote a deployed contract's
+    // code into the applying validator's own executor, only into its state
+    // tree — meaning a validator that did not itself process a Deploy
+    // transaction could never locally execute CallContract into that
+    // contract, in ANY sharding mode, including the default Monolithic
+    // one. Proven wrong here directly with two genuinely separate
+    // NodeEngine instances, not the same one reused for both roles (every
+    // earlier test in this file used one engine for both deploy and call,
+    // which is exactly why this bug was never caught by them).
+    let producer_dir = temp_dir("cross-validator-producer");
+    let mut producer = open_node(&producer_dir);
+    let wallet = Ed25519KeyPair::from_seed([210u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    let callee_bytecode = BytecodeCodec::encode(&[Ld(66)]);
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        callee_bytecode,
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
+
+    // Producer deploys and produces the attestation + delta.
+    let (_outcome, attestation, delta) = producer.produce_attested_batch(vec![deploy_tx]).expect("producer's batch must apply");
+
+    // A completely separate, fresh NodeEngine — never ran the Deploy
+    // transaction, never called ComposedExecutor::deploy_contract_code
+    // itself. Applies ONLY the attestation + delta, exactly as a real
+    // verifying validator receiving a gossiped block would.
+    let verifier_dir = temp_dir("cross-validator-verifier");
+    let mut verifier = open_node(&verifier_dir);
+    // Fund BEFORE applying the attested batch — fund() only works at
+    // height 0 (genesis-only), and apply_attested_batch advances height to
+    // 1. Funding after it is a silent no-op (fund() returns false, unchecked
+    // here originally), which is exactly what caused this test's first,
+    // diagnosed failure: the sender's balance stayed at zero on the
+    // verifier, affordability_filter correctly rejected the call
+    // transaction as unaffordable, and prove_object correctly reported the
+    // observable object never existed — not a bug in the contract-code
+    // sync fix itself, a test-ordering mistake.
+    assert!(
+        verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000)),
+        "fund() must succeed before any batch has been applied"
+    );
+    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+
+    let callee = deployed_address(sender, deploy_nonce);
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&callee);
+    let observable = obj(51);
+    let mut caller_program = Vec::new();
+    for w in words_be(callee.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    for w in words_be(observable.0 .0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[code_id],
+        &[observable],
+        BytecodeCodec::encode(&caller_program),
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+
+    // The real proof: the VERIFIER — which never ran the Deploy — now
+    // produces its own batch calling that same contract, and it must
+    // genuinely succeed, not fail with ModuleNotFound.
+    let (outcome, _attestation2, _delta2) = verifier.produce_attested_batch(vec![call_tx]).expect("verifier's own batch must apply");
+    assert_eq!(
+        outcome.rejected, 0,
+        "a validator that only applied another producer's attested Deploy (never ran it locally) must still be able to genuinely call that contract itself: {outcome:?}"
+    );
+    assert_eq!(outcome.accepted, 1, "the call transaction must be genuinely accepted, not merely not-rejected: {outcome:?}");
+    assert_eq!(outcome.insufficient_funds, 0, "the verifier's own funding must genuinely cover this transaction: {outcome:?}");
+
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof, not an exclusion proof for an object that was never written");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(
+        u64::from_be_bytes(value_bytes), 66,
+        "the callee's own bytecode must have genuinely run on the verifier's own executor, proving its code was truly synced, not just a state-tree entry proving existence"
+    );
+}
+
+// ===== WU-08 v6.1/v6.2: real contract upgrades through the actual node =====
+
+#[test]
+fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytecode() {
+    let dir = temp_dir("upgrade-owner");
+    let mut node = open_node(&dir);
+    let wallet = Ed25519KeyPair::from_seed([220u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        BytecodeCodec::encode(&[Ld(11)]),
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
+    let address = deployed_address(sender, deploy_nonce);
+
+    // Upgrade payload: the target address (32 bytes) followed by the new bytecode.
+    let mut upgrade_payload = address.0.to_vec();
+    upgrade_payload.extend(BytecodeCodec::encode(&[Ld(22)]));
+    let mut upgrade_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[],
+        &[],
+        upgrade_payload,
+    );
+    upgrade_tx.tx_type = aevor_core::transaction::TransactionType::Upgrade;
+    let upgrade_tx = aevor_crypto::agility::sign_transaction(upgrade_tx, &wallet);
+
+    let (outcome, _attestation, _delta) = node.produce_attested_batch(vec![deploy_tx, upgrade_tx]).expect("batch must apply");
+    assert_eq!(outcome.rejected, 0, "a genuine upgrade by the real owner must not be rejected: {outcome:?}");
+
+    // Now call the contract and confirm the UPGRADED behavior (22), not the
+    // original (11), genuinely runs -- proving the upgrade replaced the
+    // bytecode in place, at the same address.
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+    let observable = obj(60);
+    let mut caller_program = Vec::new();
+    for w in words_be(address.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    for w in words_be(observable.0 .0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(3u64),
+        &[code_id],
+        &[observable],
+        BytecodeCodec::encode(&caller_program),
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+    let (outcome2, _a, _d) = node.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
+    assert_eq!(outcome2.rejected, 0);
+
+    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    assert!(proof.is_inclusion);
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(
+        u64::from_be_bytes(value_bytes), 22,
+        "calling the contract after a genuine upgrade must run the NEW bytecode (22), not the original (11) -- proving the upgrade genuinely replaced it in place, at the same address"
+    );
+}
+
+#[test]
+fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
+    let dir = temp_dir("upgrade-attacker");
+    let mut node = open_node(&dir);
+    let real_owner_wallet = Ed25519KeyPair::from_seed([221u8; 32]);
+    let real_owner = aevor_crypto::agility::derive_address(&real_owner_wallet.public_key_multi());
+    node.fund(real_owner, aevor_core::primitives::Amount::from_nano(1_000_000));
+    let attacker_wallet = Ed25519KeyPair::from_seed([222u8; 32]);
+    let attacker = aevor_crypto::agility::derive_address(&attacker_wallet.public_key_multi());
+    node.fund(attacker, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        real_owner_wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        BytecodeCodec::encode(&[Ld(11)]),
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &real_owner_wallet);
+    let address = deployed_address(real_owner, deploy_nonce);
+    node.produce_attested_batch(vec![deploy_tx]).expect("deploy batch must apply");
+
+    // The attacker attempts to upgrade a contract they do not own.
+    let mut upgrade_payload = address.0.to_vec();
+    upgrade_payload.extend(BytecodeCodec::encode(&[Ld(0xBAD)]));
+    let mut upgrade_tx = aevor_core::transaction::Transaction::new_simple(
+        attacker_wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(1u64),
+        &[],
+        &[],
+        upgrade_payload,
+    );
+    upgrade_tx.tx_type = aevor_core::transaction::TransactionType::Upgrade;
+    let upgrade_tx = aevor_crypto::agility::sign_transaction(upgrade_tx, &attacker_wallet);
+
+    let (outcome, _attestation, _delta) = node.produce_attested_batch(vec![upgrade_tx]).expect("batch must apply (the upgrade tx itself is rejected, not the batch)");
+    assert_eq!(outcome.accepted, 0, "an upgrade attempted by a non-owner must genuinely fail, not be silently accepted: {outcome:?}");
+
+    // Confirm the ORIGINAL bytecode is still what runs -- the attacker's
+    // attempted upgrade must have left the real contract untouched.
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+    let observable = obj(61);
+    let mut caller_program = Vec::new();
+    for w in words_be(address.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    for w in words_be(observable.0 .0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        real_owner_wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[code_id],
+        &[observable],
+        BytecodeCodec::encode(&caller_program),
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &real_owner_wallet);
+    node.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
+    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(value_bytes, 11u64.to_be_bytes(), "the contract must still run its ORIGINAL bytecode (11) -- the attacker's rejected upgrade must not have touched it at all");
+}
+
+#[test]
+fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_the_deploy() {
+    // The real bug found and fixed while wiring Upgrade dispatch (§17.188
+    // follow-up): a verifying validator's own synced copy of any contract
+    // previously recorded a null owner, since owner was never carried
+    // through the cross-validator delta at all -- meaning v6.2's real
+    // ownership check would reject even the LEGITIMATE owner's upgrade on
+    // any validator other than the one that originally produced the
+    // Deploy. Proven fixed here directly: two genuinely separate
+    // NodeEngine instances, the same pattern that caught §17.182's
+    // cross-validator bug in the first place.
+    let producer_dir = temp_dir("upgrade-cross-validator-producer");
+    let mut producer = open_node(&producer_dir);
+    let wallet = Ed25519KeyPair::from_seed([223u8; 32]);
+    let owner = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    producer.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    let deploy_nonce = 1u64;
+    let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(deploy_nonce),
+        &[],
+        &[],
+        BytecodeCodec::encode(&[Ld(100)]),
+    );
+    deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
+    let (_outcome, attestation, delta) = producer.produce_attested_batch(vec![deploy_tx]).expect("producer's deploy must apply");
+    let address = deployed_address(owner, deploy_nonce);
+
+    // A completely separate, fresh verifier -- never ran the Deploy itself.
+    let verifier_dir = temp_dir("upgrade-cross-validator-verifier");
+    let mut verifier = open_node(&verifier_dir);
+    assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000)), "fund must succeed before any batch has been applied");
+    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+
+    // The REAL owner now submits a genuine upgrade -- to the VERIFIER,
+    // which only ever applied the attestation, never ran Deploy itself.
+    let mut upgrade_payload = address.0.to_vec();
+    upgrade_payload.extend(BytecodeCodec::encode(&[Ld(200)]));
+    let mut upgrade_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[],
+        &[],
+        upgrade_payload,
+    );
+    upgrade_tx.tx_type = aevor_core::transaction::TransactionType::Upgrade;
+    let upgrade_tx = aevor_crypto::agility::sign_transaction(upgrade_tx, &wallet);
+
+    let (_outcome, _a, _d) = verifier.produce_attested_batch(vec![upgrade_tx]).expect("verifier's own batch must apply");
+    // Upgrade, like Deploy, is intercepted and removed from the list
+    // before verify_execute_commit ever runs -- outcome.accepted/rejected
+    // never reflect it at all (the same reason Deploy's own results are
+    // tracked in a separate, internal Vec, not outcome). The real proof
+    // is calling the contract afterward and checking what actually ran.
+
+    // Confirm the upgrade genuinely took effect: calling the contract now
+    // must run the NEW bytecode (200), not the original (100).
+    let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
+    let observable = obj(62);
+    let mut caller_program = Vec::new();
+    for w in words_be(address.0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::CallContract);
+    for w in words_be(observable.0 .0) {
+        caller_program.push(Ld(w));
+    }
+    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let call_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(3u64),
+        &[code_id],
+        &[observable],
+        BytecodeCodec::encode(&caller_program),
+    );
+    let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
+    verifier.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(u64::from_be_bytes(value_bytes), 200, "the upgraded bytecode (200) must genuinely run, proving the upgrade took effect through the real cross-validator path");
+}
+
+// ===== WU-16 investigation: does the §17.182 class of bug (self.executor
+// never syncing for cross-validator-received objects) also apply to
+// REGULAR objects, not just contract code? =====
+
+#[test]
+fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_applied_its_attestation() {
+    let producer_dir = temp_dir("regular-object-cross-validator-producer");
+    let mut producer = open_node(&producer_dir);
+    let wallet = Ed25519KeyPair::from_seed([230u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+
+    // Producer writes a regular data object (42) via a plain ObjWrite --
+    // nothing to do with Deploy/contract code at all.
+    let target = obj(70);
+    let mut write_program = vec![Ld(42)];
+    for w in words_be(target.0 .0) {
+        write_program.push(Ld(w));
+    }
+    write_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let write_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(1u64),
+        &[],
+        &[target],
+        BytecodeCodec::encode(&write_program),
+    );
+    let write_tx = aevor_crypto::agility::sign_transaction(write_tx, &wallet);
+    let (outcome, attestation, delta) = producer.produce_attested_batch(vec![write_tx]).expect("producer's write must apply");
+    assert_eq!(outcome.rejected, 0);
+
+    // A completely separate, fresh verifier -- never ran this write itself.
+    let verifier_dir = temp_dir("regular-object-cross-validator-verifier");
+    let mut verifier = open_node(&verifier_dir);
+    assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000)));
+    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+
+    // The verifier now submits ITS OWN transaction that reads that same
+    // object via a regular ObjRead and stores the result -- this is the
+    // real question: does self.executor (not just self.state) have it?
+    let observable = obj(71);
+    let mut read_program = Vec::new();
+    for w in words_be(target.0 .0) {
+        read_program.push(Ld(w));
+    }
+    read_program.push(aevor_vm::instructions::Instruction::ObjRead);
+    for w in words_be(observable.0 .0) {
+        read_program.push(Ld(w));
+    }
+    read_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let read_tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(2u64),
+        &[target],
+        &[observable],
+        BytecodeCodec::encode(&read_program),
+    );
+    let read_tx = aevor_crypto::agility::sign_transaction(read_tx, &wallet);
+    verifier.produce_attested_batch(vec![read_tx]).expect("verifier's own read batch must apply");
+
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(
+        u64::from_be_bytes(value_bytes), 42,
+        "a regular object written by one validator must be genuinely readable by another that only applied its attestation -- if this reads back 0, self.executor never received the object, only self.state did (the same bug class as §17.182, but for regular objects)"
+    );
+}
+
+#[test]
+fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_delta() {
+    // The literal multi-shard version of the fix above (§17.191): two
+    // genuinely separate NodeEngines, each in REAL Sharded mode with
+    // different shard assignments -- not two Monolithic engines standing
+    // in for "different validators". Shard 0 coordinates and executes a
+    // genuine cross-shard transaction (writing objects in both shards);
+    // shard 1 receives its own portion via the shipped delta and must be
+    // able to genuinely READ it afterward in its own subsequent
+    // transaction, not just show it exists in self.state.
+    use node::sharding::ShardingMode;
+    let total = 2u32;
+
+    // Find one object id genuinely owned by each shard -- searched, not
+    // hardcoded, since the exact mapping is a hash function of the id.
+    let assignment = node::sharding::ShardAssignment::new(total);
+    let shard0_n = (0..=255u8).find(|&n| assignment.shard_of_object(&obj(n)) == 0).expect("some id must land in shard 0");
+    let shard1_n = (0..=255u8).find(|&n| assignment.shard_of_object(&obj(n)) == 1).expect("some id must land in shard 1");
+    let shard0_obj = obj(shard0_n);
+    let shard1_obj = obj(shard1_n);
+
+    let wallet = Ed25519KeyPair::from_seed([240u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+
+    let mut shard0_engine = attack_engine("multishard-shard0", &[sender]);
+    shard0_engine.set_sharding(ShardingMode::sharded(0, total));
+    shard0_engine.set_validator_id(aevor_core::primitives::Hash256([1u8; 32]));
+    let mut shard1_engine = attack_engine("multishard-shard1", &[sender]);
+    shard1_engine.set_sharding(ShardingMode::sharded(1, total));
+
+    // A genuine cross-shard transaction: writes 111 to the shard-0 object
+    // and 222 to the shard-1 object, in one transaction. Shard 0 is the
+    // coordinator (owns the lowest-id write) and executes it.
+    let mut program = vec![Ld(111)];
+    for w in words_be(shard0_obj.0 .0) {
+        program.push(Ld(w));
+    }
+    program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    program.push(Ld(222));
+    for w in words_be(shard1_obj.0 .0) {
+        program.push(Ld(w));
+    }
+    program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let cross_shard_tx = signed_tx(&wallet, 1, &[], &[shard0_n, shard1_n], BytecodeCodec::encode(&program));
+
+    let (outcome, attestation, delta) = shard0_engine.produce_attested_batch(vec![cross_shard_tx]).expect("shard 0 must coordinate and execute this");
+    assert_eq!(outcome.accepted, 1, "the cross-shard transaction must be genuinely accepted by its coordinating shard: {outcome:?}");
+
+    // Shard 1 applies the round shard 0 produced. apply_lane_round, not
+    // apply_attested_batch: the latter checks that re-applying reproduces
+    // the exact same global state root, which is the wrong check for a
+    // genuinely sharded validator whose own state tree only ever holds a
+    // subset of the coordinator's -- their roots are expected to differ
+    // by design, not by bug. apply_lane_round verifies the attestation
+    // itself instead, the correct mechanism for this real scenario.
+    let lane = node::engine::LaneBlock {
+        lane_id: 0,
+        producer: aevor_core::primitives::Hash256([1u8; 32]),
+        attestation,
+        delta,
+    };
+    shard1_engine.apply_lane_round(vec![lane]).expect("shard 1 must accept shard 0's real attestation via the lane-round path");
+
+    // The real proof: shard 1 now submits its OWN transaction reading the
+    // object it owns (shard1_obj) and storing the result -- this only
+    // works if shard 1's own executor, not just its state tree, actually
+    // received that object.
+    let observable_n = (0..=255u8)
+        .find(|&n| n != shard0_n && n != shard1_n && assignment.shard_of_object(&obj(n)) == 1)
+        .expect("some id, distinct from the two already used, must also land in shard 1");
+    let observable = obj(observable_n); // must itself be owned by shard 1 -- shard1_engine is the one writing it, and admission requires owning declared writes
+    let mut read_program = Vec::new();
+    for w in words_be(shard1_obj.0 .0) {
+        read_program.push(Ld(w));
+    }
+    read_program.push(aevor_vm::instructions::Instruction::ObjRead);
+    for w in words_be(observable.0 .0) {
+        read_program.push(Ld(w));
+    }
+    read_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    let read_tx = signed_tx(&wallet, 2, &[shard1_n], &[observable_n], BytecodeCodec::encode(&read_program));
+    let (read_outcome, _a, _d) = shard1_engine.produce_attested_batch(vec![read_tx]).expect("shard 1's own read-back batch must apply");
+    assert_eq!(read_outcome.rejected, 0, "shard 1 must genuinely be able to read the object it owns from the cross-shard delta: {read_outcome:?}");
+
+    let proof = shard1_engine.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let mut value_bytes = [0u8; 8];
+    value_bytes.copy_from_slice(&proof.value.0[..8]);
+    assert_eq!(
+        u64::from_be_bytes(value_bytes), 222,
+        "shard 1 must genuinely read back its own real value (222) from the cross-shard delta shard 0 shipped -- not 0, which would mean only self.state received it, not shard 1's own executor"
+    );
 }

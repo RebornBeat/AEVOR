@@ -69,9 +69,22 @@ pub struct PathClassifier;
 
 impl PathClassifier {
     /// Classify a transaction from its decoded bytecode.
+    ///
+    /// Checks for both `Call` (same-program recursion — not itself a
+    /// cross-contract call, but conservatively treated as `Slow` since it
+    /// shares the instruction family) and `CallContract` (a genuine
+    /// cross-contract call, added by Subject 6 / WU-23 after this
+    /// classifier was originally written — found and fixed together while
+    /// reviewing WU-23 against this module, §17.181: the original check
+    /// covered only `Call`, which would have misclassified a
+    /// `CallContract`-only program as `Fast` — exactly the direction this
+    /// module's own doc says must never happen).
     #[must_use]
     pub fn classify(bytecode: &[Instruction]) -> ConstructionPath {
-        if bytecode.iter().any(|i| matches!(i, Instruction::Call)) {
+        if bytecode
+            .iter()
+            .any(|i| matches!(i, Instruction::Call | Instruction::CallContract))
+        {
             ConstructionPath::Slow
         } else {
             ConstructionPath::Fast
@@ -123,6 +136,18 @@ mod tests {
     #[test]
     fn bytecode_with_a_call_is_classified_slow() {
         let code = vec![Instruction::Ld(1), Instruction::Call, Instruction::Ret];
+        assert_eq!(PathClassifier::classify(&code), ConstructionPath::Slow);
+    }
+
+    #[test]
+    fn bytecode_with_only_callcontract_and_no_call_is_still_classified_slow() {
+        // The exact bug found and fixed while reviewing WU-23 against this
+        // module: a program using ONLY the newer CallContract instruction
+        // (a genuine cross-contract call), with zero same-program Call
+        // instructions, must still be Slow — it was previously
+        // misclassified Fast, exactly the direction this module's own doc
+        // says must never happen.
+        let code = vec![Instruction::Ld(1), Instruction::CallContract];
         assert_eq!(PathClassifier::classify(&code), ConstructionPath::Slow);
     }
 

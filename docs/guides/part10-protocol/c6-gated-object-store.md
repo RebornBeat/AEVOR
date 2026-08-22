@@ -4,7 +4,7 @@
 
 ## The gap, precisely
 
-Confirmed repeatedly across this build: `AevorVm::execute` had **no connection to any storage backend at all**. Not a limited object model — none. A transaction's bytecode could not read or write a single persisted object, with the current minimal instruction set or any future one. This was dormant rather than a live bug, because the capability it would have exploited didn't exist either.
+Confirmed repeatedly across this build: the plain `Interpreter::execute` path (still real today, used wherever no object access is needed) has **no connection to any storage backend at all**. Not a limited object model — none. A transaction's bytecode could not read or write a single persisted object, with the current minimal instruction set or any future one. This was dormant rather than a live bug, because the capability it would have exploited didn't exist either.
 
 ## What closes it
 

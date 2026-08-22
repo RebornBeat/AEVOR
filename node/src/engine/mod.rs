@@ -350,8 +350,23 @@ pub struct NodeEngine {
 /// would impose (measured at +112–136% on the verify path).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StateDelta {
-    /// Written object id -> bytes (reproduces the object state root).
-    pub objects: Vec<(ObjectId, Vec<u8>)>,
+    /// Written object id -> bytes, plus the metadata needed to genuinely
+    /// reconstruct it on a receiving validator: owner, privacy level, and
+    /// version (reproduces the object state root).
+    ///
+    /// Extended from a plain `(ObjectId, Vec<u8>)` (§17.191) — found while
+    /// investigating `WU-16`'s sharded-mode scope, not assumed: the same
+    /// bug class `§17.182` found and fixed for contract code specifically
+    /// applies to *every* regular object. `apply_owned_delta`/
+    /// `apply_attested_batch` only ever wrote objects into `self.state`,
+    /// never into the executing engine's own `ComposedExecutor` store —
+    /// meaning a validator that only ever applied another producer's
+    /// attestation could never itself read an object it didn't write
+    /// locally, in *any* deployment, including the default `Monolithic`
+    /// one. Confirmed directly with a real, two-genuinely-separate-
+    /// `NodeEngine` test before this fix, which failed reading back `0`
+    /// instead of the real value.
+    pub objects: Vec<(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)>,
     /// Changed account -> new absolute balance (nano), canonically sorted by
     /// address. Committed via `ExecutionAttestation::balance_commitment`.
     pub balances: Vec<(Address, u128)>,
@@ -386,6 +401,19 @@ pub struct StateDelta {
     /// cannot get a replay accepted just by getting the commitment hash
     /// right.
     pub nonces: Vec<(Address, u64)>,
+    /// Deployed/redeployed contract code this delta carries, `(code_object_id,
+    /// bytecode)` — separate from the generic `objects` field deliberately
+    /// (§17.182): contract code needs to be applied by *every* validator
+    /// unconditionally, regardless of sharding ownership, and needs to be
+    /// written into the executing engine's own `ComposedExecutor` store
+    /// (via `write_contract_code_by_id`), not only into `self.state` —
+    /// neither of which the generic `objects` path does. Closes a real,
+    /// confirmed bug: without this, a validator that did not itself process
+    /// a `Deploy` transaction could never locally execute `CallContract`
+    /// into that contract, in any sharding mode, including the default
+    /// `Monolithic` one, since `apply_owned_delta` previously had no path
+    /// into `self.executor` at all.
+    pub contract_code: Vec<(ObjectId, Vec<u8>, Address)>,
 }
 
 impl StateDelta {
@@ -438,6 +466,22 @@ impl StateDelta {
         for (addr, nonce) in nonces {
             h.update(&addr.0);
             h.update(&nonce.to_le_bytes());
+        }
+        h.finalize().0 .0
+    }
+
+    /// BLAKE3 commitment over contract-code changes (canonical id order) —
+    /// same real security property, applied to deployed code (§17.182).
+    /// Hashes the full bytecode and owner, not just the id, so a producer
+    /// cannot claim a code commitment for different bytecode or a
+    /// different owner than it actually recorded.
+    #[must_use]
+    pub fn contract_code_commitment(contract_code: &[(ObjectId, Vec<u8>, Address)]) -> [u8; 32] {
+        let mut h = Blake3Hasher::new();
+        for (id, bytecode, owner) in contract_code {
+            h.update(&id.0 .0);
+            h.update(bytecode);
+            h.update(&owner.0);
         }
         h.finalize().0 .0
     }
@@ -494,7 +538,7 @@ pub struct LaneRoundOutcome {
 /// moving to the same new version. This is the mechanism that keeps every node on
 /// the same finalized code — divergence is not merely discouraged, it is
 /// cryptographically rejected at verification.
-pub const PROTOCOL_RULES_VERSION: u32 = 4; // §17.172: nonce_commitment now part of the signed body
+pub const PROTOCOL_RULES_VERSION: u32 = 5; // §17.182: contract_code_commitment now part of the signed body
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -541,6 +585,16 @@ pub struct ExecutionAttestation {
     /// before this field existed still deserializes.
     #[serde(default)]
     pub nonce_commitment: [u8; 32],
+    /// BLAKE3 commitment over deployed-contract-code changes (see
+    /// [`StateDelta::contract_code_commitment`]) — closes a real,
+    /// confirmed bug (§17.182): without this, a validator that did not
+    /// itself process a `Deploy` transaction could never locally execute
+    /// `CallContract` into that contract, since `apply_owned_delta` had no
+    /// path into the executing engine's own object store at all, in any
+    /// sharding mode. `#[serde(default)]` so an attestation sealed before
+    /// this field existed still deserializes.
+    #[serde(default)]
+    pub contract_code_commitment: [u8; 32],
     /// TEE seal over the canonical body (64 bytes) — the simulation signature,
     /// used off-hardware (tests, non-enclave nodes).
     pub signature: Vec<u8>,
@@ -581,9 +635,10 @@ impl ExecutionAttestation {
         stkc: &[u8; 32],
         delc: &[u8; 32],
         noc: &[u8; 32],
+        ccc: &[u8; 32],
         flow: &[u8; 32],
     ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(292);
+        let mut b = Vec::with_capacity(324);
         // Bind WHO produced this transition. Without it, lane attribution is
         // attacker-mutable metadata: a forged lane could name a victim as its
         // producer and the victim would be slashed for it.
@@ -595,6 +650,7 @@ impl ExecutionAttestation {
         b.extend_from_slice(stkc);
         b.extend_from_slice(delc);
         b.extend_from_slice(noc);
+        b.extend_from_slice(ccc);
         b.extend_from_slice(flow);
         // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
         // abuse guard) into the attested body. A validator running a different
@@ -623,9 +679,10 @@ impl ExecutionAttestation {
         stake_commitment: [u8; 32],
         delegation_commitment: [u8; 32],
         nonce_commitment: [u8; 32],
+        contract_code_commitment: [u8; 32],
         flow_commitment: [u8; 32],
     ) -> Self {
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &flow_commitment);
+        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment);
         let signature = aevor_crypto::attestation::sim_sign(&body).to_vec();
         // Bind the body into real hardware evidence on whichever TEE this machine
         // provides; `None` off-hardware (simulation), which is a few path checks.
@@ -639,6 +696,7 @@ impl ExecutionAttestation {
             stake_commitment,
             delegation_commitment,
             nonce_commitment,
+            contract_code_commitment,
             signature,
             tee_evidence,
             flow_commitment,
@@ -675,6 +733,7 @@ impl ExecutionAttestation {
             &self.stake_commitment,
             &self.delegation_commitment,
             &self.nonce_commitment,
+            &self.contract_code_commitment,
             &self.flow_commitment,
         );
         if let Some(evidence) = &self.tee_evidence {
@@ -719,6 +778,7 @@ impl ExecutionAttestation {
             &self.stake_commitment,
             &self.delegation_commitment,
             &self.nonce_commitment,
+            &self.contract_code_commitment,
             &self.flow_commitment,
         );
         evidence
@@ -745,6 +805,7 @@ mod execution_attestation_tests {
             [45u8; 32],
             [48u8; 32],
             [51u8; 32],
+            [55u8; 32],
             flow,
         )
     }
@@ -1110,13 +1171,14 @@ mod code_registry_wiring_tests {
             tee_evidence: Some(evidence),
             flow_commitment: [0u8; 32],
             nonce_commitment: [0u8; 32],
+            contract_code_commitment: [0u8; 32],
         }
     }
 
     #[test]
     fn a_simulation_attestation_has_no_platform_claim_to_check() {
         let peer = candidate_claiming(vec![]);
-        let att = ExecutionAttestation::seal(Hash256([9u8; 32]), [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
+        let att = ExecutionAttestation::seal(Hash256([9u8; 32]), [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
         assert!(NodeEngine::peer_platform_claim_is_consistent(&peer, &att));
     }
 
@@ -1366,6 +1428,17 @@ enum StakingTxResult {
 /// separately.
 #[derive(Debug)]
 enum DeployTxResult {
+    Accepted { address: Address },
+    BadSignature,
+    Rejected,
+}
+
+/// Real, per-transaction result of an Upgrade transaction (WU-08 `v6.1`/
+/// `v6.2`, §17.186) — `Accepted` carries the same address the caller
+/// targeted (an upgrade never changes a contract's address, unlike
+/// `Deploy`, which always derives a fresh one).
+#[derive(Debug)]
+enum UpgradeTxResult {
     Accepted { address: Address },
     BadSignature,
     Rejected,
@@ -2078,17 +2151,25 @@ impl NodeEngine {
 
     fn apply_owned_delta(
         &mut self,
-        objects: &[(ObjectId, Vec<u8>)],
+        objects: &[(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)],
         balances: &[(Address, u128)],
         stakes: &[(Address, u128)],
         delegations: &[(Address, Address)],
         nonces: &[(Address, u64)],
+        contract_code: &[(ObjectId, Vec<u8>, Address)],
     ) -> usize {
         let mut stored = 0usize;
-        for (object_id, data) in objects {
+        for (object_id, data, owner, privacy_level, version) in objects {
             if self.sharding.owns_object(object_id) {
                 self.state
                     .insert(&Self::state_key(object_id), StorageValue::from_bytes(data.clone()));
+                // Real bug fix (§17.191), same class as §17.182's
+                // contract-code-specific one: without this, a validator
+                // that only ever applies another producer's attestation
+                // could never itself read an object it didn't write
+                // locally, in any deployment, including the default
+                // Monolithic one.
+                let _ = self.executor.write_object_by_id(*object_id, data.clone(), *owner, *privacy_level, *version);
                 stored += 1;
             }
         }
@@ -2122,6 +2203,24 @@ impl NodeEngine {
         for (account, new_nonce) in nonces {
             if self.sharding.owns_account(account) {
                 self.tx_nonces.insert(*account, *new_nonce);
+            }
+        }
+        // Deliberately NOT gated by sharding (§17.182) — this is the fix,
+        // not an oversight. Confirmed real bug this closes: without it, a
+        // validator that did not itself process a `Deploy` transaction
+        // could never locally execute `CallContract` into that contract,
+        // since this function previously had no path into `self.executor`
+        // at all, only `self.state` (and even that was sharding-gated).
+        // Contract code is meant to be publicly callable by any
+        // transaction network-wide by design — unlike an account's own
+        // balance/stake/data, which only that account's owning shard needs
+        // — so every validator applies every deployed contract's code,
+        // regardless of its own sharding assignment for regular objects.
+        for (code_id, bytecode, owner) in contract_code {
+            self.state
+                .insert(&Self::state_key(code_id), StorageValue::from_bytes(bytecode.clone()));
+            if self.executor.write_contract_code_by_id(*code_id, bytecode.clone(), *owner).is_ok() {
+                stored += 1;
             }
         }
         stored
@@ -2837,6 +2936,61 @@ impl NodeEngine {
         (passthrough, deploy_results)
     }
 
+    /// Intercept `TransactionType::Upgrade` the same "handled before, not
+    /// inside" way `apply_deploy_transactions` already does (WU-08
+    /// `v6.1`/`v6.2`, §17.186) — an upgrade, like a deploy, writes bytecode
+    /// rather than executing any of its own.
+    ///
+    /// Unlike `Deploy`, the target address is not derived — the caller
+    /// explicitly names the contract they intend to upgrade, since an
+    /// upgrade's whole point is preserving a stable address while its
+    /// bytecode changes. Carried in `payload` as `address (32 bytes) ‖
+    /// new_bytecode (rest)`, the same "structured payload" convention
+    /// staking's delegation target already established. Ownership
+    /// verification itself lives in `ComposedExecutor::upgrade_contract_code`
+    /// (`v6.2`'s real security requirement — the recorded owner of the
+    /// existing code must match the sender), not duplicated here.
+    fn apply_upgrade_transactions(
+        &mut self,
+        txs: Vec<SignedTransaction>,
+    ) -> (Vec<SignedTransaction>, Vec<(Hash256, UpgradeTxResult)>) {
+        let mut passthrough = Vec::with_capacity(txs.len());
+        let mut upgrade_results = Vec::new();
+        for tx in txs {
+            if tx.transaction.tx_type != aevor_core::transaction::TransactionType::Upgrade {
+                passthrough.push(tx);
+                continue;
+            }
+            let hash = tx.transaction.hash;
+            if !verify_transaction(&tx) {
+                upgrade_results.push((hash, UpgradeTxResult::BadSignature));
+                continue;
+            }
+            let sender = tx.transaction.sender;
+            // Payload must be at least the 32-byte target address, plus
+            // bytecode that genuinely decodes — same admission-time
+            // rejection principle apply_deploy_transactions already uses:
+            // fail cleanly rather than write unusable bytes.
+            if tx.transaction.payload.len() <= 32 {
+                upgrade_results.push((hash, UpgradeTxResult::Rejected));
+                continue;
+            }
+            let mut address_bytes = [0u8; 32];
+            address_bytes.copy_from_slice(&tx.transaction.payload[..32]);
+            let target_address = Address(address_bytes);
+            let new_bytecode = tx.transaction.payload[32..].to_vec();
+            if aevor_vm::bytecode::BytecodeCodec::decode(&new_bytecode).is_err() {
+                upgrade_results.push((hash, UpgradeTxResult::Rejected));
+                continue;
+            }
+            match self.executor.upgrade_contract_code(target_address, new_bytecode, sender) {
+                Ok(()) => upgrade_results.push((hash, UpgradeTxResult::Accepted { address: target_address })),
+                Err(_) => upgrade_results.push((hash, UpgradeTxResult::Rejected)),
+            }
+        }
+        (passthrough, upgrade_results)
+    }
+
     /// Shared core: signature gate → DAG conflict rejection → VM execution →
     /// commit written objects into the state tree. Used by both the full path
     /// (`process_block`) and the producing side of the attested path
@@ -3029,6 +3183,7 @@ impl NodeEngine {
     /// # Errors
     /// Returns an error if the underlying storage subsystem fails while
     /// materializing the object delta.
+    #[allow(clippy::too_many_lines)]
     pub fn produce_attested_batch(
         &mut self,
         txs: Vec<SignedTransaction>,
@@ -3053,6 +3208,10 @@ impl NodeEngine {
         // already has, for the same reason: a deploy transaction is data to
         // be written, not a program to execute.
         let (txs, deploy_results) = self.apply_deploy_transactions(txs);
+        // Real contract upgrades (WU-08 v6.1/v6.2, §17.186) — same shape as
+        // Deploy, for the same reason: an upgrade writes bytecode rather
+        // than executing any of its own.
+        let (txs, upgrade_results) = self.apply_upgrade_transactions(txs);
         // Same abuse guard + per-sender fee metadata as the plain block path.
         // Shard-aware execution: a sharded validator executes only the
         // transactions it coordinates (monolithic executes all).
@@ -3060,8 +3219,10 @@ impl NodeEngine {
         let (affordable, meta, insufficient_funds) = self.affordability_filter(txs);
         let applied = self.verify_execute_commit(affordable)?;
 
-        // Materialize the object delta (written object -> data) for shipment.
-        let mut objects: Vec<(ObjectId, Vec<u8>)> =
+        // Materialize the object delta (written object -> data, plus the
+        // metadata needed to genuinely reconstruct it elsewhere) for
+        // shipment.
+        let mut objects: Vec<(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)> =
             Vec::with_capacity(applied.written_object_ids.len());
         for object_id in &applied.written_object_ids {
             if let Some(record) = self.executor.object(object_id).map_err(|e| {
@@ -3070,15 +3231,17 @@ impl NodeEngine {
                     reason: e.to_string(),
                 }
             })? {
-                objects.push((*object_id, record.data));
+                objects.push((*object_id, record.data, record.metadata.owner, record.metadata.privacy_level, record.metadata.version));
             }
         }
-        // Deployed contract code (Subject 6 / WU-23, s6.4) is written
-        // directly by `apply_deploy_transactions`, outside
-        // `verify_execute_commit`'s normal write tracking — it must still
-        // ride in this same delta, or a verifying validator would never
-        // receive the deployed code and could never independently confirm
-        // or call it.
+        // Deployed contract code (Subject 6 / WU-23, s6.4) rides in its own
+        // delta field, `contract_code`, deliberately separate from the
+        // generic `objects` above (§17.182): unlike a regular object,
+        // deployed code must be applied by *every* validator
+        // unconditionally, and written into the receiving validator's own
+        // `ComposedExecutor` store (not only `self.state`) — see
+        // `apply_owned_delta`'s own doc for the real bug this closes.
+        let mut contract_code: Vec<(ObjectId, Vec<u8>, Address)> = Vec::new();
         for (_, result) in &deploy_results {
             if let DeployTxResult::Accepted { address } = result {
                 let code_id = aevor_vm::cross_contract::contract_code_object_id(address);
@@ -3091,13 +3254,27 @@ impl NodeEngine {
                     // its own to run), so it does not benefit from whatever
                     // mechanism keeps self.state in sync with self.executor
                     // for normal, interpreter-driven writes. Inserted
-                    // directly here, the same call apply_owned_delta itself
-                    // makes for a verifying validator, so the producer's
-                    // own state_root() genuinely reflects this deployment
-                    // rather than silently lagging behind what
-                    // self.executor already has.
+                    // directly here, so the producer's own state_root()
+                    // genuinely reflects this deployment rather than
+                    // silently lagging behind what self.executor already has.
                     self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.data.clone()));
-                    objects.push((code_id, record.data));
+                    contract_code.push((code_id, record.data, record.metadata.owner));
+                }
+            }
+        }
+        // Upgraded contract code (WU-08 v6.1/v6.2, §17.186) rides in the
+        // exact same delta field and gets the exact same explicit self.state
+        // sync as Deploy above, for the identical reason: Upgrade also
+        // bypasses verify_execute_commit entirely.
+        for (_, result) in &upgrade_results {
+            if let UpgradeTxResult::Accepted { address } = result {
+                let code_id = aevor_vm::cross_contract::contract_code_object_id(address);
+                if let Some(record) = self.executor.object(&code_id).map_err(|e| NodeError::SubsystemCrash {
+                    subsystem: "storage".to_string(),
+                    reason: e.to_string(),
+                })? {
+                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.data.clone()));
+                    contract_code.push((code_id, record.data, record.metadata.owner));
                 }
             }
         }
@@ -3157,6 +3334,7 @@ impl NodeEngine {
         let stake_commitment = StateDelta::stake_commitment(&stakes);
         let delegation_commitment = StateDelta::delegation_commitment(&delegations);
         let nonce_commitment = StateDelta::nonce_commitment(&nonces);
+        let contract_code_commitment = StateDelta::contract_code_commitment(&contract_code);
 
         // §17.136's fix: the flow commitment is bound into the real
         // attestation path (previously only a separate, unreachable
@@ -3181,6 +3359,7 @@ impl NodeEngine {
             stake_commitment,
             delegation_commitment,
             nonce_commitment,
+            contract_code_commitment,
             flow_commitment,
         );
 
@@ -3207,7 +3386,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations, nonces }))
+        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations, nonces, contract_code }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -3307,10 +3486,41 @@ impl NodeEngine {
                 reason: "nonce delta includes a replayed or non-increasing nonce".to_string(),
             });
         }
+        // Same tamper-evidence for deployed-contract-code changes (§17.182)
+        // — hashes the full bytecode, not just its id, so a producer cannot
+        // claim this commitment for different bytecode than it actually
+        // deployed.
+        if StateDelta::contract_code_commitment(&delta.contract_code) != attestation.contract_code_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "contract code delta does not match attested contract code commitment".to_string(),
+            });
+        }
         // Apply the object delta directly — NO VM execution, NO signature re-check.
-        for (object_id, data) in &delta.objects {
+        // Also into self.executor (§17.191, same bug class as §17.182):
+        // without it, this validator could never itself read an object it
+        // only ever received via another producer's attestation.
+        for (object_id, data, owner, privacy_level, version) in &delta.objects {
             self.state
                 .insert(&Self::state_key(object_id), StorageValue::from_bytes(data.clone()));
+            let _ = self.executor.write_object_by_id(*object_id, data.clone(), *owner, *privacy_level, *version);
+        }
+        // Deployed contract code — applied into BOTH self.state (so
+        // prove_object/REST queries see it) AND self.executor's own store
+        // (so THIS validator's own CallContract dispatch can actually find
+        // and run it). Confirmed real bug this closes (§17.182): this
+        // function previously only ever wrote to self.state, for objects
+        // only — a verifying validator that applied another producer's
+        // batch containing a Deploy transaction could never itself
+        // subsequently execute a call into that contract, regardless of
+        // sharding mode, since nothing here ever touched self.executor at
+        // all. Unconditional, not sharding-gated, by the same reasoning
+        // apply_owned_delta now uses: contract code is meant to be
+        // publicly callable network-wide, unlike an account's own data.
+        for (code_id, bytecode, owner) in &delta.contract_code {
+            self.state
+                .insert(&Self::state_key(code_id), StorageValue::from_bytes(bytecode.clone()));
+            let _ = self.executor.write_contract_code_by_id(*code_id, bytecode.clone(), *owner);
         }
         self.height += 1;
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
@@ -3432,7 +3642,7 @@ impl NodeEngine {
         //     rejects a round violating that invariant (maliciously or by bug).
         let mut written: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
         for lane in &lanes {
-            for (object_id, _) in &lane.delta.objects {
+            for (object_id, ..) in &lane.delta.objects {
                 if !written.insert(*object_id) {
                     return Err(NodeError::SubsystemCrash {
                         subsystem: "macro_dag".to_string(),
@@ -3580,7 +3790,13 @@ impl NodeEngine {
                     reason: format!("lane {} includes a replayed or non-increasing nonce", lane.lane_id),
                 });
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces);
+            if StateDelta::contract_code_commitment(&lane.delta.contract_code) != lane.attestation.contract_code_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} contract code delta does not match its contract code commitment", lane.lane_id),
+                });
+            }
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
             ordered_lanes.push(lane.lane_id);
         }
         self.height += 1;
@@ -3633,7 +3849,7 @@ impl NodeEngine {
         foreign: &[LaneBlock],
     ) -> NodeResult<LaneRoundOutcome> {
         let mut objects: std::collections::HashSet<ObjectId> =
-            own.delta.objects.iter().map(|(o, _)| *o).collect();
+            own.delta.objects.iter().map(|(o, ..)| *o).collect();
         let mut accounts: std::collections::HashSet<Address> =
             own.delta.balances.iter().map(|(a, _)| *a).collect();
         let mut stake_accounts: std::collections::HashSet<Address> =
@@ -3709,7 +3925,13 @@ impl NodeEngine {
                     reason: format!("foreign lane {} includes a replayed or non-increasing nonce", lane.lane_id),
                 });
             }
-            for (object_id, _) in &lane.delta.objects {
+            if StateDelta::contract_code_commitment(&lane.delta.contract_code) != lane.attestation.contract_code_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} contract code delta does not match its contract code commitment", lane.lane_id),
+                });
+            }
+            for (object_id, ..) in &lane.delta.objects {
                 if !objects.insert(*object_id) {
                     return Err(NodeError::SubsystemCrash {
                         subsystem: "macro_dag".to_string(),
@@ -3749,7 +3971,7 @@ impl NodeEngine {
                     });
                 }
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
         }
 
         let mut all: Vec<([u8; 32], u32)> = foreign
@@ -3805,7 +4027,7 @@ impl NodeEngine {
                 lane.delta
                     .objects
                     .iter()
-                    .map(move |(object_id, _)| (*object_id, lane.lane_id))
+                    .map(move |(object_id, ..)| (*object_id, lane.lane_id))
             })
             .filter(|(object_id, _)| sharding.owns_object(object_id))
             .collect();
@@ -4943,7 +5165,7 @@ mod slashing_transaction_tests {
     // Same proven shape as verified_slashing_evidence_tests' own helper —
     // simulation-signed attestations genuinely pass `.verify()` off-hardware.
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
+        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
     }
 
     fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
@@ -5612,7 +5834,7 @@ mod verified_slashing_evidence_tests {
     }
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32])
+        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
     }
 
     fn evidence_from(offender: Hash256, a: &ExecutionAttestation, b: &ExecutionAttestation) -> SlashingEvidence {

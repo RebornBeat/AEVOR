@@ -78,8 +78,10 @@ impl VmObject {
 ///
 /// # The gate this exists for (§17.127 Finding 4 — read before touching this)
 ///
-/// Confirmed repeatedly across this build: `AevorVm::execute` previously had
-/// **no** connection to any storage backend at all — a transaction's
+/// Confirmed repeatedly across this build: the plain `Interpreter::execute`
+/// path (still real today — `aevor_vm::interpreter::Interpreter::execute`,
+/// used wherever no object access is needed) has **no** connection to any
+/// storage backend at all — a transaction's
 /// bytecode could not read or write a single persisted object. That gap was
 /// dormant rather than a live bug, because the capability it would have
 /// exploited didn't exist either. **The moment object access is wired — this

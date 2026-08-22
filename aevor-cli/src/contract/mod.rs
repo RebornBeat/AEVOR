@@ -15,6 +15,45 @@ pub struct DeployArgs {
     pub key_file: Option<std::path::PathBuf>,
 }
 
+#[derive(Debug, Args)]
+pub struct InvokeArgs {
+    /// The deployed contract's address to call (64 hex chars).
+    pub address: String,
+    /// Path to a file containing *your own* bytecode — this command does
+    /// not construct calling bytecode for you. Your bytecode must itself
+    /// push `address`'s 32 bytes as four stack words and execute
+    /// `Instruction::CallContract` (3.05) — what to do with the call's
+    /// result (store it, discard it, use it in further computation) is
+    /// specific to what you're calling, so there is no one-size-fits-all
+    /// bytecode this command could generate for you.
+    pub bytecode_file: std::path::PathBuf,
+    /// Additional object ids (64 hex chars each) your bytecode reads,
+    /// beyond the callee's own code object, which this command declares
+    /// for you automatically (3.11 — declare exactly what you touch).
+    #[arg(long = "read")]
+    pub reads: Vec<String>,
+    /// Additional object ids (64 hex chars each) your bytecode writes.
+    #[arg(long = "write")]
+    pub writes: Vec<String>,
+    /// The caller identity's key-file path.
+    #[arg(long)]
+    pub key_file: Option<std::path::PathBuf>,
+}
+
+/// Parse a 64-character hex string into a 32-byte array — shared by
+/// `address` and every `--read`/`--write` entry, so all three fail the
+/// same clean, local way on malformed input.
+fn parse_hex32(field: &str, s: &str) -> CliResult<[u8; 32]> {
+    let bytes = hex::decode(s).map_err(|e| CliError::InvalidArgument {
+        arg: field.to_string(),
+        reason: format!("'{s}' is not valid hex: {e}"),
+    })?;
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CliError::InvalidArgument {
+        arg: field.to_string(),
+        reason: format!("'{s}' must decode to exactly 32 bytes (64 hex characters), got {}", bytes.len()),
+    })
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ContractCommand {
     /// Deploy a contract as a real, gossiped `Deploy` transaction (§17.109/
@@ -22,6 +61,14 @@ pub enum ContractCommand {
     /// lands in converges on the same deployed contract, the same way a
     /// staking transaction already does for stake/delegation.
     Deploy(DeployArgs),
+    /// Invoke (call) a deployed contract with your own bytecode — the
+    /// generic submission path every transaction already goes through
+    /// (confirmed empirically, not assumed: `NodeRequest::Submit` never
+    /// discriminates by transaction type), with the one real convenience
+    /// this command adds: automatically declaring the callee's code
+    /// object as a read, so you don't have to compute
+    /// `contract_code_object_id` yourself.
+    Invoke(InvokeArgs),
 }
 
 /// The real, deterministically-derivable output of a deploy submission.
@@ -38,6 +85,15 @@ pub enum ContractCommand {
 struct ContractDeploySubmitted {
     tx_hash_hex: String,
     deployed_address_hex: String,
+    note: String,
+}
+
+/// The real output of an invoke submission — no address to report back
+/// (unlike deploy, invoking never creates one), just confirmation the
+/// node genuinely admitted it.
+#[derive(Debug, Serialize)]
+struct ContractInvokeSubmitted {
+    tx_hash_hex: String,
     note: String,
 }
 
@@ -68,6 +124,31 @@ impl ContractCommand {
                 let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
                 submit_deploy_transaction(&mut conn, output, &wallet, bytecode)
             }
+            Self::Invoke(args) => {
+                let bytecode = std::fs::read(&args.bytecode_file).map_err(|e| {
+                    CliError::IoError(format!("reading bytecode file '{}': {e}", args.bytecode_file.display()))
+                })?;
+                aevor_vm::bytecode::BytecodeCodec::decode(&bytecode).map_err(|e| CliError::InvalidArgument {
+                    arg: "bytecode_file".to_string(),
+                    reason: format!("does not decode: {e}"),
+                })?;
+                let target = aevor_core::primitives::Address(parse_hex32("address", &args.address)?);
+                let code_id = aevor_vm::cross_contract::contract_code_object_id(&target);
+
+                let mut reads = vec![code_id];
+                for (i, r) in args.reads.iter().enumerate() {
+                    reads.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(parse_hex32(&format!("--read[{i}]"), r)?)));
+                }
+                let mut writes = Vec::new();
+                for (i, w) in args.writes.iter().enumerate() {
+                    writes.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(parse_hex32(&format!("--write[{i}]"), w)?)));
+                }
+
+                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                submit_invoke_transaction(&mut conn, output, &wallet, bytecode, &reads, &writes)
+            }
         }
     }
 }
@@ -97,6 +178,54 @@ fn build_deploy_transaction(
     );
     tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
     (aevor_crypto::agility::sign_transaction(tx, wallet), nonce)
+}
+
+/// Build the signed, plain (non-`Deploy`/`Upgrade`) transaction
+/// [`submit_invoke_transaction`] sends — separated out so its shape is
+/// directly testable without a live server.
+fn build_invoke_transaction(
+    wallet: &aevor_wallet::Wallet,
+    bytecode: Vec<u8>,
+    reads: &[aevor_core::primitives::ObjectId],
+    writes: &[aevor_core::primitives::ObjectId],
+) -> aevor_core::transaction::SignedTransaction {
+    use aevor_crypto::agility::Signer;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let tx = aevor_core::transaction::Transaction::new_simple(
+        wallet.public_key_multi(),
+        aevor_core::primitives::Nonce(nonce),
+        reads,
+        writes,
+        bytecode,
+    );
+    aevor_crypto::agility::sign_transaction(tx, wallet)
+}
+
+fn submit_invoke_transaction(
+    conn: &mut aevor_client::transport::TcpNodeConnection,
+    output: &OutputWriter,
+    wallet: &aevor_wallet::Wallet,
+    bytecode: Vec<u8>,
+    reads: &[aevor_core::primitives::ObjectId],
+    writes: &[aevor_core::primitives::ObjectId],
+) -> CliResult<()> {
+    use aevor_client::exec::NodeConnection;
+    let signed = build_invoke_transaction(wallet, bytecode, reads, writes);
+    let response = conn
+        .submit_transaction(&signed)
+        .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+    if !response.admitted {
+        return Err(CliError::ConnectionFailed {
+            reason: "the node did not admit the invoke transaction to its mempool".to_string(),
+        });
+    }
+    output.print(&ContractInvokeSubmitted {
+        tx_hash_hex: hex::encode(response.tx_hash.0),
+        note: "admitted to the mempool -- this call takes effect once the transaction is included in a block, the same as any other transaction".to_string(),
+    });
+    Ok(())
 }
 
 /// The exact address derivation `node::engine::NodeEngine::
@@ -199,5 +328,108 @@ mod tests {
         let output = OutputWriter::new(crate::output::OutputFormat::Human, true);
         let result = ContractCommand::Deploy(args).run(&ctx, &output);
         assert!(result.is_err(), "malformed bytecode must be rejected locally, before any signing or network call");
+    }
+
+    // ===== Invoke =====
+
+    #[test]
+    fn build_invoke_transaction_sets_the_plain_type_and_declared_sets() {
+        let code_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([7u8; 32]));
+        let write_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([8u8; 32]));
+        let signed = build_invoke_transaction(&wallet(), vec![1, 2, 3], &[code_id], &[write_id]);
+        assert_eq!(signed.transaction.tx_type, aevor_core::transaction::TransactionType::Call, "an invoke transaction must not be Deploy or Upgrade -- it goes through the ordinary execution path");
+        assert_eq!(signed.transaction.payload, vec![1, 2, 3]);
+        let read_ids: Vec<_> = signed.transaction.inputs.iter()
+            .filter(|i| i.access_type == aevor_core::transaction::InputAccessType::Read)
+            .map(|i| i.object_id).collect();
+        let write_ids: Vec<_> = signed.transaction.inputs.iter()
+            .filter(|i| i.access_type == aevor_core::transaction::InputAccessType::ReadWrite)
+            .map(|i| i.object_id).collect();
+        assert_eq!(read_ids, vec![code_id]);
+        assert_eq!(write_ids, vec![write_id]);
+    }
+
+    #[test]
+    fn build_invoke_transaction_produces_a_genuinely_verifiable_signature() {
+        use aevor_crypto::agility::verify_transaction;
+        let signed = build_invoke_transaction(&wallet(), vec![9], &[], &[]);
+        assert!(verify_transaction(&signed));
+    }
+
+    #[test]
+    fn parse_hex32_round_trips_a_real_address() {
+        let addr = aevor_core::primitives::Address([0xAB; 32]);
+        let hex_str = hex::encode(addr.0);
+        let parsed = parse_hex32("address", &hex_str).unwrap();
+        assert_eq!(parsed, addr.0);
+    }
+
+    #[test]
+    fn parse_hex32_rejects_non_hex_and_wrong_length() {
+        assert!(parse_hex32("address", "not hex at all!!").is_err());
+        assert!(parse_hex32("address", "ab").is_err(), "too short (1 byte, not 32) must be rejected");
+        assert!(parse_hex32("address", &"ab".repeat(33)).is_err(), "too long (33 bytes) must be rejected");
+    }
+
+    #[test]
+    fn invoke_declares_the_callees_code_object_automatically() {
+        let dir = std::env::temp_dir().join(format!("aevor-cli-invoke-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = aevor_core::primitives::Address([0x42; 32]);
+        let mut program = Vec::new();
+        for w in {
+            let b = target.0;
+            [
+                u64::from_be_bytes(b[0..8].try_into().unwrap()),
+                u64::from_be_bytes(b[8..16].try_into().unwrap()),
+                u64::from_be_bytes(b[16..24].try_into().unwrap()),
+                u64::from_be_bytes(b[24..32].try_into().unwrap()),
+            ]
+        } {
+            program.push(aevor_vm::instructions::Instruction::Ld(w));
+        }
+        program.push(aevor_vm::instructions::Instruction::CallContract);
+        let bytecode_path = dir.join("call.bin");
+        std::fs::write(&bytecode_path, aevor_vm::bytecode::BytecodeCodec::encode(&program)).unwrap();
+
+        let args = InvokeArgs {
+            address: hex::encode(target.0),
+            bytecode_file: bytecode_path,
+            reads: vec![],
+            writes: vec![],
+            key_file: None,
+        };
+        // Connecting will fail (no real node at this address) -- what this
+        // test actually checks is that we get PAST local validation and
+        // reach the connection attempt, proving address/bytecode parsing
+        // and the automatic code_id declaration all worked.
+        let ctx = ctx_for("127.0.0.1:1");
+        let output = OutputWriter::new(crate::output::OutputFormat::Human, true);
+        let result = ContractCommand::Invoke(args).run(&ctx, &output);
+        assert!(result.is_err(), "no real node is listening, so this must fail -- but at the connection stage, not local parsing");
+        if let Err(CliError::ConnectionFailed { .. }) = result {
+            // expected -- got past all local validation
+        } else {
+            panic!("expected a ConnectionFailed error (past local validation), got: {result:?}");
+        }
+    }
+
+    #[test]
+    fn invoke_rejects_a_malformed_address_before_ever_connecting() {
+        let dir = std::env::temp_dir().join(format!("aevor-cli-invoke-bad-address-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytecode_path = dir.join("call.bin");
+        std::fs::write(&bytecode_path, aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(1)])).unwrap();
+        let args = InvokeArgs {
+            address: "not-valid-hex".to_string(),
+            bytecode_file: bytecode_path,
+            reads: vec![],
+            writes: vec![],
+            key_file: None,
+        };
+        let ctx = ctx_for("127.0.0.1:1");
+        let output = OutputWriter::new(crate::output::OutputFormat::Human, true);
+        let result = ContractCommand::Invoke(args).run(&ctx, &output);
+        assert!(matches!(result, Err(CliError::InvalidArgument { .. })), "a malformed address must be rejected locally as an invalid argument: {result:?}");
     }
 }

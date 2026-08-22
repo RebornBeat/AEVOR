@@ -84,8 +84,8 @@ fn staking_tx(wallet: &Ed25519KeyPair, tx_type: TransactionType, payload: Vec<u8
 /// `slashing_transaction_tests` module builds: two attestations from the
 /// same producer/prior_root that disagree on `new_root`.
 fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
-    let att_a = ExecutionAttestation::seal(offender, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32]);
-    let att_b = ExecutionAttestation::seal(offender, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [50u8; 32]);
+    let att_a = ExecutionAttestation::seal(offender, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32]);
+    let att_b = ExecutionAttestation::seal(offender, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32]);
     SlashingEvidence {
         offender,
         evidence_type: SlashingEvidenceType::Equivocation,

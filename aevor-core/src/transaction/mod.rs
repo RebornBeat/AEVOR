@@ -23,6 +23,11 @@ pub enum TransactionType {
     Transfer,
     /// Deploy a new smart contract.
     Deploy,
+    /// Upgrade a previously-deployed contract's bytecode in place, at the
+    /// same address, subject to ownership verification (Subject 6 / WU-08
+    /// `v6`, §17.186) — distinct from `Deploy`, which always produces a
+    /// fresh address; `Upgrade` targets an explicit, already-deployed one.
+    Upgrade,
     /// Call a deployed smart contract function.
     Call,
     /// A Move-language transaction (may contain multiple operations).
@@ -46,7 +51,7 @@ pub enum TransactionType {
 impl TransactionType {
     /// Returns `true` if this transaction type can modify smart contract state.
     pub fn can_modify_contract_state(&self) -> bool {
-        matches!(self, Self::Deploy | Self::Call | Self::Move | Self::Batch)
+        matches!(self, Self::Deploy | Self::Upgrade | Self::Call | Self::Move | Self::Batch)
     }
 
     /// Returns `true` if this transaction type requires TEE execution.
@@ -60,6 +65,7 @@ impl std::fmt::Display for TransactionType {
         match self {
             Self::Transfer => write!(f, "Transfer"),
             Self::Deploy => write!(f, "Deploy"),
+            Self::Upgrade => write!(f, "Upgrade"),
             Self::Call => write!(f, "Call"),
             Self::Move => write!(f, "Move"),
             Self::Stake => write!(f, "Stake"),
