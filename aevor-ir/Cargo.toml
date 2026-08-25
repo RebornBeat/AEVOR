@@ -1,0 +1,18 @@
+[package]
+name = "aevor-ir"
+description = "AEVOR shared intermediate representation: the LLVM-style target every language frontend (Move, Rust eDSL, WASM, Solidity/EVM, AEVOR-native) lowers to before targeting aevor-vm's canonical bytecode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aevor-core      = { workspace = true }
+aevor-vm        = { workspace = true }
+serde           = { workspace = true }
+thiserror       = { workspace = true }
+hex             = { workspace = true }
+
+[dev-dependencies]
+aevor-storage   = { workspace = true }
+aevor-dag       = { workspace = true }

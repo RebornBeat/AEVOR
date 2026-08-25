@@ -199,12 +199,49 @@ pub const CLI_NAME: &str = "aevor";
 pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ============================================================
+// SHARED HELPERS
+// ============================================================
+
+/// Parse a 64-character hex string into a 32-byte array — the one real
+/// implementation every submodule that accepts a hex-encoded address or
+/// object id shares (`contract::InvokeArgs`, `status::BalanceArgs`, and
+/// any future one), so all of them fail the same clean, local way on
+/// malformed input. Previously duplicated between `contract` and `status`
+/// (a real redundancy, not a stylistic nit) — promoted here rather than
+/// left in place.
+pub(crate) fn parse_hex32(field: &str, s: &str) -> CliResult<[u8; 32]> {
+    let bytes = hex::decode(s).map_err(|e| CliError::InvalidArgument {
+        arg: field.to_string(),
+        reason: format!("'{s}' is not valid hex: {e}"),
+    })?;
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CliError::InvalidArgument {
+        arg: field.to_string(),
+        reason: format!("'{s}' must decode to exactly 32 bytes (64 hex characters), got {}", bytes.len()),
+    })
+}
+
+// ============================================================
 // TESTS
 // ============================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_hex32_round_trips_a_real_address() {
+        let addr = aevor_core::primitives::Address([0xAB; 32]);
+        let hex_str = hex::encode(addr.0);
+        let parsed = parse_hex32("address", &hex_str).unwrap();
+        assert_eq!(parsed, addr.0);
+    }
+
+    #[test]
+    fn parse_hex32_rejects_non_hex_and_wrong_length() {
+        assert!(parse_hex32("address", "not hex at all!!").is_err());
+        assert!(parse_hex32("address", "ab").is_err(), "too short (1 byte, not 32) must be rejected");
+        assert!(parse_hex32("address", &"ab".repeat(33)).is_err(), "too long (33 bytes) must be rejected");
+    }
 
     #[test]
     fn default_paths_are_nonempty() {

@@ -209,6 +209,24 @@ pub struct NodeEngine {
     /// the settlement ledger — the abuse guard is that a sender who cannot cover
     /// its transaction's maximum fee is rejected before execution.
     balances: std::collections::HashMap<Address, Amount>,
+    /// The block height each transaction hash was genuinely included at
+    /// (Subject 2, §17.197) — the single-node-honest piece of "confirmation
+    /// tracking": *inclusion* is something this node can answer for real.
+    /// Full confirmation *against the four security levels* would need
+    /// knowing how many OTHER validators have also attested to this
+    /// transaction, which requires real peer-to-peer sync — confirmed not
+    /// to exist yet (Subject 3's own documented gap; `node::transport::
+    /// InMemoryNet` is explicitly test-only, "models the logic of
+    /// exchange, not the wire"). This field is the honest foundation that
+    /// full tracking would build on, not a stand-in that pretends to be it.
+    tx_heights: std::collections::HashMap<Hash256, u64>,
+    /// Registered TEE service providers and their allocations (`z12`,
+    /// §17.200) — wires `aevor_tee::service::TeeServiceAllocator`, which
+    /// already existed and was already real and tested, into the node
+    /// this validator actually runs. Providers register with a genuine
+    /// signature (`SignedTeeProviderRequest`), the same ownership-proof
+    /// principle every other mutation in this engine already requires.
+    tee_allocator: aevor_tee::service::TeeServiceAllocator,
     /// Bonded/staked funds (§17.146/Subject 4) — separate from `balances`:
     /// locked, cannot be freely spent, grants voting weight, subject to an
     /// unbonding period on withdrawal. Real backing for the `ConsensusConfig`/
@@ -1508,6 +1526,8 @@ impl NodeEngine {
             fee_market: Self::fee_market_from(&crate::subnet::SubnetPolicy::public_mainnet().fee),
             validator_reward: Amount::ZERO,
             balances: std::collections::HashMap::new(),
+            tx_heights: std::collections::HashMap::new(),
+            tee_allocator: aevor_tee::service::TeeServiceAllocator::new(),
             stakes: std::collections::HashMap::new(),
             unbonding: Vec::new(),
             min_validator_stake: Amount::ZERO,
@@ -1697,6 +1717,58 @@ impl NodeEngine {
                 address_hex: Some(hex::encode(sender.0)),
             });
         }
+    }
+
+    /// Record which height each of these transactions was genuinely
+    /// included at (Subject 2, §17.197) — called alongside
+    /// `publish_tx_confirmed`, using the exact same `tx_senders` data,
+    /// right after `self.height` advances to the value these transactions
+    /// actually landed at.
+    fn record_tx_heights(&mut self, tx_senders: &[(Hash256, Address)]) {
+        for (hash, _sender) in tx_senders {
+            self.tx_heights.insert(*hash, self.height);
+        }
+    }
+
+    /// The height a transaction was genuinely included at, if this node
+    /// has seen it (Subject 2, §17.197) — `None` if this node never
+    /// processed it, which is not necessarily "it doesn't exist": without
+    /// peer-to-peer sync (Subject 3's own documented gap), a different
+    /// validator's inclusion of it wouldn't be visible here.
+    #[must_use]
+    pub fn transaction_height(&self, hash: Hash256) -> Option<u64> {
+        self.tx_heights.get(&hash).copied()
+    }
+
+    /// Register a real, signature-verified TEE service provider capability
+    /// (`z12`, §17.200) — `false` if the signature does not verify, the
+    /// same ownership-proof pattern `process_stake` already uses for
+    /// staking: the resulting `ServiceCapability.provider` is the
+    /// cryptographically proven signer, never a claimed field.
+    pub fn register_tee_provider(&mut self, req: &aevor_client::transport::SignedTeeProviderRequest) -> bool {
+        let Some(address) = req.verify_and_derive_address() else { return false };
+        self.tee_allocator.register_provider(aevor_tee::service::ServiceCapability {
+            provider: Hash256(address.0),
+            service_type: req.service_type,
+            platform: req.platform,
+            max_memory_bytes: req.max_memory_bytes,
+            max_concurrent: req.max_concurrent,
+            price_per_request_nano: req.price_per_request_nano,
+        });
+        true
+    }
+
+    /// Attempt to allocate a TEE service instance from a registered
+    /// provider (`z12`, §17.200).
+    ///
+    /// # Errors
+    /// Returns an error if no registered provider matches the request's
+    /// service type, memory, and price constraints.
+    pub fn allocate_tee_service(
+        &mut self,
+        req: &aevor_tee::service::TeeServiceRequest,
+    ) -> aevor_tee::TeeResult<aevor_tee::service::TeeServiceResponse> {
+        self.tee_allocator.allocate(req)
     }
 
     /// This validator's currently bonded stake — locked funds that grant
@@ -2690,6 +2762,7 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
+        self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
         let state_root = self.state.root();
 
         // 4. Compute the block hash committing to height, state root, and txs.
@@ -3291,6 +3364,7 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
+        self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
         let state_root = self.state.root();
 
         let mut txh = Blake3Hasher::new();
@@ -4374,6 +4448,34 @@ impl NodeConnection for EngineConnection<'_> {
             Some(proof) if proof.is_inclusion => Ok(Some(proof)),
             _ => Ok(None),
         }
+    }
+
+    fn balance(
+        &self,
+        address: aevor_core::primitives::Address,
+    ) -> aevor_client::ClientResult<aevor_core::primitives::Amount> {
+        Ok(self.engine.balance_of(address))
+    }
+
+    fn transaction_status(
+        &self,
+        hash: aevor_core::primitives::Hash256,
+    ) -> aevor_client::ClientResult<Option<u64>> {
+        Ok(self.engine.transaction_height(hash))
+    }
+
+    fn register_tee_provider(
+        &mut self,
+        req: &aevor_client::transport::SignedTeeProviderRequest,
+    ) -> aevor_client::ClientResult<bool> {
+        Ok(self.engine.register_tee_provider(req))
+    }
+
+    fn allocate_tee_service(
+        &mut self,
+        req: &aevor_tee::service::TeeServiceRequest,
+    ) -> aevor_client::ClientResult<aevor_tee::service::TeeServiceResponse> {
+        self.engine.allocate_tee_service(req).map_err(|e| aevor_client::ClientError::InvalidResponse { reason: e.to_string() })
     }
 }
 

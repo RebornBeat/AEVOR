@@ -89,6 +89,30 @@ pub struct QueryReply {
     pub value: Option<Vec<u8>>,
 }
 
+/// The body of a `GET /balance/{address}` response (Subject 2, §17.196).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BalanceReply {
+    /// Nano-denominated balance — zero if the address was never funded.
+    pub nano: u128,
+}
+
+/// The body of a `GET /transaction/{hash}` response (Subject 2, §17.197).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TransactionStatusReply {
+    /// The height this transaction was included at, if this node has
+    /// seen it. `None` does not necessarily mean it doesn't exist
+    /// anywhere — without peer-to-peer sync, a different validator's
+    /// inclusion of it wouldn't be visible to this node.
+    pub included_at_height: Option<u64>,
+}
+
+/// The body of a `POST /tee/register` response (`z12`, §17.200).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TeeRegisterReply {
+    /// `true` if the signature verified and the capability was registered.
+    pub registered: bool,
+}
+
 /// The live submit/query bridge from HTTP to the node's wire protocol.
 ///
 /// Generic over [`NodeConnection`] — in production this is
@@ -214,6 +238,61 @@ impl<C: NodeConnection> RestBridge<C> {
             None => Ok(QueryReply { value: None }),
         }
     }
+
+    /// An account's current real balance (Subject 2, §17.196) — zero if
+    /// never funded. No Merkle proof involved (unlike `query_object`):
+    /// balance isn't stored as a gated object, so there's nothing to
+    /// verify beyond the connection itself succeeding.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn balance(&self, address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+        let conn = self
+            .next_connection()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.balance(address)
+    }
+
+    /// The height a transaction was genuinely included at, if this node
+    /// has seen it (Subject 2, §17.197) — `None` otherwise.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        let conn = self
+            .next_connection()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.transaction_status(hash)
+    }
+
+    /// Register a real, signature-verified TEE service provider capability
+    /// (`z12`, §17.200).
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn register_tee_provider(&self, req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+        let mut conn = self
+            .next_connection()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.register_tee_provider(req)
+    }
+
+    /// Attempt to allocate a TEE service instance from a registered
+    /// provider (`z12`, §17.200).
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails, or if no
+    /// registered provider matches the request.
+    pub fn allocate_tee_service(&self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+        let mut conn = self
+            .next_connection()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.allocate_tee_service(req)
+    }
 }
 
 impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
@@ -256,6 +335,54 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
         tokio::task::spawn_blocking(move || self.query_object(id))
             .await
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking query task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::balance`] — see [`Self::submit_async`]'s
+    /// doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::balance`] returns.
+    pub async fn balance_async(self: std::sync::Arc<Self>, address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+        tokio::task::spawn_blocking(move || self.balance(address))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking balance task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::transaction_status`] — see
+    /// [`Self::submit_async`]'s doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::transaction_status`] returns.
+    pub async fn transaction_status_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        tokio::task::spawn_blocking(move || self.transaction_status(hash))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction status task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::register_tee_provider`] — see
+    /// [`Self::submit_async`]'s doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::register_tee_provider`] returns.
+    pub async fn register_tee_provider_async(self: std::sync::Arc<Self>, req: aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+        tokio::task::spawn_blocking(move || self.register_tee_provider(&req))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking TEE registration task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::allocate_tee_service`] — see
+    /// [`Self::submit_async`]'s doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::allocate_tee_service`] returns.
+    pub async fn allocate_tee_service_async(self: std::sync::Arc<Self>, req: aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+        tokio::task::spawn_blocking(move || self.allocate_tee_service(&req))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking TEE allocation task panicked: {e}") })?
     }
 }
 
@@ -406,6 +533,28 @@ impl RestServer {
                 require_scope,
             ))
             .with_state(self.bridge.clone());
+        let balance_route = axum::Router::new()
+            .route("/balance/:address", axum::routing::get(handle_balance))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ))
+            .with_state(self.bridge.clone());
+        let transaction_status_route = axum::Router::new()
+            .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ))
+            .with_state(self.bridge.clone());
+        let tee_route = axum::Router::new()
+            .route("/tee/register", axum::routing::post(handle_tee_register))
+            .route("/tee/allocate", axum::routing::post(handle_tee_allocate))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Write,
+                require_scope,
+            ))
+            .with_state(self.bridge.clone());
         let schema = crate::graphql::build_schema(self.bridge.clone());
         let graphql_route = axum::Router::new()
             .route("/graphql", axum::routing::post_service(async_graphql_axum::GraphQL::new(schema)))
@@ -434,6 +583,9 @@ impl RestServer {
             .with_state(self.multi_network.clone());
         tx_route
             .merge(object_route)
+            .merge(balance_route)
+            .merge(transaction_status_route)
+            .merge(tee_route)
             .merge(graphql_route)
             .merge(multi_tx_route)
             .merge(multi_object_route)
@@ -656,6 +808,83 @@ async fn handle_query<C: NodeConnection + Send + Sync + 'static>(
     let id = ObjectId(Hash256(bytes));
     match bridge.query_object_async(id).await {
         Ok(reply) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: reply, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `GET /balance/{address}` — an account's current real balance (Subject 2,
+/// §17.196). Same shape as [`handle_query`]; `address` is 64 hex characters,
+/// the same encoding [`hex_decode_32`] already handles for object ids.
+async fn handle_balance<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(address_hex): axum::extract::Path<String>,
+) -> impl axum::response::IntoResponse {
+    let Some(bytes) = hex_decode_32(&address_hex) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::extract::Json(ApiErrorResponse {
+                code: 400,
+                message: "address must be 64 hex characters".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let address = aevor_core::primitives::Address(bytes);
+    match bridge.balance_async(address).await {
+        Ok(amount) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: BalanceReply { nano: amount.0 }, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `GET /transaction/{hash}` — the height a transaction was genuinely
+/// included at, if this node has seen it (Subject 2, §17.197). Same shape
+/// as [`handle_balance`]; `hash` is 64 hex characters.
+async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(hash_hex): axum::extract::Path<String>,
+) -> impl axum::response::IntoResponse {
+    let Some(bytes) = hex_decode_32(&hash_hex) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::extract::Json(ApiErrorResponse {
+                code: 400,
+                message: "transaction hash must be 64 hex characters".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let hash = Hash256(bytes);
+    match bridge.transaction_status_async(hash).await {
+        Ok(included_at_height) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionStatusReply { included_at_height }, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `POST /tee/register` — a validator's signed declaration that it
+/// provides a TEE service capability (`z12`, §17.200). Signature
+/// verification happens on the node, not here — a malformed or
+/// non-verifying signature surfaces as `registered: false`, not an HTTP
+/// error, matching how the node itself reports it.
+async fn handle_tee_register<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Json(req): axum::extract::Json<aevor_client::transport::SignedTeeProviderRequest>,
+) -> impl axum::response::IntoResponse {
+    match bridge.register_tee_provider_async(req).await {
+        Ok(registered) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TeeRegisterReply { registered }, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `POST /tee/allocate` — request allocation of a TEE service instance
+/// from a registered provider (`z12`, §17.200). Unlike registration, this
+/// is not signed: allocation is a match-and-quote operation against
+/// already-registered, already-proven providers.
+async fn handle_tee_allocate<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Json(req): axum::extract::Json<aevor_tee::service::TeeServiceRequest>,
+) -> impl axum::response::IntoResponse {
+    match bridge.allocate_tee_service_async(req).await {
+        Ok(resp) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: resp, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -974,6 +1203,10 @@ mod tests {
         axum::Router::new()
             .route("/tx", axum::routing::post(handle_submit))
             .route("/object/:id", axum::routing::get(handle_query))
+            .route("/balance/:address", axum::routing::get(handle_balance))
+            .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route("/tee/register", axum::routing::post(handle_tee_register))
+            .route("/tee/allocate", axum::routing::post(handle_tee_allocate))
             .with_state(bridge)
     }
 
@@ -1034,6 +1267,122 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let parsed: JsonResponse<QueryReply> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.data.value, Some(b"hello".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn get_balance_queries_over_real_http_routing() {
+        // Subject 2 (§17.196): proves the whole real chain end to end --
+        // HTTP -> handle_balance -> RestBridge::balance_async -> the
+        // NodeConnection trait's balance() -- not just that the underlying
+        // Rust types work when called directly.
+        let app = router_over(FakeConnection { verifying: true });
+        let address_hex = "ab".repeat(32);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/balance/{address_hex}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<BalanceReply> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.data.nano, 424_242, "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
+    }
+
+    #[tokio::test]
+    async fn get_balance_rejects_a_malformed_address_before_ever_reaching_the_bridge() {
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/balance/not-hex-and-wrong-length")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST, "a malformed address must be rejected locally, the same as a malformed object id already is");
+    }
+
+    #[tokio::test]
+    async fn get_transaction_status_queries_over_real_http_routing() {
+        // Subject 2 (§17.197): the same real-chain proof balance's own test
+        // gives, for the second, honest half of "confirmation tracking".
+        let app = router_over(FakeConnection { verifying: true });
+        let hash_hex = "cd".repeat(32);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/transaction/{hash_hex}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<TransactionStatusReply> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.data.included_at_height, Some(777), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
+    }
+
+    #[tokio::test]
+    async fn get_transaction_status_rejects_a_malformed_hash_before_ever_reaching_the_bridge() {
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/transaction/not-hex-and-wrong-length")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST, "a malformed hash must be rejected locally, the same as a malformed address already is");
+    }
+
+    #[tokio::test]
+    async fn post_tee_register_over_real_http_routing() {
+        // z12 (§17.200): the whole real chain -- HTTP -> handle_tee_register
+        // -> RestBridge::register_tee_provider_async -> the NodeConnection
+        // trait's register_tee_provider().
+        use aevor_crypto::signatures::Ed25519KeyPair;
+        let wallet = Ed25519KeyPair::from_seed([210u8; 32]);
+        let register = aevor_client::transport::SignedTeeProviderRequest::sign(
+            &wallet,
+            aevor_core::tee::TeeServiceType::Compute,
+            aevor_core::tee::TeePlatform::IntelSgx,
+            128 * 1024,
+            4,
+            100,
+            1,
+        );
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/tee/register")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(serde_json::to_vec(&register).unwrap()))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<TeeRegisterReply> = serde_json::from_slice(&bytes).unwrap();
+        assert!(parsed.data.registered, "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
+    }
+
+    #[tokio::test]
+    async fn post_tee_allocate_over_real_http_routing() {
+        let request = aevor_tee::service::TeeServiceRequest {
+            service_type: aevor_core::tee::TeeServiceType::Storage,
+            strategy: aevor_tee::service::AllocationStrategy::BestAvailable,
+            min_memory_bytes: 64 * 1024,
+            required_security_level: aevor_core::consensus::SecurityLevel::Basic,
+            max_price_nano: 50,
+            requestor: aevor_core::primitives::Address([0x11; 32]),
+        };
+        let app = router_over(FakeConnection { verifying: true });
+        let req = axum::http::Request::builder()
+            .method("POST")
+            .uri("/tee/allocate")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(serde_json::to_vec(&request).unwrap()))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<aevor_tee::service::TeeServiceResponse> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.data.provider_validator, aevor_core::primitives::Hash256([8u8; 32]), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
     }
 
     // --- SECURITY / NEGATIVE, over real HTTP ---
@@ -1394,6 +1743,46 @@ mod tests {
             Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
         }
 
+        fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+            // A distinctive, non-zero stub -- Amount::ZERO would let a
+            // genuinely broken route (returning a default-constructed
+            // empty response) pass a test asserting zero by accident.
+            Ok(aevor_core::primitives::Amount::from_nano(424_242))
+        }
+
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            // A distinctive, non-None stub -- same reasoning as balance's
+            // 424_242 above: None would let a genuinely broken route pass
+            // a test asserting "not found" by accident.
+            Ok(Some(777))
+        }
+
+        fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+            Ok(true)
+        }
+
+        fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+            Ok(aevor_tee::service::TeeServiceResponse {
+                handle: aevor_tee::service::TeeServiceHandle {
+                    id: aevor_core::primitives::Hash256([9u8; 32]),
+                    service_type: req.service_type,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    valid_until_round: u64::MAX,
+                },
+                provider_validator: aevor_core::primitives::Hash256([8u8; 32]),
+                platform: aevor_core::tee::TeePlatform::IntelSgx,
+                allocated_memory_bytes: req.min_memory_bytes,
+                price_per_request_nano: 1,
+                quality: aevor_tee::service::ServiceQuality {
+                    latency_ms: 1,
+                    availability_pct: 100,
+                    security_level: req.required_security_level,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    measured_throughput_rps: 0,
+                },
+            })
+        }
+
         fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
             if self.verifying {
                 // A GENUINELY valid single-leaf proof: no siblings, so the leaf
@@ -1455,6 +1844,36 @@ mod tests {
             fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
                 Ok(None)
             }
+            fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+                Ok(aevor_core::primitives::Amount::ZERO)
+            }
+            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+                Ok(None)
+            }
+            fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+                Ok(true)
+            }
+            fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+                Ok(aevor_tee::service::TeeServiceResponse {
+                    handle: aevor_tee::service::TeeServiceHandle {
+                        id: aevor_core::primitives::Hash256([9u8; 32]),
+                        service_type: req.service_type,
+                        platform: aevor_core::tee::TeePlatform::IntelSgx,
+                        valid_until_round: u64::MAX,
+                    },
+                    provider_validator: aevor_core::primitives::Hash256([8u8; 32]),
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    allocated_memory_bytes: req.min_memory_bytes,
+                    price_per_request_nano: 1,
+                    quality: aevor_tee::service::ServiceQuality {
+                        latency_ms: 1,
+                        availability_pct: 100,
+                        security_level: req.required_security_level,
+                        platform: aevor_core::tee::TeePlatform::IntelSgx,
+                        measured_throughput_rps: 0,
+                    },
+                })
+            }
         }
         let bridge = RestBridge::new(Empty);
         let reply = bridge.query_object(object_id(1)).expect("query");
@@ -1505,6 +1924,36 @@ mod tests {
                     root: MerkleRoot::EMPTY,
                     is_inclusion: false, // claims NON-inclusion but carries a value
                 }))
+            }
+            fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+                Ok(aevor_core::primitives::Amount::ZERO)
+            }
+            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+                Ok(None)
+            }
+            fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+                Ok(true)
+            }
+            fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+                Ok(aevor_tee::service::TeeServiceResponse {
+                    handle: aevor_tee::service::TeeServiceHandle {
+                        id: aevor_core::primitives::Hash256([9u8; 32]),
+                        service_type: req.service_type,
+                        platform: aevor_core::tee::TeePlatform::IntelSgx,
+                        valid_until_round: u64::MAX,
+                    },
+                    provider_validator: aevor_core::primitives::Hash256([8u8; 32]),
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    allocated_memory_bytes: req.min_memory_bytes,
+                    price_per_request_nano: 1,
+                    quality: aevor_tee::service::ServiceQuality {
+                        latency_ms: 1,
+                        availability_pct: 100,
+                        security_level: req.required_security_level,
+                        platform: aevor_core::tee::TeePlatform::IntelSgx,
+                        measured_throughput_rps: 0,
+                    },
+                })
             }
         }
         let bridge = RestBridge::new(NonInclusion);
@@ -1641,6 +2090,37 @@ mod tests {
         }
         fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
             Ok(None)
+        }
+        fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+            Ok(aevor_core::primitives::Amount::ZERO)
+        }
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            Ok(None)
+        }
+        fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+            Ok(true)
+        }
+
+        fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+            Ok(aevor_tee::service::TeeServiceResponse {
+                handle: aevor_tee::service::TeeServiceHandle {
+                    id: aevor_core::primitives::Hash256([9u8; 32]),
+                    service_type: req.service_type,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    valid_until_round: u64::MAX,
+                },
+                provider_validator: aevor_core::primitives::Hash256([8u8; 32]),
+                platform: aevor_core::tee::TeePlatform::IntelSgx,
+                allocated_memory_bytes: req.min_memory_bytes,
+                price_per_request_nano: 1,
+                quality: aevor_tee::service::ServiceQuality {
+                    latency_ms: 1,
+                    availability_pct: 100,
+                    security_level: req.required_security_level,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    measured_throughput_rps: 0,
+                },
+            })
         }
     }
 

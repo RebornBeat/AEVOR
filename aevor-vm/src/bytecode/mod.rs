@@ -59,6 +59,19 @@ impl BytecodeCodec {
     const OP_TEE_EXIT: u8 = 0x12;
     const OP_TEE_ATTEST: u8 = 0x13;
     const OP_CALL_CONTRACT: u8 = 0x14;
+    const OP_MOD: u8 = 0x15;
+    const OP_AND: u8 = 0x16;
+    const OP_OR: u8 = 0x17;
+    const OP_XOR: u8 = 0x18;
+    const OP_SHL: u8 = 0x19;
+    const OP_SHR: u8 = 0x1A;
+    const OP_EQ: u8 = 0x1B;
+    const OP_LT: u8 = 0x1C;
+    const OP_GT: u8 = 0x1D;
+    const OP_NOT: u8 = 0x1E;
+    const OP_DUP: u8 = 0x1F;
+    const OP_SWAP: u8 = 0x20;
+    const OP_LDM: u8 = 0x21;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -90,6 +103,19 @@ impl BytecodeCodec {
                 Instruction::TeeExit => out.push(Self::OP_TEE_EXIT),
                 Instruction::TeeAttest => out.push(Self::OP_TEE_ATTEST),
                 Instruction::CallContract => out.push(Self::OP_CALL_CONTRACT),
+                Instruction::Mod => out.push(Self::OP_MOD),
+                Instruction::And => out.push(Self::OP_AND),
+                Instruction::Or => out.push(Self::OP_OR),
+                Instruction::Xor => out.push(Self::OP_XOR),
+                Instruction::Shl => out.push(Self::OP_SHL),
+                Instruction::Shr => out.push(Self::OP_SHR),
+                Instruction::Eq => out.push(Self::OP_EQ),
+                Instruction::Lt => out.push(Self::OP_LT),
+                Instruction::Gt => out.push(Self::OP_GT),
+                Instruction::Not => out.push(Self::OP_NOT),
+                Instruction::Dup => out.push(Self::OP_DUP),
+                Instruction::Swap => out.push(Self::OP_SWAP),
+                Instruction::Ldm => out.push(Self::OP_LDM),
             }
         }
         out
@@ -137,6 +163,19 @@ impl BytecodeCodec {
                 Self::OP_TEE_EXIT => Instruction::TeeExit,
                 Self::OP_TEE_ATTEST => Instruction::TeeAttest,
                 Self::OP_CALL_CONTRACT => Instruction::CallContract,
+                Self::OP_MOD => Instruction::Mod,
+                Self::OP_AND => Instruction::And,
+                Self::OP_OR => Instruction::Or,
+                Self::OP_XOR => Instruction::Xor,
+                Self::OP_SHL => Instruction::Shl,
+                Self::OP_SHR => Instruction::Shr,
+                Self::OP_EQ => Instruction::Eq,
+                Self::OP_LT => Instruction::Lt,
+                Self::OP_GT => Instruction::Gt,
+                Self::OP_NOT => Instruction::Not,
+                Self::OP_DUP => Instruction::Dup,
+                Self::OP_SWAP => Instruction::Swap,
+                Self::OP_LDM => Instruction::Ldm,
                 other => {
                     return Err(crate::VmError::BytecodeVerificationFailed(format!(
                         "unknown opcode 0x{other:02X}"
@@ -222,6 +261,27 @@ mod tests {
             Instruction::TeeEnter,
             Instruction::TeeExit,
             Instruction::TeeAttest,
+            // Previously missing despite this test's own "all" claim —
+            // fixed here alongside the ISA expansion below, not left as a
+            // pre-existing gap now that it's been noticed.
+            Instruction::ObjRead,
+            Instruction::ObjWrite,
+            Instruction::CallContract,
+            Instruction::CurrentHeight,
+            // §17.202, m3 — the ISA expansion.
+            Instruction::Mod,
+            Instruction::And,
+            Instruction::Or,
+            Instruction::Xor,
+            Instruction::Shl,
+            Instruction::Shr,
+            Instruction::Eq,
+            Instruction::Lt,
+            Instruction::Gt,
+            Instruction::Not,
+            Instruction::Dup,
+            Instruction::Swap,
+            Instruction::Ldm,
         ];
         let bytes = BytecodeCodec::encode(&program);
         let decoded = BytecodeCodec::decode(&bytes).unwrap();

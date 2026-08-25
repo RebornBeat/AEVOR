@@ -46,6 +46,18 @@ pub struct ExecutionOutcome {
 pub struct Interpreter {
     stack: Vec<u64>,
     memory: Vec<u64>,
+    /// Return addresses for genuine same-program function calls
+    /// (§17.203, `m6`) — separate from the data `stack` deliberately, so
+    /// a return address can never be confused with or corrupted by
+    /// ordinary computation values. `Call` pushes the instruction to
+    /// resume at once the target function completes; `Ret` pops it. A
+    /// `Ret` with nothing here (e.g. a function's own natural top-level
+    /// exit, never reached via `Call`) falls through normally rather
+    /// than erroring — this preserves `Ret`'s original, narrower
+    /// "harmless bookkeeping" behavior for that case, which real,
+    /// pre-existing code (`aevor_vm::path_classifier`'s own tests,
+    /// `aevor-ir`'s own function epilogue) already depends on.
+    return_stack: Vec<u64>,
     meter: GasMeter,
     state: VmState,
     attested: bool,
@@ -60,6 +72,7 @@ impl Interpreter {
         Self {
             stack: Vec::new(),
             memory: Vec::new(),
+            return_stack: Vec::new(),
             meter: GasMeter::system(gas_limit),
             state: VmState {
                 gas_used: GasAmount::ZERO,
@@ -134,8 +147,24 @@ impl Interpreter {
                 }
                 Instruction::Ld(v) => self.stack.push(v),
                 Instruction::St => {
-                    let v = self.pop()?;
-                    self.memory.push(v);
+                    let index = self.pop()?;
+                    let value = self.pop()?;
+                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
+                    if idx >= self.memory.len() {
+                        if idx > 1_000_000 {
+                            return Err(VmError::ContractAbort {
+                                code: 9,
+                                message: "memory index too large".into(),
+                            });
+                        }
+                        self.memory.resize(idx + 1, 0);
+                    }
+                    self.memory[idx] = value;
+                }
+                Instruction::Ldm => {
+                    let index = self.pop()?;
+                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
+                    self.stack.push(self.memory.get(idx).copied().unwrap_or(0));
                 }
                 Instruction::Add => {
                     let b = self.pop()?;
@@ -163,6 +192,80 @@ impl Interpreter {
                     }
                     self.stack.push(a / b);
                 }
+                Instruction::Mod => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    if b == 0 {
+                        return Err(VmError::ContractAbort {
+                            code: 3,
+                            message: "modulo by zero".into(),
+                        });
+                    }
+                    self.stack.push(a % b);
+                }
+                Instruction::And => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a & b);
+                }
+                Instruction::Or => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a | b);
+                }
+                Instruction::Xor => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a ^ b);
+                }
+                Instruction::Shl => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    // Truncation is intended, not a bug: wrapping_shl
+                    // masks its u32 argument to the bit width internally
+                    // anyway, so any value beyond u32::MAX collapses to
+                    // the same masked result a smaller one would.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let shift = b as u32;
+                    self.stack.push(a.wrapping_shl(shift));
+                }
+                Instruction::Shr => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let shift = b as u32;
+                    self.stack.push(a.wrapping_shr(shift));
+                }
+                Instruction::Eq => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a == b));
+                }
+                Instruction::Lt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a < b));
+                }
+                Instruction::Gt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a > b));
+                }
+                Instruction::Not => {
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a == 0));
+                }
+                Instruction::Dup => {
+                    let a = self.pop()?;
+                    self.stack.push(a);
+                    self.stack.push(a);
+                }
+                Instruction::Swap => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(b);
+                    self.stack.push(a);
+                }
                 // Jmp: pop target address from the stack and jump there.
                 Instruction::Jmp => {
                     let target = Self::to_index(self.pop()?, program.len())?;
@@ -178,16 +281,37 @@ impl Interpreter {
                         continue;
                     }
                 }
+                // Call: pop a target address (same convention as Jmp),
+                // remember the return address (the instruction right
+                // after this Call), then jump to the target -- a real
+                // same-program function call, not just depth bookkeeping
+                // (§17.203, m6: found and fixed while confirming
+                // aevor-ir's multi-function modules could genuinely work
+                // -- previously Call never jumped anywhere at all).
                 Instruction::Call => {
+                    let target = self.pop()?;
                     self.state.call_depth += 1;
                     if self.state.call_depth > self.max_call_depth {
                         return Err(VmError::StackOverflow {
                             depth: self.state.call_depth,
                         });
                     }
+                    self.return_stack.push(u64::try_from(pc + 1).unwrap_or(0));
+                    pc = Self::to_index(target, program.len())?;
+                    continue;
                 }
+                // Ret: pop the most recent return address, if any, and
+                // jump there. A Ret with nothing on the return stack --
+                // a function's own natural top-level exit, never reached
+                // via Call -- falls through normally, preserving this
+                // instruction's original, narrower bookkeeping-only
+                // behavior for that specific case.
                 Instruction::Ret => {
                     self.state.call_depth = self.state.call_depth.saturating_sub(1);
+                    if let Some(return_pc) = self.return_stack.pop() {
+                        pc = Self::to_index(return_pc, program.len())?;
+                        continue;
+                    }
                 }
                 Instruction::CallContract => {
                     return Err(VmError::ContractAbort {
@@ -393,8 +517,24 @@ impl Interpreter {
                 }
                 Instruction::Ld(v) => self.stack.push(v),
                 Instruction::St => {
-                    let v = self.pop()?;
-                    self.memory.push(v);
+                    let index = self.pop()?;
+                    let value = self.pop()?;
+                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
+                    if idx >= self.memory.len() {
+                        if idx > 1_000_000 {
+                            return Err(VmError::ContractAbort {
+                                code: 9,
+                                message: "memory index too large".into(),
+                            });
+                        }
+                        self.memory.resize(idx + 1, 0);
+                    }
+                    self.memory[idx] = value;
+                }
+                Instruction::Ldm => {
+                    let index = self.pop()?;
+                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
+                    self.stack.push(self.memory.get(idx).copied().unwrap_or(0));
                 }
                 Instruction::Add => {
                     let b = self.pop()?;
@@ -422,6 +562,80 @@ impl Interpreter {
                     }
                     self.stack.push(a / b);
                 }
+                Instruction::Mod => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    if b == 0 {
+                        return Err(VmError::ContractAbort {
+                            code: 3,
+                            message: "modulo by zero".into(),
+                        });
+                    }
+                    self.stack.push(a % b);
+                }
+                Instruction::And => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a & b);
+                }
+                Instruction::Or => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a | b);
+                }
+                Instruction::Xor => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(a ^ b);
+                }
+                Instruction::Shl => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    // Truncation is intended, not a bug: wrapping_shl
+                    // masks its u32 argument to the bit width internally
+                    // anyway, so any value beyond u32::MAX collapses to
+                    // the same masked result a smaller one would.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let shift = b as u32;
+                    self.stack.push(a.wrapping_shl(shift));
+                }
+                Instruction::Shr => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    #[allow(clippy::cast_possible_truncation)]
+                    let shift = b as u32;
+                    self.stack.push(a.wrapping_shr(shift));
+                }
+                Instruction::Eq => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a == b));
+                }
+                Instruction::Lt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a < b));
+                }
+                Instruction::Gt => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a > b));
+                }
+                Instruction::Not => {
+                    let a = self.pop()?;
+                    self.stack.push(u64::from(a == 0));
+                }
+                Instruction::Dup => {
+                    let a = self.pop()?;
+                    self.stack.push(a);
+                    self.stack.push(a);
+                }
+                Instruction::Swap => {
+                    let b = self.pop()?;
+                    let a = self.pop()?;
+                    self.stack.push(b);
+                    self.stack.push(a);
+                }
                 Instruction::Jmp => {
                     let target = Self::to_index(self.pop()?, program.len())?;
                     pc = target;
@@ -435,16 +649,37 @@ impl Interpreter {
                         continue;
                     }
                 }
+                // Call: pop a target address (same convention as Jmp),
+                // remember the return address (the instruction right
+                // after this Call), then jump to the target -- a real
+                // same-program function call, not just depth bookkeeping
+                // (§17.203, m6: found and fixed while confirming
+                // aevor-ir's multi-function modules could genuinely work
+                // -- previously Call never jumped anywhere at all).
                 Instruction::Call => {
+                    let target = self.pop()?;
                     self.state.call_depth += 1;
                     if self.state.call_depth > self.max_call_depth {
                         return Err(VmError::StackOverflow {
                             depth: self.state.call_depth,
                         });
                     }
+                    self.return_stack.push(u64::try_from(pc + 1).unwrap_or(0));
+                    pc = Self::to_index(target, program.len())?;
+                    continue;
                 }
+                // Ret: pop the most recent return address, if any, and
+                // jump there. A Ret with nothing on the return stack --
+                // a function's own natural top-level exit, never reached
+                // via Call -- falls through normally, preserving this
+                // instruction's original, narrower bookkeeping-only
+                // behavior for that specific case.
                 Instruction::Ret => {
                     self.state.call_depth = self.state.call_depth.saturating_sub(1);
+                    if let Some(return_pc) = self.return_stack.pop() {
+                        pc = Self::to_index(return_pc, program.len())?;
+                        continue;
+                    }
                 }
                 Instruction::Alloc => {
                     // §6.4c8: refuse rather than grow without bound. Each
@@ -742,8 +977,9 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, Call, CallContract, CurrentHeight, Div, Free, Jmp, Jz, Ld, Mul, Nop, ObjRead, ObjWrite, Pop,
-        Ret, St, Sub, TeeAttest, TeeEnter, TeeExit,
+        Add, Alloc, And, Call, CallContract, CurrentHeight, Div, Dup, Eq, Free, Gt, Jmp, Jz, Ld, Ldm, Lt, Mod,
+        Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, St, Shl, Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit,
+        Xor,
     };
     use aevor_dag::dependency::ReadWriteSet;
     use aevor_storage::backend::MemoryBackend;
@@ -777,6 +1013,143 @@ mod tests {
     fn division_works() {
         let out = run(&[Ld(20), Ld(4), Div], 1000).unwrap();
         assert_eq!(out.return_value, 5);
+    }
+
+    // ── ISA expansion (§17.202, m3): Mod, bitwise, comparison, logical, stack ──
+
+    #[test]
+    fn modulo_by_zero_aborts() {
+        let err = run(&[Ld(10), Ld(0), Mod], 1000).unwrap_err();
+        assert!(matches!(err, VmError::ContractAbort { code: 3, .. }));
+    }
+
+    #[test]
+    fn modulo_works() {
+        // 17 % 5 = 2
+        let out = run(&[Ld(17), Ld(5), Mod], 1000).unwrap();
+        assert_eq!(out.return_value, 2);
+    }
+
+    #[test]
+    fn bitwise_and_or_xor() {
+        assert_eq!(run(&[Ld(0b1100), Ld(0b1010), And], 1000).unwrap().return_value, 0b1000);
+        assert_eq!(run(&[Ld(0b1100), Ld(0b1010), Or], 1000).unwrap().return_value, 0b1110);
+        assert_eq!(run(&[Ld(0b1100), Ld(0b1010), Xor], 1000).unwrap().return_value, 0b0110);
+    }
+
+    #[test]
+    fn shift_left_and_right() {
+        assert_eq!(run(&[Ld(1), Ld(4), Shl], 1000).unwrap().return_value, 16);
+        assert_eq!(run(&[Ld(16), Ld(4), Shr], 1000).unwrap().return_value, 1);
+    }
+
+    #[test]
+    fn shift_by_64_or_more_is_defined_not_a_panic() {
+        // Real ISA requirement, not an incidental behavior: a shift amount
+        // >= the value's bit width must be well-defined, matching the doc
+        // comment's own promise, not platform-dependent or a panic.
+        let out = run(&[Ld(1), Ld(64), Shl], 1000).unwrap();
+        assert_eq!(out.return_value, 1, "wrapping_shl masks the shift amount to 0..63, so shl by 64 is shl by 0");
+        let out2 = run(&[Ld(1), Ld(200), Shr], 1000).unwrap();
+        assert_eq!(out2.return_value, 0, "200 masked to 0..63 is 8 (200 % 64), and 1 >> 8 == 0");
+    }
+
+    #[test]
+    fn comparison_eq_lt_gt() {
+        assert_eq!(run(&[Ld(5), Ld(5), Eq], 1000).unwrap().return_value, 1);
+        assert_eq!(run(&[Ld(5), Ld(6), Eq], 1000).unwrap().return_value, 0);
+        assert_eq!(run(&[Ld(3), Ld(5), Lt], 1000).unwrap().return_value, 1, "TOS-1 (3) < TOS (5)");
+        assert_eq!(run(&[Ld(5), Ld(3), Lt], 1000).unwrap().return_value, 0);
+        assert_eq!(run(&[Ld(5), Ld(3), Gt], 1000).unwrap().return_value, 1, "TOS-1 (5) > TOS (3)");
+        assert_eq!(run(&[Ld(3), Ld(5), Gt], 1000).unwrap().return_value, 0);
+    }
+
+    #[test]
+    fn comparisons_are_genuinely_unsigned() {
+        // A real ISA correctness requirement, not incidental: every value
+        // on this stack is unsigned throughout (matching wrapping_add/sub/
+        // mul already being unsigned), so a "negative" value is actually
+        // a very large u64, and Lt/Gt must treat it that way consistently.
+        let large = u64::MAX; // what a signed -1 would wrap to
+        let out = run(&[Ld(large), Ld(1), Gt], 1000).unwrap();
+        assert_eq!(out.return_value, 1, "u64::MAX must compare as genuinely greater than 1 (unsigned), not as -1 (which would be less than 1 if signed)");
+    }
+
+    #[test]
+    fn logical_not() {
+        assert_eq!(run(&[Ld(0), Not], 1000).unwrap().return_value, 1);
+        assert_eq!(run(&[Ld(1), Not], 1000).unwrap().return_value, 0);
+        assert_eq!(run(&[Ld(42), Not], 1000).unwrap().return_value, 0, "any non-zero value, not just 1, must NOT to 0");
+    }
+
+    #[test]
+    fn not_combines_with_eq_to_derive_not_equal() {
+        // The real reason Not exists rather than a dedicated Ne opcode:
+        // confirm the derivation genuinely works, not just that Not works
+        // in isolation.
+        let out = run(&[Ld(5), Ld(5), Eq, Not], 1000).unwrap();
+        assert_eq!(out.return_value, 0, "5 != 5 is false");
+        let out2 = run(&[Ld(5), Ld(6), Eq, Not], 1000).unwrap();
+        assert_eq!(out2.return_value, 1, "5 != 6 is true");
+    }
+
+    #[test]
+    fn dup_duplicates_without_consuming_the_original() {
+        // 7 dup + = 14 -- if Dup didn't genuinely duplicate, this would
+        // either underflow or produce a different result.
+        let out = run(&[Ld(7), Dup, Add], 1000).unwrap();
+        assert_eq!(out.return_value, 14);
+    }
+
+    #[test]
+    fn swap_genuinely_reorders_the_top_two() {
+        // 10 - (20 swapped) => without Swap this would compute 20 - 10 = 10;
+        // with Swap it must compute 10 - 20 (wrapping).
+        let out = run(&[Ld(20), Ld(10), Swap, Sub], 1000).unwrap();
+        // Stack after Ld(20), Ld(10): [20, 10] (10 on top). Swap -> [10, 20].
+        // Sub is (TOS-1) - TOS = 10 - 20, wrapping.
+        assert_eq!(out.return_value, 10u64.wrapping_sub(20));
+    }
+
+    // ── St/Ldm memory model fix (§17.202, m3) ────────────────────────────
+
+    #[test]
+    fn store_then_load_reads_back_the_genuine_value() {
+        // value=99, index=0: push value, push index, St; then push index,
+        // Ldm to read it back.
+        let out = run(&[Ld(99), Ld(0), St, Ld(0), Ldm], 1000).unwrap();
+        assert_eq!(out.return_value, 99, "St then Ldm at the same index must genuinely round-trip the value, proving memory is no longer write-only");
+    }
+
+    #[test]
+    fn load_from_never_written_memory_reads_zero_not_a_panic() {
+        // Matches ObjRead's own "0 if it doesn't exist" convention.
+        let out = run(&[Ld(500), Ldm], 1000).unwrap();
+        assert_eq!(out.return_value, 0);
+    }
+
+    #[test]
+    fn store_at_a_growing_index_extends_memory_with_zeros() {
+        // Store at index 5 without ever touching indices 0-4 -- they must
+        // read back as genuine zeros, not garbage or an error.
+        let out = run(&[Ld(77), Ld(5), St, Ld(2), Ldm], 1000).unwrap();
+        assert_eq!(out.return_value, 0, "an untouched index within the grown range must read back as zero");
+        let out2 = run(&[Ld(77), Ld(5), St, Ld(5), Ldm], 1000).unwrap();
+        assert_eq!(out2.return_value, 77, "the actually-written index must read back correctly");
+    }
+
+    #[test]
+    fn store_can_genuinely_overwrite_an_existing_index() {
+        // The real bug this fix closes: St previously only ever appended,
+        // so a second store could never update what a first store wrote.
+        let out = run(&[Ld(1), Ld(0), St, Ld(2), Ld(0), St, Ld(0), Ldm], 1000).unwrap();
+        assert_eq!(out.return_value, 2, "a second store to the same index must genuinely overwrite the first, not append alongside it");
+    }
+
+    #[test]
+    fn store_at_an_absurd_index_aborts_rather_than_allocating_unboundedly() {
+        let err = run(&[Ld(1), Ld(2_000_000), St], 1000).unwrap_err();
+        assert!(matches!(err, VmError::ContractAbort { code: 9, .. }));
     }
 
     #[test]
@@ -836,8 +1209,16 @@ mod tests {
 
     #[test]
     fn call_depth_overflow() {
-        // 17 consecutive Calls exceed max_call_depth = 16.
-        let program: Vec<Instruction> = std::iter::repeat(Call).take(17).collect();
+        // Each Call now genuinely jumps (§17.203) -- 17 consecutive
+        // self-recursive calls (jump back to position 0 each time) must
+        // still exceed max_call_depth = 16; the overflow check happens
+        // before the jump itself, so this remains a valid, terminating
+        // test even though position 0 would otherwise loop forever.
+        let mut program: Vec<Instruction> = Vec::new();
+        for _ in 0..17 {
+            program.push(Ld(0));
+            program.push(Call);
+        }
         let err = Interpreter::new(GasAmount(100_000), 16)
             .execute(&program)
             .unwrap_err();
@@ -846,7 +1227,42 @@ mod tests {
 
     #[test]
     fn call_ret_balances_depth() {
-        let out = run(&[Call, Call, Ret, Ret], 1000).unwrap();
+        // Two genuine, sequential (not nested) calls to a trivial
+        // "return immediately" function at position 5, proving real
+        // Call/Ret now correctly jump and return while still balancing
+        // depth back to 0 -- not just incrementing/decrementing a
+        // counter with no actual control transfer.
+        let program = vec![Ld(5), Call, Ld(5), Call, Ld(0), Ret];
+        let out = run(&program, 1000).unwrap();
+        assert_eq!(out.final_state.call_depth, 0);
+        assert_eq!(out.return_value, 0, "execution must genuinely return to each call site and continue, landing on the real Ld(0) after both calls complete");
+    }
+
+    #[test]
+    fn a_called_function_does_genuine_work_and_control_correctly_returns_with_its_result() {
+        // A real "double" function: expects a value on the stack, pushes
+        // 2, multiplies, returns -- the caller pushes 21, calls it, and
+        // must genuinely receive 42 back, proving real work inside a
+        // called function survives the jump-out-and-back, not just an
+        // empty function immediately returning.
+        //
+        // Layout (function body placed before the caller, which jumps
+        // over it to its own entry point -- the same pattern a real
+        // compiler uses for forward-declared functions):
+        //   0: Ld(7)   -- skip-target: caller's own entry is at 7
+        //   1: Jmp
+        //   2: Ld(2)   -- function "double": push 2
+        //   3: Mul     -- N * 2
+        //   4: Ret     -- return to whichever call site invoked this
+        //   5: Nop     -- padding
+        //   6: Nop     -- padding
+        //   7: Ld(21)  -- caller: push 21 (the value to double)
+        //   8: Ld(2)   -- target = 2 (the function)
+        //   9: Call    -- call (return address = 10), jump to 2
+        //  10: Nop     -- landing pad after return; program ends right after
+        let program = vec![Ld(7), Jmp, Ld(2), Mul, Ret, Nop, Nop, Ld(21), Ld(2), Call, Nop];
+        let out = run(&program, 1000).unwrap();
+        assert_eq!(out.return_value, 42, "the called function's real work (21 * 2) must genuinely produce 42, proving control returned correctly with the function's own result intact");
         assert_eq!(out.final_state.call_depth, 0);
     }
 
@@ -858,10 +1274,15 @@ mod tests {
     }
 
     #[test]
-    fn store_moves_tos_to_memory() {
-        let out = run(&[Ld(5), St], 1000).unwrap();
-        // St pops the value; stack empty afterwards.
-        assert_eq!(out.return_value, 0);
+    fn store_at_index_zero_and_stack_is_empty_afterward() {
+        // St's real semantics changed (§17.202, m3): it now pops value
+        // then index, not just a bare value. Updated from this test's
+        // earlier form, which tested the old, incomplete append-only
+        // behavior directly (confirmed to have zero real callers before
+        // the change) — not left in place testing behavior that no
+        // longer exists.
+        let out = run(&[Ld(5), Ld(0), St, Ld(0), Ldm], 1000).unwrap();
+        assert_eq!(out.return_value, 5, "the store must genuinely be readable back, not merely 'not crash'");
     }
 
     #[test]

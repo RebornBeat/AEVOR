@@ -1,0 +1,183 @@
+//! The shared AEVOR IR (`m6`, §17.202) — the LLVM-style target every
+//! language frontend lowers to before targeting `aevor-vm`'s canonical
+//! bytecode.
+//!
+//! **Why a shared IR, not five bytecode emitters.** Each frontend (Move,
+//! Rust eDSL, WASM, Solidity/EVM, an optional AEVOR-native language) only
+//! needs to solve "parse and type-check *this* source language, then
+//! produce this one shared tree." The tree-to-bytecode lowering — local
+//! variable slot allocation, control-flow-to-jump-target resolution,
+//! object access encoding, privacy/TEE enforcement — is written exactly
+//! once, here, and every frontend gets it for free. This is what makes
+//! "equivalent programs in any language produce equivalent bytecode
+//! behaviour" (`m19`) achievable at all: there is only one place that
+//! bytecode behavior is defined.
+//!
+//! **Deliberately untyped, matching the bytecode it targets.** Every
+//! value `aevor-vm`'s interpreter operates on is a 64-bit word — the IR
+//! does not invent a richer type system on top of that. Each frontend's
+//! own type-checker verifies *its source language's* type rules (Move's
+//! resource types, Rust's borrow rules, Solidity's account model, etc.)
+//! before ever producing IR; by the time a tree reaches this crate, it is
+//! already known-well-typed by the frontend that built it. The IR's job
+//! is structure — control flow, object access, TEE calls, privacy
+//! declarations — not re-deriving type safety a frontend already proved.
+
+use serde::{Deserialize, Serialize};
+
+pub mod lower;
+pub mod verify;
+
+/// A local variable slot index within a function.
+pub type LocalIndex = u32;
+
+/// A same-module function index (for `Call`, matching `aevor-vm`'s own
+/// `Instruction::Call`, which calls by index, not by name).
+pub type FunctionIndex = u32;
+
+/// Binary operators — the direct IR-level counterpart of every real
+/// binary `aevor-vm` instruction added in the ISA expansion (`m3`,
+/// §17.202), so lowering is a straight one-to-one mapping, not a
+/// synthesis step that could silently diverge per frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IrBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Eq,
+    Lt,
+    Gt,
+}
+
+/// Unary operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IrUnOp {
+    Not,
+}
+
+/// An object identifier expression — four IR expressions, each expected
+/// to evaluate to one 64-bit word, matching exactly how `ObjRead`/
+/// `ObjWrite`/`CallContract` already encode a 256-bit id/address as four
+/// stack words (big-endian, most-significant word first). A frontend
+/// that only ever works with constant object ids can express each word
+/// as an `IrNode::IntLiteral`; one that computes an id at runtime (e.g.
+/// hashing a value) can express any of the four as a real expression.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IrObjectId {
+    pub words: [Box<IrNode>; 4],
+}
+
+/// One IR node — an expression or a statement (the IR does not
+/// distinguish the two: every node evaluates to a value, and a statement
+/// is simply a node whose value is discarded).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IrNode {
+    /// A literal 64-bit integer constant.
+    IntLiteral(u64),
+    /// Read a local variable slot's current value.
+    LocalGet(LocalIndex),
+    /// Evaluate `value`, store it into a local slot, and yield that same
+    /// value (so `let x = (y = 5)` composes the way C-family assignment
+    /// expressions do — a frontend that only wants statement-level
+    /// assignment can simply discard the yielded value).
+    LocalSet(LocalIndex, Box<IrNode>),
+    /// A binary operation over two evaluated operands.
+    BinOp(IrBinOp, Box<IrNode>, Box<IrNode>),
+    /// A unary operation over one evaluated operand.
+    UnOp(IrUnOp, Box<IrNode>),
+    /// Evaluate `cond`; if non-zero, evaluate and yield `then_branch`'s
+    /// last node's value (or 0 if empty); otherwise `else_branch`'s.
+    If {
+        cond: Box<IrNode>,
+        then_branch: Vec<IrNode>,
+        else_branch: Vec<IrNode>,
+    },
+    /// Evaluate `body` repeatedly while `cond` is non-zero. Yields 0 —
+    /// loops are executed for effect (object writes, local mutation),
+    /// not for a resulting value.
+    While { cond: Box<IrNode>, body: Vec<IrNode> },
+    /// Return from the current function, optionally with a value (a bare
+    /// `Return(None)` returns 0, matching a function whose caller expects
+    /// no meaningful result).
+    Return(Option<Box<IrNode>>),
+    /// Read a persisted object's value (`m7` — the object model).
+    ObjectRead(IrObjectId),
+    /// Write `value` to a persisted object (`m7`).
+    ObjectWrite { id: IrObjectId, value: Box<IrNode> },
+    /// Call another deployed contract by address, recursively executing
+    /// its bytecode (Subject 6 / WU-23's `CallContract`, reused here
+    /// rather than re-invented — every frontend gets real,
+    /// already-proven cross-contract calls for free).
+    CallContract(IrObjectId),
+    /// Call a same-module function by index (`aevor-vm`'s own `Call`).
+    Call(FunctionIndex),
+    /// Push the current block height (real time-based contract logic —
+    /// deadlines, vesting, time-locks).
+    CurrentHeight,
+    /// Enter a TEE execution context (`m9` — TEE primitives).
+    TeeEnter,
+    /// Exit the current TEE execution context (`m9`).
+    TeeExit,
+    /// Request a TEE attestation report (`m9`).
+    TeeAttest,
+    /// Discard a value without using it — the IR-level counterpart of
+    /// `aevor-vm`'s `Pop`, for a frontend that evaluates an expression
+    /// purely for its side effects (an object write, a nested call) and
+    /// has no use for the value it yields.
+    Discard(Box<IrNode>),
+}
+
+/// One function within an [`IrModule`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IrFunction {
+    pub name: String,
+    /// Number of local variable slots this function uses (including
+    /// parameters, which occupy the first `param_count` slots).
+    pub local_count: u32,
+    pub param_count: u32,
+    /// The minimum privacy level this function's own logic requires
+    /// (`m8`) — a frontend sets this from its source language's own
+    /// privacy annotations (e.g. Move's `#[private]`/`SecretShared`
+    /// attribute extensions already scaffolded in `aevor-move::
+    /// privacy_extensions`). [`verify::verify_privacy`] checks that a
+    /// function using `TeeEnter`/`TeeAttest` declares at least
+    /// [`aevor_core::privacy::PrivacyLevel::Private`] — TEE execution
+    /// without a privacy declaration above `Public` is very likely a
+    /// frontend bug, not an intentional choice, so this is checked
+    /// rather than silently allowed.
+    pub required_privacy: aevor_core::privacy::PrivacyLevel,
+    pub body: Vec<IrNode>,
+}
+
+/// A complete, frontend-produced compilation unit — what every frontend
+/// (`m12`–`m16`) is required to produce, and the sole input
+/// [`lower::lower_module`] accepts. Deliberately minimal: a name and a
+/// list of functions, matching `aevor-vm::bytecode::BytecodeModule`'s own
+/// shape, which this is designed to feed directly.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IrModule {
+    pub name: String,
+    pub functions: Vec<IrFunction>,
+}
+
+/// An error produced while verifying or lowering an IR module.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IrError {
+    #[error("function '{function}' uses TeeEnter/TeeAttest but declares privacy level {declared:?} (must be at least Private)")]
+    InsufficientPrivacyForTee { function: String, declared: aevor_core::privacy::PrivacyLevel },
+    #[error("function '{function}' references local slot {slot} but only declares {local_count} locals")]
+    LocalIndexOutOfRange { function: String, slot: LocalIndex, local_count: u32 },
+    #[error("function '{function}' calls function index {index} which does not exist in this module")]
+    CallTargetOutOfRange { function: String, index: FunctionIndex },
+    #[error("module contains no functions")]
+    EmptyModule,
+}
+
+pub type IrResult<T> = Result<T, IrError>;

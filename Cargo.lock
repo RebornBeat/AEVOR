@@ -101,6 +101,7 @@ dependencies = [
  "aevor-consensus",
  "aevor-core",
  "aevor-crypto",
+ "aevor-tee",
  "aevor-vm",
  "aevor-wallet",
  "bincode",
@@ -123,6 +124,7 @@ dependencies = [
  "aevor-core",
  "aevor-crypto",
  "aevor-dag",
+ "aevor-tee",
  "bincode",
  "getrandom 0.2.17",
  "hex",
@@ -264,6 +266,19 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "aevor-ir"
+version = "0.1.0"
+dependencies = [
+ "aevor-core",
+ "aevor-dag",
+ "aevor-storage",
+ "aevor-vm",
+ "hex",
+ "serde",
  "thiserror 1.0.69",
 ]
 

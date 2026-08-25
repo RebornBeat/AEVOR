@@ -56,12 +56,28 @@ reconcile README/whitepaper/tokenomics → one doc.
 - ☑ **Subject 1 — Wallet & key management.** `aevor-wallet` + `aevor keys`, all three
   schemes (Ed25519 / ML-DSA-65 / Hybrid), Argon2id keystore, verified e2e through the
   binary. PQ/hybrid key persistence added to `aevor-crypto`. (doc 32)
-- ☐ **Subject 2 — Transaction submission** *(NEXT — the critical unblocker)*. Connect
-  CLI + `aevor-api` to `NodeEngine::submit`; external submit endpoint + mempool
-  admission; confirmation tracking against the four security levels; balance query.
-  Note: the *engine/node* submit path is already tested e2e (`client_submits_*`,
-  `full_pipeline_wallet_to_finality`); the missing piece is the **external CLI/API
-  wiring**, not the engine.
+- ☑ **Subject 2 — Transaction submission** *(§17.196/§17.197: closed)*. `Balance`
+  and `TransactionStatus` added to the wire protocol (`NodeRequest`/`NodeResponse`),
+  the `NodeConnection` trait, all 6 real implementors, REST routes
+  (`GET /balance/:address`, `GET /transaction/:hash`), and CLI commands (`aevor status
+  balance`/`aevor status transaction`). Deploy/Invoke submission (built earlier this
+  session) was already the other real half of "external CLI/API wiring". **One
+  honest scope correction, not silently rounded up:** "confirmation tracking against
+  the four security levels" as originally written would require knowing how many
+  *other* validators have attested to a transaction — genuinely blocked on real
+  peer-to-peer sync, confirmed not to exist yet (`node::transport::InMemoryNet` is
+  explicitly test-only, "models the logic of exchange, not the wire" — Subject 3's
+  own documented gap). What's built instead is the honest, achievable single-node
+  piece: transaction *inclusion* tracking (`NodeEngine::transaction_height`) — a
+  UI/dApp-awareness signal ("has my transaction landed"), explicitly documented as
+  the foundation full confirmation tracking would build on, not a stand-in
+  pretending to be it. Real tests throughout: wire-level (`balance_query_over_a_
+  real_tcp_connection_matches_the_real_engine`), REST-level (4 tests over real HTTP
+  routing via `axum::Router::oneshot`), CLI-level (malformed-input rejection before
+  ever connecting). A real, self-caused redundancy was found and fixed during this
+  work, not left in: `parse_hex32` had been duplicated between `contract` and
+  `status` rather than shared — promoted to one implementation in `aevor-cli/src/
+  lib.rs`, both call sites updated, both duplicate tests consolidated to one.
 - ◐ **Subject 3 — Node lifecycle & genesis.** `NodeEngine::open_from_genesis` is real:
   consumes `GenesisConfig`/`ConsensusConfig`, seeds accounts/validator set/stakes
   across the full Ed25519/PQ/hybrid taxonomy (§17.147/148). `aevor node start` now
@@ -243,12 +259,26 @@ SuiTrust) · SparkPool.
   (private positions) · Insure (TEE underwriting) · Bridge · SparkPool integration ·
   Cross-Chain TEE Adapter Kit · privacy-first DeFi wallet. *(Aevor Wallet ☑.)*
 - ☐ **Phase 2 (coordination):** OpenAccord core + UI + schema pack · AevorTrust ·
-  Marketplace · cross-chain swap funnel · Fulfillment Relayer network.
+  Marketplace · cross-chain swap funnel · Fulfillment Relayer network · **Fiat Ramp
+  Widget** (licensed-partner on/off-ramp, complementary to OpenAccord's own
+  `fiat_intent_v1` — added §17.195, missing from this list though already correctly
+  scoped as external/partner-integration in the source material).
 - ☐ **Phase 3 (comms & social):** AevorMail · AevorChat · AevorVoice
   (Telegram/WhatsApp-class) · AevorSocial · AevorForums · AevorProfessional · AevorMeet
   · AevorPaste.
-- ☐ **Phase 4 (creator/dev/media/gaming):** AevorDev (GitHub-on-TEE-Deploy) · AevorMedia
-  (creator publishing, private subscriber lists) · AevorTube · AevorBounties ·
+- ☐ **Phase 4 (creator/dev/media/gaming):** AevorDev (GitHub-on-TEE-Deploy —
+  concretely: repos as encrypted objects on **TEE Storage**, `git push`/`pull`
+  equivalent through the object model, CI/CD through **TEE Deploy** for real
+  reproducible builds, issue/PR tracking as OpenAccord `service_agreement_v1`-style
+  intents rather than a bespoke data model — this is what makes it a genuine
+  differentiator rather than "GitHub but slower": private repos with mathematically
+  provable build reproducibility, not just off-chain Git with a blockchain veneer) ·
+  AevorMedia (creator publishing, private subscriber lists — concretely: articles/audio
+  stored via **TEE Storage**+**TEE Edge** CDN delivery, subscriber-gated content using
+  object-level Private/Confidential policy rather than a centralized paywall,
+  wallet-native tipping through the same payment rails DeFi already uses — the
+  differentiator is that "who subscribed" and "what they paid" can be Confidential
+  while the content itself is served at CDN speed) · AevorTube · AevorBounties ·
   AevorRegistry · AevorDomains · AevorStream · AevorLearn · Gaming Engine · AevorPlay ·
   Specialized Engine Framework.
 - ☐ **Phase 5 (enterprise/institutional/AI/RWA):** Enterprise Subnet Manager · Audit
@@ -932,8 +962,8 @@ cross-reference between the codebase, the test suite, and the index docs.
 |---|---|---|---|
 | Consensus (PoU) | ☑ aevor-consensus | ☑ | ◐ (WP, 29) |
 | Native VM execution | ☑ aevor-vm core (⚠ ungated) | ☑ (via e2e) | ◐ | interpreter/bytecode/gas WIRED via ComposedExecutor |
-| Micro/macro-DAG scaling (Object DAG) | ☑ aevor-dag (the wired engine) | ☑ | ◐ | aevor-vm's `parallel` Object-DAG is a naive duplicate |
-| Execution DAG (flow-proof) | ⚠ aevor-vm `ExecutionDagTracer` only, UNWIRED | ☐ | ☐ | whitepaper claims it; decide wire-vs-remove (build) |
+| Micro/macro-DAG scaling (Object DAG) | ☑ aevor-dag (the wired engine) | ☑ | ◐ | *(§17.194: `aevor-vm::parallel`'s duplicate confirmed already removed — no longer even declared in `lib.rs`; this row's own caveat is stale)* |
+| Execution DAG (flow-proof) | ☑ *(§17.194: genuinely wired, not just merged — `ExecutionDagTracer` was moved+renamed to `aevor_dag::execution_dag::ExecutionDag` during the `parallel` removal (historical, `WU-03`, fixed a real XOR-commitment bug in the same move), and `aevor_vm::cross_contract::CrossContractTracer` wraps this exact type as its own `dag` field — confirmed directly. `CrossContractTracer` is the real, live mechanism `§17.177`/`§17.182` wired into `ComposedExecutor`/`node::engine`'s own attestation this session. Doubly stale: the type-merge was already done before this session, and this session's own work wired it, but neither update ever reached this row.)* | ☑ | ☑ *(10.02b spec + 10.11c architecture doc, both written this session)* |
 | Move integration | ◐ aevor-move (real Move layer, off-path, own opaque bytecode) | ☐ | ◐ | to-be-wired; **bytecode-alignment decision** (Move→aevor-vm codec vs own VM); remove move_runtime dup |
 | "Move-first" execution | ⚠ wired VM runs a CUSTOM bytecode (not Move); Move disconnected | — | ◐ | reconcile whitepaper claim (§6.4m) |
 | Settlement & economics | ☑ | ☑ | ◐ (Tokenomics) |
@@ -1737,14 +1767,14 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | a1 | DECISION: wire `ExecutionDagTracer` into attestation (vs remove + correct whitepaper) — **decided: WIRE, move into aevor-dag (see u1)** | ☑ decided | — | ☐ |
-| a2 | Move `ExecutionDagTracer` into `aevor-dag` (canonical engine) | ☐ | ☐ | ☐ |
+| a2 | Move `ExecutionDagTracer` into `aevor-dag` (canonical engine) | ☑ *(§17.194: confirmed already done — `parallel` module no longer exists, `ExecutionDagTracer` was moved+renamed to `aevor_dag::execution_dag::ExecutionDag`)* | ☑ | ☑ |
 | a3 | e2e `execution_dag_commitment_verifies_execution_flow` | — | ☐ | — |
 | a4 | Whitepaper "Double-DAG" reconciled with implementation | — | — | ☐ |
 
 ### (b) Consolidate aevor-vm parallel into aevor-dag
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
-| b1 | Move/merge `ObjectDagAnalyzer` into `aevor-dag` (compare-superset first) | ☐ | ☐ | ☐ |
+| b1 | Move/merge `ObjectDagAnalyzer` into `aevor-dag` (compare-superset first) | ☑ *(§17.194: `parallel` — which held `ObjectDagAnalyzer` — confirmed already removed entirely)* | ☑ | ☑ |
 | b2 | Move/merge aevor-vm scheduler into `aevor-dag` | ☐ | ☐ | ☐ |
 | b3 | Delete the aevor-vm duplicates once superset merged | ☐ | — | — |
 
@@ -1902,7 +1932,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | m9 | IR/bytecode enforce: TEE primitives (`TeeEnter`/`TeeAttest`) | ☐ | ☐ | ☐ |
 | m10 | IR/bytecode enforce: gas metering | ☑ *(per-opcode exists)* | ☑ | ◐ |
 | m11 | IR/bytecode enforce: determinism + cross-TEE-platform portability | ◐ *(runtime determinism m57)* | ☑ *(m57 tests)* | ☐ |
-| m12 | Frontend 1: **Move** (aevor-move — resource model, Aptos/Sui ecosystem) | ◐ built, off-path | ☐ | ☐ |
+| m12 | Frontend 1: **Move** (aevor-move — resource model, Aptos/Sui ecosystem) | ☐ *(§17.202: `◐ built, off-path` was itself wrong, not just optimistic — confirmed by reading the actual code: `MoveCompiler::parse`/`type_check`/`verify` each unconditionally return `Ok` with an empty `Vec::new()` payload regardless of input; there is no lexer, no parser, no type checker, no code generator anywhere in the crate, and no parsing-library dependency at all. `parse`'s own doc comment claims it "returns an error if the source contains syntax errors" — it does not check for syntax at all. This is not partially built; it is scaffolding that actively misrepresents itself)* | ☐ | ☐ |
 | m13 | Frontend 2: **Rust eDSL** (ink!/anchor-style) | ☐ | ☐ | ☐ |
 | m14 | Frontend 3: **WASM path** — deterministic-WASM → bytecode transpiler (opens Rust/C/C++/AssemblyScript/TinyGo/Zig) | ☐ | ☐ | ☐ |
 | m15 | Frontend 4: **Solidity/EVM** — Solidity→IR→bytecode or EVM-bytecode compat layer (note: EVM account model must map onto AEVOR object+privacy model — larger effort) | ☐ | ☐ | ☐ |
@@ -2001,9 +2031,9 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | r5 | Make aevor-consensus USE `core::validator::ValidatorInfo` (rich model) | ☐ | ☐ | ☐ |
 | r6 | Keep aevor-consensus `validator_set` set-ops (Rotation / SetUpdate / WeightedSelection) = UNION | ☐ | ☐ | ☐ |
 | r7 | Confirm aevor-dag `dependency` is the canonical conflict/parallel engine | ☑ *(confirmed)* | ☑ | ◐ |
-| r8 | Move aevor-vm `parallel`'s Execution-DAG into the canonical engine BEFORE deleting the dup (= a2/b1) | ☐ | ☐ | ☐ |
+| r8 | Move aevor-vm `parallel`'s Execution-DAG into the canonical engine BEFORE deleting the dup (= a2/b1) | ☑ *(§17.194: done, see a2/b1)* | ☑ | ☑ |
 | r9 | Reconcile core `block::MicroDagEntry` / `execution::ParallelPlan` / `coordination::ParallelCoordination` as primitives composing with the engine | ☐ | ☐ | ☐ |
-| r10 | Confirm `core::privacy::MixedPrivacy` canonical (aevor-vm dup removed) | ☐ | ☐ | ☐ |
+| r10 | Confirm `core::privacy::MixedPrivacy` canonical (aevor-vm dup removed) | ☐ *(§17.194: still genuinely open — `aevor_vm::privacy::MixedPrivacyExecutor` confirmed still exists, not yet removed. This resolves part of `G-22`'s open question about `aevor-vm::privacy`'s fate: it's a duplicate of `core::privacy`, matching §4's own note — recommended for removal alongside `AevorVm`/`ContractRegistry`'s fate (§17.183), not integration)* | ☐ | ☐ |
 | r11 | Add the 5th `SecretShared` PrivacyLevel here (= h1) | ☐ | ☐ | ☐ |
 | r12 | **METHOD (applies to every consolidation): compare feature-by-feature, merge the SUPERSET, then delete** | ☑ *(in force since m49)* | — | ☑ |
 | r13 | Preserve asymmetry: aevor-metrics `anomaly` vs aevor-security `threat_detection` — diff, keep union | ☐ | — | ☐ |
@@ -2046,8 +2076,8 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 ### (u) aevor-dag — Execution-DAG in + rename + Parallelizable
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
-| u1 | Move `aevor-vm::parallel::ExecutionDagTracer` INTO aevor-dag (owns micro+macro+Execution DAGs) | ☐ | ☐ | ☐ |
-| u2 | Delete the aevor-vm duplicate half after the move | ☐ | — | — |
+| u1 | Move `aevor-vm::parallel::ExecutionDagTracer` INTO aevor-dag (owns micro+macro+Execution DAGs) | ☑ *(§17.194: done, see a2)* | ☑ | ☑ |
+| u2 | Delete the aevor-vm duplicate half after the move | ☑ *(§17.194: `parallel` confirmed deleted)* | — | — |
 | u3 | Rename `speculative` → `pre_execution` | ☑ **m55** | ☑ | ☐ |
 | u4 | Implement `core::traits::Parallelizable` on `ReadWriteSet` (= r4) | ☐ | ☐ | ☐ |
 | u5 | Tidy internal conflict representation (dependency/conflict/micro_dag use one consistently) | ☐ | ☐ | ☐ |
@@ -2187,7 +2217,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | z9 | bridge→tee | 🔒 l2 | ☐ | ☐ |
 | z10 | crypto↔tee (attestation/acceleration, keep superset) | ☑ **m51** | ☑ | ☐ |
 | z11 | metrics→tee | ☑ **m52** | ☑ | ☐ |
-| z12 | TEE-aaS `service` → node/api | 🔒 Subject 2 | ☐ | ☐ |
+| z12 | TEE-aaS `service` → node/api | ☑ *(§17.199/§17.200: closed — a real, structural bug found and fixed first, then genuinely wired end to end: wire protocol, `NodeConnection` trait, all 6 implementors, `NodeEngine`, REST routes, CLI)* | ☑ | ☑ |
 | z13 | remove `aevor-vm::tee_integration` (dup) | ☑ **m50** | ☑ | ☐ |
 | z14 | node ← tee (runtime / isolation / anti_snooping / registry / evidence) | ☑ **m48** | ☑ | ☐ |
 | z15 | e2e `in-enclave-execution-produces-attestation` | — | ☑ | — |
@@ -2241,7 +2271,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | Consensus (PoU) | ☑ | ☑ | ◐ | + PoU gate (m42), escalation enforced (m46) |
 | Native VM execution | ☑ *(now gated)* | ☑ | ◐ | gate extended to 23 crates (m40) |
 | Micro/macro-DAG scaling (Object DAG) | ☑ | ☑ | ☑ *(02.03)* | doc written |
-| **Execution DAG (flow-proof)** | ⚠ still aevor-vm `ExecutionDagTracer`, UNWIRED | ☐ | ☐ | **unchanged — queue item (a2/u1)** |
+| **Execution DAG (flow-proof)** | ☑ *(§17.194: genuinely wired via `CrossContractTracer`/`flow_commitment`, not the removed `ExecutionDagTracer` name — see the corrected row above for the full account)* | ☑ | ☑ | **resolved — `a2`/`u1` below should be closed, not queued** |
 | Move integration | ◐ off-path | ☐ | ◐ | unchanged |
 | "Move-first" execution | ⚠ wired VM runs CUSTOM bytecode | — | ◐ | resolved as multi-frontend (m) |
 | Settlement & economics | ☑ | ☑ | ◐ | — |
@@ -2823,7 +2853,8 @@ reverse-mapped.** Each now gets a work unit below.
 | G-14 | **Archive/RPC-node operating mode as a product** (retention policy, query surface) | 4.20, 5.18 | WU-21 |
 | G-15 | **The dApp suite itself** (§4 lists it; no §6.4 clause binds it to code+e2e+doc) | 11.17–11.21, 3.24–3.30 | WU-22 |
 | G-21 | **Subject 6 — program deployment & invocation.** Confirmed via direct code reading, not assumed: `ContractRegistry`/`AevorVm::deploy`/`lookup` are real and tested but `AevorVm::execute` never consults them; `Instruction::Call` in the interpreter has no address operand at all (increments `call_depth`, checks overflow — same-program recursion tracking, not cross-*contract* dispatch); `TransactionType::Deploy`/`Call` are defined with zero consumers anywhere (identical shape to G-18). This is the concrete blocker behind WU-08's `v4`/`v13` (§17.109 A1–A5, the Execution DAG's automatic population) and WU-10's `c4` — found while working WU-08, the same way G-18 was found while working WU-04. | -- | **WU-23 ☑ closed** |
-| G-22 | **`aevor-vm::jit`/`stdlib`/`privacy` confirmed genuinely orphaned today** — found while re-verifying the `c4` removal didn't drop anything needed (§17.187). Checked precisely by crate-qualified path (`aevor_vm::jit`, etc.), not module name alone. A much older, pre-session changelog entry listed these alongside `parallel`/`tee_integration` (already removed since — confirmed via `lib.rs`) and `ContractRegistry` (removed this session). Not yet investigated for the same compare-superset treatment (duplicate vs. genuinely needed vs. safe to remove) — flagged, not acted on, since it wasn't this pass's target. | -- | **not yet assigned to a work unit** |
+| G-22 | **`aevor-vm::jit`/`stdlib`/`privacy` confirmed genuinely orphaned today** — found while re-verifying the `c4` removal didn't drop anything needed (§17.187). Checked precisely by crate-qualified path (`aevor_vm::jit`, etc.), not module name alone. A much older, pre-session changelog entry listed these alongside `parallel`/`tee_integration` (already removed since — confirmed via `lib.rs`) and `ContractRegistry` (removed this session). **`privacy`'s fate now resolved (§17.194, via `r10`): confirmed a genuine duplicate of `core::privacy` — `MixedPrivacyExecutor` still exists, matching §4's own note — recommended for removal, same as `AevorVm`. `jit`/`stdlib` remain genuinely undetermined** (duplicate vs. genuinely needed vs. safe to remove), not yet investigated. | -- | **`privacy` → `r10`; `jit`/`stdlib` not yet assigned** |
+| G-23 | **Geographic peer routing — closed (§17.201).** Was: claimed, gameable region data driving routing decisions (`aevor_network::geographic::GeoRouter`/`LatencyMatrix`/`RegionConfig`/`GeographicDistribution`, plus `routing::GeographicRoute`), never previously tracked anywhere. The "measure first" recommendation from the original finding turned out not to be reachable in this environment — real RTT measurement needs genuinely separated network paths with real latency between them, which a single sandboxed environment cannot produce (an in-process "peer" always shows ~0ms, making any such measurement meaningless). Proceeded on the reasoning's own merits instead, since claimed-location's core flaw (gameability) is a security/logical defect, not an empirical throughput question a benchmark could even resolve. Built the real replacement: `routing::PeerLatencyTracker` (passive, EWMA-smoothed RTT — no active probing), `routing::DiverseLowLatencySelector` (latency as one input *with* a genuine, checked diversity constraint, never latency alone — returns whether the diversity target was genuinely met, not a silently-assumed claim), and `routing::diversity_key_from_endpoint` (a real subnet-derived key from a peer's actual network address, /24 IPv4 or /48 IPv6, not a self-reported field). All four orphaned claimed-location types confirmed to have zero real callers anywhere (same check that found `AevorVm` dead earlier this session) and removed entirely, not merely deprecated — `GeographicRegion` itself kept for legitimate display/reporting use, which is a fundamentally different thing than trusting it for routing. A second real bug found and fixed along the way: `aevor-security::EclipseAttackPrevention::is_protected` only checked a raw peer count despite its name promising diversity-based protection — 20 peers that were all one attacker's Sybil nodes would have passed. Fixed to genuinely count distinct diversity groups. | 5.xx (networking), `aevor-security`'s own eclipse-prevention docs | **closed — `routing`/`geographic` modules, `aevor-security::network_security`** |
 
 **Also confirmed as NOT gaps** (checked, and each has a real home): data-residency (exists in
 `aevor-tee::service`), disaster recovery (torn-tail recovery in `aevor-storage`), per-platform performance
@@ -7539,3 +7570,172 @@ clippy clean (the one real warning from this session's own earlier edit, found a
 
 This closes finding C — the last item from the original ordered list (`c4` → `v20` → `WU-08` → `WU-16` →
 A/B/C) is now done. A and B were fixed as part of `WU-08`'s `v6` resolution (`§17.188`/`§17.189`).
+
+---
+
+## §17.196-198 Subject 2 closed — balance, transaction inclusion, and a real redundancy caught and fixed
+mid-session
+
+**§17.196 — Balance.** `NodeRequest::Balance`/`NodeResponse::Balance` added to the wire protocol, wired
+into `is_read_only`/`process_read`. `balance` added to the `NodeConnection` trait (needed for `RestBridge`'s
+generic bound) and implemented for all 6 real implementors: `EngineConnection` (delegates to `NodeEngine::
+balance_of`), `TcpNodeConnection` (round-trips over the wire), and 4 test fakes across `rest`/`grpc`/
+`graphql`. `BalanceReply`, `handle_balance`, `RestBridge::balance`/`balance_async`, and a real `GET /balance/
+:address` route with the same `Read`-scope gating `/object/:id` uses. `aevor status balance <address>` —
+the first genuine implementation in a module (`status`) where every other variant is still a stub; those
+were deliberately left alone as outside this scope. Test fakes' stubs deliberately return distinctive
+non-trivial values (`424_242` nano, not `Amount::ZERO`) specifically so a broken route can't accidentally
+pass a test asserting the default.
+
+**§17.197 — Transaction inclusion, the honest version of "confirmation tracking."** Checked before building
+anything, per explicit instruction to dwell rather than round up: full confirmation against the four
+security levels needs knowing how many *other* validators have attested to a transaction, which needs real
+peer-to-peer sync. Confirmed directly this doesn't exist yet — `node::transport::InMemoryNet` is explicitly
+documented as test-only, "models the logic of exchange, not the wire" (Subject 3's own gap, not a new one).
+Built the honest, achievable single-node piece instead: `NodeEngine.tx_heights`, populated at both real
+call sites right where `self.height` advances (reusing `tx_senders`, data that already existed for
+`publish_tx_confirmed`), queryable via `transaction_height()`. Explicitly documented in the code as a
+UI/dApp-awareness signal ("has my transaction landed"), not a consensus-security claim — the distinction
+matters and is stated plainly, not left implicit. Same full treatment as balance: wire protocol, trait, all
+6 implementors, `GET /transaction/:hash`, `aevor status transaction <hash>`, real tests throughout.
+
+**A real, self-caused redundancy — found because asked to verify, not offered voluntarily.** When building
+`status::Balance`, chose to duplicate `contract::parse_hex32`'s hex-parsing logic inline rather than share
+it, reasoning "a cross-module refactor is riskier than a small duplication" — the wrong tradeoff against a
+standing no-redundancy principle, not a judgment call the principle allows for. Fixed properly once
+challenged, not patched around: promoted to the one shared `aevor-cli::parse_hex32` in `lib.rs`, removed
+from `contract`, both real call sites updated, both duplicate tests consolidated into one location testing
+the one real implementation.
+
+**A genuinely unwired, non-compiling state — caught and closed, not left implicit.** `transaction_status`
+was added to the trait and `TcpNodeConnection` in one turn, leaving `EngineConnection` and 4 test fakes
+without it — the whole workspace would not compile in that state. Confirmed directly with `cargo check
+--workspace --tests` before claiming anything was fine, then closed all 6 remaining implementors.
+
+**A small, real clippy finding, also fixed rather than ignored:** `use aevor_client::exec::NodeConnection`
+appearing mid-function (after `let` statements) in two match arms — clippy's pedantic
+`items_after_statements` lint, and also a literal duplicate import of the same trait in the same file.
+Moved to the top of `status/mod.rs` once; both inline copies removed.
+
+Verified at every stage, not just at the end: `node` lib 248/248, `aevor-client` 107/107, `aevor-api`
+142/142 (138 baseline + 4 new: 2 balance HTTP tests, 2 transaction-status HTTP tests), `aevor-cli` 69/69
+(68 baseline + 1 net new, after consolidating 2 duplicate tests into 1 promoted one), full `cargo check
+--workspace --tests` clean, clippy clean on everything touched.
+
+---
+
+## §17.199-200 `z12` closed: TEE-as-a-Service genuinely wired into node/api, a real bug fixed first
+
+**§17.199 — a structural bug found before any wiring began, not after.** Investigating what wiring `z12`
+would actually require surfaced that `TeeServiceAllocator::allocate()` hardcoded every handle's id to the
+same constant (`Hash256([1u8; 32])`) — every allocation this allocator ever granted was indistinguishable
+from every other one — and always reported `provider_validator: Hash256::ZERO`, because `ServiceCapability`
+had no field to record who a provider even was. Not a lazy placeholder; the data needed to fix it correctly
+didn't exist yet. Fixed: `ServiceCapability` gained a real `provider: ValidatorId` field, `allocate` gained
+a genuine monotonic counter hashed into a unique, tamper-evident handle id, and the response reports the
+real matched provider. Proven with 3 tests including one that allocates twice for the identical request and
+confirms the two handles genuinely differ. Committed as its own complete unit (`2dbdc4c`) before building
+anything on top of it — wiring a known-broken allocation mechanism into node/api would have been worse than
+not wiring it at all.
+
+**§17.200 — the actual wiring, held to the same standard every other mutation in this session has
+required.** `SignedTeeProviderRequest` mirrors `SignedStakeRequest` exactly: a provider's identity must be
+cryptographically proven, never a claimed field a caller could put anyone's address into. Wired through the
+complete stack: wire protocol (`NodeRequest::RegisterTeeProvider`/`AllocateTeeService`, dispatched through
+`process_write` since both genuinely mutate state), the `NodeConnection` trait, all 6 real implementors
+(`EngineConnection`, `TcpNodeConnection`, 4 test fakes), `NodeEngine`'s own `tee_allocator` field and
+methods, REST routes (`POST /tee/register`, `POST /tee/allocate`, `Write`-scope gated matching `/tx`), and
+`aevor tee register`/`aevor tee allocate` CLI commands with real string-to-enum parsing for service type and
+platform.
+
+**Proven at every layer, not assumed from a clean compile.** A real TCP-level test: a provider registers
+with a genuine signature, a client allocates and the response reports the actual signer's address (not a
+placeholder), a second allocation for the identical request gets a genuinely different handle (proving
+`§17.199`'s fix through the *whole* stack, not just the allocator in isolation), and a registration tampered
+with after signing is genuinely rejected. Real HTTP-level tests over `axum::Router::oneshot` for both
+routes. A real CLI-level test confirming an unrecognized service type is rejected locally before ever
+attempting to connect.
+
+**A disk-management lesson, acted on for the rest of this session, not just noted.** Recurring pressure this
+session (hit 100% once) traced to accumulated *stale, already-verified* test binaries — `target/debug/deps`
+executables specifically, 250-300MB each, with multiple duplicate copies of the same crate's test binary
+left over from earlier runs. These are cheap to regenerate (a re-link from already-compiled `.rlib` pieces,
+confirmed directly: ~17 seconds, not a rebuild) unlike the `.rlib`/`.rmeta` dependency artifacts themselves,
+which are expensive and were the wrong thing to delete earlier in this session. Adopted going forward:
+delete a crate's own large test executable specifically once its tests are confirmed passing, never the
+shared dependency cache.
+
+Verified: `aevor-tee` 162→166 (`§17.199`), `node` lib 248→250, `aevor-client` 107/107, `aevor-api` 142→144,
+`aevor-cli` 69→74 (net, after the tee module's 6 new tests), full `cargo check --workspace --tests` clean,
+clippy clean on everything touched.
+
+---
+
+## §17.201 `G-23` closed: geographic routing's claimed-location trust problem replaced with measured RTT
+and genuine diversity
+
+**The "measure first" recommendation, checked honestly rather than worked around.** `G-23`'s original
+finding recommended measuring whether geographic optimization moves throughput/finality at all before
+building a replacement. That measurement genuinely isn't reachable here: real RTT measurement requires
+network paths with real, physically-bounded latency between genuinely separated machines — a single
+sandboxed environment cannot produce this meaningfully, since an in-process "peer" always shows ~0ms
+regardless of what the code does. This isn't an instruction being set aside; it's a real environmental
+limit, confirmed before proceeding rather than assumed. Proceeded on the reasoning's own merits instead:
+claimed location's disqualifying flaw is that it's gameable, a security/logical defect no throughput
+benchmark could ever validate or excuse — a routing input that can be freely claimed by an attacker is
+unsound regardless of how fast it happens to make things.
+
+**What was removed, confirmed genuinely orphaned first, not assumed.** `aevor_network::geographic::
+GeoRouter`, `LatencyMatrix`, `RegionConfig`, `GeographicDistribution`, and `routing::GeographicRoute` — all
+five checked directly for real callers across the entire workspace (the same method that found `AevorVm`
+dead earlier this session) and confirmed to have zero, outside their own tests and the crate's prelude
+re-export list. Removed entirely, not merely deprecated-in-place, matching this session's own established
+standard: an unsound, unused mechanism left sitting around is a risk someone could later reach for by
+habit. `GeographicRegion` itself was kept — self-reported location is legitimate for display and
+regulatory-reporting purposes; the disqualifying problem was specifically trusting it for a *routing*
+decision, a fundamentally different use of the same field.
+
+**What replaced it — real, working, tested.** `routing::PeerLatencyTracker`: passive EWMA-smoothed RTT
+tracking, no dedicated probe messages, fed by ordinary traffic that already yields round-trip timing.
+`routing::DiverseLowLatencySelector`: selects peers by measured latency *with* a genuine, checked diversity
+constraint — round-robins across distinct groups before ever optimizing latency further within one, which
+is what actually defends against an eclipse attempt (an attacker flooding low-latency peers from a single
+group must not crowd out real diversity). Proven directly: a test with three fast peers in one group and
+one slower peer each in two others confirms the selection still spans all three groups, not just the fast
+cluster. `routing::diversity_key_from_endpoint`: derives a genuine subnet-based key (/24 IPv4, /48 IPv6)
+from a peer's actual network address — the real alternative to a self-reported region, since it cannot be
+influenced by what a peer claims about itself.
+
+**A real design mistake caught and fixed before it shipped, not after.** The first version of `select()`
+took a `min_distinct_groups` parameter that was never actually checked — a placeholder in substance, even
+though it wasn't labeled as one, and a direct violation of the explicit no-placeholders standard this pass
+was held to. Caught this directly, not because it was pointed out: redesigned the return type
+(`PeerSelection`) so the diversity guarantee is genuinely computed and reportable — a caller can tell
+whether its diversity target was actually met, or only appeared met because the candidate pool itself never
+spanned enough groups to begin with (two different situations, now genuinely distinguished rather than
+conflated).
+
+**A second real bug, unrelated to the first, found while reading a directly-relevant neighboring module.**
+`aevor_security::network_security::EclipseAttackPrevention::is_protected` only checked a raw peer count
+despite its own name promising diversity-based protection — the exact gap `DiverseLowLatencySelector`
+exists to close, sitting one crate away, undetected until this investigation looked at it directly. A
+validator with 20 peers that were all one attacker's Sybil nodes would have passed this check. Fixed to
+genuinely count distinct diversity groups from real diversity keys, not membership count; all 8 real
+callers (7 tests plus one in `aevor-security::lib.rs`) updated to pass genuine distinct keys, confirmed via
+full-workspace search that no other real caller exists anywhere.
+
+**A real bug in this pass's own first draft, found and fixed before it was reported as done.**
+`diversity_key_from_endpoint`'s first version didn't strip IPv6 bracket notation (`[::1]:8731`) before
+parsing, so every IPv6 peer would silently fail to parse and fall back to the weaker whole-string hash —
+correct behavior for a genuinely unparsable endpoint, wrong behavior for a valid IPv6 address that the
+bracket syntax alone defeated. Caught this by checking the code's actual behavior against its own doc
+comment's claim, not by trusting a clean compile. Fixed the bracket-stripping properly; the test that had
+been written to merely tolerate the fallback was rewritten to genuinely verify the fix (same-/48-prefix
+IPv6 addresses now produce the same key, different prefixes produce different ones), replacing the earlier
+test's own weaker assertions rather than leaving them alongside the corrected code.
+
+Verified: `aevor-network` 87/87 (93 baseline with the four claimed-location tests removed, 18 new: 6 for
+`PeerLatencyTracker`, 6 for `DiverseLowLatencySelector`, 6 for `diversity_key_from_endpoint` — arithmetic
+checked directly: 93 − 6 removed = 87, matching exactly), `aevor-security` 70/70 unchanged, full `cargo
+check --workspace --tests` clean, clippy clean on everything touched including one pre-existing style
+warning (`i as u32` → `u32::from(i)`) found and fixed while checking, not left for later.

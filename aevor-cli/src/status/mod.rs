@@ -1,17 +1,82 @@
 //! Status query commands.
-use clap::Subcommand;
-use crate::{CliResult, context::CliContext, output::OutputWriter};
+use clap::{Args, Subcommand};
+use aevor_client::exec::NodeConnection;
+use crate::{CliError, CliResult, context::CliContext, output::OutputWriter};
+
+#[derive(Debug, Args)]
+pub struct BalanceArgs {
+    /// The account address to query (64 hex characters).
+    pub address: String,
+}
+
+#[derive(Debug, Args)]
+pub struct TransactionArgs {
+    /// The transaction hash to query (64 hex characters).
+    pub hash: String,
+}
 
 #[derive(Debug, Subcommand)]
-pub enum StatusCommand { Node, Network, Validators, Consensus }
+pub enum StatusCommand {
+    Node,
+    Network,
+    Validators,
+    Consensus,
+    /// An account's current real balance (Subject 2, §17.196) — the
+    /// external CLI wiring the checklist itself named as the missing
+    /// piece; the engine-side `NodeEngine::balance_of` already existed.
+    Balance(BalanceArgs),
+    /// The height a transaction was genuinely included at, if this node
+    /// has seen it (Subject 2, §17.197) — a single-node, UI/dApp-awareness
+    /// signal ("has my transaction landed"), not a consensus-security
+    /// claim. Full confirmation against the four security levels would
+    /// need knowing how many *other* validators have also attested to
+    /// it, which needs real peer-to-peer sync — confirmed not to exist
+    /// yet (`node::transport::InMemoryNet` is explicitly test-only).
+    Transaction(TransactionArgs),
+}
+
+#[derive(serde::Serialize)]
+struct BalanceReport {
+    address_hex: String,
+    nano: u128,
+}
+
+#[derive(serde::Serialize)]
+struct TransactionReport {
+    hash_hex: String,
+    included_at_height: Option<u64>,
+}
+
 impl StatusCommand {
     /// Execute this status command.
     ///
     /// # Errors
     /// Returns an error if the node connection fails or status cannot be retrieved.
-    pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        println!("status command");
-        Ok(())
+    pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
+        match self {
+            Self::Balance(args) => {
+                let address_bytes = crate::parse_hex32("address", &args.address)?;
+                let address = aevor_core::primitives::Address(address_bytes);
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let balance = conn.balance(address).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&BalanceReport { address_hex: hex::encode(address.0), nano: balance.0 });
+                Ok(())
+            }
+            Self::Transaction(args) => {
+                let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
+                let hash = aevor_core::primitives::Hash256(hash_bytes);
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let included_at_height = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&TransactionReport { hash_hex: hex::encode(hash.0), included_at_height });
+                Ok(())
+            }
+            Self::Node | Self::Network | Self::Validators | Self::Consensus => {
+                println!("status command");
+                Ok(())
+            }
+        }
     }
 }
 
@@ -25,5 +90,33 @@ mod tests {
         let _ = StatusCommand::Network;
         let _ = StatusCommand::Validators;
         let _ = StatusCommand::Consensus;
+    }
+
+    #[test]
+    fn balance_rejects_a_malformed_address_before_ever_connecting() {
+        use super::{StatusCommand, BalanceArgs};
+        let cmd = StatusCommand::Balance(BalanceArgs { address: "not-valid-hex".to_string() });
+        let ctx = crate::context::CliContext {
+            network: crate::context::NetworkContext::new("devnet", "127.0.0.1:1").unwrap(),
+            config_path: std::path::PathBuf::from("/tmp/aevor-cli-status-test-config.toml"),
+            no_confirm: true,
+        };
+        let output = crate::output::OutputWriter::new(crate::output::OutputFormat::Human, true);
+        let result = cmd.run(&ctx, &output);
+        assert!(matches!(result, Err(crate::CliError::InvalidArgument { .. })), "a malformed address must be rejected locally, before any connection attempt: {result:?}");
+    }
+
+    #[test]
+    fn transaction_status_rejects_a_malformed_hash_before_ever_connecting() {
+        use super::{StatusCommand, TransactionArgs};
+        let cmd = StatusCommand::Transaction(TransactionArgs { hash: "not-valid-hex".to_string() });
+        let ctx = crate::context::CliContext {
+            network: crate::context::NetworkContext::new("devnet", "127.0.0.1:1").unwrap(),
+            config_path: std::path::PathBuf::from("/tmp/aevor-cli-status-test-config.toml"),
+            no_confirm: true,
+        };
+        let output = crate::output::OutputWriter::new(crate::output::OutputFormat::Human, true);
+        let result = cmd.run(&ctx, &output);
+        assert!(matches!(result, Err(crate::CliError::InvalidArgument { .. })), "a malformed hash must be rejected locally, before any connection attempt: {result:?}");
     }
 }

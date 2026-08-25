@@ -336,7 +336,7 @@ impl NodeServer {
     fn is_read_only(request: &NodeRequest) -> bool {
         matches!(
             request,
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_)
         )
     }
 
@@ -362,7 +362,9 @@ impl NodeServer {
                     .collect();
                 Some(NodeResponse::ListValidators(list))
             }
-            NodeRequest::Submit(_) | NodeRequest::Stake(_) | NodeRequest::SlashReport(_) => None,
+            NodeRequest::Balance(addr) => Some(NodeResponse::Balance(engine.balance_of(*addr))),
+            NodeRequest::TransactionStatus(hash) => Some(NodeResponse::TransactionStatus(engine.transaction_height(*hash))),
+            NodeRequest::Submit(_) | NodeRequest::Stake(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
         }
     }
 
@@ -380,11 +382,18 @@ impl NodeServer {
                 })
             }
             NodeRequest::Stake(req) => Self::process_stake(engine, &req),
+            NodeRequest::RegisterTeeProvider(req) => {
+                NodeResponse::RegisterTeeProvider(engine.register_tee_provider(&req))
+            }
+            NodeRequest::AllocateTeeService(req) => match engine.allocate_tee_service(&req) {
+                Ok(response) => NodeResponse::AllocateTeeService(response),
+                Err(e) => NodeResponse::Error(e.to_string()),
+            },
             NodeRequest::SlashReport(evidence) => match engine.submit_verified_slashing_evidence(evidence) {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators => {
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) => {
                 unreachable!("read-only requests are routed to process_read by is_read_only, never here")
             }
         }
@@ -497,6 +506,94 @@ mod tests {
         assert!(result, "a genuinely, correctly signed stake request must succeed");
         assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(600));
         assert_eq!(engine.write().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+    }
+
+    #[test]
+    fn balance_query_over_a_real_tcp_connection_matches_the_real_engine(
+    ) {
+        // Subject 2 (§17.196): the external CLI/API wiring the checklist
+        // itself named as the missing piece -- the engine-side balance_of
+        // already existed; this proves it's genuinely reachable over the
+        // real wire protocol, not just in-process.
+        use aevor_client::exec::NodeConnection;
+        let (addr, engine) = start_server("balance-real");
+        let (_wallet, funded_addr) = funded_wallet(&engine, 110, Amount::from_nano(7_777));
+        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let queried = conn.balance(funded_addr).expect("balance query must succeed over a real connection");
+        assert_eq!(queried, Amount::from_nano(7_777), "the balance returned over the wire must match what was genuinely funded on the engine");
+
+        // A never-funded address must genuinely return zero, not an error
+        // and not some other sentinel -- matching balance_of's own real
+        // semantics exactly, proven over the wire, not just in-process.
+        let never_funded = Address::from_bytes([0xEE; 32]);
+        let zero = conn.balance(never_funded).expect("querying an unfunded address must still succeed");
+        assert_eq!(zero, Amount::ZERO, "a never-funded address must genuinely return zero over the real connection");
+    }
+
+    #[test]
+    fn a_genuine_tee_provider_registers_and_a_client_allocates_from_it_over_a_real_tcp_connection() {
+        // z12 (§17.200): TEE-as-a-Service, genuinely wired end to end --
+        // signed registration, then a real allocation matching the exact
+        // capability that was registered, over a real connection, not
+        // just in-process.
+        use aevor_client::exec::NodeConnection;
+        let (addr, _engine) = start_server("tee-real");
+        let provider_wallet = Ed25519KeyPair::from_seed([201u8; 32]);
+        let provider_address = aevor_crypto::agility::derive_address(&provider_wallet.public_key_multi());
+
+        let register = aevor_client::transport::SignedTeeProviderRequest::sign(
+            &provider_wallet,
+            aevor_core::tee::TeeServiceType::Compute,
+            aevor_core::tee::TeePlatform::IntelSgx,
+            256 * 1024,
+            8,
+            50,
+            1,
+        );
+        let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let registered = conn.register_tee_provider(&register).expect("registration round-trip must succeed");
+        assert!(registered, "a genuinely, correctly signed TEE provider registration must succeed");
+
+        let alloc_req = aevor_tee::service::TeeServiceRequest {
+            service_type: aevor_core::tee::TeeServiceType::Compute,
+            strategy: aevor_tee::service::AllocationStrategy::BestAvailable,
+            min_memory_bytes: 128 * 1024,
+            required_security_level: aevor_core::consensus::SecurityLevel::Basic,
+            max_price_nano: 100,
+            requestor: Address::from_bytes([0x77; 32]),
+        };
+        let response = conn.allocate_tee_service(&alloc_req).expect("allocation must succeed against the real registered provider");
+        assert_eq!(response.provider_validator.0, provider_address.0, "the allocation must report the genuine, signature-verified provider, not a placeholder");
+        assert_eq!(response.platform, aevor_core::tee::TeePlatform::IntelSgx);
+
+        // A second, identical-shape allocation must get a genuinely
+        // different handle -- the real bug this session found and fixed
+        // in TeeServiceAllocator (§17.199), proven here through the full
+        // stack, not just the allocator in isolation.
+        let response2 = conn.allocate_tee_service(&alloc_req).expect("a second allocation must also succeed");
+        assert_ne!(response.handle.id, response2.handle.id, "two genuinely separate allocations must never share a handle id, even over the real wire");
+    }
+
+    #[test]
+    fn tee_provider_registration_with_a_tampered_signature_is_rejected() {
+        use aevor_client::exec::NodeConnection;
+        let (addr, _engine) = start_server("tee-tampered");
+        let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
+        let mut register = aevor_client::transport::SignedTeeProviderRequest::sign(
+            &wallet,
+            aevor_core::tee::TeeServiceType::Storage,
+            aevor_core::tee::TeePlatform::AmdSev,
+            64 * 1024,
+            2,
+            10,
+            1,
+        );
+        // Tamper with a declared field after signing -- the signature was
+        // computed over the original values, so this must be rejected.
+        register.price_per_request_nano = 1;
+        let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let registered = conn.register_tee_provider(&register).expect("the round trip itself must still succeed");
+        assert!(!registered, "a tampered TEE provider registration must be rejected, not silently accepted with the tampered value");
     }
 
     #[test]
@@ -1128,5 +1225,6 @@ mod tests {
         assert!(NodeServer::is_read_only(&NodeRequest::Query(aevor_core::primitives::ObjectId(Hash256([0u8; 32])))));
         assert!(NodeServer::is_read_only(&NodeRequest::ValidatorStatus(Address::from_bytes([0u8; 32]))));
         assert!(NodeServer::is_read_only(&NodeRequest::ListValidators));
+        assert!(NodeServer::is_read_only(&NodeRequest::Balance(Address::from_bytes([0u8; 32]))));
     }
 }

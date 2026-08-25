@@ -12,7 +12,16 @@ pub enum Instruction {
     Pop,
     /// Push a 64-bit integer literal.
     Ld(u64),
-    /// Store TOS to memory.
+    /// Store a value at a memory index. Pops the value, then the index
+    /// (matching `ObjWrite`'s own value-then-address pop order). Grows
+    /// memory with zeros if the index is beyond the current length.
+    ///
+    /// Fixed here alongside `Ldm`'s addition (§17.202, `m3`): previously
+    /// this only ever appended to memory with no way to address a
+    /// specific slot, and nothing anywhere ever read memory back —
+    /// confirmed directly (zero real callers of `St` existed anywhere)
+    /// before changing its semantics, since a real local-variable
+    /// mechanism needs both a working store *and* a working load.
     St,
     // ── Arithmetic ─────────────────────────────────────────────
     /// Add top two stack values.
@@ -23,6 +32,46 @@ pub enum Instruction {
     Mul,
     /// Integer divide: (TOS-1) / TOS.
     Div,
+    /// Integer remainder: (TOS-1) % TOS. Aborts on division by zero, the
+    /// same as `Div` (`§17.202`, `m3` — ISA expansion for a real contract
+    /// language: the missing remainder operation).
+    Mod,
+    // ── Bitwise (§17.202, m3) ──────────────────────────────────
+    /// Bitwise AND of the top two stack values.
+    And,
+    /// Bitwise OR of the top two stack values.
+    Or,
+    /// Bitwise XOR of the top two stack values.
+    Xor,
+    /// Shift (TOS-1) left by TOS bits (masked to 0..63 — a shift amount
+    /// of 64+ is defined as producing 0, matching Rust's own
+    /// `wrapping_shl` semantics, not a panic or platform-dependent
+    /// result).
+    Shl,
+    /// Shift (TOS-1) right by TOS bits (unsigned/logical shift — zeros
+    /// fill from the top, no sign extension, since every value on this
+    /// stack is treated as unsigned throughout). Same masked-shift-amount
+    /// semantics as `Shl`.
+    Shr,
+    // ── Comparison (§17.202, m3) — pushes 1 for true, 0 for false ──
+    /// (TOS-1) == TOS.
+    Eq,
+    /// (TOS-1) < TOS (unsigned comparison, matching every value on this
+    /// stack being treated as unsigned throughout).
+    Lt,
+    /// (TOS-1) > TOS (unsigned comparison).
+    Gt,
+    // ── Logical (§17.202, m3) ────────────────────────────────────
+    /// Logical NOT: 0 becomes 1, any non-zero value becomes 0 — the same
+    /// "is this zero" test `Jz` already uses, exposed as a value rather
+    /// than a jump, so a compiler can combine it with `Eq`/`Lt`/`Gt` to
+    /// derive `!=`/`<=`/`>=` without needing three more dedicated opcodes.
+    Not,
+    // ── Stack manipulation (§17.202, m3) ─────────────────────────
+    /// Duplicate the top stack value.
+    Dup,
+    /// Swap the top two stack values.
+    Swap,
     // ── Control flow ───────────────────────────────────────────
     /// Call a function by index.
     Call,
@@ -37,6 +86,13 @@ pub enum Instruction {
     Alloc,
     /// Free heap memory.
     Free,
+    /// Load a value from a memory index. Pops the index, pushes the
+    /// value at that index (0 if the index is beyond the current
+    /// length, matching `ObjRead`'s own "0 if it doesn't exist"
+    /// convention — never a panic or an abort for reading memory that
+    /// hasn't been written yet, since a freshly-allocated local slot is
+    /// exactly that case).
+    Ldm,
     // ── Objects (§6.4c6) ───────────────────────────────────────
     /// Read a persisted object's value onto the stack. Pops 4 stack words
     /// (the object id, big-endian, most-significant word first), gated by
@@ -78,9 +134,15 @@ impl Instruction {
         match self {
             Self::Nop                          =>   0,
             Self::Pop | Self::Ld(_)            =>   1,
-            Self::St | Self::Add | Self::Sub   =>   3,
             Self::Mul                          =>   5,
-            Self::Div                          =>   8,
+            Self::Div | Self::Mod              =>   8,
+            // St/Ldm/Add/Sub, bitwise, comparison, and logical ops are
+            // all cheap, single-word operations — same cost, one merged
+            // arm (not two-plus with identical bodies).
+            Self::St | Self::Ldm | Self::Add | Self::Sub
+                | Self::And | Self::Or | Self::Xor | Self::Shl | Self::Shr
+                | Self::Eq | Self::Lt | Self::Gt | Self::Not => 3,
+            Self::Dup | Self::Swap             =>   2,
             Self::Call | Self::Ret             =>  20,
             Self::Jmp | Self::Jz              =>   4,
             Self::Alloc                        => 300,

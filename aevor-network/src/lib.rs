@@ -102,8 +102,10 @@ pub mod prelude {
         TopologyUpdate, PrivacyPreservingTopology,
     };
     pub use crate::routing::{
-        Router, RoutingTable, RoutePath, GeographicRoute,
+        Router, RoutingTable, RoutePath,
         TopologyAwareRouter, PrivacyPreservingRouter,
+        PeerLatencyTracker, DiverseLowLatencySelector, PeerSelection,
+        diversity_key_from_endpoint,
     };
     pub use crate::privacy::{
         NetworkPrivacy, TrafficObfuscation, MetadataShield,
@@ -121,10 +123,7 @@ pub mod prelude {
         DataAvailability, ErasureCode, ErasureConfig, AvailabilitySample,
         DataReconstruction,
     };
-    pub use crate::geographic::{
-        GeographicRegion, RegionConfig, LatencyMatrix, GeoRouter,
-        GeographicDistribution,
-    };
+    pub use crate::geographic::GeographicRegion;
     pub use crate::{NetworkError, NetworkResult};
 }
 

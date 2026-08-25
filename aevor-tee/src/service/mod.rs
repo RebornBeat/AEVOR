@@ -218,6 +218,11 @@ impl CrossNetworkServiceCoordinator {
 /// Declared capability of a TEE service provider (validator side).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ServiceCapability {
+    /// The validator providing this capability. Previously absent entirely
+    /// (§17.199) — `TeeServiceAllocator::allocate` had no way to report who
+    /// actually provides an allocated service, so it hardcoded
+    /// `Hash256::ZERO` regardless of which provider matched.
+    pub provider: aevor_core::primitives::ValidatorId,
     /// Type of service this provider offers.
     pub service_type: TeeServiceType,
     /// Hardware platform backing this capability.
@@ -287,11 +292,20 @@ impl TeeServiceHandle {
 /// Allocates TEE services from known validator providers.
 pub struct TeeServiceAllocator {
     known_providers: Vec<ServiceCapability>,
+    /// Monotonic counter, real state (§17.199) — the previous
+    /// implementation hardcoded every allocation's handle id to the same
+    /// constant (`Hash256([1u8; 32])`), meaning every single allocation
+    /// this allocator ever granted was indistinguishable from every other
+    /// one. Incremented on every successful allocation; hashed together
+    /// with the request and provider so the id is both unique and
+    /// tamper-evident (a caller cannot claim a handle for a different
+    /// request than it actually received).
+    next_allocation_seq: u64,
 }
 
 impl TeeServiceAllocator {
     /// Create an allocator with no registered providers.
-    pub fn new() -> Self { Self { known_providers: Vec::new() } }
+    pub fn new() -> Self { Self { known_providers: Vec::new(), next_allocation_seq: 0 } }
 
     /// Register a new provider capability (called when validators announce services).
     pub fn register_provider(&mut self, cap: ServiceCapability) {
@@ -303,7 +317,7 @@ impl TeeServiceAllocator {
     /// # Errors
     /// Returns `TeeError::AllocationFailed` if no registered provider satisfies
     /// the service type, memory, and price constraints of the request.
-    pub fn allocate(&self, request: &TeeServiceRequest) -> TeeResult<TeeServiceResponse> {
+    pub fn allocate(&mut self, request: &TeeServiceRequest) -> TeeResult<TeeServiceResponse> {
         let provider = self.known_providers.iter()
             .find(|p| {
                 p.service_type == request.service_type
@@ -314,8 +328,22 @@ impl TeeServiceAllocator {
                 reason: "no suitable provider found".into(),
             })?;
 
+        // Real, unique handle id (§17.199) — a monotonic sequence number,
+        // domain-separated and hashed together with the request and the
+        // matched provider, not a hardcoded constant. Every allocation
+        // this allocator ever grants is now genuinely distinguishable
+        // from every other one.
+        let seq = self.next_allocation_seq;
+        self.next_allocation_seq += 1;
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-tee-allocation-v1");
+        hasher.update(&seq.to_be_bytes());
+        hasher.update(&request.requestor.0);
+        hasher.update(&provider.provider.0);
+        let handle_id = hasher.finalize().0;
+
         let handle = TeeServiceHandle {
-            id: Hash256([1u8; 32]),
+            id: handle_id,
             service_type: provider.service_type,
             platform: provider.platform,
             valid_until_round: u64::MAX,
@@ -323,7 +351,10 @@ impl TeeServiceAllocator {
 
         Ok(TeeServiceResponse {
             handle,
-            provider_validator: Hash256::ZERO,
+            // The genuine matched provider (§17.199) — previously always
+            // Hash256::ZERO regardless of which provider was actually
+            // matched, because ServiceCapability had no field to report.
+            provider_validator: provider.provider,
             platform: provider.platform,
             allocated_memory_bytes: request.min_memory_bytes,
             price_per_request_nano: provider.price_per_request_nano,
@@ -468,7 +499,7 @@ mod tests {
 
     #[test]
     fn allocator_returns_error_with_no_providers() {
-        let allocator = TeeServiceAllocator::new();
+        let mut allocator = TeeServiceAllocator::new();
         let req = make_request(TeeServiceType::Compute);
         assert!(allocator.allocate(&req).is_err());
     }
@@ -477,6 +508,7 @@ mod tests {
     fn allocator_returns_handle_when_provider_matches() {
         let mut allocator = TeeServiceAllocator::new();
         allocator.register_provider(ServiceCapability {
+            provider: Hash256([9u8; 32]),
             service_type: TeeServiceType::Compute,
             platform: TeePlatform::IntelSgx,
             max_memory_bytes: 128 * 1024,
@@ -486,6 +518,45 @@ mod tests {
         let req = make_request(TeeServiceType::Compute);
         let resp = allocator.allocate(&req).unwrap();
         assert!(resp.handle.is_valid(0));
+    }
+
+    #[test]
+    fn allocate_reports_the_genuine_matched_provider_not_a_placeholder() {
+        // §17.199: previously always Hash256::ZERO regardless of which
+        // provider was actually matched.
+        let mut allocator = TeeServiceAllocator::new();
+        let real_provider = Hash256([0x42; 32]);
+        allocator.register_provider(ServiceCapability {
+            provider: real_provider,
+            service_type: TeeServiceType::Storage,
+            platform: TeePlatform::AmdSev,
+            max_memory_bytes: 64 * 1024,
+            max_concurrent: 2,
+            price_per_request_nano: 50,
+        });
+        let req = make_request(TeeServiceType::Storage);
+        let resp = allocator.allocate(&req).unwrap();
+        assert_eq!(resp.provider_validator, real_provider, "the real matched provider must be reported, not a hardcoded placeholder");
+    }
+
+    #[test]
+    fn two_genuine_allocations_get_two_genuinely_different_handle_ids() {
+        // §17.199: previously every allocation this allocator ever granted
+        // hardcoded the same constant handle id (Hash256([1u8; 32])),
+        // making every allocation indistinguishable from every other one.
+        let mut allocator = TeeServiceAllocator::new();
+        allocator.register_provider(ServiceCapability {
+            provider: Hash256([7u8; 32]),
+            service_type: TeeServiceType::Compute,
+            platform: TeePlatform::IntelSgx,
+            max_memory_bytes: 128 * 1024,
+            max_concurrent: 10,
+            price_per_request_nano: 100,
+        });
+        let req = make_request(TeeServiceType::Compute);
+        let first = allocator.allocate(&req).unwrap();
+        let second = allocator.allocate(&req).unwrap();
+        assert_ne!(first.handle.id, second.handle.id, "two genuinely separate allocations must never share a handle id, even for the identical request");
     }
 
     #[test]

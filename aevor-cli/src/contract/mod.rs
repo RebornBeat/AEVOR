@@ -40,20 +40,6 @@ pub struct InvokeArgs {
     pub key_file: Option<std::path::PathBuf>,
 }
 
-/// Parse a 64-character hex string into a 32-byte array — shared by
-/// `address` and every `--read`/`--write` entry, so all three fail the
-/// same clean, local way on malformed input.
-fn parse_hex32(field: &str, s: &str) -> CliResult<[u8; 32]> {
-    let bytes = hex::decode(s).map_err(|e| CliError::InvalidArgument {
-        arg: field.to_string(),
-        reason: format!("'{s}' is not valid hex: {e}"),
-    })?;
-    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| CliError::InvalidArgument {
-        arg: field.to_string(),
-        reason: format!("'{s}' must decode to exactly 32 bytes (64 hex characters), got {}", bytes.len()),
-    })
-}
-
 #[derive(Debug, Subcommand)]
 pub enum ContractCommand {
     /// Deploy a contract as a real, gossiped `Deploy` transaction (§17.109/
@@ -132,16 +118,16 @@ impl ContractCommand {
                     arg: "bytecode_file".to_string(),
                     reason: format!("does not decode: {e}"),
                 })?;
-                let target = aevor_core::primitives::Address(parse_hex32("address", &args.address)?);
+                let target = aevor_core::primitives::Address(crate::parse_hex32("address", &args.address)?);
                 let code_id = aevor_vm::cross_contract::contract_code_object_id(&target);
 
                 let mut reads = vec![code_id];
                 for (i, r) in args.reads.iter().enumerate() {
-                    reads.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(parse_hex32(&format!("--read[{i}]"), r)?)));
+                    reads.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(crate::parse_hex32(&format!("--read[{i}]"), r)?)));
                 }
                 let mut writes = Vec::new();
                 for (i, w) in args.writes.iter().enumerate() {
-                    writes.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(parse_hex32(&format!("--write[{i}]"), w)?)));
+                    writes.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(crate::parse_hex32(&format!("--write[{i}]"), w)?)));
                 }
 
                 let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
@@ -354,21 +340,6 @@ mod tests {
         use aevor_crypto::agility::verify_transaction;
         let signed = build_invoke_transaction(&wallet(), vec![9], &[], &[]);
         assert!(verify_transaction(&signed));
-    }
-
-    #[test]
-    fn parse_hex32_round_trips_a_real_address() {
-        let addr = aevor_core::primitives::Address([0xAB; 32]);
-        let hex_str = hex::encode(addr.0);
-        let parsed = parse_hex32("address", &hex_str).unwrap();
-        assert_eq!(parsed, addr.0);
-    }
-
-    #[test]
-    fn parse_hex32_rejects_non_hex_and_wrong_length() {
-        assert!(parse_hex32("address", "not hex at all!!").is_err());
-        assert!(parse_hex32("address", "ab").is_err(), "too short (1 byte, not 32) must be rejected");
-        assert!(parse_hex32("address", &"ab".repeat(33)).is_err(), "too long (33 bytes) must be rejected");
     }
 
     #[test]

@@ -12,6 +12,7 @@ members = [
     "aevor-dag",
     "aevor-storage",
     "aevor-vm",
+    "aevor-ir",
     "aevor-execution",
     # PATH 2: Network + Security
     "aevor-network",
@@ -56,6 +57,7 @@ aevor-consensus = { path = "aevor-consensus" }
 aevor-dag       = { path = "aevor-dag" }
 aevor-storage   = { path = "aevor-storage" }
 aevor-vm        = { path = "aevor-vm" }
+aevor-ir        = { path = "aevor-ir" }
 aevor-execution = { path = "aevor-execution" }
 aevor-network   = { path = "aevor-network" }
 aevor-security  = { path = "aevor-security" }

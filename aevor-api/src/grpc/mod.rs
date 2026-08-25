@@ -273,6 +273,37 @@ mod tests {
         fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
             Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
         }
+        fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+            Ok(aevor_core::primitives::Amount::ZERO)
+        }
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            Ok(None)
+        }
+        fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
+            Ok(true)
+        }
+
+        fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+            Ok(aevor_tee::service::TeeServiceResponse {
+                handle: aevor_tee::service::TeeServiceHandle {
+                    id: aevor_core::primitives::Hash256([9u8; 32]),
+                    service_type: req.service_type,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    valid_until_round: u64::MAX,
+                },
+                provider_validator: aevor_core::primitives::Hash256([8u8; 32]),
+                platform: aevor_core::tee::TeePlatform::IntelSgx,
+                allocated_memory_bytes: req.min_memory_bytes,
+                price_per_request_nano: 1,
+                quality: aevor_tee::service::ServiceQuality {
+                    latency_ms: 1,
+                    availability_pct: 100,
+                    security_level: req.required_security_level,
+                    platform: aevor_core::tee::TeePlatform::IntelSgx,
+                    measured_throughput_rps: 0,
+                },
+            })
+        }
         fn query_object(&self, _id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
             if self.verifying {
                 let key = vec![1u8];

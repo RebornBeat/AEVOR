@@ -113,6 +113,90 @@ impl SignedStakeRequest {
     }
 }
 
+/// A validator's signed declaration that it provides a TEE service
+/// capability (`z12`, §17.200) — mirrors [`SignedStakeRequest`]'s pattern
+/// exactly: the provider identity in the resulting `ServiceCapability`
+/// must be cryptographically proven, the same "ownership-proof" principle
+/// every other mutation in this system already requires, not a claimed
+/// field a caller could put anyone's address into.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignedTeeProviderRequest {
+    pub sender_public_key: aevor_core::crypto::MultiPublicKey,
+    pub service_type: aevor_core::tee::TeeServiceType,
+    pub platform: aevor_core::tee::TeePlatform,
+    pub max_memory_bytes: usize,
+    pub max_concurrent: usize,
+    pub price_per_request_nano: u64,
+    /// A caller-chosen nonce — domain separation, matching
+    /// [`SignedStakeRequest::nonce`]'s own honestly-stated scope (not yet
+    /// full replay protection).
+    pub nonce: u64,
+    pub signature: aevor_core::crypto::MultiSignature,
+}
+
+impl SignedTeeProviderRequest {
+    /// The exact bytes a real `Signer` should sign — domain-separated by a
+    /// fixed tag, every declared capability field, and the nonce.
+    #[must_use]
+    pub fn signing_bytes(
+        service_type: aevor_core::tee::TeeServiceType,
+        platform: aevor_core::tee::TeePlatform,
+        max_memory_bytes: usize,
+        max_concurrent: usize,
+        price_per_request_nano: u64,
+        nonce: u64,
+    ) -> Vec<u8> {
+        let mut b = Vec::with_capacity(48);
+        b.extend_from_slice(b"AEVOR_TEE_PROVIDER_V1");
+        b.extend_from_slice(&(service_type as u8).to_le_bytes());
+        b.extend_from_slice(&(platform as u8).to_le_bytes());
+        b.extend_from_slice(&max_memory_bytes.to_le_bytes());
+        b.extend_from_slice(&max_concurrent.to_le_bytes());
+        b.extend_from_slice(&price_per_request_nano.to_le_bytes());
+        b.extend_from_slice(&nonce.to_le_bytes());
+        b
+    }
+
+    /// Build and sign a real TEE provider registration with any real
+    /// `Signer` — the same trait wallets already use to sign transactions
+    /// and stake requests.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign<S: aevor_crypto::agility::Signer>(
+        wallet: &S,
+        service_type: aevor_core::tee::TeeServiceType,
+        platform: aevor_core::tee::TeePlatform,
+        max_memory_bytes: usize,
+        max_concurrent: usize,
+        price_per_request_nano: u64,
+        nonce: u64,
+    ) -> Self {
+        let message = Self::signing_bytes(service_type, platform, max_memory_bytes, max_concurrent, price_per_request_nano, nonce);
+        Self {
+            sender_public_key: wallet.public_key_multi(),
+            service_type,
+            platform,
+            max_memory_bytes,
+            max_concurrent,
+            price_per_request_nano,
+            nonce,
+            signature: wallet.sign_message(&message),
+        }
+    }
+
+    /// Verify this request's signature and derive the real, proven address
+    /// of the validator declaring this capability — `None` if the
+    /// signature does not verify.
+    #[must_use]
+    pub fn verify_and_derive_address(&self) -> Option<aevor_core::primitives::Address> {
+        let message = Self::signing_bytes(self.service_type, self.platform, self.max_memory_bytes, self.max_concurrent, self.price_per_request_nano, self.nonce);
+        if !aevor_crypto::agility::verify_multi(&message, &self.signature, &self.sender_public_key).is_valid() {
+            return None;
+        }
+        Some(aevor_crypto::agility::derive_address(&self.sender_public_key))
+    }
+}
+
 /// A validator's current, real state — the response to
 /// [`NodeRequest::ValidatorStatus`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,10 +219,30 @@ pub enum NodeRequest {
     Submit(SignedTransaction),
     /// Query for an object's inclusion proof.
     Query(ObjectId),
+    /// Query an account's current real balance (Subject 2, §17.196) — the
+    /// missing external CLI/API piece the checklist itself named; the
+    /// engine-side `NodeEngine::balance_of` this wraps already existed.
+    Balance(aevor_core::primitives::Address),
+    /// The height a transaction was genuinely included at, if this node
+    /// has seen it (Subject 2, §17.197) — the honest, single-node piece
+    /// of "confirmation tracking"; see `NodeEngine::transaction_height`'s
+    /// own doc for why full multi-validator confirmation against the four
+    /// security levels is a separate, currently-blocked question.
+    TransactionStatus(aevor_core::primitives::Hash256),
     /// A signed staking operation (§17.150) — stake, unstake, or register as
     /// a validator. See [`SignedStakeRequest`]'s own doc for why this must
     /// be signed rather than a bare address.
     Stake(SignedStakeRequest),
+    /// A validator's signed declaration that it provides a TEE service
+    /// capability (`z12`, §17.200). See [`SignedTeeProviderRequest`]'s own
+    /// doc for why this must be signed rather than a claimed address.
+    RegisterTeeProvider(SignedTeeProviderRequest),
+    /// A client's request to allocate a TEE service instance from a
+    /// registered provider (`z12`, §17.200). Not signed: allocation is a
+    /// match-and-quote operation against already-registered, already-
+    /// proven providers — it commits no funds and grants no capability
+    /// the requestor didn't already have the right to ask for.
+    AllocateTeeService(aevor_tee::service::TeeServiceRequest),
     /// Look up a validator's current real state by address.
     ValidatorStatus(aevor_core::primitives::Address),
     /// Every address with a currently nonzero stake.
@@ -160,8 +264,21 @@ pub enum NodeResponse {
     Submit(SubmitResponse),
     /// Result of a query (inclusion proof, or `None` if absent).
     Query(Option<MerkleProof>),
+    /// An account's current real balance — zero if never funded, matching
+    /// `NodeEngine::balance_of`'s own semantics exactly.
+    Balance(aevor_core::primitives::Amount),
+    /// The height a transaction was included at, or `None` if this node
+    /// never processed it.
+    TransactionStatus(Option<u64>),
     /// Result of a staking operation — `true` on success.
     Stake(bool),
+    /// Result of a TEE provider registration — `true` on success (the
+    /// signature verified and the capability was registered).
+    RegisterTeeProvider(bool),
+    /// A genuine allocation — see [`NodeRequest::AllocateTeeService`]'s
+    /// doc. Failure to find a matching provider surfaces as
+    /// [`NodeResponse::Error`], matching every other fallible request.
+    AllocateTeeService(aevor_tee::service::TeeServiceResponse),
     /// A validator's current state, or `None` if it has no stake at all.
     ValidatorStatus(Option<ValidatorStatusReply>),
     /// Every currently-staked validator.
@@ -355,6 +472,46 @@ impl NodeConnection for TcpNodeConnection {
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse {
                 reason: format!("unexpected {other:?} response to query"),
+            }),
+        }
+    }
+
+    fn balance(&self, address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
+        match self.round_trip(&NodeRequest::Balance(address))? {
+            NodeResponse::Balance(amount) => Ok(amount),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse {
+                reason: format!("unexpected {other:?} response to balance query"),
+            }),
+        }
+    }
+
+    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        match self.round_trip(&NodeRequest::TransactionStatus(hash))? {
+            NodeResponse::TransactionStatus(height) => Ok(height),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse {
+                reason: format!("unexpected {other:?} response to transaction status query"),
+            }),
+        }
+    }
+
+    fn register_tee_provider(&mut self, req: &SignedTeeProviderRequest) -> ClientResult<bool> {
+        match self.round_trip(&NodeRequest::RegisterTeeProvider(req.clone()))? {
+            NodeResponse::RegisterTeeProvider(ok) => Ok(ok),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse {
+                reason: format!("unexpected {other:?} response to TEE provider registration"),
+            }),
+        }
+    }
+
+    fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse> {
+        match self.round_trip(&NodeRequest::AllocateTeeService(req.clone()))? {
+            NodeResponse::AllocateTeeService(resp) => Ok(resp),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse {
+                reason: format!("unexpected {other:?} response to TEE service allocation"),
             }),
         }
     }

@@ -291,7 +291,8 @@ mod tests {
     fn network_security_monitor_reports_status() {
         use network_security::NetworkSecurityMonitor;
         let monitor = NetworkSecurityMonitor::new(100, aevor_core::primitives::Amount::ZERO, 8);
-        let status = monitor.status(100, 10);
+        let diverse_keys: Vec<aevor_core::primitives::Hash256> = (0..10u8).map(|i| aevor_core::primitives::Hash256([i; 32])).collect();
+        let status = monitor.status(100, &diverse_keys);
         // Status should always return a valid value
         let _ = status;
     }

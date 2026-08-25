@@ -43,6 +43,37 @@ pub trait NodeConnection {
     /// # Errors
     /// Returns a client error if the underlying transport fails.
     fn query_object(&self, id: ObjectId) -> ClientResult<Option<MerkleProof>>;
+
+    /// An account's current real balance (Subject 2, §17.196) — zero if
+    /// never funded.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn balance(&self, address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount>;
+
+    /// The height a transaction was genuinely included at, if this node
+    /// has seen it (Subject 2, §17.197) — `None` otherwise.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>>;
+
+    /// Register a real, signature-verified TEE service provider capability
+    /// (`z12`, §17.200) — `Ok(true)` if the signature verified and the
+    /// capability was registered, `Ok(false)` if the signature did not
+    /// verify.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn register_tee_provider(&mut self, req: &crate::transport::SignedTeeProviderRequest) -> ClientResult<bool>;
+
+    /// Attempt to allocate a TEE service instance from a registered
+    /// provider (`z12`, §17.200).
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails, or if no
+    /// registered provider matches the request.
+    fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse>;
 }
 
 /// A client that submits transactions and queries verified state from a node.

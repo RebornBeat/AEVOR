@@ -19,6 +19,7 @@ aevor-wallet = { workspace = true }
 aevor-core   = { workspace = true }
 aevor-consensus = { workspace = true }
 aevor-crypto = { workspace = true }
+aevor-tee = { workspace = true }
 aevor-client = { workspace = true }
 aevor-vm     = { workspace = true }
 serde        = { workspace = true }
