@@ -24,6 +24,19 @@ pub struct ConsensusConfig {
     /// network participation. Operators may raise or lower this value through
     /// governance. Validators beyond this limit are queued and rotate in as
     /// others leave, preserving open participation.
+    ///
+    /// **Not currently enforced anywhere (§17.205), confirmed by direct
+    /// search — stated honestly rather than left implied as active
+    /// policy.** `register_validator` performs no check against this
+    /// value; the active set is, today, effectively uncapped by omission
+    /// rather than by design. Whether a real cap should exist depends on
+    /// the real consensus algorithm's messaging complexity at genuinely
+    /// large scale, which has not yet been measured (the same real-
+    /// hardware, multi-node dependency `WU-16`'s threshold tuning is
+    /// already gated on) — left unenforced deliberately rather than
+    /// picking an arbitrary number now, since a validator-set restriction
+    /// is a real, live-network-affecting behavior change, not something
+    /// to introduce speculatively alongside a documentation pass.
     pub max_validators: usize,
     /// Number of blocks per epoch.
     pub blocks_per_epoch: u64,

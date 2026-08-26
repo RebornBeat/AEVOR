@@ -261,11 +261,28 @@ impl NodeOrchestrator {
         };
 
         // Real peer-to-peer sync (§17.154) — only when both a gossip
-        // address and at least one peer are configured; otherwise this
-        // node runs standalone, exactly as every node in this build has
-        // until now.
-        let sync = match (&self.config.gossip_addr, self.config.peers.is_empty()) {
-            (Some(gossip_addr), false) => {
+        // address is configured — a peer LIST may legitimately be empty
+        // (§17.204/WU-25): `RoundConfig::expected_lanes` is
+        // `peer_addrs.len() + 1`, so a genuine solo validator with zero
+        // configured peers gets `expected_lanes == 1`, which its own
+        // single lane immediately satisfies — no waiting, no quorum
+        // question, correct for N=1 by the same formula that already
+        // handles N>1 correctly. The previous, stricter gate
+        // (`!peers.is_empty()`) meant a node run with no peers configured
+        // — the ordinary way to test or run a single-validator chain —
+        // never called `run_continuous` at all: not a quorum bug, not a
+        // staking issue, nothing ever attempted a round in the first
+        // place. Confirmed this was the actual cause of a deployed
+        // transaction's `included_at_height` staying `null` forever, by
+        // direct trace: the default config leaves `gossip_addr` at `None`,
+        // so a plain `aevor-node` invocation with no explicit peer/gossip
+        // setup never enters this branch either way, gate or no gate —
+        // an operator must still explicitly configure `gossip_addr` (even
+        // for solo use) to opt this node into producing rounds at all,
+        // which remains a deliberate, sensible bar: a pure query/light
+        // node should not spontaneously start producing blocks.
+        let sync = match &self.config.gossip_addr {
+            Some(gossip_addr) => {
                 let bind_addr: std::net::SocketAddr =
                     gossip_addr.parse().map_err(|e| NodeError::InvalidConfiguration {
                         node_type: format!("{}", self.config.mode),

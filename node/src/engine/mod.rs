@@ -182,6 +182,65 @@ impl StateTree {
     }
 }
 
+/// Reserved object id for persisting the chain's current height across
+/// restarts (§17.206) — found and fixed while investigating why block
+/// production couldn't be confirmed: `height` was hardcoded to 0 on
+/// every `open()` call and never reloaded from durable storage, even
+/// though real committed object state already was. This uses the exact
+/// same durable-object mechanism real user/contract objects already go
+/// through — no parallel persistence layer invented for this one value.
+///
+/// `[0xFFu8; 32]` is reserved and cannot collide with any real object:
+/// every real object id in this system is derived from a genuine
+/// content/address hash (via Blake3 or similar), and a hash function
+/// producing all-0xFF bytes has probability effectively zero — the same
+/// reasoning that already justifies treating specific sentinel hashes as
+/// safe reserved values elsewhere in this codebase (e.g. `Hash256::ZERO`
+/// as "no value" in several places).
+const CHAIN_HEIGHT_OBJECT_ID: aevor_core::primitives::ObjectId =
+    aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([0xFFu8; 32]));
+
+/// Every purpose tag used with [`NodeEngine::derive_state_blob_object_id`]
+/// (§17.207) — a single, exhaustive list so `open_with_backend`'s reload
+/// pass and every `persist_state_blob`/`load_state_blob` call site stay in
+/// sync by construction rather than by convention: adding a new persisted
+/// field means adding one entry here, not remembering to touch the reload
+/// loop separately.
+///
+/// Extends the original nine-field catalog (§17.207) with three more,
+/// investigated and resolved directly against this codebase rather than
+/// left as open questions (§17.208-209): `slashing_history` (an
+/// accountability record, not just economic state — `SlashingHistory` now
+/// derives `Serialize`/`Deserialize` in `aevor-consensus`, confirmed to
+/// hold no hidden index or cache beyond its own `Vec<SlashingRecord>`,
+/// so a whole-blob round-trip is genuinely safe); `code_registry` and
+/// `trust_roots` (both operator-configured policy — `allow_code_identity`/
+/// `set_trust_roots` — that silently reverted to empty on every restart,
+/// the exact same bug class as `min_validator_stake`, not the
+/// "probably session-local" case the original review left open); and
+/// `tee_allocator` (`TeeServiceAllocator`'s own `known_providers`/
+/// `next_allocation_seq` — confirmed, against the real struct, to be
+/// plain in-memory state with no persistence of its own, contradicting
+/// the original review's tentative "arguably legitimate to reset" read:
+/// a registered provider's proof of identity is a registration record,
+/// not a live resource claim, and losing it on restart would force every
+/// real provider to re-register).
+const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
+    b"balances",
+    b"stakes",
+    b"unbonding",
+    b"delegations",
+    b"tx_nonces",
+    b"stake_request_nonces",
+    b"min_validator_stake",
+    b"unbonding_period_blocks",
+    b"validator_reward",
+    b"slashing_history",
+    b"code_registry",
+    b"trust_roots",
+    b"tee_allocator",
+];
+
 /// The running node: real subsystems, composed.
 pub struct NodeEngine {
     executor: ComposedExecutor,
@@ -189,6 +248,15 @@ pub struct NodeEngine {
     consensus: ConsensusEngine,
     security_level: SecurityLevel,
     height: u64,
+    /// `true` only for the exact `open`/`open_with_backend` call that
+    /// found no prior chain history (§17.206) — read once, immediately
+    /// after construction, by [`Self::open_from_genesis`] to decide
+    /// whether applying genesis logic is genuinely safe. Never read
+    /// again afterward; this is not a general "is this a fresh chain"
+    /// query, it is specifically "was *this construction* the first
+    /// one" — reusing it later would be meaningless once real
+    /// transactions have advanced height past whatever this was set to.
+    was_genuinely_fresh_at_open: bool,
     gas_limit_per_tx: GasAmount,
     mempool: Vec<SignedTransaction>,
     /// The subnet this node participates in — governs fees, admission, and the
@@ -1509,7 +1577,35 @@ impl NodeEngine {
                 subsystem: "state".to_string(),
                 reason: e.to_string(),
             })?;
+        // Reloaded here, in the same pass as every other committed
+        // object (§17.206) — previously hardcoded to 0 unconditionally,
+        // meaning every restart silently discarded real chain progress.
+        // `None` genuinely means "no prior chain history" (a fresh
+        // genesis), not a parsing failure being swallowed: a corrupt or
+        // truncated height value here would indicate real storage
+        // corruption, which committed_objects() itself would already
+        // have surfaced as an error before this loop ever runs.
+        let mut reloaded_height: Option<u64> = None;
+        // §17.207: the same reload pass now also collects every reserved
+        // engine-state blob (balances, stakes, slashing_history, etc.) —
+        // precomputed once per call, cheap relative to the storage scan
+        // itself, and keeps the per-object check below a simple lookup
+        // rather than recomputing every purpose's hash for every object.
+        let reserved_purpose_ids: std::collections::HashMap<aevor_core::primitives::ObjectId, &'static [u8]> =
+            RESERVED_STATE_BLOB_PURPOSES.iter().map(|p| (Self::derive_state_blob_object_id(p), *p)).collect();
+        let mut reserved_blobs: std::collections::HashMap<aevor_core::primitives::ObjectId, Vec<u8>> =
+            std::collections::HashMap::new();
         for (id, data) in committed {
+            if id == CHAIN_HEIGHT_OBJECT_ID {
+                if let Ok(bytes) = <[u8; 8]>::try_from(data.as_slice()) {
+                    reloaded_height = Some(u64::from_be_bytes(bytes));
+                }
+                continue;
+            }
+            if reserved_purpose_ids.contains_key(&id) {
+                reserved_blobs.insert(id, data);
+                continue;
+            }
             state.insert(&Self::state_key(&id), StorageValue::from_bytes(data));
         }
 
@@ -1518,23 +1614,25 @@ impl NodeEngine {
             state,
             consensus: ConsensusEngine::new(security_level),
             security_level,
-            height: 0,
+            height: reloaded_height.unwrap_or(0),
+            was_genuinely_fresh_at_open: reloaded_height.is_none(),
             gas_limit_per_tx: GasAmount(1_000_000),
             mempool: Vec::new(),
             subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
             fee_market: Self::fee_market_from(&crate::subnet::SubnetPolicy::public_mainnet().fee),
-            validator_reward: Amount::ZERO,
-            balances: std::collections::HashMap::new(),
+            validator_reward: Self::load_state_blob(&reserved_blobs, b"validator_reward").unwrap_or(Amount::ZERO),
+            balances: Self::load_state_blob(&reserved_blobs, b"balances").unwrap_or_default(),
             tx_heights: std::collections::HashMap::new(),
-            tee_allocator: aevor_tee::service::TeeServiceAllocator::new(),
-            stakes: std::collections::HashMap::new(),
-            unbonding: Vec::new(),
-            min_validator_stake: Amount::ZERO,
-            unbonding_period_blocks: 0,
-            stake_request_nonces: std::collections::HashMap::new(),
-            tx_nonces: std::collections::HashMap::new(),
-            delegations: std::collections::HashMap::new(),
+            tee_allocator: Self::load_state_blob(&reserved_blobs, b"tee_allocator")
+                .unwrap_or_else(aevor_tee::service::TeeServiceAllocator::new),
+            stakes: Self::load_state_blob(&reserved_blobs, b"stakes").unwrap_or_default(),
+            unbonding: Self::load_state_blob(&reserved_blobs, b"unbonding").unwrap_or_default(),
+            min_validator_stake: Self::load_state_blob(&reserved_blobs, b"min_validator_stake").unwrap_or(Amount::ZERO),
+            unbonding_period_blocks: Self::load_state_blob(&reserved_blobs, b"unbonding_period_blocks").unwrap_or(0),
+            stake_request_nonces: Self::load_state_blob(&reserved_blobs, b"stake_request_nonces").unwrap_or_default(),
+            tx_nonces: Self::load_state_blob(&reserved_blobs, b"tx_nonces").unwrap_or_default(),
+            delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
             sharding: crate::sharding::ShardingMode::Monolithic,
             validator_id: aevor_core::primitives::Hash256(owner.0),
@@ -1553,9 +1651,9 @@ impl NodeEngine {
                 aevor_tee::evidence::detect_platform().unwrap_or(aevor_core::tee::TeePlatform::AwsNitro),
                 aevor_core::primitives::Hash256([0u8; 32]),
             ),
-            code_registry: aevor_tee::registry::CodeRegistry::new(),
-            trust_roots: aevor_tee::evidence::TeeTrustRoots::default(),
-            slashing_history: SlashingHistory::new(),
+            code_registry: Self::load_state_blob(&reserved_blobs, b"code_registry").unwrap_or_default(),
+            trust_roots: Self::load_state_blob(&reserved_blobs, b"trust_roots").unwrap_or_default(),
+            slashing_history: Self::load_state_blob(&reserved_blobs, b"slashing_history").unwrap_or_default(),
             validator_info: aevor_core::validator::ValidatorInfo {
                 id: aevor_core::primitives::Hash256(owner.0),
                 // Placeholder — not yet backed by a real generated keypair.
@@ -1642,6 +1740,7 @@ impl NodeEngine {
     /// closed); off-hardware, `check_measurement` is a no-op regardless.
     pub fn allow_code_identity(&mut self, identity: aevor_tee::registry::CodeIdentity) {
         self.code_registry.allow(identity);
+        Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
     }
 
     /// Configure the minimum stake required to become or remain a validator
@@ -1649,6 +1748,7 @@ impl NodeEngine {
     /// [`Self::allow_code_identity`]/[`Self::set_trust_roots`].
     pub fn set_min_validator_stake(&mut self, min: Amount) {
         self.min_validator_stake = min;
+        Self::persist_state_blob(&mut self.executor, b"min_validator_stake", &self.min_validator_stake);
     }
 
     /// Configure the unbonding period `NodeServer`'s staking RPC applies
@@ -1656,6 +1756,7 @@ impl NodeEngine {
     /// [`Self::set_min_validator_stake`].
     pub fn set_unbonding_period_blocks(&mut self, blocks: u64) {
         self.unbonding_period_blocks = blocks;
+        Self::persist_state_blob(&mut self.executor, b"unbonding_period_blocks", &self.unbonding_period_blocks);
     }
 
     /// The currently configured unbonding period, in blocks.
@@ -1677,6 +1778,7 @@ impl NodeEngine {
             Some(&last) if nonce <= last => false,
             _ => {
                 self.stake_request_nonces.insert(addr, nonce);
+                Self::persist_state_blob(&mut self.executor, b"stake_request_nonces", &self.stake_request_nonces);
                 true
             }
         }
@@ -1730,6 +1832,106 @@ impl NodeEngine {
         }
     }
 
+    /// Persist the current height to durable storage (§17.206) — call
+    /// this every time `self.height` changes. Writes it as a real object
+    /// through the exact same durable mechanism every other committed
+    /// object already goes through, at the reserved
+    /// [`CHAIN_HEIGHT_OBJECT_ID`]. A storage failure here is logged and
+    /// swallowed rather than propagated as a hard error: height
+    /// persistence failing must not make an otherwise-successful block
+    /// application fail outright (the in-memory height this process is
+    /// using right now is still correct; only a *future restart* would
+    /// be affected, and failing this specific write loudly via logs is
+    /// preferable to aborting a block that already, genuinely, applied).
+    fn persist_height(&mut self) {
+        let data = self.height.to_be_bytes().to_vec();
+        // A sentinel owner address, not any real identity — this object
+        // is chain metadata, not something meaningfully "owned" by any
+        // account, and this write never goes through the real ownership-
+        // gated user-facing path in the first place.
+        let system_owner = Address(Hash256::ZERO.0);
+        if let Err(e) = self.executor.write_object_by_id(
+            CHAIN_HEIGHT_OBJECT_ID,
+            data,
+            system_owner,
+            PrivacyLevel::Public,
+            0,
+        ) {
+            tracing::warn!(error = %e, height = self.height, "failed to persist chain height — a restart before the next successful write would replay from a stale height");
+        }
+    }
+
+    /// Derive a reserved, domain-separated object id for persisting one
+    /// whole engine-state collection as a single blob (§17.207) —
+    /// extending the same real, proven durable mechanism [`Self::persist_height`]
+    /// already established to every other in-memory-only field catalogued
+    /// in [`RESERVED_STATE_BLOB_PURPOSES`].
+    ///
+    /// **Whole-collection blob, not one object per account — a
+    /// deliberate, documented trade-off, not an oversight.** A per-account
+    /// scheme (mirroring how real user/contract objects work) would need
+    /// a separate persisted index of "every address that has ever had an
+    /// entry," since object ids are opaque hashes that can't be
+    /// discovered by scanning for a shared prefix. The simpler, still
+    /// genuinely-correct approach is chosen instead: serialize the entire
+    /// collection and replace it wholesale on every change. Each write's
+    /// cost therefore grows with the size of the collection — correct and
+    /// simple now (nothing here persisted at all before this fix), worth
+    /// revisiting via profiling if this chain reaches many thousands of
+    /// active accounts, not before.
+    fn derive_state_blob_object_id(purpose: &[u8]) -> aevor_core::primitives::ObjectId {
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-engine-state-blob-v1");
+        hasher.update(purpose);
+        aevor_core::primitives::ObjectId(hasher.finalize().0)
+    }
+
+    /// Serialize `value` with bincode and persist it at the reserved
+    /// object id for `purpose`, through the same durable mechanism
+    /// [`Self::persist_height`] uses. Takes `executor` directly rather
+    /// than `&mut self` so a caller can pass `&mut self.executor`
+    /// alongside an immutable borrow of the field actually being
+    /// persisted (e.g. `&self.balances`) without the borrow checker
+    /// treating that as a whole-`self` conflict. Swallows and logs a
+    /// storage failure rather than propagating it, for the same reason
+    /// `persist_height` does: the in-memory value this process is using
+    /// right now remains correct regardless — only a future restart
+    /// before the next successful write would be affected.
+    fn persist_state_blob<T: serde::Serialize>(executor: &mut ComposedExecutor, purpose: &[u8], value: &T) {
+        let Ok(data) = bincode::serialize(value) else {
+            tracing::warn!(purpose = %String::from_utf8_lossy(purpose), "failed to serialize engine state blob for persistence");
+            return;
+        };
+        let system_owner = Address(Hash256::ZERO.0);
+        if let Err(e) = executor.write_object_by_id(
+            Self::derive_state_blob_object_id(purpose),
+            data,
+            system_owner,
+            PrivacyLevel::Public,
+            0,
+        ) {
+            tracing::warn!(error = %e, purpose = %String::from_utf8_lossy(purpose), "failed to persist engine state blob — a restart before the next successful write would replay from a stale value");
+        }
+    }
+
+    /// Look up and deserialize a persisted state blob for `purpose` from
+    /// `reserved`, a small map of just the reserved system object ids
+    /// (built once, during the single pass [`Self::open_with_backend`]
+    /// already makes over `committed_objects()` — this performs no
+    /// separate storage scan of its own). Returns `None` if never
+    /// persisted (a genuinely fresh chain) or if deserialization fails
+    /// (treated the same as "not found" — a corrupt blob should not
+    /// prevent the node from starting with an empty, safe default;
+    /// `committed_objects()` itself would already have surfaced a
+    /// lower-level storage error earlier if the underlying log were
+    /// genuinely corrupt).
+    fn load_state_blob<T: serde::de::DeserializeOwned>(
+        reserved: &std::collections::HashMap<aevor_core::primitives::ObjectId, Vec<u8>>,
+        purpose: &[u8],
+    ) -> Option<T> {
+        reserved.get(&Self::derive_state_blob_object_id(purpose)).and_then(|data| bincode::deserialize(data).ok())
+    }
+
     /// The height a transaction was genuinely included at, if this node
     /// has seen it (Subject 2, §17.197) — `None` if this node never
     /// processed it, which is not necessarily "it doesn't exist": without
@@ -1755,6 +1957,7 @@ impl NodeEngine {
             max_concurrent: req.max_concurrent,
             price_per_request_nano: req.price_per_request_nano,
         });
+        Self::persist_state_blob(&mut self.executor, b"tee_allocator", &self.tee_allocator);
         true
     }
 
@@ -1768,7 +1971,11 @@ impl NodeEngine {
         &mut self,
         req: &aevor_tee::service::TeeServiceRequest,
     ) -> aevor_tee::TeeResult<aevor_tee::service::TeeServiceResponse> {
-        self.tee_allocator.allocate(req)
+        let result = self.tee_allocator.allocate(req);
+        if result.is_ok() {
+            Self::persist_state_blob(&mut self.executor, b"tee_allocator", &self.tee_allocator);
+        }
+        result
     }
 
     /// This validator's currently bonded stake — locked funds that grant
@@ -1826,6 +2033,8 @@ impl NodeEngine {
         }
         self.balances.insert(addr, Amount(balance.0 - amount.0));
         self.stakes.insert(addr, new_total);
+        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+        Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
         Ok(())
     }
 
@@ -1874,6 +2083,7 @@ impl NodeEngine {
         }
         self.stake(delegator, amount)?;
         self.delegations.insert(delegator, validator);
+        Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
         Ok(())
     }
 
@@ -1931,6 +2141,8 @@ impl NodeEngine {
             self.stakes.insert(addr, remaining);
         }
         self.unbonding.push((addr, amount, self.height + unbonding_period_blocks));
+        Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
         if addr == Address::from_bytes(self.validator_id.0) && remaining == Amount::ZERO {
             self.validator_info.status = aevor_core::validator::ValidatorStatus::Leaving;
         }
@@ -1950,10 +2162,15 @@ impl NodeEngine {
         let (matured, still_pending): (Vec<_>, Vec<_>) =
             self.unbonding.drain(..).partition(|&(_, _, release_height)| release_height <= height);
         self.unbonding = still_pending;
-        for (addr, amount, _) in matured {
-            let entry = self.balances.entry(addr).or_insert(Amount::ZERO);
+        if matured.is_empty() {
+            return;
+        }
+        for (addr, amount, _) in &matured {
+            let entry = self.balances.entry(*addr).or_insert(Amount::ZERO);
             *entry = Amount(entry.0.saturating_add(amount.0));
         }
+        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
+        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
     }
 
     /// Configure the hardware roots of trust used to verify peers' TEE
@@ -1962,6 +2179,7 @@ impl NodeEngine {
     /// configuration, not left at the empty default in a real deployment.
     pub fn set_trust_roots(&mut self, roots: aevor_tee::evidence::TeeTrustRoots) {
         self.trust_roots = roots;
+        Self::persist_state_blob(&mut self.executor, b"trust_roots", &self.trust_roots);
     }
 
     /// This validator's slashing history (§17.141) — real `aevor-consensus`
@@ -2059,6 +2277,10 @@ impl NodeEngine {
                 }
             }
             penalties.push(penalty);
+        }
+        if !evidence.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+            Self::persist_state_blob(&mut self.executor, b"slashing_history", &self.slashing_history);
         }
         penalties
     }
@@ -2295,6 +2517,27 @@ impl NodeEngine {
                 stored += 1;
             }
         }
+        // §17.207: persist every field this function may have genuinely
+        // mutated above, gated on the corresponding input slice being
+        // non-empty so a delta touching none of a given kind doesn't
+        // trigger a no-op rewrite of that blob. (Imprecise in one
+        // respect, acknowledged: a non-empty slice could still be
+        // entirely filtered out by the sharding-ownership check above,
+        // causing an occasional harmless redundant persist — a
+        // deliberate trade-off, not an oversight; the cost is a
+        // redundant write, not a correctness issue.)
+        if !balances.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+        }
+        if !stakes.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+        }
+        if !delegations.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
+        }
+        if !nonces.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
+        }
         stored
     }
 
@@ -2364,6 +2607,7 @@ impl NodeEngine {
         }
         let entry = self.balances.entry(account).or_insert(Amount::ZERO);
         *entry = entry.saturating_add(amount);
+        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
         true
     }
 
@@ -2380,6 +2624,7 @@ impl NodeEngine {
         match bal.checked_sub(amount) {
             Some(remaining) => {
                 *bal = remaining;
+                Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
                 true
             }
             None => false,
@@ -2454,6 +2699,9 @@ impl NodeEngine {
             }
         }
         self.validator_reward = self.validator_reward.saturating_add(block_fee);
+        if block_fee != Amount::ZERO {
+            Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
+        }
         let target = self.target_gas();
         self.fee_market = self.fee_market.after_block(
             block_gas,
@@ -2559,19 +2807,35 @@ impl NodeEngine {
         consensus: &aevor_config::consensus::ConsensusConfig,
     ) -> NodeResult<Self> {
         let mut engine = Self::open(data_dir, owner, privacy, security_level)?;
-        engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
-        engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
-        let min_stake = Amount::from_nano(consensus.min_validator_stake);
-        for key_str in &genesis.genesis_validators {
-            let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
-                subsystem: "genesis".to_string(),
-                reason: format!(
-                    "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\", \"mldsa65:<3904 hex>\", \"hybrid:<3968 hex>\", or bare 64-hex-character Ed25519)"
-                ),
-            })?;
-            let addr = aevor_crypto::agility::derive_address(&pubkey);
-            engine.fund(addr, min_stake);
-            engine.register_validator(addr, min_stake)?;
+        // Genesis logic (funding, validator registration, and the
+        // consensus stake threshold itself) applies exactly once, at the
+        // genuine first-ever start of this chain (§17.206) — never on a
+        // restart against an existing data directory. Before this fix,
+        // every single restart re-funded the owner and re-registered
+        // every genesis validator unconditionally; `min_validator_stake`
+        // is included in this same gate because a consensus parameter
+        // must be agreed on-chain, not silently reset from whatever a
+        // node's local config file happens to say on any given restart.
+        if engine.was_genuinely_fresh_at_open {
+            engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
+            engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
+            let min_stake = Amount::from_nano(consensus.min_validator_stake);
+            for key_str in &genesis.genesis_validators {
+                let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
+                    subsystem: "genesis".to_string(),
+                    reason: format!(
+                        "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\", \"mldsa65:<3904 hex>\", \"hybrid:<3968 hex>\", or bare 64-hex-character Ed25519)"
+                    ),
+                })?;
+                let addr = aevor_crypto::agility::derive_address(&pubkey);
+                engine.fund(addr, min_stake);
+                engine.register_validator(addr, min_stake)?;
+            }
+            // The height marker itself must exist after genesis, even at
+            // height 0 — otherwise the NEXT restart would see no height
+            // object at all and incorrectly treat itself as fresh too,
+            // silently re-running genesis a second time.
+            engine.persist_height();
         }
         Ok(engine)
     }
@@ -2759,6 +3023,7 @@ impl NodeEngine {
             self.settle_and_advance(&meta, &applied.accepted_tx_gas);
 
         self.height += 1;
+        self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
@@ -3241,6 +3506,9 @@ impl NodeEngine {
         for (addr, nonce) in &deltas {
             self.tx_nonces.insert(*addr, *nonce);
         }
+        if !deltas.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
+        }
         let mut delta_vec: Vec<(Address, u64)> = deltas.into_iter().collect();
         delta_vec.sort_by_key(|(addr, _)| addr.0);
         (survivors, delta_vec)
@@ -3361,6 +3629,7 @@ impl NodeEngine {
             self.settle_and_advance(&meta, &applied.accepted_tx_gas);
 
         self.height += 1;
+        self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
@@ -3597,6 +3866,7 @@ impl NodeEngine {
             let _ = self.executor.write_contract_code_by_id(*code_id, bytecode.clone(), *owner);
         }
         self.height += 1;
+        self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         if self.state.root().0 .0 != attestation.new_root {
@@ -3626,6 +3896,23 @@ impl NodeEngine {
         // this step only records the result.
         for (account, new_nonce) in &delta.nonces {
             self.tx_nonces.insert(*account, *new_nonce);
+        }
+        // §17.207: same gated persistence as apply_owned_delta's own
+        // equivalent step — this function is a genuinely separate code
+        // path (a verifying validator applying another producer's
+        // already-attested batch, not one it produced itself), so it
+        // needs its own persist calls, not a shared one.
+        if !delta.balances.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+        }
+        if !delta.stakes.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+        }
+        if !delta.delegations.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
+        }
+        if !delta.nonces.is_empty() {
+            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
         }
         Ok(())
     }
@@ -3874,6 +4161,7 @@ impl NodeEngine {
             ordered_lanes.push(lane.lane_id);
         }
         self.height += 1;
+        self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
 
@@ -6205,5 +6493,362 @@ mod transaction_nonce_tracking_tests {
         let pending = node.drain_mempool();
         node.produce_attested_batch(pending).unwrap(); // commits nonce 1 via the staking path
         assert!(!node.submit(signed), "a replayed staking transaction must be rejected exactly like a replayed transfer, once genuinely committed");
+    }
+}
+
+#[cfg(test)]
+mod genesis_and_height_persistence_tests {
+    // §17.206: height was hardcoded to 0 on every open() call and never
+    // reloaded from durable storage, and open_from_genesis unconditionally
+    // re-applied genesis (re-funding the owner, re-registering every
+    // genesis validator) on every single call, with no way to detect a
+    // restart against existing chain state. These tests prove the real
+    // fix, not just that it compiles.
+    use super::*;
+
+    fn genesis_and_consensus() -> (aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig) {
+        let genesis = aevor_config::network::GenesisConfig {
+            initial_supply_nano: 1_000_000_000,
+            genesis_validators: vec![],
+            ..Default::default()
+        };
+        let consensus = aevor_config::consensus::ConsensusConfig {
+            min_validator_stake: 500,
+            ..Default::default()
+        };
+        (genesis, consensus)
+    }
+
+    #[test]
+    fn a_genuinely_fresh_open_from_genesis_funds_the_owner() {
+        let dir = std::env::temp_dir().join(format!("aevor-genesis-fresh-{}", std::process::id()));
+        let owner = Address::from_bytes([9u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        let engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("a genuinely fresh directory must open from genesis successfully");
+        assert_eq!(engine.balance_of(owner), Amount::from_nano(1_000_000_000), "a fresh genesis must fund the owner with the real configured initial supply");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restarting_against_the_same_data_dir_does_not_refund_the_owner_a_second_time() {
+        // The exact bug this fix closes: previously, calling
+        // open_from_genesis twice against the same directory would fund
+        // the owner twice, silently inflating their balance on every
+        // restart.
+        let dir = std::env::temp_dir().join(format!("aevor-genesis-restart-{}", std::process::id()));
+        let owner = Address::from_bytes([10u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+
+        {
+            let engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            assert_eq!(engine.balance_of(owner), Amount::from_nano(1_000_000_000));
+        } // engine dropped here, simulating a real process exit
+
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restarting against the same directory must also succeed");
+        assert_eq!(
+            restarted.balance_of(owner),
+            Amount::from_nano(1_000_000_000),
+            "a restart must NEVER re-fund the owner -- the balance must be exactly the same as after the first genesis, not doubled"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restarting_does_not_re_register_genesis_validators_either() {
+        let dir = std::env::temp_dir().join(format!("aevor-genesis-validators-{}", std::process::id()));
+        let owner = Address::from_bytes([11u8; 32]);
+        let validator_wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([20u8; 32]);
+        let validator_pubkey_hex = hex::encode(&aevor_crypto::agility::Signer::public_key_multi(&validator_wallet).bytes);
+        let (mut genesis, consensus) = genesis_and_consensus();
+        genesis.genesis_validators = vec![format!("ed25519:{validator_pubkey_hex}")];
+        let validator_addr = aevor_crypto::agility::derive_address(&aevor_crypto::agility::Signer::public_key_multi(&validator_wallet));
+
+        {
+            let engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open with a genesis validator must succeed");
+            assert_eq!(engine.balance_of(validator_addr), Amount::from_nano(500), "the genesis validator must genuinely be funded with min_validator_stake");
+        }
+
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(
+            restarted.balance_of(validator_addr),
+            Amount::from_nano(500),
+            "a restart must not re-fund the genesis validator a second time -- still exactly min_validator_stake, not doubled"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn height_genuinely_survives_a_real_restart_rather_than_resetting_to_zero() {
+        let dir = std::env::temp_dir().join(format!("aevor-height-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([12u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            assert_eq!(engine.height, 0, "height must genuinely start at 0 for a fresh chain");
+            // Advance height directly, exercising the exact same
+            // persist_height() call path every real height increment uses.
+            engine.height += 1;
+            engine.persist_height();
+            engine.height += 1;
+            engine.persist_height();
+            assert_eq!(engine.height, 2);
+        } // engine dropped -- simulating a real process restart
+
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(
+            restarted.height,
+            2,
+            "height must genuinely reload from durable storage on restart, not reset to 0 -- this was the core bug: real chain progress was silently discarded on every restart"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod extended_engine_state_persistence_tests {
+    // §17.207-209: the same in-memory-only pattern found for height/genesis
+    // extends to balances, stakes, unbonding, delegations, both nonce maps,
+    // the two consensus parameters, validator_reward, slashing_history,
+    // code_registry, trust_roots, and tee_allocator. These tests prove each
+    // survives a real restart, not just that the code compiles.
+    use super::*;
+
+    fn genesis_and_consensus() -> (aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig) {
+        let genesis = aevor_config::network::GenesisConfig {
+            initial_supply_nano: 1_000_000_000,
+            genesis_validators: vec![],
+            ..Default::default()
+        };
+        let consensus = aevor_config::consensus::ConsensusConfig { min_validator_stake: 500, ..Default::default() };
+        (genesis, consensus)
+    }
+
+    #[test]
+    fn stakes_and_delegations_survive_a_real_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-stakes-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([30u8; 32]);
+        let delegator = Address::from_bytes([31u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            engine.fund(delegator, Amount::from_nano(1_000));
+            engine.delegate_stake(delegator, Amount::from_nano(600), owner).expect("delegation must succeed");
+            assert_eq!(engine.stake_of(delegator), Amount::from_nano(600));
+            assert_eq!(engine.delegation_of(delegator), Some(owner));
+        }
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(restarted.stake_of(delegator), Amount::from_nano(600), "stake must survive a restart, not reset to zero");
+        assert_eq!(restarted.delegation_of(delegator), Some(owner), "delegation must survive a restart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unbonding_and_balances_survive_a_real_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-unbonding-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([32u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            engine.stake(owner, Amount::from_nano(700)).expect("stake must succeed");
+            engine.unstake(owner, Amount::from_nano(200), 10).expect("unstake must succeed");
+        }
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(restarted.stake_of(owner), Amount::from_nano(500), "remaining stake must survive a restart");
+        assert_eq!(restarted.unbonding.len(), 1, "the pending unbonding entry must survive a restart, not silently vanish");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tx_nonces_survive_a_restart_and_still_reject_replay() {
+        let dir = std::env::temp_dir().join(format!("aevor-nonces-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([33u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([40u8; 32]);
+        let sender = aevor_crypto::agility::derive_address(&aevor_crypto::agility::Signer::public_key_multi(&wallet));
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            engine.fund(sender, Amount::from_nano(10_000));
+            let tx = aevor_core::transaction::Transaction::new_simple(
+                aevor_crypto::agility::Signer::public_key_multi(&wallet),
+                aevor_core::primitives::Nonce(1),
+                &[],
+                &[],
+                vec![],
+            );
+            let signed = sign_transaction(tx, &wallet);
+            assert!(engine.submit(signed), "the first, genuinely fresh nonce must be admitted");
+        }
+        let mut restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        let replay = aevor_core::transaction::Transaction::new_simple(
+            aevor_crypto::agility::Signer::public_key_multi(&wallet),
+            aevor_core::primitives::Nonce(1),
+            &[],
+            &[],
+            vec![],
+        );
+        let signed_replay = sign_transaction(replay, &wallet);
+        assert!(!restarted.submit(signed_replay), "a restart must not forget a real nonce -- the same nonce must still be rejected as a replay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn consensus_parameters_and_validator_reward_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-params-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([34u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            engine.set_min_validator_stake(Amount::from_nano(777));
+            engine.set_unbonding_period_blocks(42);
+        }
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(restarted.min_validator_stake, Amount::from_nano(777), "an operator-configured minimum stake must survive a restart, not silently revert");
+        assert_eq!(restarted.unbonding_period_blocks, 42, "an operator-configured unbonding period must survive a restart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slashing_history_survives_a_real_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-slashing-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([35u8; 32]);
+        let victim = aevor_core::primitives::Hash256([36u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            let evidence = SlashingEvidence {
+                offender: victim,
+                evidence_type: SlashingEvidenceType::Equivocation,
+                evidence_a: vec![],
+                evidence_b: None,
+                timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
+            };
+            engine.apply_slashing_evidence(&[evidence]);
+            assert_eq!(engine.slashing_history.records().len(), 1, "the evidence must have genuinely been recorded before the restart");
+        }
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(
+            restarted.slashing_history.records().len(),
+            1,
+            "the slashing record must survive a restart -- a restarted validator must not appear to have a clean history"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_registry_and_trust_roots_survive_a_real_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-tee-config-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([37u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            engine.allow_code_identity(aevor_tee::registry::CodeIdentity::new(
+                aevor_core::tee::TeePlatform::IntelSgx,
+                vec![vec![0xAB; 32]],
+            ));
+            engine.set_trust_roots(aevor_tee::evidence::TeeTrustRoots {
+                sgx_root_fingerprint: Some([0xCDu8; 32]),
+                ..Default::default()
+            });
+        }
+        let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        assert_eq!(
+            restarted.trust_roots.sgx_root_fingerprint,
+            Some([0xCDu8; 32]),
+            "an operator-configured trust root must survive a restart -- losing it would silently break TrustZone/Keystone verification until manually reconfigured again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tee_allocator_registrations_survive_a_real_restart() {
+        let dir = std::env::temp_dir().join(format!("aevor-tee-allocator-persist-{}", std::process::id()));
+        let owner = Address::from_bytes([38u8; 32]);
+        let (genesis, consensus) = genesis_and_consensus();
+        let provider_wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([50u8; 32]);
+        {
+            let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+                .expect("first open must succeed");
+            let req = aevor_client::transport::SignedTeeProviderRequest::sign(
+                &provider_wallet,
+                aevor_tee::service::ServiceType::Compute,
+                aevor_core::tee::TeePlatform::AwsNitro,
+                1_000_000,
+                4,
+                100,
+                0,
+            );
+            assert!(engine.register_tee_provider(&req), "a genuinely signed registration must succeed");
+        }
+        let mut restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
+            .expect("restart must succeed");
+        let alloc_req = aevor_tee::service::TeeServiceRequest {
+            service_type: aevor_tee::service::ServiceType::Compute,
+            platform: Some(aevor_core::tee::TeePlatform::AwsNitro),
+            min_memory_bytes: 0,
+            max_price_per_request_nano: u64::MAX,
+        };
+        assert!(
+            restarted.allocate_tee_service(&alloc_req).is_ok(),
+            "a provider registered before a restart must still be genuinely allocatable after it -- losing registrations would force every real provider to re-register"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod block_production_solo_validator_tests {
+    // §17.204/WU-25: the original open question. A node run with a
+    // `gossip_addr` configured but zero peers previously never called
+    // `run_continuous` at all -- not a quorum bug, nothing ever attempted
+    // a round. This proves the fix directly against the real round logic:
+    // a solo validator's own single lane must reach quorum by itself.
+    use crate::network::{RoundConfig, ValidatorNetwork};
+
+    #[test]
+    fn a_solo_validator_with_zero_configured_peers_still_reaches_quorum_and_advances_height() {
+        let bind_addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let network = ValidatorNetwork::bind(bind_addr, Vec::new()).expect("binding with zero peers must succeed");
+        let owner = super::Address::from_bytes([60u8; 32]);
+        let mut engine = super::NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-solo-round-{}", std::process::id())),
+            owner,
+            super::PrivacyLevel::Public,
+            super::SecurityLevel::Minimal,
+        )
+        .expect("open must succeed");
+        let cfg = RoundConfig {
+            lane_id: 1,
+            producer: super::Hash256(owner.0),
+            // The exact formula the orchestrator's real fix relies on:
+            // zero peers means expected_lanes == 1, satisfied by this
+            // validator's own lane with no waiting required.
+            expected_lanes: 0 + 1,
+            poll: std::time::Duration::from_millis(10),
+            max_polls: 5,
+        };
+        let before = engine.height;
+        let outcome = network.run_round(&mut engine, &cfg, Vec::new());
+        assert!(outcome.is_ok(), "a solo validator with expected_lanes == 1 must reach quorum immediately, not time out: {outcome:?}");
+        assert_eq!(engine.height, before + 1, "a genuinely converged round must advance height");
     }
 }

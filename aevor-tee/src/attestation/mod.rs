@@ -7,19 +7,6 @@ use aevor_core::primitives::Hash256;
 use aevor_core::tee::TeePlatform;
 use crate::TeeResult;
 
-/// How attestations are generated and verified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AttestationMode {
-    /// Attester and verifier share the same physical machine.
-    Local,
-    /// Verifier is on a different machine (standard DCAP/SNP/etc flow).
-    Remote,
-    /// Simulated attestation for development and testing (not production).
-    Simulation,
-    /// Attestation across multiple TEE platforms simultaneously.
-    CrossPlatform,
-}
-
 /// Security claims extracted from a verified attestation.
 pub use aevor_core::crypto::SecurityClaims;
 
@@ -324,15 +311,6 @@ mod tests {
             nonce: [0u8; 32],
         };
         assert!(!ra.is_fresh());
-    }
-
-    // ── AttestationMode variants ──────────────────────────────────────────
-
-    #[test]
-    fn attestation_mode_variants_are_distinct() {
-        assert_ne!(AttestationMode::Local, AttestationMode::Remote);
-        assert_ne!(AttestationMode::Simulation, AttestationMode::CrossPlatform);
-        assert_ne!(AttestationMode::Local, AttestationMode::Simulation);
     }
 
     // ── Real seal verification: tampering is rejected ─────────────────────

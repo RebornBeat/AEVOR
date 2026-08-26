@@ -77,7 +77,7 @@ pub mod prelude {
     };
     pub use crate::tee::{
         TeeConfig, TeeAttestationConfig, TeeIsolationConfig, PlatformPreference,
-        AttestationMode, TeeServiceConfig,
+        TeeServiceConfig,
     };
     pub use crate::privacy::{
         PrivacyConfig, DefaultPrivacyLevel, SelectiveDisclosureConfig,

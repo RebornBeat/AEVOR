@@ -290,6 +290,16 @@ impl TeeServiceHandle {
 }
 
 /// Allocates TEE services from known validator providers.
+///
+/// Derives `Serialize`/`Deserialize` (§17.209) so `node`'s engine-state
+/// persistence can round-trip this whole-blob across a restart — a
+/// registered provider proved its identity with a real signature
+/// (`SignedTeeProviderRequest`, verified before registration); losing
+/// that on every restart would force every real provider to re-register,
+/// the same class of bug as `min_validator_stake` resetting silently.
+/// Safe to add: both fields are plain data (`ServiceCapability` already
+/// derives both; `u64` is trivially serializable).
+#[derive(Serialize, Deserialize)]
 pub struct TeeServiceAllocator {
     known_providers: Vec<ServiceCapability>,
     /// Monotonic counter, real state (§17.199) — the previous

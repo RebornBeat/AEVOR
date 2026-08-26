@@ -71,6 +71,35 @@ pub fn block_outcome_digest(outcome: &BlockOutcome) -> Hash256 {
 ///
 /// Constructed from [`TeeConfig`] so the running node is governed by
 /// configuration rather than by constants compiled into the binary.
+///
+/// **Real, tested, but not wired into the path that actually runs —
+/// traced fully rather than assumed, after an earlier pass here wrongly
+/// concluded there was nothing left to reconcile.** `NodeTeeContext::from_config`
+/// has exactly one real call site anywhere in this workspace: its own test
+/// module. `NodeEngine`'s real block production and verification
+/// (`produce_attested_batch`/`apply_attested_batch`) never constructs one —
+/// it uses `ExecutionAttestation::seal`/`verify` instead, a genuinely
+/// different, already-live mechanism: `seal` calls
+/// `aevor_tee::evidence::produce()` for real hardware evidence when this
+/// machine provides it, and falls back to a simulation signature
+/// (`sim_sign`) when it doesn't — "one code path in every environment,"
+/// by that function's own honest doc comment. That live path has **no
+/// policy check anywhere** for whether a given network should refuse the
+/// simulation fallback. This struct's own `require_production` field, and
+/// the real `PouAttestationGate::submit` check that reads it, would be
+/// exactly the right mechanism for that policy — but neither is reachable
+/// from the code that actually produces or verifies a real block today.
+///
+/// **What a genuine simulation-to-production switch needs, stated
+/// plainly rather than left implied:** either (a) `ExecutionAttestation`'s
+/// own seal/verify path gains a real enforcement check — refusing to
+/// treat a batch as validly attested when `tee_evidence` is `None` and
+/// the network's `require_production` is `true` — or (b) this struct's
+/// mechanism is what gets wired into that live path instead of the
+/// current inline construction. Either way, this is real, unstarted
+/// design and implementation work, not a config toggle away from done —
+/// the same class of gap as hardware-attested execution itself, which
+/// the project's own README already names as the top-priority open item.
 #[derive(Clone, Debug)]
 pub struct NodeTeeContext {
     platform: TeePlatform,

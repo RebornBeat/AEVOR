@@ -145,7 +145,14 @@ pub struct SlashingRecord {
 /// slashed once may have had an outage, while a validator slashed repeatedly is
 /// a persistent risk to the network. Keeping the history is what makes that
 /// distinction available to operators and to any future escalation policy.
-#[derive(Clone, Debug, Default)]
+///
+/// Derives `Serialize`/`Deserialize` (§17.208) so `node`'s engine-state
+/// persistence can round-trip this whole-blob, the same way it already does
+/// for `balances`/`stakes`/etc. — safe to add: this is a plain
+/// `Vec<SlashingRecord>` wrapper, `SlashingRecord` already derives both, and
+/// there is no internal index or cache a naive whole-blob round-trip could
+/// break, confirmed by reading every method on this type below.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SlashingHistory {
     records: Vec<SlashingRecord>,
 }

@@ -14,6 +14,7 @@
 //! detection: instant, O(1) per block, no re-execution (doc 22).
 
 use aevor_core::tee::TeePlatform;
+use serde::{Deserialize, Serialize};
 
 use crate::{TeeError, TeeResult};
 
@@ -44,13 +45,18 @@ pub struct VerifiedEnclave {
 
 /// One accepted enclave build: the measurements permitted to produce blocks on a
 /// given platform.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Derives `Serialize`/`Deserialize` (§17.208) so a [`CodeRegistry`] built
+/// from these can be persisted as a whole-blob across a node restart —
+/// safe to add: both fields are plain data (`TeePlatform` already derives
+/// both).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeIdentity {
     /// Platform this identity applies to.
     pub platform: TeePlatform,
     /// The accepted measurements, in the platform's fixed order.
     pub measurements: Vec<Vec<u8>>,
 }
+
 
 impl CodeIdentity {
     /// An accepted identity for `platform` with the given ordered measurements.
@@ -64,7 +70,7 @@ impl CodeIdentity {
 /// every supported TEE platform. Updating it is a governance action (a protocol
 /// upgrade): the measurement uniquely pins the exact code, including its economic
 /// rules, so this subsumes a coarse protocol-version pin.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CodeRegistry {
     accepted: Vec<CodeIdentity>,
 }

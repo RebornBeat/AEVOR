@@ -7,7 +7,7 @@ use crate::{
     economics::EconomicsConfig,
     network::{GenesisConfig, NetworkConfig, NetworkType},
     privacy::PrivacyConfig,
-    tee::{AttestationMode, TeeAttestationConfig, TeeConfig},
+    tee::{TeeAttestationConfig, TeeConfig},
 };
 use aevor_core::primitives::ChainId;
 
@@ -30,7 +30,6 @@ pub fn mainnet_defaults() -> AevorConfig {
             fail_if_unavailable: false,
             attestation: TeeAttestationConfig {
                 require_production: true,
-                mode: AttestationMode::Local,
                 ..Default::default()
             },
             ..Default::default()
@@ -63,7 +62,6 @@ pub fn testnet_defaults() -> AevorConfig {
     config.network.chain_id = ChainId::TESTNET;
     config.network.network_type = NetworkType::Testnet;
     config.tee.attestation.require_production = false;
-    config.tee.attestation.mode = AttestationMode::Simulation;
     config.consensus.min_validator_stake = 1_000 * 1_000_000_000u128;
     config.consensus.max_validators = 64;
     config.deployment.mode = DeploymentMode::PublicTestnet;
@@ -98,7 +96,6 @@ mod tests {
     use aevor_core::primitives::ChainId;
     use crate::deployment::DeploymentMode;
     use crate::network::NetworkType;
-    use crate::tee::AttestationMode;
 
     #[test]
     fn mainnet_defaults_chain_id_and_mode() {
@@ -112,7 +109,6 @@ mod tests {
     fn mainnet_defaults_requires_production_attestation() {
         let cfg = mainnet_defaults();
         assert!(cfg.tee.attestation.require_production);
-        assert_eq!(cfg.tee.attestation.mode, AttestationMode::Local);
         assert!(cfg.tee.required_for_validator);
     }
 
@@ -133,10 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn testnet_defaults_simulation_attestation_not_production() {
+    fn testnet_defaults_does_not_require_production_attestation() {
         let cfg = testnet_defaults();
         assert!(!cfg.tee.attestation.require_production);
-        assert_eq!(cfg.tee.attestation.mode, AttestationMode::Simulation);
     }
 
     #[test]

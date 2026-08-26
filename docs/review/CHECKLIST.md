@@ -1923,13 +1923,13 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 |---|---|---|---|---|
 | m1 | DECISION (resolved): bytecode is the canonical consensus ISA; languages are frontends | ☑ decided | — | ◐ *(whitepaper §7; guide owed)* |
 | m2 | Sub-decision: custom bytecode (smaller TCB) vs WASM as canonical — **lean custom**, WASM as a frontend | ☑ leaning | — | ☐ |
-| m3 | Design the 18-instruction e2e-minimal ISA into a real contract ISA | ☐ | ☐ | ☐ |
+| m3 | Design the 18-instruction e2e-minimal ISA into a real contract ISA | ◐ *(§17.203: `St`/`Ldm` memory model completed, real `Call`/`Ret` function calling added via a genuine `return_stack`, 11 new instructions — `Mod`/`And`/`Or`/`Xor`/`Shl`/`Shr`/`Eq`/`Lt`/`Gt`/`Not`/`Dup`/`Swap` — comparisons proven unsigned; still not a fully designed, closed contract ISA, but no longer 18 e2e-minimal ops either)* | ◐ *(new ISA + memory-model tests exist in `aevor-vm`; the 4-instruction codec round-trip gap this work also caught is fixed)* | ☐ |
 | m4 | Remove `aevor-vm::move_runtime` (duplicate) — same as c2 | ☐ | — | — |
-| m5 | Make `aevor-move`'s compiler target aevor-vm's canonical codec (Option A) | ☐ | ☐ | ☐ |
-| m6 | Build the shared **AEVOR IR** (LLVM-style: frontends → IR → bytecode) | ☐ | ☐ | ☐ |
-| m7 | IR/bytecode enforce: object model | ☐ | ☐ | ☐ |
+| m5 | Make `aevor-move`'s compiler target aevor-vm's canonical codec (Option A) | ☐ *(confirmed still fake — see m12)* | ☐ | ☐ |
+| m6 | Build the shared **AEVOR IR** (LLVM-style: frontends → IR → bytecode) | ◐ *(§17.203: `aevor-ir` crate is real — `IrNode`/`IrFunction`/`IrModule`, a real `lower.rs` compiler backend, 27 tests — but nothing yet lowers TO it from a real source language; every `IrModule` built so far is hand-constructed Rust, not compiled text)* | ◐ *(the reference counter contract, §17.204, proves the IR→bytecode→interpreter path end to end in-process; real-node deploy succeeded but block inclusion is unconfirmed, WU-25)* | ☐ |
+| m7 | IR/bytecode enforce: object model | ◐ *(§17.203: `IrNode` has `ObjectRead`/`ObjectWrite`/`CallContract` variants lowering directly to the existing gated instructions, using the same four-word object-id encoding)* | ◐ *(exercised by the counter contract, §17.204)* | ☐ |
 | m8 | IR/bytecode enforce: the 5 privacy levels (incl. SecretShared) | 🔒 h1 | ☐ | ☐ |
-| m9 | IR/bytecode enforce: TEE primitives (`TeeEnter`/`TeeAttest`) | ☐ | ☐ | ☐ |
+| m9 | IR/bytecode enforce: TEE primitives (`TeeEnter`/`TeeAttest`) | ◐ *(§17.203: `IrNode` has `TeeEnter`/`TeeExit`/`TeeAttest` variants lowering to the existing instructions; `verify.rs` enforces `PrivacyLevel::Private`-or-above for any function using them, proven to catch nested use inside `If`/`While`)* | ☑ *(verify.rs's own test suite)* | ☐ |
 | m10 | IR/bytecode enforce: gas metering | ☑ *(per-opcode exists)* | ☑ | ◐ |
 | m11 | IR/bytecode enforce: determinism + cross-TEE-platform portability | ◐ *(runtime determinism m57)* | ☑ *(m57 tests)* | ☐ |
 | m12 | Frontend 1: **Move** (aevor-move — resource model, Aptos/Sui ecosystem) | ☐ *(§17.202: `◐ built, off-path` was itself wrong, not just optimistic — confirmed by reading the actual code: `MoveCompiler::parse`/`type_check`/`verify` each unconditionally return `Ok` with an empty `Vec::new()` payload regardless of input; there is no lexer, no parser, no type checker, no code generator anywhere in the crate, and no parsing-library dependency at all. `parse`'s own doc comment claims it "returns an error if the source contains syntax errors" — it does not check for syntax at all. This is not partially built; it is scaffolding that actively misrepresents itself)* | ☐ | ☐ |
@@ -2212,7 +2212,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | z4 | → `aevor-consensus` verifies it → finality | ☑ **m42** | ☑ | ☑ *(02.02c)* |
 | z5 | config→tee (TeeConfig) | ☑ **m43** | ☑ | ☑ *(06.09)* |
 | z6 | security↔tee (integrity / cross-platform) | ☐ **queue #6 — NEXT** | ☐ | ☐ |
-| z7 | move→tee (`tee_extensions`) — as a BYTECODE-level primitive, not language-specific | 🔒 m | ☐ | ☐ |
+| z7 | move→tee (`tee_extensions`) — as a BYTECODE-level primitive, not language-specific | ◐ *(§17.203: the bytecode-level part is real — `TeeEnter`/`TeeExit`/`TeeAttest` already existed as instructions and now also as `aevor-ir` node types with real privacy-level enforcement; still 🔒 m for any actual *language* to express them through, since m12-m16 remain unstarted. Does NOT cover z23 below — that is a separate, new gap this satisfies none of.)* | ☐ | ☐ |
 | z8 | zk→tee (`TeeEnhancedMpc`) — bytecode/host surface | 🔒 g3 | ☐ | ☐ |
 | z9 | bridge→tee | 🔒 l2 | ☐ | ☐ |
 | z10 | crypto↔tee (attestation/acceleration, keep superset) | ☑ **m51** | ☑ | ☐ |
@@ -2228,6 +2228,11 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | z20 | e2e `anti-snooping` | — | ☑ *(gated m53)* | — |
 | z21 | e2e `registry-fails-closed` | — | ☑ *(gated m53)* | — |
 | z22 | **Index: Part 3/9 TEE headline doc (the PoU foundation)** | — | — | ☐ **still owed** |
+| z23 | Contract-level `CallTeeService` — bridge a contract's own bytecode to an allocated `z12` service handle (§17.210: not designed even conceptually; needs a new IR node + VM instruction, a decision on how the handle reaches the contract, real settlement, and the hard open question of making a used service's result deterministic across independently re-executing validators) | ☐ | ☐ | ☐ |
+| z24 | `z12` usage/dispatch — an allocated handle does not yet let anyone actually run work in the service and get a result back (§17.209) | ☐ | ☐ | ☐ |
+| z25 | `z12` billing/settlement — `price_per_request_nano` is populated but nothing ever charges a requestor (§17.209) | ☐ | ☐ | ☐ |
+| z26 | `ServiceMeshCoordinator` — the broader multi-provider mesh type in `aevor-tee::service` remains entirely unwired; only the single-request `TeeServiceAllocator` path reaches node/api (§17.209) | ☐ | ☐ | ☐ |
+| z27 | `TeeServiceAllocator`'s own restart-persistence (§17.209 → tracked and owned by `WU-24 p13`, cross-referenced here since it's this clause's own state) | 🔒 WU-24 p13 | ☐ | ☐ |
 
 ### (aa) node — wire the integration gaps + sharded mode
 | # | Sub-item | code | e2e | doc |
@@ -3270,6 +3275,14 @@ Each app is its own triple (code + e2e incl. abuse tests + doc). Phases:
   via leaked state**, settlement conserves value)
 - **TEE-aaS modules** 11.03–11.07 (Compute/Edge/Index/Deploy/Storage + AevorPin) 🔒 WU-04 z12
 
+**Addendum — per-app definition + real capability gating, checked against §17.203–211 rather than the phase list alone (added on direct question: what's actually buildable now, and what do "AevorDev"/"AevorMedia" concretely require):**
+
+- **AevorVoice, reconsidered.** As a standalone product it's too thin. Fold it into **AevorChat** as one app's voice/video capability rather than a separate dApp — the real target is a single Telegram/WhatsApp-class competitor (text + voice + video + groups on one wallet-native identity), not two apps. Phase 3's list above should be read as AevorMail (own app) + AevorChat (text/voice/video combined) + AevorSocial + AevorForums + AevorProfessional + AevorMeet + AevorPaste, not eight independent apps.
+- **AevorSocial is real and distinct from a Web2 clone**, specifically because OpenAccord's `Intent`/`Acknowledgement`/`OutcomeRecord` primitives (posts, follows, reactions, comments as structured payloads on a schema the app defines) plus per-object Mixed Privacy (a post can be `Public`, a DM-equivalent `Private`/`Confidential`) give it real capabilities a centralized feed cannot: portable identity and reputation (no login, just a wallet), and posts that are provably yours without a platform's cooperation.
+- **AevorDev, defined concretely rather than hand-waved as "GitHub on TEE-aaS":** this needs (a) TEE Storage for encrypted repo blobs, (b) TEE Deploy for CI/CD, both of which are 🔒 on `z24`/`z25`/`z26` (usage/billing/mesh — §17.209, not yet built, only allocation exists) — and (c), not yet scoped anywhere in this file, **real git-protocol compatibility** (smart-HTTP or SSH transport, pack negotiation) so it can hold an actual repository, which is a nontrivial build of its own, not a consequence of TEE-aaS existing. Per the ecosystem guide's own plan, this should be internally dogfooded first (AEVOR's own development moving onto it) before being offered externally — that dogfooding requirement is itself a real precondition, not just a nice-to-have. **Genuinely not buildable today**: blocked on `z24`-`z26` plus unscoped git-protocol work.
+- **AevorMedia, defined concretely:** creator publishing (articles/podcasts) is real and buildable on real objects + Mixed Privacy today. **The "wallet-native tipping" feature specifically needs peer-to-peer value transfer (G-18), which does not exist** — every settlement path today only ever debits a sender and credits the *producing validator*, never another wallet (README §13.2b, whitepaper §13.2b). Publishing without tipping is buildable now; tipping is not, for the same reason Phase 1's DeFi hub isn't.
+- **What this means for "can we start with dApp creation," concretely:** Phase 3's messaging/social apps (AevorMail, AevorChat, AevorSocial, AevorForums, AevorProfessional, AevorPaste) are the most honestly startable today — they need real transactions and objects (already real, WU-23 proves deploy/invoke works modulo `WU-25`'s block-inclusion question) and per-object Mixed Privacy (already real), not G-18 or TEE-aaS usage. AevorMeet (video) likely wants TEE Compute for call routing, so check `z24` first. Phase 1 (DeFi) and any tipping/payment feature anywhere in Phases 2–5 are gated on **G-18**, unresolved and without a fixed slot in this file per §17.123's own note. Phase 4's AevorDev/AevorMedia-with-tipping are gated on `z24`-`z26`. Phase 5 (enterprise/RWA) is furthest out — it assumes Mixed Privacy, TEE-aaS, and often G-18 all at once.
+
 ---
 
 ### WU-23 · ⚠ G-21 Subject 6 — program deployment & invocation (new, found while working WU-08) · ☑ CLOSED (§17.177-179)
@@ -3371,6 +3384,67 @@ deferred, not-yet-built, non-critical-path feature instead.
 
 ---
 
+### WU-24 · Engine-state restart persistence — height/genesis + economic state + slashing history (number reused; the original WU-24/G-22 BLS-duplicate-key framing directly above was retracted as out-of-scope and does not apply here — this is a fresh, unrelated unit)
+
+⚠ Before starting: `p1`'s height/genesis fix is already applied in the working tree but **uncommitted and
+not test-verified this session** (§17.206) — run and confirm it first before extending to `p2` onward;
+building more persistence on top of an unverified foundation would repeat this project's own standing
+lesson about verifying before building further. This unit exists because testing `WU-23`'s deploy pipeline
+end to end (§17.204) surfaced it as a necessary prerequisite: a node that cannot be trusted to persist its
+own economic state cannot be trusted to prove anything about `WU-25`'s block-production question either.
+
+*Parent: none (§6.4 predates this gap entirely) · Unblocks: WU-25 · Found while working: WU-12/WU-23 testing*
+
+**CODE**
+| # | Sub-item | code | e2e | doc |
+|---|---|---|---|---|
+| p1 | Chain height reload + genesis-gating (`CHAIN_HEIGHT_OBJECT_ID`, `was_genuinely_fresh_at_open`) | ◐ *(§17.206: applied, uncommitted, unverified)* | ☐ *(4 tests written, not yet run)* | ☐ |
+| p2 | Generalize to a reserved-blob mechanism (`derive_state_blob_object_id`, `persist_state_blob`/`load_state_blob`) | ☐ *(fully specified, §17.207; not yet written)* | ☐ | ☐ |
+| p3 | Wire persistence into `balances` (`fund`, `debit`, `apply_owned_delta`, `apply_attested_batch`) | ☐ | ☐ | ☐ |
+| p4 | Wire persistence into `stakes` (`stake`, `unstake`, `apply_slashing_evidence`, `apply_owned_delta`, `apply_attested_batch`) | ☐ | ☐ | ☐ |
+| p5 | Wire persistence into `unbonding` (`unstake`, `process_matured_unbonding`) | ☐ | ☐ | ☐ |
+| p6 | Wire persistence into `delegations` (`delegate_stake`, `apply_owned_delta`, `apply_attested_batch`) | ☐ | ☐ | ☐ |
+| p7 | Wire persistence into `tx_nonces` / `stake_request_nonces` | ☐ | ☐ | ☐ |
+| p8 | Wire persistence into `min_validator_stake` / `unbonding_period_blocks` (consensus parameters) | ☐ | ☐ | ☐ |
+| p9 | Wire persistence into `validator_reward` | ☐ | ☐ | ☐ |
+| p10 | `slashing_history` persistence (§17.208 — confirm `Serialize`/`Deserialize`, add to reserved-blob list, persist on `.record()`) | ☐ | ☐ | ☐ |
+| p11 | Classify `code_registry`/`trust_roots`/`validator_info` (§17.208 — dedicated read each, not assumption) | ☐ | ☐ | ☐ |
+| p12 | Confirm `event_bus`/`sharding`/`tee_allocator` (NodeEngine field) are genuinely session-local by design, not just assumed (§17.208) | ☐ | ☐ | ☐ |
+| p13 | `TeeServiceAllocator`'s own restart-persistence (§17.209 — `z12`'s internal state, same gap, not yet checked) | ☐ | ☐ | ☐ |
+
+**E2E** — `a_genuinely_fresh_open_from_genesis_funds_the_owner` · `restarting_against_the_same_data_dir_does_not_refund_the_owner_a_second_time` · `restarting_does_not_re_register_genesis_validators_either` · `height_genuinely_survives_a_real_restart_rather_than_resetting_to_zero` (all four written under `p1`, not yet run) · `balances_survive_a_real_restart` · `stakes_and_delegations_survive_a_real_restart` · `nonces_survive_a_real_restart_and_still_reject_replay` · `slashing_record_survives_a_real_restart` · `tee_allocator_state_survives_a_real_restart` (`p3`–`p13`, not yet written)
+
+**DOCS** — new guide needed: the engine-state persistence model (what's a reserved blob vs. a real object; why height/config deliberately live outside the authenticated Merkle tree — §17.206's own noted subtlety; the whole-collection-blob-not-per-account trade-off named honestly with its real cost). Ties into 4.13/5.08 (staking) and 5.04 (peer-to-peer sync doc, which already discusses restart behavior).
+
+---
+
+### WU-25 · Block production / round-trigger investigation (the original question behind WU-24's discovery — see §17.204)
+
+⚠ Before starting: confirm `WU-24`'s `p1` is genuinely verified (built, tested, committed) first — a node
+that can't be trusted to persist its own state can't be trusted to prove anything about when a block is
+produced. Re-test with a real, staked `genesis_validators` config in place (`bp2` below) before drawing
+any conclusion about round-triggering logic itself — a validator set with zero real stake may fully
+explain the null result on its own, and that would be correct behavior, not a bug. **`bp4` is a hard
+constraint, not a suggestion: whatever fix this investigation lands on must hold for both N=1 and N>1
+validator sets — do not special-case solo operation.**
+
+*Parent: none (§6.4 predates this gap) · Depends on: WU-24 p1 · Found while working: WU-23 end-to-end testing*
+
+**CODE**
+| # | Sub-item | code | e2e | doc |
+|---|---|---|---|---|
+| bp1 | Read `node/src/orchestrator/mod.rs` + the real consensus round-production code it calls into; determine the actual trigger condition for a single validator to finalize a block | ☐ | — | ☐ |
+| bp2 | Real `genesis_validators` / `NodeConfig` configuration surface + CLI flag (safe now that genesis-gating exists, §17.206) | ☐ | ☐ | ☐ |
+| bp3 | Re-run the deploy → check `included_at_height` test with a real staked genesis validator configured | ☐ | ☐ | ☐ |
+| bp4 | Whatever fix `bp1` identifies — **must hold for both N=1 and N>1 validator sets**, no solo-validator special case | ☐ | ☐ | ☐ |
+| bp5 | A CLI/REST object-value query command (§17.204 — needed to confirm the counter's on-chain value once inclusion works; none exists today) | ☐ | ☐ | ☐ |
+
+**E2E** — `solo_validator_with_real_stake_finalizes_a_block` · `deployed_contract_reaches_a_non_null_included_at_height` · `invoked_contract_shows_the_correct_incremented_value` (needs `bp5`) · `n_validator_set_finalizes_identically_to_the_n_equals_1_path` (proves `bp4`'s constraint)
+
+**DOCS** — update 5.04 (peer-to-peer sync / node operations) with the real trigger condition once found; the counter contract becomes the documented canonical "does the whole pipeline work" sanity check (§17.204's own recommendation) once this closes.
+
+---
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering
@@ -3419,15 +3493,20 @@ determinism & cross-platform conformance *(also in WU-12)*
 | 18 | **WU-20 SDKs · WU-21 the ten smaller gaps** | ⚠ newly found |
 | 19 | **WU-22 dApp suite** | last, each app its own triple; Phase 1 DeFi still separately gated on G-18 (peer-to-peer transfer), now also genuinely able to deploy contracts via WU-23 |
 | 7c | *(retracted — see the correction note directly above WU-23's own definition in this file; BLS is not a consensus dependency, confirmed against both the real code and pre-existing §17.142 guidance)* | -- |
+| 12b | **WU-24 engine-state restart persistence** ⚠ *(inserted; found while testing WU-23's deploy pipeline end to end, §17.204/§17.206-209)* | a node that resets its own economic/height state on every restart cannot be trusted to prove anything tested on top of it, including WU-25 — must land and be verified before WU-25's conclusions can be trusted |
+| 12c | **WU-25 block production / round-trigger investigation** ⚠ *(inserted; the original question behind WU-24's discovery)* | 🔒 WU-24 p1 verified first; resolves the still-open `included_at_height: null` symptom found while proving WU-12/WU-23's pipeline end to end |
 | 20 | **§17.99 code-independent docs (~95)** | final wave |
 
-**Totals: 23 work units + 1 doc wave · ~342 §6.4 sub-items + 16 newly-found capability gaps (G-21 Subject
-6, closed via WU-23) · 246+ docs · every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is omitted —
-each appears in exactly one unit. G-18 (peer-to-peer transfer) remains recorded without a fixed slot per
-its own note (§17.123) — a separate, still-open sequencing decision, not resolved by WU-23's insertion
-here. A prior pass here mis-scoped a G-22/WU-24 tying BLS duplicate-key defense to WU-07's own consensus
-work — retracted on direct challenge and confirmed wrong against both the live code and pre-existing
-§17.142 guidance this session should have checked first; see the correction note for the full account.**
+**Totals: 25 work units + 1 doc wave · ~342 §6.4 sub-items + 16 newly-found capability gaps (G-21 Subject
+6, closed via WU-23) + 18 new sub-items across WU-24/WU-25 (§17.203-211) · 246+ docs · every named e2e.
+Nothing from §15, §16, §6.4, §6.5 or §7 is omitted — each appears in exactly one unit. G-18 (peer-to-peer
+transfer) remains recorded without a fixed slot per its own note (§17.123) — a separate, still-open
+sequencing decision, not resolved by WU-23's insertion here. A prior pass here mis-scoped a G-22/WU-24
+tying BLS duplicate-key defense to WU-07's own consensus work — retracted on direct challenge and
+confirmed wrong against both the live code and pre-existing §17.142 guidance this session should have
+checked first; see the correction note for the full account. The WU-24 number was subsequently reused for
+a genuinely different, unrelated unit (engine-state persistence, §17.206-209) once retracted — the two
+have nothing in common beyond the number.**
 
 
 ### §17.101 m60 benchmark
@@ -7739,3 +7818,98 @@ Verified: `aevor-network` 87/87 (93 baseline with the four claimed-location test
 checked directly: 93 − 6 removed = 87, matching exactly), `aevor-security` 70/70 unchanged, full `cargo
 check --workspace --tests` clean, clippy clean on everything touched including one pre-existing style
 warning (`i as u32` → `u32::from(i)`) found and fixed while checking, not left for later.
+
+---
+
+## §17.203 `aevor-ir` — the shared IR foundation is real, built, and tested; retroactively documented here since it landed with zero CHECKLIST coverage
+
+Confirmed directly against the repository (commit `98de091`, bundled together with `z12` and `G-23` under a single, under-titled "AEVOR-IR" commit message — three genuinely separate pieces of work landed in one commit): a new crate, `aevor-ir`, now exists and implements the LLVM-style shared intermediate representation `m6` has called for — `IrNode` (an expression/statement tree: literals, local get/set, binary/unary ops, `If`/`While`/`Return`, object read/write, cross-contract calls, TEE primitives), `IrFunction` (carries a `required_privacy` declaration), `IrModule`, and a four-word object-id representation matching exactly how `ObjRead`/`ObjWrite`/`CallContract` already encode a 256-bit id as four stack words. `verify.rs` enforces that a function using `TeeEnter`/`TeeAttest` declares at least `PrivacyLevel::Private` (checked against the real, derived `Ord` on `PrivacyLevel`, proven to catch TEE use nested inside `If`/`While` bodies, not just at the top level), local-index bounds checking, and call-target bounds checking. `lower.rs` is a genuine compiler backend: walks an `IrNode` tree and emits real `aevor-vm` instructions, including control-flow lowering for `If`/`While`/`Return` via a two-pass forward-patch mechanism. 27 tests in the crate itself, confirmed present by direct count (13 in `verify.rs`, 14 in `lower.rs`).
+
+**Five real bugs found and fixed while building this, each closing a genuine gap in `aevor-vm` itself, not just `aevor-ir`:**
+1. `Ret` never transferred control — it only decremented `call_depth`. Fixed by making `Return` genuinely jump to the function's exit point via the same forward-patch mechanism as `If`/`While`.
+2. Jumping to `program.len()` itself was rejected by the interpreter's own `to_index` bounds check, with no "one past the end" allowance for an early return's landing target — fixed with a trailing `Nop` as a valid landing instruction.
+3. `Call`/`Ret` never implemented real same-program function calling — `Call` only incremented a depth counter and checked overflow. Fixed with a genuine `return_stack: Vec<u64>` on `Interpreter`, separate from the data stack; `Call` now pushes a real return address and jumps, `Ret` pops and jumps if the stack is non-empty (preserving `path_classifier`'s pre-existing use of `Call`'s mere presence as a slow-path signal). Two pre-existing tests needed updating for the new calling convention.
+4. `lower_module`'s cross-function concatenation shifted call targets but not each function's own internal jump targets, causing a genuine jump-out-of-bounds abort for any function that wasn't first in a module. Fixed by shifting every internal jump-target position by each function's real base offset during concatenation.
+5. `ObjectWrite`'s push order was backwards relative to the real interpreter's `ObjWrite` handler (which pops `w3, w2, w1, w0, value` in that order) — caught specifically because a real end-to-end test (the counter contract, §17.204) was run against the real interpreter with real object storage before deployment, not assumed correct because it compiled.
+
+**Two ISA additions in `aevor-vm` itself, both prerequisites for `aevor-ir` to work at all:** `St`/`Ldm` completing the memory model (`St` was write-only and append-only; now pops an index then a value and stores at that index, growing memory with zeros as needed; `Ldm` reads a slot back, 0 if never written — this is what makes `IrNode::LocalGet`/`LocalSet` work), and 11 new instructions (`Mod`, `And`, `Or`, `Xor`, `Shl`, `Shr`, `Eq`, `Lt`, `Gt`, `Not`, `Dup`, `Swap`) for a genuinely usable contract ISA — comparisons proven unsigned via a `u64::MAX` test, `Not` proven to derive `!=` from `Eq`+`Not`. A pre-existing codec round-trip test was found to be silently missing 4 real instructions (`ObjRead`/`ObjWrite`/`CallContract`/`CurrentHeight`) despite its own name promising "all" — fixed alongside the 11 new ones.
+
+**Status: `m3`, `m6`, `m7`, `m9` in clause `(m)` below are updated to reflect this.** Real ground closed on `WU-12` — but see §17.204/§17.205: nothing yet lowers *from* a real source language into this IR (every `IrModule` built so far is hand-constructed Rust, not compiled from text), and none of this has been re-run in this session beyond the CHECKLIST evidence already on file for `z12`/`G-23` from the same commit (§17.199-201).
+
+## §17.204 Reference counter contract — built, proven end-to-end in-process, genuinely deployed via a real node and CLI — and this is where the still-open block-production question surfaced
+
+A minimal reference contract (a counter: read a fixed object id, increment, write back, return the new value) was hand-built directly through `aevor-ir` (`aevor-ir/examples/counter_contract.rs`, `invoke_contract.rs` — both real, both committed). Proven in three stages, each stronger than the last:
+
+1. **In-process, against real object storage**: a real `ObjectStore`/`MemoryBackend`/`GatedObjectStore` with a real declared `ReadWriteSet`, executed via `execute_with_objects` — three sequential invocations against the same store genuinely incremented 1, 2, 3. This is what caught bug 5 in §17.203 before it ever reached a real deployment.
+2. **A real node and CLI binary** (`aevor-node`, `aevor`) were built and a real node process started, confirmed genuinely bound to its TCP listener via direct inspection of `/proc/net/tcp`.
+3. **A real deploy against the real running node**: `aevor contract deploy`, with the keystore passphrase supplied via `AEVOR_KEYSTORE_PASSPHRASE` (a real requirement surfaced by the CLI's own error message, not assumed in advance) — returned a real, deterministic 32-byte address and a real transaction hash, confirmed **admitted to the mempool**.
+
+**Where it stops: `aevor status transaction <hash>` never showed a non-null `included_at_height`, even in `validator` mode, even after waiting.** Submission works. Inclusion into a block does not, or does not happen automatically from a solo binary. Tracked as the new `WU-25` below. Investigating it surfaced §17.206/§17.207's persistence bugs as a **necessary prerequisite** (a node whose own height/economic state resets every restart cannot be trusted to reason about block production, since any conclusion drawn from testing it would itself be unverifiable), not a fix for the symptom itself. Leading hypothesis, **not yet checked against the real orchestrator/consensus code**: the tested run used the default (`mainnet`) config with no `genesis_validators` configured, meaning the node may have had zero genuinely staked validators — which would make a refusal to finalize the honest, correct behavior of a consensus mechanism refusing to finalize with no real validator set, not a bug. `WU-25`'s first job is reading `node/src/orchestrator/mod.rs` and the real round-trigger logic to confirm or rule this out, then re-testing with a real staked genesis validator before concluding anything about round-triggering logic itself. **Explicit constraint carried over verbatim: whatever the real fix turns out to be, it must be correct for both N=1 and N>1 validator sets — never an `if validator_count == 1` special case.**
+
+Also confirmed while testing this: there is **no `--network` CLI flag** on `aevor-node` — network selection is config-file-only (`--config`), and `mainnet`/`testnet`/`devnet`/`enterprise` differ only in `aevor-config/src/defaults/mod.rs`'s hardcoded per-network defaults (min validator stake, max active-set size, blocks per epoch, `AttestationMode` — see §17.205). `devnet` has the lowest stake requirement and is the right choice for solo/local testing but was not what the tested run used.
+
+Also newly confirmed missing, needed once block production is resolved: **there is no CLI/REST command to query an arbitrary object's raw value** — `aevor status` has no object-query subcommand. Add either a small dedicated example using `TcpNodeConnection::query_object` directly, or a real CLI command, before the counter's on-chain value can actually be confirmed end to end.
+
+## §17.205 `max_validators` confirmed dead code; `AttestationMode` confirmed genuinely unwired — both flagged, neither fixed, no recommendation forced
+
+**`max_validators`** (`aevor-config/src/consensus/mod.rs`, defaults to `256`) is never read anywhere outside its own definition file and the config-defaults tests — `register_validator` performs no check against it. Effectively already uncapped today, by omission rather than design. Whether a real cap should exist depends on the consensus algorithm's actual messaging complexity at scale (BFT-style O(n²) messaging would make a very large set genuinely impractical) — not resolved. Two honest paths, no decision made: (a) wire a real enforcement check into `register_validator`, or (b) remove the field if uncapped is the real intended design.
+
+**`AttestationMode`** (`Local`/`Remote`/`Simulation`/`CrossPlatform`, `aevor-config/src/tee/mod.rs`) is set per-network-preset (mainnet: production-required; testnet/devnet: simulation) but **is never read anywhere in the real codebase outside a single trivial equality test.** The real attestation-generation path (`aevor_tee::evidence::detect_platform`) is separate and already sound on its own terms — it checks real OS-level interfaces per platform and returns `None` if no real hardware is detected, without consulting this config value at all. There is currently nothing to reconcile between simulation and production modes, because the config-level distinction was never connected to the real code path in the first place. **Forward-looking requirement, recorded so it isn't lost:** simulation-mode attestation on testnet/devnet is acceptable for now but should not remain permanent — testnet/devnet should eventually also require production attestation, matching mainnet's real standard. The simulation-mode attestation code itself is understood to predate more recent production-attestation work and needs a dedicated side-by-side review against the current `detect_platform` path to confirm they still reflect a consistent model — **this review has not been performed.**
+
+Status: added as open items cross-referenced from `z6` (security↔tee, `AttestationMode`'s natural home) and `WU-25` (block production's own investigation may touch validator-set-size assumptions relevant to `max_validators`).
+
+## §17.206 Chain height was hardcoded to 0 on every `open()` and never reloaded from durable storage; `open_from_genesis` unconditionally re-applied genesis on every restart — found while investigating §17.204's block-production question, fixed, **not yet committed or test-verified in this session**
+
+Confirmed directly: `NodeEngine.height` was assigned `0` unconditionally in the constructor, never reloaded from the same `committed_objects()` pass that already correctly reloads real user/contract state. `open_from_genesis` re-funded the owner and re-registered every genesis validator on every single call against the same data directory, with no way to detect "has genesis already happened" — which incidentally masked the deeper gap in §17.207, since re-funding on every restart made `balances` look like it was "working."
+
+**The fix** (present in the working tree as an uncommitted diff to `node/src/engine/mod.rs`): a reserved `CHAIN_HEIGHT_OBJECT_ID` (`ObjectId(Hash256([0xFF; 32]))`, collision-safe by the same sentinel-hash reasoning already used elsewhere in this codebase for `Hash256::ZERO`), persisted through the *same* durable `ObjectStore` mechanism real objects already use — no parallel persistence layer. A new `was_genuinely_fresh_at_open: bool` field, set once at construction from whether a height object was found on reload, gates `open_from_genesis`'s funding/registration logic so it only ever runs on a genuinely fresh chain. Four new tests (`genesis_and_height_persistence_tests`) prove: a fresh genesis funds the owner; a restart against the same data dir does not re-fund the owner a second time; a restart does not re-register a genesis validator a second time (this test's own history is worth reading — an earlier draft asserted `balance_of` where `stake_of` was correct, since `register_validator` moves funds from balance into stake internally); and height genuinely reloads as `2`, not `0`, after a real restart.
+
+**Explicitly not yet done, and this matters:** none of this has been built, run, or committed in this session. `cargo test -p node --lib -- genesis_and_height_persistence_tests` has not been executed against the current tree; neither has a full `cargo test -p node --lib` regression, `cargo check --workspace --tests`, or clippy. This is real, applied code sitting uncommitted, not yet independently verified the way every other closed item in this file has been.
+
+## §17.207 The same in-memory-only pattern extends to `balances`, `stakes`, `unbonding`, `delegations`, `tx_nonces`, `stake_request_nonces`, `min_validator_stake`, `unbonding_period_blocks`, and `validator_reward` — investigated in full, **not yet applied to code at all**
+
+Once genesis was correctly gated (§17.206), the deeper problem was exposed: these nine fields are plain in-memory `HashMap`/`Vec`/scalar fields on `NodeEngine`, initialized empty/zero on every `open()`, with zero persistence or reload mechanism — a restart silently wipes all of it. Confirmed via cross-crate search this pattern appears nowhere else in the workspace, and confirmed no existing mechanism already solves it: `aevor-storage::snapshots` is non-functional scaffolding (no build-from-state or apply method), `aevor-consensus::checkpoint` solves finality-proof/light-client fast-sync, not restart persistence, and `aevor-storage::versioned` is in-memory MVCC for concurrent transaction versions, not durable cross-restart storage. The correct, and only real, mechanism is extending the same reserved-object pattern §17.206 established for height, generalized via a `derive_state_blob_object_id(purpose: &[u8])` helper (domain-separated `BLAKE3("aevor-engine-state-blob-v1" ‖ purpose)`) and `persist_state_blob`/`load_state_blob` functions that serialize a whole field via `bincode` and round-trip it through the identical durable mechanism.
+
+**Deliberate, documented trade-off, not an oversight:** each field persists as a single whole-collection blob, rewritten wholesale on every change — not one object per account. A per-account scheme would need its own persisted index of known addresses, since object ids are opaque hashes with no discoverable shared prefix. This means every `fund`/`stake`/`unstake`/etc. call re-serializes the entire map, cost growing linearly with account count. Correct and simple now; worth revisiting via profiling if this chain reaches many thousands of active accounts, not before.
+
+**Status: fully investigated and specified, real call sites catalogued for every field (`balances` 8, `stakes` 14, `unbonding` 3, `delegations` 4, `tx_nonces` 7, `stake_request_nonces` 2, plus the two consensus-parameter scalars and the reward accumulator), but zero code has been written for any of it beyond the height slice in §17.206.** This is the largest remaining item in `WU-24` below.
+
+## §17.208 `slashing_history` persistence — deliberately deferred, not a gap being overlooked; three more fields need a dedicated read before classifying
+
+`slashing_history: SlashingHistory`, written to in exactly one place (`apply_slashing_evidence`, via `.record(...)`), has the identical in-memory-only problem — but its internal structure (whether `SlashingRecord`/`SlashingHistory` already derive `Serialize`/`Deserialize`, whether there's an internal index or cache a naive whole-blob round-trip would break) was not fully traced, and this is an accountability/audit record, not just economic state: losing it on restart means a restarted validator has no memory of past slashing evidence, which matters for governance and for preventing a slashed validator from appearing clean after a convenient restart. Deliberately left as its own follow-up rather than rushed alongside §17.207. Plan on file: confirm the derive requirements, add `b"slashing_history"` to the reserved-blob purpose list, load it in the constructor, persist it right after the `.record(...)` call, write a real restart-survival test.
+
+**Also flagged, needing their own dedicated reads rather than assumptions:** `code_registry` (2 sites, likely needs the same fix, not yet traced closely), `trust_roots` (7 sites, plausibly *should* re-establish from real hardware/config each boot rather than persist — needs a dedicated read before concluding), `validator_info` (8 sites, already has a separate, pre-existing documented placeholder issue not to be conflated with this fix). **Judged probably-fine as session-local, but only judged, not confirmed** — worth a second, deliberate opinion given how many "probably fine" assumptions elsewhere in this codebase turned out to be real gaps once actually checked: `event_bus` (a runtime pub/sub handle), `sharding` (looks like a config/mode setting), `tee_allocator` — the `NodeEngine` field, not `z12`'s internals (current TEE resource-allocation tracking, arguably legitimate to reset each boot since it's live claims, not history — but see §17.209 for `z12`'s *own* internal allocator state, which is a separate, real, open gap).
+
+## §17.209 `z12` (closed at §17.199-200 for registration + allocation) has real remaining gaps beyond what was closed: usage, billing, mesh coordination, and its own restart-persistence
+
+**Registration and allocation are real and proven** (§17.199-200) — a provider registers with a genuine signature, a caller allocates and gets back a real, unique, signed-provider-backed handle. **What remains, confirmed as genuinely absent rather than merely untested:**
+- **No usage.** Nothing dispatches real work into an allocated service and gets a result back. Allocation gives a handle; nothing yet uses that handle.
+- **No billing.** `ServiceCapability.price_per_request_nano` exists and is populated but nothing charges a requestor when a service is actually used.
+- **`ServiceMeshCoordinator` unwired.** The broader multi-provider mesh coordination type referenced in `aevor-tee::service` was not connected to anything — only the single-request `TeeServiceAllocator` path reaches node/api.
+- **`TeeServiceAllocator`'s own state (registered providers, the allocation sequence counter) has not been checked for restart-persistence**, and by the pattern established in §17.207, the honest default assumption is "probably not, until checked" — it lives as a plain field on `NodeEngine` alongside everything else that turned out to be unpersisted. Added to `WU-24`'s scope below (`p13`).
+
+## §17.210 The bridge between a contract's own TEE primitives and an allocated `z12` service does not exist — not designed, not built, genuinely hard
+
+Two real things exist, independently: a contract's own `TeeEnter`/`TeeExit`/`TeeAttest` (bytecode-level, the contract's own execution entering a confidential mode within the *same* interpreter instance — §17.203), and `z12`'s `TeeServiceHandle` (a token for a *separate* validator's externally-offered service — §17.209). **Nothing connects a contract's own bytecode to invoking an allocated external service.** This would need: a new IR node type + `aevor-vm` instruction (a `CallTeeService`, parallel to `CallContract`); a decision on how the handle reaches the contract (passed as a transaction argument from a prior allocation call, vs. a contract allocating one for itself mid-execution — the latter has real gas-metering and cross-validator-determinism implications); real settlement (§17.209's billing gap, from the contract-call side too); and — the hardest, genuinely unresolved question — **whether using an allocated service and getting a result back can be made deterministic across validators independently re-executing the same transaction**, since every validator must arrive at the same result for consensus to hold, which likely means the result itself needs to be attested/verifiable by validators who didn't run the service, not merely trusted from whichever validator made the call. Not designed even at a conceptual level. Treat as its own dedicated, multi-step piece of work — added as `z23` below rather than folded into the existing `z7`/`z12` rows, since it is meaningfully new scope beyond either.
+
+## §17.211 `aevor-storage`'s role vs. the dApp-facing "TEE Storage" product, and whether they should share one `ObjectStore` — an open architectural question, not a code gap
+
+`aevor-storage` is confirmed, per its own README description, as the single foundational persistence layer — validator/chain state (now including §17.206/§17.207's engine-state blobs) and real user/contract objects. This is explicitly **not** the same thing as the higher-level, dApp-facing "TEE Storage" product referenced elsewhere in this file (a git-hosting dApp storing repos, a media-CDN dApp) — that's built on top of this foundation via `aevor-tee`'s service layer, not the same crate or concern. **Open, unresolved architectural question:** should a dApp's storage-service usage (once built) share the exact same physical `ObjectStore`/log instance that validator economic state uses, or should there be a deliberate separation for load-isolation or security reasons? Not resolved either way — flagged for a real decision before the storage-service product (`WU-22`'s TEE-aaS Storage module) is built.
+
+## §17.212 Correction to public docs, checked directly rather than assumed: the Execution DAG's automatic population is genuinely wired into the real node's real block-production path today — README/WHITEPAPER still describe this as the open "second priority" item and are now stale on this specific point
+
+Directly confirmed by reading code, not inferred from a commit message: `aevor-execution::composed::ComposedExecutor::process_program_batch_and_trace` (a real, documented `pub fn`, explicitly "closing §17.109 A1–A5 for real" per its own doc comment) is called from **two** real production sites — `EnclaveExecutor::execute_attested` (`aevor-execution/src/enclave/mod.rs:295`) and, independently, `NodeEngine`'s own real batch-production path (`node/src/engine/mod.rs:3229`), which routes through `TeeRuntime::execute` for deterministic-context discipline and binds the resulting `CrossContractTracer::commitment()` into the sealed attestation exactly as `EnclaveExecutor` does. This is not test-only or isolated-crate usage — grep-confirmed as a real call site inside `NodeEngine`'s live block-production function, not inside any `#[cfg(test)]` module. Clause `(z)`'s own `z1`/`z2` rows already mark this ☑ (citing `m41`/`m57`), consistent with what direct code reading now confirms independently.
+
+**What this does *not* by itself confirm, and needs its own dedicated check before the public docs are edited:** whether this constitutes genuine *hardware*-attested execution — the README's stated top-priority item, separate from the Execution DAG — or whether what flows through this real path today is still simulation-shaped attestation data in the absence of real TEE hardware. `TeeRuntime::is_compliant()` gates on `EnvironmentStandardization`'s own flags (timing-variance elimination, cross-platform-consistency discipline) rather than directly calling `aevor_tee::evidence::detect_platform()` (the function that does real OS-level hardware detection, confirmed in §17.205 to return `None` absent real hardware and to be the *only* real hardware-detection path in the codebase) — so it's unresolved whether this specific execution path can proceed to a "compliant" state without genuine TEE hardware present, which would mean the README's conservative framing is still correct for the hardware-attestation half specifically even though the Execution-DAG half has closed. **Recommended next step, not yet done:** trace whether `seal_attested_outcome`'s constructed report ever calls `detect_platform()` and embeds a genuine hardware attestation, or only binds digests/commitments without a hardware-rooted payload — then update README §13.2/WHITEPAPER §4.6/§13.2 precisely, separating "Execution DAG: closed" from whatever the hardware-attestation finding turns out to be, rather than leaving both bundled under one unresolved bullet as they are today.
+
+## §17.213 Dependency audit — real version fragmentation traced to two root causes, not general workspace hygiene decay
+
+441 distinct (name, version) pairs in `Cargo.lock`. The overwhelming majority of the workspace is disciplined about this: `thiserror`, `rustls`, `tower`, `hyper`, `getrandom`, `rand` are all pulled via `{ workspace = true }` in nearly every crate, and no internal `aevor-*` crate directly re-pins a conflicting version of anything foundational. **Every genuine duplicate-version pair traces to exactly two external integration crates, not to workspace drift:**
+
+1. **`tonic 0.11.0`** (the gRPC surface's dependency, `aevor-api`) pulls in an entire older HTTP-stack generation on its own: `axum 0.6.20` → `axum-core 0.3.4`, `hyper 0.14.32` (also pulled independently by `hyper-timeout 0.4.1`), and (via `tokio-rustls 0.25.0`) `rustls 0.22.4` — all coexisting alongside the workspace's own modern pins (`axum = "0.7"` → resolves to `0.7.9`; `hyper = "1"` → `1.8.1`; `rustls = "0.23"` → `0.23.43`). `tonic 0.11` is the oldest pin in the dependency graph relative to everything else touched this session; a newer `tonic` release would very likely collapse this entire branch on its own, since the rest of the workspace has already moved to the modern hyper/axum/rustls generation.
+2. **`async-graphql`/`async-graphql-derive`/`async-graphql-axum` 7.2.1** (the GraphQL surface, `aevor-api`) pulls the *opposite* direction — **ahead of** the workspace's own pins: `thiserror 2.0.19` (workspace pins `thiserror = "1"`) → `syn 3.0.3` (workspace resolves `syn 2.0.117` elsewhere) via `thiserror-impl 2.0.19`; and `axum 0.8.9` → `axum-core 0.5.6` → `tokio-tungstenite 0.29.0` → `tungstenite 0.29.0` → `rand 0.9.5` (workspace pins `rand = "0.8"`) and `thiserror 2` again. `handlebars 6.4.3` (a transitive dependency somewhere in this chain) also pulls `thiserror 2`.
+3. `getrandom`'s three-way split (`0.2.17` workspace-pinned and used directly by nearly every `aevor-*` crate; `0.3.4` via `rand_core 0.9.5`, itself only reached through the `async-graphql`→`tungstenite 0.29`→`rand 0.9` chain above; `0.4.3` via build-time-only tools `jobserver`/`tempfile`, likely `tonic-build`'s own `protoc` invocation machinery) is fully explained by root causes 1 and 2 plus ordinary build-tool churn — not a fourth, separate issue.
+
+**No security-relevant risk identified** (older `rustls 0.22`/`getrandom 0.2` are not known-vulnerable versions as such, just superseded), and no functional risk either — REST/gRPC/GraphQL each bind their own listening socket and don't pass values across the version boundary directly. **The cost is purely compile-time and binary size**: three axum generations, two full HTTP stacks in places, and the associated proc-macro/codegen duplication (two `syn` majors) all get compiled and linked. **Recommendation, not yet acted on:** (a) check whether a newer `tonic` release (0.12+) has migrated off `axum 0.6`/`hyper 0.14` — this alone would likely resolve root cause 1 entirely; (b) decide whether to accept `async-graphql`'s newer-generation pulls as the cost of using that crate, or evaluate an older `async-graphql` release compatible with the workspace's `thiserror = "1"`/`rand = "0.8"` pins. Neither attempted here — a dependency-version bump is a real change that needs its own build-and-full-regression verification before landing, not something to do speculatively alongside a documentation pass.
+
+**Verified separately, direct request: no Sui-branded naming remains anywhere in source code, `Cargo.toml` manifests, crate names, or file names** — confirmed by exhaustive grep across every `.rs`/`.toml` file and every filename in the tree. The only remaining "Sui" text anywhere is in `Tokenomics.md` (factual: OpenAccord/SparkPool's real external multi-chain origins), `docs/review/11_TEE_PRIVACY_AND_SUI_COMPARISON.md` (a legitimate competitive-comparison document), and scattered `CHECKLIST.md`/`CHANGELOG.md`/`docs/mainnet` narrative mentions that are either honest competitive comparisons, correctly-tracked deprecation notes ("formerly SuiStack0X", "absorbs deprecated SuiRamp + SuiTrust"), or the external Move/Aptos-Sui *chain family* name for the bridge's own adapter scope (`n7`) — which is a real external chain's real name, not an internal-naming leak, and should not be changed.

@@ -24,7 +24,7 @@ use aevor_core::tee::TeePlatform;
 
 /// Hardware roots of trust, distributed as network configuration (genesis /
 /// governance) rather than carried in the evidence.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeeTrustRoots {
     /// SHA-256 fingerprint of the Intel SGX Root CA, for PCK chain validation.
     pub sgx_root_fingerprint: Option<[u8; 32]>,

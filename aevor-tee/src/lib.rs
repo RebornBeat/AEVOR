@@ -105,7 +105,7 @@ pub mod prelude {
     };
     pub use crate::attestation::{
         AttestationReport, AttestationVerifier, CrossPlatformAttestation,
-        AttestationEvidence, SecurityClaims, AttestationMode,
+        AttestationEvidence, SecurityClaims,
         LocalAttestation, RemoteAttestation,
     };
     pub use crate::isolation::{

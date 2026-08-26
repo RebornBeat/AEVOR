@@ -50,11 +50,37 @@ pub enum PlatformPreference {
 /// TEE attestation configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeeAttestationConfig {
-    /// Attestation mode.
-    pub mode: AttestationMode,
     /// Attestation service URL (for DCAP or similar).
     pub service_url: Option<String>,
     /// Whether to require production mode attestation.
+    ///
+    /// **Correction to an earlier, too-quick conclusion, traced fully this
+    /// pass:** this field is read by `aevor-consensus::pou::PouAttestationGate::submit`
+    /// (`if self.require_production && !report.is_production`), which is
+    /// real, tested code — but that gate is only ever constructed via
+    /// `node::tee::NodeTeeContext::gate_for_block`/`escalating_gate_for_block`,
+    /// and `NodeTeeContext::from_config` — the only place that reads *this*
+    /// field at all — has exactly one real call site in the entire
+    /// workspace: its own test module. The real, live block-production and
+    /// verification path (`NodeEngine::produce_attested_batch` /
+    /// `apply_attested_batch`, via `ExecutionAttestation::seal`/`verify`)
+    /// uses a genuinely different mechanism — real hardware evidence via
+    /// `aevor_tee::evidence::produce()` when present, falling back to a
+    /// simulation signature (`sim_sign`) when it isn't — and that
+    /// mechanism has **no policy check anywhere** for whether a network
+    /// should require the real-hardware case. So the honest state is not
+    /// "this field enforces the policy, `AttestationMode` was the only
+    /// dead thing next to it" — it is that **the entire
+    /// `NodeTeeContext`/`PouAttestationGate`/`require_production` chain is
+    /// itself disconnected from the path that actually runs**, exactly
+    /// the same "real, tested, not yet wired in" pattern as everything
+    /// else this codebase states plainly rather than implies is finished.
+    /// `AttestationMode` was still correctly removed as genuinely
+    /// unread dead weight — but its removal does not mean the
+    /// simulation-vs-production question is resolved; it means the real
+    /// open work is wiring `ExecutionAttestation`'s own real/simulation
+    /// evidence gathering to an actual enforcement decision, which does
+    /// not exist today under any name.
     pub require_production: bool,
     /// Minimum security version number.
     pub min_svn: u32,
@@ -67,7 +93,6 @@ pub struct TeeAttestationConfig {
 impl Default for TeeAttestationConfig {
     fn default() -> Self {
         Self {
-            mode: AttestationMode::Local,
             service_url: None,
             require_production: false, // False for dev/test
             min_svn: 0,
@@ -75,20 +100,6 @@ impl Default for TeeAttestationConfig {
             verify_peer_attestations: true,
         }
     }
-}
-
-/// How TEE attestations are generated and verified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum AttestationMode {
-    /// Generate and verify locally (requires hardware TEE).
-    #[default]
-    Local,
-    /// Use a remote attestation service.
-    Remote,
-    /// Simulation mode (for development — not production).
-    Simulation,
-    /// Multi-TEE cross-platform attestation.
-    CrossPlatform,
 }
 
 /// TEE memory isolation configuration.
@@ -156,19 +167,12 @@ mod tests {
     }
 
     #[test]
-    fn attestation_config_default_is_local_no_production() {
+    fn attestation_config_default_is_no_production() {
         let cfg = TeeAttestationConfig::default();
-        assert_eq!(cfg.mode, AttestationMode::Local);
         assert!(!cfg.require_production);
         assert!(cfg.service_url.is_none());
         assert!(cfg.verify_peer_attestations);
         assert_eq!(cfg.min_svn, 0);
-    }
-
-    #[test]
-    fn attestation_mode_simulation_is_not_local() {
-        assert_ne!(AttestationMode::Simulation, AttestationMode::Local);
-        assert_ne!(AttestationMode::Remote, AttestationMode::CrossPlatform);
     }
 
     #[test]

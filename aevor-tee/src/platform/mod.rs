@@ -63,11 +63,24 @@ impl PlatformDetection {
         }
     }
 
-    /// Generate an attestation report on the given platform.
+    /// Dispatch to the named platform's `generate_report` — **all five are
+    /// unconditionally simulation**, confirmed by reading each one: every
+    /// implementation hardcodes `is_production: false` and hashes
+    /// `user_data` into a fake measurement, regardless of whether real
+    /// hardware is actually present (none of them call this crate's own
+    /// `is_available()`/`detect_capabilities()` first, unlike this
+    /// function's own doc below, which was stale on this point until now).
+    /// The genuinely real path is `aevor_tee::evidence::produce()`, a
+    /// separate mechanism entirely (real OS-level device calls per
+    /// platform, `None` off-hardware) — and, like `NodeTeeContext` in
+    /// `node::tee`, this dispatcher itself has no real caller anywhere in
+    /// the workspace outside its own test module.
     ///
     /// # Errors
-    /// Returns an error if the platform is unavailable or the hardware fails
-    /// to produce an attestation (e.g. quoting service not running for SGX).
+    /// Never actually returns an error in practice today — each
+    /// underlying simulation only fails on a `getrandom` nonce-generation
+    /// failure, not on platform unavailability, despite what this
+    /// function's signature might suggest.
     pub fn generate_report(platform: TeePlatform, user_data: &[u8]) -> TeeResult<AttestationReport> {
         match platform {
             TeePlatform::IntelSgx     => crate::sgx::generate_report(user_data),
