@@ -340,6 +340,25 @@ impl Interpreter {
                         message: "CurrentHeight requires execute_with_objects".into(),
                     });
                 }
+                // §17.214/WU-26: Revert and GasRemaining need no object or
+                // block context at all -- self.meter and the stack are
+                // always available, so both work fully here, not just in
+                // execute_with_objects. Caller/BlockRound/ChainId/TxValue
+                // genuinely do need tx_context/block_context, which this
+                // plain path has none of.
+                Instruction::Revert => {
+                    let code = self.pop()?;
+                    return Err(VmError::Reverted { code });
+                }
+                Instruction::GasRemaining => {
+                    self.stack.push(self.meter.remaining().as_u64());
+                }
+                Instruction::Caller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy => {
+                    return Err(VmError::ContractAbort {
+                        code: 10,
+                        message: "environment accessor requires execute_with_objects".into(),
+                    });
+                }
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
                 Instruction::TeeAttest => {
@@ -870,6 +889,47 @@ impl Interpreter {
                 Instruction::CurrentHeight => {
                     self.stack.push(block_context.height.0);
                 }
+                // §17.214/WU-26: the real implementations. Caller pushes
+                // the same 4-big-endian-word encoding ObjRead/ObjWrite/
+                // CallContract already use for a 256-bit value, so a
+                // compiler comparing it against another address (e.g. a
+                // stored owner) uses the exact same word-by-word Eq
+                // sequence it already would for any other 256-bit
+                // comparison. TxValue does the analogous 2-word split for
+                // a 128-bit Amount (high word first, then low).
+                Instruction::Caller => {
+                    let bytes = tx_context.sender.0;
+                    self.stack.push(u64::from_be_bytes(bytes[0..8].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[8..16].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[16..24].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[24..32].try_into().unwrap_or_default()));
+                }
+                Instruction::Entropy => {
+                    let bytes = tx_context.entropy_seed;
+                    self.stack.push(u64::from_be_bytes(bytes[0..8].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[8..16].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[16..24].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(bytes[24..32].try_into().unwrap_or_default()));
+                }
+                Instruction::Revert => {
+                    let code = self.pop()?;
+                    return Err(VmError::Reverted { code });
+                }
+                Instruction::BlockRound => {
+                    self.stack.push(block_context.timestamp.round);
+                }
+                Instruction::ChainId => {
+                    self.stack.push(block_context.chain_id.0);
+                }
+                Instruction::TxValue => {
+                    let hi = u64::try_from(tx_context.value.0 >> 64).unwrap_or(u64::MAX);
+                    let lo = u64::try_from(tx_context.value.0 & u128::from(u64::MAX)).unwrap_or(u64::MAX);
+                    self.stack.push(hi);
+                    self.stack.push(lo);
+                }
+                Instruction::GasRemaining => {
+                    self.stack.push(self.meter.remaining().as_u64());
+                }
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
                 Instruction::TeeAttest => {
@@ -977,9 +1037,9 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, And, Call, CallContract, CurrentHeight, Div, Dup, Eq, Free, Gt, Jmp, Jz, Ld, Ldm, Lt, Mod,
-        Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, St, Shl, Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit,
-        Xor,
+        Add, Alloc, And, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight, Div, Dup, Entropy, Eq,
+        Free, GasRemaining, Gt, Jmp, Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret,
+        Revert, St, Shl, Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
     };
     use aevor_dag::dependency::ReadWriteSet;
     use aevor_storage::backend::MemoryBackend;
@@ -1331,6 +1391,7 @@ mod tests {
             nonce: aevor_core::primitives::Nonce(0),
             gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
             value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
         }
     }
 
@@ -1499,6 +1560,186 @@ mod tests {
         assert!(
             matches!(result, Err(VmError::ContractAbort { code: 6, .. })),
             "CurrentHeight through plain execute() must fail closed with a clear error"
+        );
+    }
+
+    // §17.214/WU-26 — environment accessors.
+
+    #[test]
+    fn caller_pushes_the_real_transaction_sender_as_four_big_endian_words() {
+        // Distinct, recognizable bytes per word so a wrong word order or a
+        // dropped word is caught, not just "some value came back."
+        let mut sender_bytes = [0u8; 32];
+        sender_bytes[0..8].copy_from_slice(&[0xAA; 8]);
+        sender_bytes[8..16].copy_from_slice(&[0xBB; 8]);
+        sender_bytes[16..24].copy_from_slice(&[0xCC; 8]);
+        sender_bytes[24..32].copy_from_slice(&[0xDD; 8]);
+        let ctx = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address(sender_bytes),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+        };
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        // w3 (the last-pushed word) is on top without popping anything.
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Caller], &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("Caller should succeed");
+        assert_eq!(out.return_value, 0xDDDD_DDDD_DDDD_DDDD, "w3 (pushed last) must be on top");
+
+        // Popping the top three leaves w0 -- proves the push order is
+        // genuinely w0, w1, w2, w3 (matching ObjRead/ObjWrite/CallContract's
+        // own documented convention), not reversed or scrambled.
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Caller, Pop, Pop, Pop], &mut gate2, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("Caller + 3 pops should succeed");
+        assert_eq!(out2.return_value, 0xAAAA_AAAA_AAAA_AAAA, "w0 (pushed first) must emerge after popping w3, w2, w1");
+    }
+
+    #[test]
+    fn caller_via_plain_execute_fails_closed() {
+        let result = run(&[Caller], 100_000);
+        assert!(
+            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
+            "Caller through plain execute() must fail closed, not silently push a placeholder"
+        );
+    }
+
+    #[test]
+    fn revert_aborts_with_the_callers_own_chosen_code_not_a_vm_internal_one() {
+        let result = run(&[Ld(777), Revert], 100_000);
+        assert!(
+            matches!(result, Err(VmError::Reverted { code: 777 })),
+            "Revert must fail with the exact code the contract pushed, not a VM-internal ContractAbort code"
+        );
+    }
+
+    #[test]
+    fn revert_works_via_plain_execute_since_it_needs_no_block_or_object_context() {
+        // Unlike Caller/BlockRound/ChainId/TxValue, Revert needs only the
+        // stack -- confirming it is NOT gated behind execute_with_objects,
+        // since a pure-computation contract with no object access should
+        // still be able to fail a condition.
+        let result = run(&[Ld(1), Ld(2), Eq, Revert], 100_000);
+        assert!(matches!(result, Err(VmError::Reverted { code: 0 })), "1 == 2 is false (0); reverting with that code");
+    }
+
+    #[test]
+    fn block_round_reflects_the_real_configured_round_not_a_constant() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate1 = fresh_gated(&mut store, &declared);
+        let out1 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[BlockRound], &mut gate1, &sender_ctx(0xAA), &generous_heap(), &block_ctx(7))
+            .expect("BlockRound should succeed");
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[BlockRound], &mut gate2, &sender_ctx(0xAA), &generous_heap(), &block_ctx(999))
+            .expect("BlockRound should succeed");
+        assert_eq!(out1.return_value, 7);
+        assert_eq!(out2.return_value, 999);
+    }
+
+    #[test]
+    fn chain_id_reflects_the_real_configured_chain() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[ChainId], &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
+            .expect("ChainId should succeed");
+        assert_eq!(out.return_value, aevor_core::primitives::ChainId::MAINNET.0);
+    }
+
+    #[test]
+    fn tx_value_pushes_the_real_amount_as_two_words_high_then_low() {
+        let big_value = (7u128 << 64) | 42u128; // hi=7, lo=42 -- both nonzero, both distinguishable
+        let ctx = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0xAA; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
+            value: aevor_core::primitives::Amount(big_value),
+            entropy_seed: [0u8; 32],
+        };
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        // lo is on top without popping.
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[TxValue], &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("TxValue should succeed");
+        assert_eq!(out.return_value, 42, "low word must be on top");
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[TxValue, Pop], &mut gate2, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("TxValue + pop should succeed");
+        assert_eq!(out2.return_value, 7, "high word must emerge after popping the low word");
+    }
+
+    #[test]
+    fn gas_remaining_genuinely_decreases_as_real_gas_is_consumed() {
+        // Not a placeholder/constant: two calls to GasRemaining, with real
+        // gas-consuming work between them, must show real consumption.
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let prog = vec![
+            GasRemaining, // first reading
+            Pop,
+            Ld(1), Ld(2), Add, Pop, // real, gas-costing work
+            GasRemaining, // second reading
+        ];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
+            .expect("GasRemaining should succeed");
+        assert!(out.return_value < 1_000_000, "gas remaining after real work must be less than the starting budget");
+    }
+
+    #[test]
+    fn gas_remaining_works_via_plain_execute_since_it_needs_no_block_or_object_context() {
+        let result = run(&[GasRemaining], 100_000).expect("GasRemaining should succeed via plain execute");
+        assert!(result.return_value < 100_000, "must reflect real consumption of the GasRemaining instruction's own cost, not the full untouched budget");
+    }
+
+    #[test]
+    fn entropy_pushes_the_real_seed_as_four_big_endian_words_not_a_constant() {
+        let mut seed_bytes = [0u8; 32];
+        seed_bytes[0..8].copy_from_slice(&[0x11; 8]);
+        seed_bytes[8..16].copy_from_slice(&[0x22; 8]);
+        seed_bytes[16..24].copy_from_slice(&[0x33; 8]);
+        seed_bytes[24..32].copy_from_slice(&[0x44; 8]);
+        let ctx = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0xAA; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: seed_bytes,
+        };
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Entropy], &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("Entropy should succeed");
+        assert_eq!(out.return_value, 0x4444_4444_4444_4444, "w3 (pushed last) must be on top");
+
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Entropy, Pop, Pop, Pop], &mut gate2, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("Entropy + 3 pops should succeed");
+        assert_eq!(out2.return_value, 0x1111_1111_1111_1111, "w0 (pushed first) must emerge after popping w3, w2, w1");
+    }
+
+    #[test]
+    fn entropy_via_plain_execute_fails_closed() {
+        let result = run(&[Entropy], 100_000);
+        assert!(
+            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
+            "Entropy through plain execute() must fail closed, not silently push zeros"
         );
     }
 

@@ -36,6 +36,9 @@ pub struct OrchestratorConfig {
     /// Whether the RPC listener terminates real TLS (§17.163) instead of
     /// plaintext — see `NodeConfig::tls`'s own doc.
     pub tls: bool,
+    /// Genesis validator override — see `NodeConfig::genesis_validators`'s
+    /// own doc for exactly what this changes and what it doesn't.
+    pub genesis_validators: Vec<String>,
 }
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
@@ -67,6 +70,7 @@ impl OrchestratorConfig {
             gossip_addr: cfg.gossip_addr,
             peers: cfg.peers,
             tls: cfg.tls,
+            genesis_validators: cfg.genesis_validators,
         })
     }
 }
@@ -206,7 +210,18 @@ impl NodeOrchestrator {
     /// cannot be loaded/generated, the engine fails to open, or the RPC
     /// listener cannot bind (e.g. the port is already in use).
     pub fn start(mut self) -> NodeResult<NodeHandle> {
-        let (genesis, consensus) = network_defaults(&self.config.network)?;
+        let (mut genesis, consensus) = network_defaults(&self.config.network)?;
+        // Real, previously-missing configuration surface: every network
+        // preset's own `genesis_validators` default is empty, so without
+        // this override a solo run has no genuinely staked validator set
+        // at all — a real, honest explanation for a round never reaching
+        // quorum, separate from (and in addition to) the sync-gating fix
+        // in this same function (§17.204/WU-25). Only overrides when the
+        // operator actually configured at least one; an empty override
+        // leaves whatever the network preset already specified.
+        if !self.config.genesis_validators.is_empty() {
+            genesis.genesis_validators = self.config.genesis_validators.clone();
+        }
 
         let wallet = load_or_generate_operator_wallet(self.config.key_file.as_ref())?;
         let owner = wallet.address();
@@ -425,6 +440,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
+            genesis_validators: Vec::new(),
         }
     }
 
@@ -458,7 +474,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -504,6 +520,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
+            genesis_validators: Vec::new(),
         }
     }
 
@@ -523,6 +540,26 @@ mod tests {
         // A real, queryable NodeEngine, not a placeholder — height starts
         // at genesis (0), matching a freshly-opened engine.
         assert_eq!(engine.height(), 0);
+    }
+
+    #[test]
+    fn a_configured_genesis_validator_is_genuinely_staked_when_the_node_starts() {
+        // §17.204/Part 8.2's own missing piece: this is the configuration
+        // surface that lets a solo devnet run have a real, staked
+        // validator set at all -- rather than the empty default every
+        // network preset otherwise supplies.
+        let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
+        let pubkey_hex = hex::encode(aevor_crypto::agility::Signer::public_key_multi(&wallet).bytes);
+        let validator_addr = aevor_crypto::agility::derive_address(&aevor_crypto::agility::Signer::public_key_multi(&wallet));
+        let mut cfg = unique_config("devnet", "genesis-validator-cli");
+        cfg.genesis_validators = vec![format!("ed25519:{pubkey_hex}")];
+        let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
+        let engine_arc = handle.engine().expect("a genuine start() must report a real engine");
+        let engine = engine_arc.write().unwrap();
+        assert!(
+            engine.stake_of(validator_addr) > Amount::ZERO,
+            "a configured genesis validator must genuinely end up staked, not merely parsed and discarded"
+        );
     }
 
     #[test]
@@ -625,6 +662,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
+            genesis_validators: Vec::new(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

@@ -201,6 +201,20 @@ pub enum VmError {
         message: String,
     },
 
+    /// A contract deliberately reverted via `Instruction::Revert`
+    /// (§17.214/WU-26, `ea2`) — distinct from [`Self::ContractAbort`],
+    /// which covers VM-internal conditions (stack overflow, missing
+    /// module, step limit) the contract itself never chose. This is a
+    /// contract's own `require`/`assert`-equivalent: a condition it
+    /// checked and deliberately failed, with a code *it* picked, not one
+    /// the interpreter picked for it.
+    #[error("contract reverted with code {code}")]
+    Reverted {
+        /// The caller-chosen code popped from the stack at the `Revert`
+        /// instruction.
+        code: u64,
+    },
+
     /// Move type or resource safety violation.
     #[error("Move type error: {0}")]
     TypeViolation(String),

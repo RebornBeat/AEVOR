@@ -66,6 +66,15 @@ struct Cli {
     #[arg(long, global = true)]
     tls: bool,
 
+    /// A genesis validator's public key (repeatable — pass once per
+    /// validator), in `"ed25519:<64 hex>"`/`"mldsa65:<3904 hex>"`/
+    /// `"hybrid:<3968 hex>"`/bare-hex form. Overrides the network preset's
+    /// own (genuinely empty, for every preset today) `genesis_validators`
+    /// default. Only takes effect on a genuinely fresh data directory —
+    /// genesis logic never re-runs against an existing one.
+    #[arg(long = "genesis-validator", value_name = "KEY", global = true)]
+    genesis_validator: Vec<String>,
+
     /// Node operating mode.
     #[command(subcommand)]
     mode: Option<NodeMode>,
@@ -234,6 +243,9 @@ fn build_orchestrator_config(
     if cli.tls {
         node_config.tls = true;
     }
+    if !cli.genesis_validator.is_empty() {
+        node_config.genesis_validators = cli.genesis_validator.clone();
+    }
 
     // Determine node mode from CLI subcommand.
     let mode = determine_mode(&cli.mode);
@@ -383,5 +395,39 @@ mod tests {
         let args = vec!["aevor-node", "archive"];
         let cli = Cli::parse_from(args);
         assert!(matches!(cli.mode, Some(NodeMode::Archive { .. })));
+    }
+
+    #[test]
+    fn genesis_validator_flag_is_repeatable_and_threads_into_node_config() {
+        let args = vec![
+            "aevor-node",
+            "--genesis-validator",
+            "ed25519:aaaa",
+            "--genesis-validator",
+            "ed25519:bbbb",
+            "full",
+        ];
+        let cli = Cli::parse_from(args);
+        assert_eq!(cli.genesis_validator, vec!["ed25519:aaaa".to_string(), "ed25519:bbbb".to_string()]);
+        let node_config = build_orchestrator_config(&cli, NodeConfig::default())
+            .expect("building orchestrator config must succeed");
+        assert_eq!(
+            node_config.genesis_validators,
+            vec!["ed25519:aaaa".to_string(), "ed25519:bbbb".to_string()],
+            "the CLI flag must genuinely override the empty default, not be silently dropped"
+        );
+    }
+
+    #[test]
+    fn omitting_genesis_validator_leaves_the_network_preset_default_untouched() {
+        let args = vec!["aevor-node", "full"];
+        let cli = Cli::parse_from(args);
+        assert!(cli.genesis_validator.is_empty());
+        let node_config = build_orchestrator_config(&cli, NodeConfig::default())
+            .expect("building orchestrator config must succeed");
+        assert!(
+            node_config.genesis_validators.is_empty(),
+            "omitting the flag must not fabricate a validator list from nothing"
+        );
     }
 }

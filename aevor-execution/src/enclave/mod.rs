@@ -277,7 +277,7 @@ impl EnclaveExecutor {
     /// if the underlying execution fails.
     pub fn execute_attested(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         block_context: &BlockContext,
@@ -292,7 +292,12 @@ impl EnclaveExecutor {
         let (outcome, tracer) = self
             .runtime
             .execute(&determinism, move |_ctx| {
-                inner.process_program_batch_and_trace(txs, gas_limit_per_tx, block_context)
+                // `nonce` is already this execution's real deterministic
+                // seed (see `determinism_for(nonce)` just above) — reused
+                // directly as `Instruction::Entropy`'s source (§17.214/
+                // WU-26 `ea9`) rather than threading a second, separate
+                // seed value through this already-public API.
+                inner.process_program_batch_and_trace(txs, gas_limit_per_tx, block_context, nonce)
             })
             .map_err(|e| ExecutionError::TeeAllocationFailed {
                 reason: format!("enclave refused execution: {e}"),
@@ -324,7 +329,7 @@ impl EnclaveExecutor {
     /// Same conditions as [`execute_attested`](Self::execute_attested).
     pub fn execute_attested_with_flow(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         flow: &ExecutionDag,
@@ -347,7 +352,7 @@ impl EnclaveExecutor {
         let outcome = self
             .runtime
             .execute(&determinism, move |_ctx| {
-                inner.process_program_batch(txs, gas_limit_per_tx, block_context)
+                inner.process_program_batch(txs, gas_limit_per_tx, block_context, nonce)
             })
             .map_err(|e| ExecutionError::TeeAllocationFailed {
                 reason: format!("enclave refused execution: {e}"),
@@ -478,10 +483,10 @@ mod tests {
         )
     }
 
-    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address)> {
+    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)> {
         vec![
-            (rw(&[1]), Vec::new(), Address([0xA1; 32])),
-            (rw(&[2]), Vec::new(), Address([0xA2; 32])),
+            (rw(&[1]), Vec::new(), Address([0xA1; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(&[2]), Vec::new(), Address([0xA2; 32]), aevor_core::primitives::Amount::ZERO),
         ]
     }
 
@@ -662,8 +667,8 @@ mod tests {
         // Both transactions write object 1 — the second must be rejected
         // before execution, exactly as on the non-attested path.
         let txs = vec![
-            (rw(&[1]), Vec::new(), Address([0xB1; 32])),
-            (rw(&[1]), Vec::new(), Address([0xB2; 32])),
+            (rw(&[1]), Vec::new(), Address([0xB1; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(&[1]), Vec::new(), Address([0xB2; 32]), aevor_core::primitives::Amount::ZERO),
         ];
         let out = ex
             .execute_attested(&txs, gas(), [9u8; 32], &block_context())
@@ -867,7 +872,7 @@ mod tests {
             .expect("a");
         let ob = b
             .execute_attested(
-                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]))],
+                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]), aevor_core::primitives::Amount::ZERO)],
                 gas(),
                 [9u8; 32],
                 &block_context(),

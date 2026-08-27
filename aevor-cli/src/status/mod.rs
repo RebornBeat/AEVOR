@@ -15,6 +15,15 @@ pub struct TransactionArgs {
     pub hash: String,
 }
 
+#[derive(Debug, Args)]
+pub struct ObjectArgs {
+    /// The object id to query, as 64 hex characters (32 bytes) — e.g. a
+    /// deployed contract's own storage slot, or the four u64 words a
+    /// contract's `ObjectRead`/`ObjectWrite` addresses, encoded big-endian
+    /// and concatenated.
+    pub id: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum StatusCommand {
     Node,
@@ -33,6 +42,16 @@ pub enum StatusCommand {
     /// it, which needs real peer-to-peer sync — confirmed not to exist
     /// yet (`node::transport::InMemoryNet` is explicitly test-only).
     Transaction(TransactionArgs),
+    /// An arbitrary object's raw stored value by id (§17.204/Part 9.3 —
+    /// this command genuinely did not exist: `query_object` was already
+    /// real and wired on `NodeConnection`, returning a full `MerkleProof`
+    /// whose own `value: StorageValue` field already carries the real
+    /// bytes, but nothing surfaced it at the CLI). This is what makes it
+    /// possible to actually confirm a deployed contract's on-chain value
+    /// end to end, once block production lands the transaction that
+    /// wrote it — printed as hex since a raw object's value has no
+    /// self-describing type at this layer.
+    Object(ObjectArgs),
 }
 
 #[derive(serde::Serialize)]
@@ -45,6 +64,13 @@ struct BalanceReport {
 struct TransactionReport {
     hash_hex: String,
     included_at_height: Option<u64>,
+}
+
+#[derive(serde::Serialize)]
+struct ObjectReport {
+    id_hex: String,
+    found: bool,
+    value_hex: Option<String>,
 }
 
 impl StatusCommand {
@@ -70,6 +96,22 @@ impl StatusCommand {
                 let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
                 let included_at_height = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&TransactionReport { hash_hex: hex::encode(hash.0), included_at_height });
+                Ok(())
+            }
+            Self::Object(args) => {
+                let id_bytes = crate::parse_hex32("id", &args.id)?;
+                let id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id_bytes));
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let proof = conn.query_object(id).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                // `is_inclusion: false` (or no proof at all) both genuinely
+                // mean "nothing is stored at this id" -- not an error, and
+                // not conflated with a real, found-but-empty value.
+                let (found, value_hex) = match proof {
+                    Some(p) if p.is_inclusion => (true, Some(hex::encode(&p.value.0))),
+                    _ => (false, None),
+                };
+                output.print(&ObjectReport { id_hex: hex::encode(id.0.0), found, value_hex });
                 Ok(())
             }
             Self::Node | Self::Network | Self::Validators | Self::Consensus => {

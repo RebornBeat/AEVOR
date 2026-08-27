@@ -13,6 +13,16 @@ pub struct TransactionContext {
     pub nonce: aevor_core::primitives::Nonce,
     pub gas_limit: aevor_core::primitives::GasAmount,
     pub value: aevor_core::primitives::Amount,
+    /// A real, deterministic per-batch seed (§17.214/WU-26 `ea9`) — the
+    /// same value for every transaction in the same batch/round, derived
+    /// from the batch's own transaction hashes plus block height, so
+    /// every validator re-executing the identical batch derives the
+    /// identical value. Deliberately NOT unique per transaction: a
+    /// contract needing per-call uniqueness mixes this with its own
+    /// transaction-specific data (its own hash, a nonce) rather than
+    /// this field alone — the same "shared beacon plus request-specific
+    /// data" pattern real randomness-beacon systems already use.
+    pub entropy_seed: [u8; 32],
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +62,7 @@ mod tests {
             nonce: Nonce(0),
             gas_limit: GasAmount::from_u64(21_000),
             value: Amount::ZERO,
+            entropy_seed: [0u8; 32],
         }
     }
 

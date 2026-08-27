@@ -121,6 +121,50 @@ pub enum IrNode {
     /// Push the current block height (real time-based contract logic —
     /// deadlines, vesting, time-locks).
     CurrentHeight,
+    /// Push the calling address as four stack words (§17.214/WU-26 `ea1`
+    /// — `aevor-vm`'s `Caller`), the same wide/multi-word encoding
+    /// [`IrObjectId`] already uses for a 256-bit value. Documented
+    /// exception to "one node, one value": this yields four words, not
+    /// one — matching the raw bytecode instruction it lowers to exactly,
+    /// since the IR's own stated job is structure, not inventing a richer
+    /// value model on top of what the VM does.
+    ///
+    /// **Deliberately no dedicated "compare caller against an address"
+    /// combinator yet.** A correct 4-word-deep stack comparison needs
+    /// scratch memory slots allocated relative to the function's own
+    /// `local_count` (so they can't collide with real locals) — a real
+    /// design decision in its own right, not something to bolt on
+    /// alongside six new primitives. Until it exists, a frontend (or a
+    /// hand-constructed `IrModule`, following the reference contract's own
+    /// discipline) composes the comparison itself via `LocalSet`/
+    /// `LocalGet` as scratch storage plus `Eq`/`And` — proven to work this
+    /// way by the reference ownership-check contract, not merely asserted.
+    Caller,
+    /// Evaluate `code`, then abort the current call with it as the
+    /// reason (§17.214/WU-26 `ea2` — `aevor-vm`'s `Revert`) — a
+    /// contract's own `require`/`assert` equivalent, distinct from a VM-
+    /// internal `ContractAbort`. Never yields a value; the call unwinds.
+    Revert(Box<IrNode>),
+    /// Push the current block's consensus round (§17.214/WU-26 `ea6` —
+    /// `aevor-vm`'s `BlockRound`). Named for what it actually is, a
+    /// logical round counter, not a wall-clock timestamp nothing in this
+    /// codebase tracks.
+    BlockRound,
+    /// Push the current chain id (§17.214/WU-26 `ea7`).
+    ChainId,
+    /// Push the calling transaction's own value as two stack words, high
+    /// word first (§17.214/WU-26 `ea5` — `aevor-vm`'s `TxValue`; a 128-bit
+    /// `Amount` does not fit one 64-bit word, the same reason
+    /// [`IrNode::Caller`] is a documented multi-word exception).
+    TxValue,
+    /// Push the gas remaining in the current call (§17.214/WU-26 `ea8`).
+    GasRemaining,
+    /// Push the current batch's real, deterministic entropy seed as four
+    /// stack words (§17.214/WU-26 `ea9` — `aevor-vm`'s `Entropy`). Shared
+    /// across every transaction in the same batch, on purpose — see
+    /// `Instruction::Entropy`'s own doc for what that does and doesn't
+    /// mean for a contract wanting per-call uniqueness.
+    Entropy,
     /// Enter a TEE execution context (`m9` — TEE primitives).
     TeeEnter,
     /// Exit the current TEE execution context (`m9`).

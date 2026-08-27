@@ -119,6 +119,79 @@ pub enum Instruction {
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
     /// combining this with the existing `Jz`/comparison instructions.
     CurrentHeight,
+    // ── Environment accessors (§17.214, WU-26) ────────────────────
+    // Added directly against a real gap: a contract had no way to know
+    // who invoked it, what value it was invoked with, or any block/chain
+    // context beyond height — confirmed by exhaustive search of the ISA
+    // that existed before this addition, not assumed. All six read data
+    // already threaded into `execute_with_objects_and_tracing` via
+    // `tx_context`/`block_context` — no new plumbing into the caller was
+    // needed for any of these; `ea4` (balance query) and `ea3` (event
+    // emission) are deliberately NOT here, since they genuinely do need
+    // new data threaded in (a balance snapshot, an event sink) rather
+    // than just exposing what's already present, and are tracked
+    // separately rather than rushed in alongside these six.
+    /// Push the calling address (§17.214 `ea1`) — the transaction's real
+    /// sender, as 4 big-endian stack words, the same convention
+    /// `ObjRead`/`ObjWrite`/`CallContract` already use for a 256-bit
+    /// value. This is the single most consequential gap this pass closes:
+    /// without it, a contract cannot implement `require(caller == owner)`
+    /// or any access control at all. Deliberately does NOT yet distinguish
+    /// "who signed the original transaction" from "which contract made
+    /// the nearest `CallContract` hop" (Solidity's `tx.origin` vs
+    /// `msg.sender` distinction) — today this always pushes the
+    /// transaction's real sender regardless of call depth, which is
+    /// correct for a direct call and a known simplification for a
+    /// multi-hop cross-contract chain, stated plainly rather than left
+    /// implied.
+    Caller,
+    /// Pop one value (a caller-chosen code) and abort the current call
+    /// with it (§17.214 `ea2`) — a contract's own `require`/`assert`
+    /// equivalent, distinct from the VM's pre-existing internal
+    /// `ContractAbort` conditions (stack overflow, missing module, step
+    /// limit), which a contract cannot trigger or choose the code for.
+    /// Without this, a contract has no way to deliberately fail a
+    /// condition — only to crash on a genuine VM error.
+    Revert,
+    /// Push the current block's consensus round (§17.214 `ea6`) —
+    /// `ConsensusTimestamp.round`, a real, already-threaded logical clock.
+    /// Named `BlockRound`, not `BlockTimestamp`, deliberately: nothing in
+    /// this codebase tracks real wall-clock/Unix time anywhere a contract
+    /// could reach it, only this logical round counter, and calling it a
+    /// "timestamp" would wrongly suggest epoch-seconds semantics it does
+    /// not have. Contract logic keyed to round numbers (not wall-clock
+    /// deadlines) is what this genuinely supports today.
+    BlockRound,
+    /// Push the current chain id (§17.214 `ea7`).
+    ChainId,
+    /// Push the calling transaction's own value (§17.214 `ea5`,
+    /// `msg.value`'s equivalent) as 2 stack words (high, low —
+    /// `Amount` is a `u128`, too wide for one 64-bit stack slot, unlike
+    /// the single-word values everything else on this stack uses).
+    TxValue,
+    /// Push the gas remaining in the current call's meter (§17.214 `ea8`)
+    /// — lets a contract check "do I have enough gas left to safely
+    /// attempt X" before attempting it, rather than only discovering the
+    /// answer by running out mid-operation.
+    GasRemaining,
+    /// Push the current batch's real, deterministic entropy seed as 4
+    /// big-endian stack words (§17.214/WU-26 `ea9`) — the same value
+    /// `TransactionContext::entropy_seed` carries, itself derived from the
+    /// batch's own transaction hashes plus block height, so every
+    /// validator re-executing the identical batch derives the identical
+    /// value. Deliberately **not** unique per transaction: every
+    /// transaction in the same batch/round sees the same seed, the same
+    /// "shared beacon, mixed with request-specific data for uniqueness"
+    /// pattern real randomness-beacon systems already use — a contract
+    /// wanting a per-call-unique value combines this with its own
+    /// transaction hash (already reachable via the object-id/`ObjRead`
+    /// mechanism a frontend can address) rather than expecting this alone
+    /// to differ between two calls in the same batch. Not cryptographic
+    /// randomness in the sense of being unpredictable to the block's own
+    /// producer before the batch is built — a real, honest limitation of
+    /// any value derived from data known before execution, stated plainly
+    /// rather than left implied.
+    Entropy,
     // ── TEE ────────────────────────────────────────────────────
     /// Enter a TEE execution context.
     TeeEnter,
@@ -150,6 +223,17 @@ impl Instruction {
             Self::ObjRead | Self::CallContract        => 800,
             Self::ObjWrite                     => 5000,
             Self::CurrentHeight                =>  50,
+            // Environment reads are cheap (comparable to CurrentHeight) --
+            // Caller and TxValue read a wider value (4 words / 2 words)
+            // so cost a little more; Revert unwinds rather than computing
+            // anything, priced like a comparison; GasRemaining reads the
+            // meter's own state, essentially free.
+            Self::BlockRound | Self::ChainId    =>  50,
+            Self::Caller                        => 100,
+            Self::Entropy                        => 100,
+            Self::TxValue                       =>  80,
+            Self::Revert                        =>   3,
+            Self::GasRemaining                  =>   2,
             Self::TeeEnter | Self::TeeExit     => 500,
             Self::TeeAttest                    => 2000,
         }
@@ -157,7 +241,7 @@ impl Instruction {
 
     /// Returns `true` if this instruction modifies control flow.
     pub fn is_branch(&self) -> bool {
-        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret | Self::CallContract)
+        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret | Self::CallContract | Self::Revert)
     }
 
     /// Returns `true` if this instruction requires TEE context.

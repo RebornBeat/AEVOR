@@ -55,7 +55,7 @@ fn uses_tee(body: &[IrNode]) -> bool {
 fn node_uses_tee(node: &IrNode) -> bool {
     match node {
         IrNode::TeeEnter | IrNode::TeeExit | IrNode::TeeAttest => true,
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) => node_uses_tee(inner),
+        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => node_uses_tee(inner),
         IrNode::BinOp(_, a, b) => node_uses_tee(a) || node_uses_tee(b),
         IrNode::If { cond, then_branch, else_branch } => {
             node_uses_tee(cond) || uses_tee(then_branch) || uses_tee(else_branch)
@@ -69,7 +69,13 @@ fn node_uses_tee(node: &IrNode) -> bool {
         | IrNode::ObjectRead(_)
         | IrNode::CallContract(_)
         | IrNode::Call(_)
-        | IrNode::CurrentHeight => false,
+        | IrNode::CurrentHeight
+        | IrNode::Caller
+        | IrNode::BlockRound
+        | IrNode::ChainId
+        | IrNode::TxValue
+        | IrNode::GasRemaining
+        | IrNode::Entropy => false,
     }
 }
 
@@ -100,7 +106,7 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
             check(*slot)?;
             check_locals_in_node(inner, local_count, function_name)
         }
-        IrNode::UnOp(_, inner) | IrNode::Discard(inner) => check_locals_in_node(inner, local_count, function_name),
+        IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => check_locals_in_node(inner, local_count, function_name),
         IrNode::BinOp(_, a, b) => {
             check_locals_in_node(a, local_count, function_name)?;
             check_locals_in_node(b, local_count, function_name)
@@ -130,6 +136,12 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
         | IrNode::CallContract(_)
         | IrNode::Call(_)
         | IrNode::CurrentHeight
+        | IrNode::Caller
+        | IrNode::BlockRound
+        | IrNode::ChainId
+        | IrNode::TxValue
+        | IrNode::GasRemaining
+        | IrNode::Entropy
         | IrNode::TeeEnter
         | IrNode::TeeExit
         | IrNode::TeeAttest => Ok(()),
@@ -158,7 +170,7 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
     };
     match node {
         IrNode::Call(index) => check(*index),
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) => {
+        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => {
             check_calls_in_node(inner, total_functions, function_name)
         }
         IrNode::BinOp(_, a, b) => {
@@ -190,6 +202,12 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
         | IrNode::ObjectRead(_)
         | IrNode::CallContract(_)
         | IrNode::CurrentHeight
+        | IrNode::Caller
+        | IrNode::BlockRound
+        | IrNode::ChainId
+        | IrNode::TxValue
+        | IrNode::GasRemaining
+        | IrNode::Entropy
         | IrNode::TeeEnter
         | IrNode::TeeExit
         | IrNode::TeeAttest => Ok(()),

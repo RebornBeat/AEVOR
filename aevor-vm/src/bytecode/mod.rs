@@ -72,6 +72,14 @@ impl BytecodeCodec {
     const OP_DUP: u8 = 0x1F;
     const OP_SWAP: u8 = 0x20;
     const OP_LDM: u8 = 0x21;
+    // §17.214/WU-26: environment accessors.
+    const OP_CALLER: u8 = 0x22;
+    const OP_REVERT: u8 = 0x23;
+    const OP_BLOCK_ROUND: u8 = 0x24;
+    const OP_CHAIN_ID: u8 = 0x25;
+    const OP_TX_VALUE: u8 = 0x26;
+    const OP_GAS_REMAINING: u8 = 0x27;
+    const OP_ENTROPY: u8 = 0x28;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -116,6 +124,13 @@ impl BytecodeCodec {
                 Instruction::Dup => out.push(Self::OP_DUP),
                 Instruction::Swap => out.push(Self::OP_SWAP),
                 Instruction::Ldm => out.push(Self::OP_LDM),
+                Instruction::Caller => out.push(Self::OP_CALLER),
+                Instruction::Revert => out.push(Self::OP_REVERT),
+                Instruction::BlockRound => out.push(Self::OP_BLOCK_ROUND),
+                Instruction::ChainId => out.push(Self::OP_CHAIN_ID),
+                Instruction::TxValue => out.push(Self::OP_TX_VALUE),
+                Instruction::GasRemaining => out.push(Self::OP_GAS_REMAINING),
+                Instruction::Entropy => out.push(Self::OP_ENTROPY),
             }
         }
         out
@@ -176,6 +191,13 @@ impl BytecodeCodec {
                 Self::OP_DUP => Instruction::Dup,
                 Self::OP_SWAP => Instruction::Swap,
                 Self::OP_LDM => Instruction::Ldm,
+                Self::OP_CALLER => Instruction::Caller,
+                Self::OP_REVERT => Instruction::Revert,
+                Self::OP_BLOCK_ROUND => Instruction::BlockRound,
+                Self::OP_CHAIN_ID => Instruction::ChainId,
+                Self::OP_TX_VALUE => Instruction::TxValue,
+                Self::OP_GAS_REMAINING => Instruction::GasRemaining,
+                Self::OP_ENTROPY => Instruction::Entropy,
                 other => {
                     return Err(crate::VmError::BytecodeVerificationFailed(format!(
                         "unknown opcode 0x{other:02X}"
@@ -282,6 +304,14 @@ mod tests {
             Instruction::Dup,
             Instruction::Swap,
             Instruction::Ldm,
+            // §17.214, WU-26 — the environment-accessor expansion.
+            Instruction::Caller,
+            Instruction::Revert,
+            Instruction::BlockRound,
+            Instruction::ChainId,
+            Instruction::TxValue,
+            Instruction::GasRemaining,
+            Instruction::Entropy,
         ];
         let bytes = BytecodeCodec::encode(&program);
         let decoded = BytecodeCodec::decode(&bytes).unwrap();

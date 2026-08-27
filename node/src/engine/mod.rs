@@ -1606,6 +1606,19 @@ impl NodeEngine {
                 reserved_blobs.insert(id, data);
                 continue;
             }
+            // Deliberate design choice, not an oversight: `continue` above
+            // means height and every reserved engine-state blob are
+            // durably persisted (they survive a restart) but are NOT
+            // inserted into `state` — the authenticated Merkle state tree
+            // real user/contract objects go into. They are chain-level
+            // metadata, kept separate from the tree that consensus
+            // actually verifies proofs against. If these values should
+            // also be part of consensus-verified state (provable to a
+            // light client, for instance, rather than only a durable
+            // local convenience for this validator's own restarts), that
+            // is a different, larger design decision than what this fix
+            // implements — flagging it explicitly here so a future reader
+            // does not mistake the omission for a bug.
             state.insert(&Self::state_key(&id), StorageValue::from_bytes(data));
         }
 
@@ -3347,7 +3360,7 @@ impl NodeEngine {
         // ownership information and the VM's object-access wiring (m79–m84)
         // was unreachable from any real transaction despite being fully built
         // and tested inside `aevor-vm` itself.
-        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address)>> = txs
+        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount)>> = txs
             .into_par_iter()
             .map(|tx| {
                 if verify_transaction(&tx) {
@@ -3355,13 +3368,19 @@ impl NodeEngine {
                         read_write_set_of(&tx.transaction),
                         tx.transaction.payload,
                         tx.transaction.sender,
+                        // Real value, not a placeholder (§17.214/WU-26 `ea5` —
+                        // this exact hardcoded-zero gap was found and closed
+                        // this pass): `TxValue` would otherwise silently read
+                        // 0 for every real transaction regardless of what it
+                        // actually declared.
+                        tx.transaction.value,
                     ))
                 } else {
                     None
                 }
             })
             .collect();
-        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address)> =
+        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount)> =
             Vec::with_capacity(checked.len());
         let mut bad_signature = 0usize;
         for c in checked {
@@ -3392,7 +3411,7 @@ impl NodeEngine {
         let gas_limit = self.gas_limit_per_tx;
         let mut seed_hasher = Blake3Hasher::new();
         seed_hasher.update(&self.height.to_le_bytes());
-        for (rw, _, _) in &valid {
+        for (rw, _, _, _) in &valid {
             seed_hasher.update(&rw.transaction.0);
         }
         let seed = seed_hasher.finalize().0.0;
@@ -3402,7 +3421,17 @@ impl NodeEngine {
         let (outcome, tracer) = self
             .runtime
             .execute(&determinism, move |_ctx| {
-                executor.process_program_batch_and_trace(valid_ref, gas_limit, &block_context)
+                // §17.214/WU-26 `ea9`: this exact seed was already real and
+                // deterministic (derived from the batch's own transaction
+                // hashes plus height, so every validator re-executing the
+                // identical batch derives the identical value) but had no
+                // consumer anywhere in the bytecode ISA -- "the binding is
+                // real, the consumer is not," per this function's own
+                // pre-existing comment above. `Instruction::Entropy` is that
+                // consumer now; threading the same seed through here is what
+                // makes it reach real contract execution instead of only
+                // the deterministic-execution-context machinery.
+                executor.process_program_batch_and_trace(valid_ref, gas_limit, &block_context, seed)
             })
             .map_err(|e| NodeError::SubsystemCrash {
                 subsystem: "tee_runtime".to_string(),
@@ -3433,8 +3462,8 @@ impl NodeEngine {
             }
         }
 
-        let tx_hashes: Vec<Hash256> = valid.iter().map(|(rw, _, _)| rw.transaction).collect();
-        let tx_senders: Vec<(Hash256, Address)> = valid.iter().map(|(rw, _, sender)| (rw.transaction, *sender)).collect();
+        let tx_hashes: Vec<Hash256> = valid.iter().map(|(rw, _, _, _)| rw.transaction).collect();
+        let tx_senders: Vec<(Hash256, Address)> = valid.iter().map(|(rw, _, sender, _)| (rw.transaction, *sender)).collect();
 
         Ok(BatchApplied {
             accepted: outcome.accepted,
@@ -3901,7 +3930,13 @@ impl NodeEngine {
         // equivalent step — this function is a genuinely separate code
         // path (a verifying validator applying another producer's
         // already-attested batch, not one it produced itself), so it
-        // needs its own persist calls, not a shared one.
+        // needs its own persist calls, not a shared one. Carries the same
+        // acknowledged imprecision as that step too: a non-empty
+        // `delta.balances`/etc. slice could in principle still resolve to
+        // no genuine change for this validator's own view, causing an
+        // occasional harmless redundant persist — a deliberate trade-off,
+        // not an oversight; the cost is a redundant write, not a
+        // correctness issue.
         if !delta.balances.is_empty() {
             Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
         }
@@ -6569,15 +6604,23 @@ mod genesis_and_height_persistence_tests {
         {
             let engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open with a genesis validator must succeed");
-            assert_eq!(engine.balance_of(validator_addr), Amount::from_nano(500), "the genesis validator must genuinely be funded with min_validator_stake");
+            // register_validator -> stake() MOVES funds from balance into
+            // stake -- that is what staking means -- so the funded amount
+            // ends up in stake_of, not balance_of. An earlier draft of
+            // this test asserted balance_of, which is the test's own
+            // mistake (confirmed by a real test run against this exact
+            // codebase, not assumed): fund() and register_validator() both
+            // genuinely succeed; the money is just staked, not left as a
+            // spendable balance.
+            assert_eq!(engine.stake_of(validator_addr), Amount::from_nano(500), "the genesis validator must genuinely end up staked at min_validator_stake");
         }
 
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(
-            restarted.balance_of(validator_addr),
+            restarted.stake_of(validator_addr),
             Amount::from_nano(500),
-            "a restart must not re-fund the genesis validator a second time -- still exactly min_validator_stake, not doubled"
+            "a restart must not re-register the genesis validator a second time -- still exactly min_validator_stake, not doubled"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6620,6 +6663,7 @@ mod extended_engine_state_persistence_tests {
     // code_registry, trust_roots, and tee_allocator. These tests prove each
     // survives a real restart, not just that the code compiles.
     use super::*;
+    use aevor_crypto::agility::sign_transaction;
 
     fn genesis_and_consensus() -> (aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig) {
         let genesis = aevor_config::network::GenesisConfig {
@@ -6680,16 +6724,57 @@ mod extended_engine_state_persistence_tests {
         {
             let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open must succeed");
-            engine.fund(sender, Amount::from_nano(10_000));
-            let tx = aevor_core::transaction::Transaction::new_simple(
+            // A real transaction's intrinsic fee alone runs to roughly
+            // 480,000+ nanoAVR (100 + 1/byte intrinsic gas, per the
+            // project's own tokenomics worked example) -- confirmed
+            // directly by a real test run that 10,000 was nowhere near
+            // enough and produced `insufficient_funds: 1`, not the
+            // `bad_signature`/replay-specific rejection this test is
+            // actually about. Funding generously here keeps the test
+            // about nonce persistence, not fee arithmetic.
+            engine.fund(sender, Amount::from_nano(10_000_000));
+            let mut tx = aevor_core::transaction::Transaction::new_simple(
                 aevor_crypto::agility::Signer::public_key_multi(&wallet),
                 aevor_core::primitives::Nonce(1),
                 &[],
                 &[],
                 vec![],
             );
+            // A bare, untyped transaction is rejected before execution
+            // (confirmed by a real test run: `accepted` came back `0`).
+            // Matching the same proven pattern already used successfully
+            // elsewhere in this file's own tests (`nonce_tx`): a real
+            // `Stake` transaction, well above the configured minimum, so
+            // it genuinely executes rather than merely being well-formed.
+            tx.tx_type = aevor_core::transaction::TransactionType::Stake;
+            tx.value = Amount::from_nano(1_000);
             let signed = sign_transaction(tx, &wallet);
-            assert!(engine.submit(signed), "the first, genuinely fresh nonce must be admitted");
+            // `submit()` alone only admits to the mempool -- it does not
+            // update `tx_nonces` at all (that only happens once a
+            // transaction is genuinely executed). An earlier draft of
+            // this test called only `submit()` and wrongly expected the
+            // nonce to already be recorded; confirmed by a real test run
+            // this was the test's own mistake, not a persistence bug.
+            // `process_block` genuinely executes and commits, which is
+            // what actually advances and persists `tx_nonces`.
+            // A Stake-type transaction is intercepted by
+            // `apply_staking_transactions` before `verify_execute_commit`
+            // ever runs (confirmed by tracing `produce_attested_batch`'s
+            // real body: nonce enforcement happens first, "before ANY
+            // type-specific dispatch," then staking is handled
+            // separately) -- so it never counts toward `outcome.accepted`,
+            // which only reflects VM-executed transactions. What actually
+            // proves the nonce was applied is `delta.nonces`, the same
+            // signal the existing `a_tampered_nonce_delta_is_rejected_by_
+            // the_verifier` test already checks for exactly this reason.
+            let (_outcome, _attestation, delta) = engine
+                .produce_attested_batch(vec![signed])
+                .expect("processing a well-formed, affordable transaction must succeed");
+            assert_eq!(
+                delta.nonces,
+                vec![(sender, 1)],
+                "the real nonce advance must appear in the delta -- this is what later gets persisted to tx_nonces"
+            );
         }
         let mut restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
@@ -6785,12 +6870,13 @@ mod extended_engine_state_persistence_tests {
         let owner = Address::from_bytes([38u8; 32]);
         let (genesis, consensus) = genesis_and_consensus();
         let provider_wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([50u8; 32]);
+        let requestor = Address::from_bytes([39u8; 32]);
         {
             let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open must succeed");
             let req = aevor_client::transport::SignedTeeProviderRequest::sign(
                 &provider_wallet,
-                aevor_tee::service::ServiceType::Compute,
+                aevor_core::tee::TeeServiceType::Compute,
                 aevor_core::tee::TeePlatform::AwsNitro,
                 1_000_000,
                 4,
@@ -6802,10 +6888,12 @@ mod extended_engine_state_persistence_tests {
         let mut restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         let alloc_req = aevor_tee::service::TeeServiceRequest {
-            service_type: aevor_tee::service::ServiceType::Compute,
-            platform: Some(aevor_core::tee::TeePlatform::AwsNitro),
+            service_type: aevor_core::tee::TeeServiceType::Compute,
+            strategy: aevor_tee::service::AllocationStrategy::BestAvailable,
             min_memory_bytes: 0,
-            max_price_per_request_nano: u64::MAX,
+            required_security_level: SecurityLevel::Minimal,
+            max_price_nano: u64::MAX,
+            requestor,
         };
         assert!(
             restarted.allocate_tee_service(&alloc_req).is_ok(),

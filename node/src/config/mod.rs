@@ -33,6 +33,19 @@ pub struct NodeConfig {
     /// pinned, rather than a new one every time.
     #[serde(default)]
     pub tls: bool,
+    /// Genesis validator public keys, in the same
+    /// `"ed25519:<64 hex>"`/`"mldsa65:<3904 hex>"`/`"hybrid:<3968 hex>"`/bare-hex
+    /// forms `NodeEngine::parse_genesis_validator_key` already accepts.
+    /// Overrides (rather than merges with) whatever `{network}_defaults()`
+    /// would otherwise supply for `GenesisConfig::genesis_validators` when
+    /// non-empty — every network preset's own default is genuinely empty
+    /// today, which is itself part of why a solo devnet/testnet run had no
+    /// real, staked validator set to speak of. `--genesis-validator`
+    /// (repeatable) on the CLI populates this before genesis runs; it has
+    /// no effect on a restart against an existing data directory, since
+    /// genesis logic only ever applies once (`was_genuinely_fresh_at_open`).
+    #[serde(default)]
+    pub genesis_validators: Vec<String>,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -50,6 +63,7 @@ impl Default for NodeConfig {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
+            genesis_validators: Vec::new(),
         }
     }
 }

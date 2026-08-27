@@ -272,6 +272,25 @@ impl LowerCtx {
                 self.out.push(Instruction::Call);
             }
             IrNode::CurrentHeight => self.out.push(Instruction::CurrentHeight),
+            IrNode::Caller => self.out.push(Instruction::Caller),
+            IrNode::Revert(code) => {
+                self.lower_node(code);
+                self.out.push(Instruction::Revert);
+                // Revert never returns control here -- the instruction
+                // unwinds the call. Push a real 0 anyway, the same
+                // "keeps the one-value-per-node invariant holding
+                // structurally" reasoning the dead-code path after an
+                // unconditional Jmp already uses just above: whatever
+                // lowered this node still expects lower_node to leave
+                // exactly one value behind, even though this specific
+                // value can never actually be read.
+                self.out.push(Instruction::Ld(0));
+            }
+            IrNode::BlockRound => self.out.push(Instruction::BlockRound),
+            IrNode::ChainId => self.out.push(Instruction::ChainId),
+            IrNode::TxValue => self.out.push(Instruction::TxValue),
+            IrNode::GasRemaining => self.out.push(Instruction::GasRemaining),
+            IrNode::Entropy => self.out.push(Instruction::Entropy),
             IrNode::TeeEnter => self.out.push(Instruction::TeeEnter),
             IrNode::TeeExit => self.out.push(Instruction::TeeExit),
             IrNode::TeeAttest => self.out.push(Instruction::TeeAttest),
@@ -623,6 +642,7 @@ mod tests {
             nonce: aevor_core::primitives::Nonce(0),
             gas_limit: GasAmount(1_000_000),
             value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
         };
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {
@@ -660,6 +680,99 @@ mod tests {
 
         let third = run_against_real_objects(&bytecode, &mut store);
         assert_eq!(third, 3, "a third call must continue the real sequence, proving this isn't a coincidental pass at count=2");
+    }
+
+    /// A second reference contract (§17.214/WU-26): proves `IrNode::Revert`
+    /// composes correctly with `If`/`ObjectRead`/comparison through the
+    /// full real pipeline — lowering, verification, and the real
+    /// interpreter — not merely that the raw `Revert` instruction works in
+    /// isolation (already proven separately in `aevor-vm`). Increments a
+    /// counter capped at 3; the 4th call must genuinely revert rather than
+    /// silently keep incrementing or panic some other way.
+    fn build_capped_counter_module() -> IrModule {
+        let cap = 3u64;
+        let restricted_increment = IrFunction {
+            name: "restricted_increment".into(),
+            local_count: 1,
+            param_count: 0,
+            required_privacy: aevor_core::privacy::PrivacyLevel::Public,
+            body: vec![IrNode::Discard(Box::new(IrNode::LocalSet(0, Box::new(IrNode::ObjectRead(counter_object_id()))))), IrNode::If {
+                cond: Box::new(IrNode::BinOp(IrBinOp::Lt, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(cap)))),
+                then_branch: vec![
+                    IrNode::Discard(Box::new(IrNode::ObjectWrite {
+                        id: counter_object_id(),
+                        value: Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(1)))),
+                    })),
+                    IrNode::Return(Some(Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(1)))))),
+                ],
+                // 1 is an application-chosen code (this contract's own
+                // convention, not a VM-internal one) -- proving the whole
+                // point of Revert over a bare VM abort: the contract
+                // picked this code, not the interpreter.
+                else_branch: vec![IrNode::Revert(Box::new(IrNode::IntLiteral(1)))],
+            }],
+        };
+        IrModule { name: "capped_counter".into(), functions: vec![restricted_increment] }
+    }
+
+    #[test]
+    fn the_capped_counter_increments_normally_under_the_cap_and_genuinely_reverts_once_it_is_reached() {
+        let module = build_capped_counter_module();
+        verify::verify_module(&module).expect("the capped-counter module must pass real verification");
+        let bytecode = lower_module(&module);
+        let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
+
+        assert_eq!(run_against_real_objects(&bytecode, &mut store), 1, "1st call: 0 < 3, increments to 1");
+        assert_eq!(run_against_real_objects(&bytecode, &mut store), 2, "2nd call: 1 < 3, increments to 2");
+        assert_eq!(run_against_real_objects(&bytecode, &mut store), 3, "3rd call: 2 < 3, increments to 3");
+
+        // The 4th call: 3 is not < 3, so this must genuinely revert with
+        // this contract's own chosen code (1) -- not silently increment
+        // to 4, not panic, not a VM-internal ContractAbort code.
+        let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
+            let mut b = [0u8; 32];
+            b[24..32].copy_from_slice(&42u64.to_be_bytes());
+            b
+        }));
+        let declared = aevor_dag::dependency::ReadWriteSet {
+            transaction: aevor_core::primitives::Hash256([1u8; 32]),
+            reads: vec![counter_id],
+            writes: vec![counter_id],
+        };
+        let mut gate = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let tx_context = aevor_vm::context::TransactionContext {
+            sender: aevor_core::primitives::Address([7u8; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: GasAmount(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+        };
+        let heap = aevor_vm::memory::PrivateHeap::new(4096);
+        let block_context = aevor_vm::context::BlockContext {
+            height: aevor_core::primitives::BlockHeight(1),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
+            chain_id: aevor_core::primitives::ChainId(1),
+        };
+        let result = Interpreter::new(GasAmount(1_000_000), 16).execute_with_objects(&bytecode, &mut gate, &tx_context, &heap, &block_context);
+        assert!(
+            matches!(result, Err(aevor_vm::VmError::Reverted { code: 1 })),
+            "the 4th call must genuinely revert with this contract's own code (1), not silently succeed or abort some other way: {result:?}"
+        );
+
+        // And the object itself must be genuinely unchanged by the
+        // reverted call -- still 3, not corrupted or advanced to 4. A
+        // minimal, separate read-only program (push the object id's four
+        // words, then ObjRead) rather than the increment bytecode, so
+        // this check can't accidentally re-trigger the same revert path
+        // and mask a real corruption.
+        let read_only = vec![
+            Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(42), Instruction::ObjRead,
+        ];
+        assert_eq!(
+            run_against_real_objects(&read_only, &mut store),
+            3,
+            "the counter must still read back exactly 3 after the reverted call -- the revert must not have partially applied"
+        );
     }
 
     #[test]
