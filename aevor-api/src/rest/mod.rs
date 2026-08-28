@@ -106,6 +106,18 @@ pub struct TransactionStatusReply {
     pub included_at_height: Option<u64>,
 }
 
+/// The body of a `GET /transaction/{hash}/events` response
+/// (§17.214/WU-26 `ea3`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TransactionEventsReply {
+    /// `(topic, data)` pairs this transaction genuinely emitted, if this
+    /// node has any on record. `None` carries the same caveat
+    /// `TransactionStatusReply::included_at_height` already does — it
+    /// does not distinguish "emitted nothing" from "this node has no
+    /// record of it at all."
+    pub events: Option<Vec<(u64, u64)>>,
+}
+
 /// The body of a `POST /tee/register` response (`z12`, §17.200).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeeRegisterReply {
@@ -267,6 +279,19 @@ impl<C: NodeConnection> RestBridge<C> {
         conn.transaction_status(hash)
     }
 
+    /// Real `(topic, data)` events a transaction genuinely emitted, if
+    /// this node has any on record (§17.214/WU-26 `ea3`).
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn events_for_transaction(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+        let conn = self
+            .next_connection()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        conn.events_for_transaction(hash)
+    }
+
     /// Register a real, signature-verified TEE service provider capability
     /// (`z12`, §17.200).
     ///
@@ -359,6 +384,18 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
         tokio::task::spawn_blocking(move || self.transaction_status(hash))
             .await
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction status task panicked: {e}") })?
+    }
+
+    /// Async wrapper around [`Self::events_for_transaction`] — see
+    /// [`Self::submit_async`]'s doc for why this exists.
+    ///
+    /// # Errors
+    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
+    /// panics, or whatever [`Self::events_for_transaction`] returns.
+    pub async fn events_for_transaction_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+        tokio::task::spawn_blocking(move || self.events_for_transaction(hash))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction events task panicked: {e}") })?
     }
 
     /// Async wrapper around [`Self::register_tee_provider`] — see
@@ -542,6 +579,7 @@ impl RestServer {
             .with_state(self.bridge.clone());
         let transaction_status_route = axum::Router::new()
             .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route("/transaction/:hash/events", axum::routing::get(handle_transaction_events))
             .route_layer(axum::middleware::from_fn_with_state(
                 crate::auth::PermissionScope::Read,
                 require_scope,
@@ -856,6 +894,30 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
     let hash = Hash256(bytes);
     match bridge.transaction_status_async(hash).await {
         Ok(included_at_height) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionStatusReply { included_at_height }, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// `GET /transaction/{hash}/events` — real `(topic, data)` events this
+/// transaction genuinely emitted (§17.214/WU-26 `ea3`). Same shape as
+/// [`handle_transaction_status`]; `hash` is 64 hex characters.
+async fn handle_transaction_events<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(hash_hex): axum::extract::Path<String>,
+) -> impl axum::response::IntoResponse {
+    let Some(bytes) = hex_decode_32(&hash_hex) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::extract::Json(ApiErrorResponse {
+                code: 400,
+                message: "transaction hash must be 64 hex characters".to_string(),
+            }),
+        )
+            .into_response();
+    };
+    let hash = Hash256(bytes);
+    match bridge.events_for_transaction_async(hash).await {
+        Ok(events) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionEventsReply { events }, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1205,6 +1267,7 @@ mod tests {
             .route("/object/:id", axum::routing::get(handle_query))
             .route("/balance/:address", axum::routing::get(handle_balance))
             .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route("/transaction/:hash/events", axum::routing::get(handle_transaction_events))
             .route("/tee/register", axum::routing::post(handle_tee_register))
             .route("/tee/allocate", axum::routing::post(handle_tee_allocate))
             .with_state(bridge)
@@ -1317,6 +1380,24 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let parsed: JsonResponse<TransactionStatusReply> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.data.included_at_height, Some(777), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
+    }
+
+    #[tokio::test]
+    async fn get_transaction_events_queries_over_real_http_routing() {
+        // Same real-route proof as transaction_status's own test, for
+        // events (§17.214/WU-26 `ea3`'s external-exposure half).
+        let app = router_over(FakeConnection { verifying: true });
+        let hash_hex = "cd".repeat(32);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/transaction/{hash_hex}/events"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let parsed: JsonResponse<TransactionEventsReply> = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.data.events, Some(vec![(777, 888)]), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
     }
 
     #[tokio::test]
@@ -1757,6 +1838,11 @@ mod tests {
             Ok(Some(777))
         }
 
+        fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+            // Same distinctive-stub reasoning as transaction_status above.
+            Ok(Some(vec![(777, 888)]))
+        }
+
         fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
             Ok(true)
         }
@@ -1850,6 +1936,9 @@ mod tests {
             fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
                 Ok(None)
             }
+            fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+                Ok(None)
+            }
             fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
                 Ok(true)
             }
@@ -1929,6 +2018,9 @@ mod tests {
                 Ok(aevor_core::primitives::Amount::ZERO)
             }
             fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+                Ok(None)
+            }
+            fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
                 Ok(None)
             }
             fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
@@ -2095,6 +2187,9 @@ mod tests {
             Ok(aevor_core::primitives::Amount::ZERO)
         }
         fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            Ok(None)
+        }
+        fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
             Ok(None)
         }
         fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {

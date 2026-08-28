@@ -55,14 +55,15 @@ fn uses_tee(body: &[IrNode]) -> bool {
 fn node_uses_tee(node: &IrNode) -> bool {
     match node {
         IrNode::TeeEnter | IrNode::TeeExit | IrNode::TeeAttest => true,
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => node_uses_tee(inner),
-        IrNode::BinOp(_, a, b) => node_uses_tee(a) || node_uses_tee(b),
+        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => node_uses_tee(inner),
+        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => node_uses_tee(a) || node_uses_tee(b),
         IrNode::If { cond, then_branch, else_branch } => {
             node_uses_tee(cond) || uses_tee(then_branch) || uses_tee(else_branch)
         }
         IrNode::While { cond, body } => node_uses_tee(cond) || uses_tee(body),
         IrNode::Return(Some(inner)) => node_uses_tee(inner),
         IrNode::ObjectWrite { value, .. } => node_uses_tee(value),
+        IrNode::DeployFromMemory { start_index, word_count, .. } => node_uses_tee(start_index) || node_uses_tee(word_count),
         IrNode::IntLiteral(_)
         | IrNode::LocalGet(_)
         | IrNode::Return(None)
@@ -75,7 +76,10 @@ fn node_uses_tee(node: &IrNode) -> bool {
         | IrNode::ChainId
         | IrNode::TxValue
         | IrNode::GasRemaining
-        | IrNode::Entropy => false,
+        | IrNode::Entropy
+        | IrNode::SelfBalance
+        | IrNode::EnterStatic
+        | IrNode::ExitStatic => false,
     }
 }
 
@@ -106,8 +110,8 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
             check(*slot)?;
             check_locals_in_node(inner, local_count, function_name)
         }
-        IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => check_locals_in_node(inner, local_count, function_name),
-        IrNode::BinOp(_, a, b) => {
+        IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => check_locals_in_node(inner, local_count, function_name),
+        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => {
             check_locals_in_node(a, local_count, function_name)?;
             check_locals_in_node(b, local_count, function_name)
         }
@@ -130,6 +134,10 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
         }
         IrNode::Return(Some(inner)) => check_locals_in_node(inner, local_count, function_name),
         IrNode::ObjectWrite { value, .. } => check_locals_in_node(value, local_count, function_name),
+        IrNode::DeployFromMemory { start_index, word_count, .. } => {
+            check_locals_in_node(start_index, local_count, function_name)?;
+            check_locals_in_node(word_count, local_count, function_name)
+        }
         IrNode::IntLiteral(_)
         | IrNode::Return(None)
         | IrNode::ObjectRead(_)
@@ -142,6 +150,9 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
         | IrNode::TxValue
         | IrNode::GasRemaining
         | IrNode::Entropy
+        | IrNode::SelfBalance
+        | IrNode::EnterStatic
+        | IrNode::ExitStatic
         | IrNode::TeeEnter
         | IrNode::TeeExit
         | IrNode::TeeAttest => Ok(()),
@@ -170,10 +181,10 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
     };
     match node {
         IrNode::Call(index) => check(*index),
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) => {
+        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => {
             check_calls_in_node(inner, total_functions, function_name)
         }
-        IrNode::BinOp(_, a, b) => {
+        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => {
             check_calls_in_node(a, total_functions, function_name)?;
             check_calls_in_node(b, total_functions, function_name)
         }
@@ -196,6 +207,10 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
         }
         IrNode::Return(Some(inner)) => check_calls_in_node(inner, total_functions, function_name),
         IrNode::ObjectWrite { value, .. } => check_calls_in_node(value, total_functions, function_name),
+        IrNode::DeployFromMemory { start_index, word_count, .. } => {
+            check_calls_in_node(start_index, total_functions, function_name)?;
+            check_calls_in_node(word_count, total_functions, function_name)
+        }
         IrNode::IntLiteral(_)
         | IrNode::LocalGet(_)
         | IrNode::Return(None)
@@ -208,6 +223,9 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
         | IrNode::TxValue
         | IrNode::GasRemaining
         | IrNode::Entropy
+        | IrNode::SelfBalance
+        | IrNode::EnterStatic
+        | IrNode::ExitStatic
         | IrNode::TeeEnter
         | IrNode::TeeExit
         | IrNode::TeeAttest => Ok(()),

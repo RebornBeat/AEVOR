@@ -229,6 +229,10 @@ pub enum NodeRequest {
     /// own doc for why full multi-validator confirmation against the four
     /// security levels is a separate, currently-blocked question.
     TransactionStatus(aevor_core::primitives::Hash256),
+    /// Real `(topic, data)` events a transaction genuinely emitted via
+    /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
+    /// `ea3`) — see `NodeEngine::events_for_transaction`'s own doc.
+    TransactionEvents(aevor_core::primitives::Hash256),
     /// A signed staking operation (§17.150) — stake, unstake, or register as
     /// a validator. See [`SignedStakeRequest`]'s own doc for why this must
     /// be signed rather than a bare address.
@@ -270,6 +274,9 @@ pub enum NodeResponse {
     /// The height a transaction was included at, or `None` if this node
     /// never processed it.
     TransactionStatus(Option<u64>),
+    /// A transaction's real emitted events, or `None` if this node has
+    /// none on record for it (§17.214/WU-26 `ea3`).
+    TransactionEvents(Option<Vec<(u64, u64)>>),
     /// Result of a staking operation — `true` on success.
     Stake(bool),
     /// Result of a TEE provider registration — `true` on success (the
@@ -492,6 +499,16 @@ impl NodeConnection for TcpNodeConnection {
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse {
                 reason: format!("unexpected {other:?} response to transaction status query"),
+            }),
+        }
+    }
+
+    fn events_for_transaction(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+        match self.round_trip(&NodeRequest::TransactionEvents(hash))? {
+            NodeResponse::TransactionEvents(events) => Ok(events),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse {
+                reason: format!("unexpected {other:?} response to transaction events query"),
             }),
         }
     }

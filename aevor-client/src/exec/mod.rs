@@ -58,6 +58,17 @@ pub trait NodeConnection {
     /// Returns a client error if the underlying transport fails.
     fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>>;
 
+    /// Real `(topic, data)` events a transaction genuinely emitted via
+    /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
+    /// `ea3`) — `None` if this transaction emitted nothing, or if this
+    /// node has no record of it at all (see
+    /// `NodeEngine::events_for_transaction`'s own doc for the same
+    /// caveat).
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn events_for_transaction(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>>;
+
     /// Register a real, signature-verified TEE service provider capability
     /// (`z12`, §17.200) — `Ok(true)` if the signature verified and the
     /// capability was registered, `Ok(false)` if the signature did not

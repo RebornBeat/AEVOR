@@ -80,6 +80,12 @@ impl BytecodeCodec {
     const OP_TX_VALUE: u8 = 0x26;
     const OP_GAS_REMAINING: u8 = 0x27;
     const OP_ENTROPY: u8 = 0x28;
+    const OP_SELF_BALANCE: u8 = 0x29;
+    const OP_EMIT: u8 = 0x2A;
+    const OP_BLOCK_HASH_AT: u8 = 0x2B;
+    const OP_ENTER_STATIC: u8 = 0x2C;
+    const OP_EXIT_STATIC: u8 = 0x2D;
+    const OP_DEPLOY_FROM_MEMORY: u8 = 0x2E;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -131,6 +137,12 @@ impl BytecodeCodec {
                 Instruction::TxValue => out.push(Self::OP_TX_VALUE),
                 Instruction::GasRemaining => out.push(Self::OP_GAS_REMAINING),
                 Instruction::Entropy => out.push(Self::OP_ENTROPY),
+                Instruction::SelfBalance => out.push(Self::OP_SELF_BALANCE),
+                Instruction::Emit => out.push(Self::OP_EMIT),
+                Instruction::BlockHashAt => out.push(Self::OP_BLOCK_HASH_AT),
+                Instruction::EnterStatic => out.push(Self::OP_ENTER_STATIC),
+                Instruction::ExitStatic => out.push(Self::OP_EXIT_STATIC),
+                Instruction::DeployFromMemory => out.push(Self::OP_DEPLOY_FROM_MEMORY),
             }
         }
         out
@@ -198,6 +210,12 @@ impl BytecodeCodec {
                 Self::OP_TX_VALUE => Instruction::TxValue,
                 Self::OP_GAS_REMAINING => Instruction::GasRemaining,
                 Self::OP_ENTROPY => Instruction::Entropy,
+                Self::OP_SELF_BALANCE => Instruction::SelfBalance,
+                Self::OP_EMIT => Instruction::Emit,
+                Self::OP_BLOCK_HASH_AT => Instruction::BlockHashAt,
+                Self::OP_ENTER_STATIC => Instruction::EnterStatic,
+                Self::OP_EXIT_STATIC => Instruction::ExitStatic,
+                Self::OP_DEPLOY_FROM_MEMORY => Instruction::DeployFromMemory,
                 other => {
                     return Err(crate::VmError::BytecodeVerificationFailed(format!(
                         "unknown opcode 0x{other:02X}"
@@ -312,6 +330,12 @@ mod tests {
             Instruction::TxValue,
             Instruction::GasRemaining,
             Instruction::Entropy,
+            Instruction::SelfBalance,
+            Instruction::Emit,
+            Instruction::BlockHashAt,
+            Instruction::EnterStatic,
+            Instruction::ExitStatic,
+            Instruction::DeployFromMemory,
         ];
         let bytes = BytecodeCodec::encode(&program);
         let decoded = BytecodeCodec::decode(&bytes).unwrap();

@@ -192,6 +192,93 @@ pub enum Instruction {
     /// any value derived from data known before execution, stated plainly
     /// rather than left implied.
     Entropy,
+    /// Push the real sender's `NodeEngine`-level balance, snapshotted
+    /// once before this batch's execution began, as 2 stack words, high
+    /// word first (§17.214/WU-26 `ea4` — the same 128-bit-`Amount`
+    /// 2-word convention `TxValue` already uses). Deliberately scoped to
+    /// the caller's own balance, not a general "query any address"
+    /// primitive — see `TransactionContext::sender_balance`'s own doc
+    /// for why a single snapshot is safe rather than a live query.
+    SelfBalance,
+    /// Pop `data` then `topic` (2 values, LIFO — a compiler pushes
+    /// `topic` first, then `data`, then `Emit`) and record `(topic,
+    /// data)` as an event of this execution (§17.214/WU-26 `ea3`) — the
+    /// real, honest scope of this first pass: attributed to the
+    /// transaction, not yet to which specific contract in a call chain
+    /// emitted it. Needs no block/object context, so — like `Revert`
+    /// and `GasRemaining` — this works fully via plain `execute()` too,
+    /// not only `execute_with_objects`.
+    Emit,
+    /// Pop a height (u64) and push the hash of the block produced at
+    /// that height, as 4 big-endian words — `[0,0,0,0]` if this node has
+    /// no record of that height (§17.214/WU-26 `ea10`). Goes through the
+    /// same gated object-store read `ObjRead` already uses (`objects.
+    /// read(&id)`), so — consistent with every other object access in
+    /// this VM — the transaction must have declared this specific
+    /// derived id in its own read set for the lookup to succeed; it is
+    /// not a side channel around the conflict-detection guarantee.
+    /// **Cross-crate consistency requirement, stated plainly rather than
+    /// hidden in a comment only the VM side would see:** the id this
+    /// instruction derives must exactly match
+    /// `NodeEngine::block_hash_purpose`/`derive_state_blob_object_id`'s
+    /// own computation in `node/src/engine/mod.rs` — same domain
+    /// separator (`"aevor-engine-state-blob-v1"`), same purpose prefix
+    /// (`"blockhash:"`), same big-endian height encoding. A change to
+    /// either side without the other silently breaks every historical
+    /// lookup (always "not found," not a compile error) — this is the
+    /// one new instruction added this pass with that specific risk, and
+    /// it is named here so a future editor of either side checks the
+    /// other.
+    BlockHashAt,
+    /// Enter a read-only/static call context (§17.214/WU-26 `ea11`) —
+    /// `ObjWrite`/`Emit` refuse until `ExitStatic`, and the flag
+    /// propagates into any `CallContract` made while active, so nothing
+    /// a static call reaches can mutate state, not just its own
+    /// immediate frame. Mirrors `TeeEnter`/`TeeExit`'s own enter/exit
+    /// shape deliberately, for the same reason: a scoped mode toggle,
+    /// not a value-producing instruction.
+    EnterStatic,
+    /// Exit a read-only/static call context. See `EnterStatic`.
+    ExitStatic,
+    /// Pop a 4-word salt, then `word_count`, then `start_index` (LIFO —
+    /// pushed in the reverse order: `start_index`, `word_count`, then
+    /// the salt's 4 words), reassemble `self.memory[start_index..
+    /// start_index+word_count]` into bytecode bytes (each word its own
+    /// 8 big-endian bytes, concatenated), and deploy it as a new
+    /// contract at a deterministic, salt-derived address
+    /// (§17.214/WU-26 `ea13`) — pushing that new address as 4 words on
+    /// success. **Not** a fixed-cost instruction like everything else in
+    /// this ISA: charges additional gas proportional to `word_count`
+    /// (an arbitrary-size payload has no fixed cost that could be both
+    /// fair and safe), via a direct `GasMeter::charge` call inside the
+    /// instruction's own handler rather than the static per-instruction
+    /// cost table every other instruction uses. Refuses with
+    /// [`crate::VmError::DeploymentCollision`] if something already
+    /// exists at the derived address — deliberately a strict, one-
+    /// deployment-per-salt rule, not a silent overwrite. The deployed
+    /// bytecode must itself decode successfully or this instruction
+    /// refuses before ever writing anything — a "deployment" that stores
+    /// bytecode no `CallContract` could ever actually run would be worse
+    /// than refusing outright. Gated by `read_only` exactly like
+    /// `ObjWrite`/`Emit`: deployment is unambiguously a state mutation.
+    ///
+    /// **Deliberately a separate derivation from transaction-level
+    /// `Deploy`'s own address scheme, not a variant of it** — checked
+    /// directly against `docs/guides/part03-developers/3.05-...md`
+    /// rather than assumed consistent: an external `Deploy` transaction
+    /// derives its address from `BLAKE3("aevor-deploy-v1" ‖ sender ‖
+    /// transaction_nonce)`. This instruction uses a different domain
+    /// separator (`"aevor-contract-deploy-v1"`) and a caller-chosen salt
+    /// in place of a nonce, specifically so an *already-running contract*
+    /// deploying another doesn't need new, persisted per-deployer nonce
+    /// state on the node side the way a real transaction's nonce already
+    /// provides for free. Both are real, both are deterministic, and
+    /// they can never collide (different domain-separator bytes feed the
+    /// same hash) — but they are two genuinely different mechanisms for
+    /// two genuinely different call sites (an external transaction vs. a
+    /// contract's own bytecode), not one reused for both, and a reader
+    /// of both should not assume otherwise.
+    DeployFromMemory,
     // ── TEE ────────────────────────────────────────────────────
     /// Enter a TEE execution context.
     TeeEnter,
@@ -231,6 +318,16 @@ impl Instruction {
             Self::BlockRound | Self::ChainId    =>  50,
             Self::Caller                        => 100,
             Self::Entropy                        => 100,
+            Self::SelfBalance                    => 100,
+            Self::Emit                            => 200,
+            Self::BlockHashAt                     => 800,
+            Self::EnterStatic | Self::ExitStatic  =>   3,
+            // Base dispatch overhead only -- the real, size-proportional
+            // cost is charged separately inside this instruction's own
+            // handler via a direct GasMeter::charge call, since an
+            // arbitrary-size payload has no fixed cost this static table
+            // could safely and fairly represent.
+            Self::DeployFromMemory                => 5000,
             Self::TxValue                       =>  80,
             Self::Revert                        =>   3,
             Self::GasRemaining                  =>   2,

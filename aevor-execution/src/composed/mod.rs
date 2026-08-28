@@ -65,6 +65,13 @@ pub struct ProgramOutcome {
     /// the caller settle fees against each sender individually rather than only
     /// in aggregate.
     pub accepted_tx_gas: Vec<(aevor_core::primitives::Hash256, u64)>,
+    /// `(topic, data)` events genuinely emitted via `Instruction::Emit`
+    /// across all accepted transactions, each entry keyed by the
+    /// transaction hash that emitted it (§17.214/WU-26 `ea3`) — the same
+    /// per-transaction-keyed shape `accepted_tx_gas` already uses, for
+    /// the same reason: lets a caller attribute each event to the real
+    /// transaction that produced it, not just an unattributed pool.
+    pub emitted_events: Vec<(aevor_core::primitives::Hash256, u64, u64)>,
 }
 
 /// A composed executor wiring DAG conflict detection, BLAKE3 hashing, and
@@ -499,7 +506,7 @@ impl ComposedExecutor {
     /// returned as errors.)
     pub fn process_program_batch(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         block_context: &BlockContext,
         seed: [u8; 32],
@@ -534,7 +541,7 @@ impl ComposedExecutor {
     #[allow(clippy::too_many_lines)]
     pub fn process_program_batch_and_trace(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         block_context: &BlockContext,
         seed: [u8; 32],
@@ -551,7 +558,7 @@ impl ComposedExecutor {
 
         let mut accepted_writes: HashSet<ObjectId> = HashSet::new();
         let mut accepted_reads: HashSet<ObjectId> = HashSet::new();
-        let mut accepted: Vec<&(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)> = Vec::new();
+        let mut accepted: Vec<&(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)> = Vec::new();
         let mut conflict_rejected = 0usize;
 
         for item in txs {
@@ -584,7 +591,7 @@ impl ComposedExecutor {
         // batch (as before).
         let programs: Vec<Option<_>> = accepted
             .iter()
-            .map(|(_, bytecode, _, _)| {
+            .map(|(_, bytecode, _, _, _)| {
                 if bytecode.is_empty() {
                     Ok(None)
                 } else {
@@ -617,11 +624,11 @@ impl ComposedExecutor {
         let vm_config = VmConfig::default();
         let store = &self.store;
         let tee_slots = &self.tee_slots;
-        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>)> = programs
+        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>, Vec<(u64, u64)>)> = programs
             .par_iter()
             .zip(accepted.par_iter())
-            .map(|(prog, (rw, _bytecode, sender, value))| match prog {
-                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new()),
+            .map(|(prog, (rw, _bytecode, sender, value, sender_balance))| match prog {
+                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new()),
                 Some(program) => {
                     // Real hardware-resource limiting (WU-08 v3b, §17.190):
                     // held for the whole execution, not just the exact
@@ -637,18 +644,19 @@ impl ComposedExecutor {
                         .any(aevor_vm::instructions::Instruction::requires_tee)
                         .then(|| tee_slots.acquire());
                     let heap = PrivateHeap::new(vm_config.max_memory_bytes);
-                    // Real value and a real, deterministic per-batch seed
-                    // (§17.214/WU-26 `ea5`/`ea9`, closing this exact gap
-                    // this pass) — `nonce` alone remains not yet threaded
-                    // this far up the call chain (no instruction consumes
-                    // it), set to an honest zero default rather than
-                    // fabricated, and not claimed as wired.
+                    // Real value, a real deterministic per-batch entropy
+                    // seed, and the real sender balance (§17.214/WU-26
+                    // `ea5`/`ea9`/`ea4`) — `nonce` alone remains not yet
+                    // threaded this far up the call chain (no instruction
+                    // consumes it), set to an honest zero default rather
+                    // than fabricated, and not claimed as wired.
                     let tx_context = TransactionContext {
                         sender: *sender,
                         nonce: aevor_core::primitives::Nonce(0),
                         gas_limit: gas,
                         value: *value,
                         entropy_seed: seed,
+                        sender_balance: *sender_balance,
                     };
                     let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut gate = GatedObjectStore::new(&mut guard, rw);
@@ -673,8 +681,8 @@ impl ComposedExecutor {
                     match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
                         .execute_with_objects_and_tracing(program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
                     {
-                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects),
-                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new()),
+                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects, e.events),
+                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new()),
                     }
                 }
             })
@@ -690,15 +698,19 @@ impl ComposedExecutor {
             programs_executed: 0,
             written_object_ids: Vec::new(),
             accepted_tx_gas: Vec::new(),
+            emitted_events: Vec::new(),
         };
 
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, _, _), (ok, executed, gas_used, tracer, vm_written)) in accepted.iter().zip(exec.iter()) {
+        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events)) in accepted.iter().zip(exec.iter()) {
             batch_tracer.merge(tracer);
             if *ok {
                 outcome.accepted += 1;
                 outcome.total_gas_used += *gas_used;
                 outcome.accepted_tx_gas.push((rw.transaction, *gas_used));
+                for (topic, data) in events {
+                    outcome.emitted_events.push((rw.transaction, *topic, *data));
+                }
                 if *executed {
                     outcome.programs_executed += 1;
                 }
@@ -854,8 +866,8 @@ mod tests {
         // A valid program: (2 + 3). Two disjoint transactions.
         let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
         let batch = vec![
-            (rw(1, &[], &[10]), prog.clone(), Address([0xD1; 32]), aevor_core::primitives::Amount::ZERO),
-            (rw(2, &[], &[20]), prog.clone(), Address([0xD2; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(1, &[], &[10]), prog.clone(), Address([0xD1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(2, &[], &[20]), prog.clone(), Address([0xD2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ];
         let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
         assert_eq!(out.accepted, 2);
@@ -874,7 +886,7 @@ mod tests {
         // Division by zero → execution fails → transaction rejected, no write.
         let bad = BytecodeCodec::encode(&[Ld(1), Ld(0), Div]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), bad, Address([0xD3; 32]), aevor_core::primitives::Amount::ZERO)], GasAmount(10_000), &block_context(), [9u8; 32])
+            .process_program_batch(&[(rw(1, &[], &[10]), bad, Address([0xD3; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10_000), &block_context(), [9u8; 32])
             .unwrap();
         assert_eq!(out.accepted, 0);
         assert_eq!(out.rejected, 1);
@@ -891,8 +903,8 @@ mod tests {
         let prog = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
         // Both write object 10 → second conflicts, rejected before executing.
         let batch = vec![
-            (rw(1, &[], &[10]), prog.clone(), Address([0xD4; 32]), aevor_core::primitives::Amount::ZERO),
-            (rw(2, &[], &[10]), prog.clone(), Address([0xD5; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(1, &[], &[10]), prog.clone(), Address([0xD4; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(2, &[], &[10]), prog.clone(), Address([0xD5; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ];
         let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
         assert_eq!(out.accepted, 1);
@@ -908,7 +920,7 @@ mod tests {
         // Alloc costs 300 gas; a tiny limit cannot afford it → execution fails.
         let prog = BytecodeCodec::encode(&[Alloc]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), prog, Address([0xD6; 32]), aevor_core::primitives::Amount::ZERO)], GasAmount(10), &block_context(), [9u8; 32])
+            .process_program_batch(&[(rw(1, &[], &[10]), prog, Address([0xD6; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10), &block_context(), [9u8; 32])
             .unwrap();
         assert_eq!(out.rejected, 1);
         assert_eq!(out.accepted, 0);

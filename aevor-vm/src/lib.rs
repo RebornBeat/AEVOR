@@ -215,6 +215,12 @@ pub enum VmError {
         code: u64,
     },
 
+    /// `ObjWrite` or `Emit` was attempted inside a read-only/static call
+    /// (§17.214/WU-26 `ea11`) — the real enforcement behind a
+    /// static/view-only `CallContract` variant.
+    #[error("state-mutating instruction attempted inside a read-only call")]
+    ReadOnlyViolation,
+
     /// Move type or resource safety violation.
     #[error("Move type error: {0}")]
     TypeViolation(String),
@@ -245,6 +251,19 @@ pub enum VmError {
     ModuleNotFound {
         /// Module identifier that was not found.
         module_id: String,
+    },
+
+    /// `Instruction::DeployFromMemory` (§17.214/WU-26 `ea13`) refused: an
+    /// object already exists at the derived deployment address. A
+    /// strict, CREATE2-style "one deployment per salt" rule — silently
+    /// overwriting an existing address would let a contract's code
+    /// change after other contracts have already started trusting and
+    /// calling it, a real, known attack shape (a "metamorphic" contract),
+    /// not a hypothetical one.
+    #[error("deployment address collision: {address}")]
+    DeploymentCollision {
+        /// The derived address that already has code deployed to it.
+        address: String,
     },
 
     /// TEE execution required but TEE is unavailable.

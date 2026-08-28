@@ -165,6 +165,45 @@ pub enum IrNode {
     /// `Instruction::Entropy`'s own doc for what that does and doesn't
     /// mean for a contract wanting per-call uniqueness.
     Entropy,
+    /// Push the real sender's balance, snapshotted once before batch
+    /// execution began, as two stack words (§17.214/WU-26 `ea4` —
+    /// `aevor-vm`'s `SelfBalance`).
+    SelfBalance,
+    /// Evaluate `topic` then `data` and emit them as an event
+    /// (§17.214/WU-26 `ea3` — `aevor-vm`'s `Emit`). See
+    /// `Instruction::Emit`'s own doc for the real, honest scope of this
+    /// first pass (attributed to the transaction, not yet to which
+    /// specific contract in a call chain emitted it).
+    Emit(Box<IrNode>, Box<IrNode>),
+    /// Evaluate `height` and push the hash of the block produced at
+    /// that height, as four stack words (§17.214/WU-26 `ea10` —
+    /// `aevor-vm`'s `BlockHashAt`). See that instruction's own doc for
+    /// the real cross-crate id-derivation risk this creates.
+    BlockHashAt(Box<IrNode>),
+    /// Enter a read-only/static call context (§17.214/WU-26 `ea11` —
+    /// `aevor-vm`'s `EnterStatic`).
+    EnterStatic,
+    /// Exit a read-only/static call context (§17.214/WU-26 `ea11` —
+    /// `aevor-vm`'s `ExitStatic`).
+    ExitStatic,
+    /// Deploy new bytecode staged in VM memory (§17.214/WU-26 `ea13` —
+    /// `aevor-vm`'s `DeployFromMemory`). `start_index`/`word_count`
+    /// locate the staged words; `salt` (reusing [`IrObjectId`]'s own
+    /// 4-word shape, since a salt is the same 256-bit value shape an
+    /// object id already is) determines the deterministic new address
+    /// together with the real transaction sender. Yields the new
+    /// contract's address as four words, the same wide-value exception
+    /// [`IrNode::Caller`] already documents. See
+    /// `Instruction::DeployFromMemory`'s own doc for the real
+    /// collision-refusal and dynamic-gas-cost behavior this carries.
+    DeployFromMemory {
+        /// Where in VM memory the staged bytecode words begin.
+        start_index: Box<IrNode>,
+        /// How many words to read starting at `start_index`.
+        word_count: Box<IrNode>,
+        /// The deployer-chosen salt determining the new address.
+        salt: IrObjectId,
+    },
     /// Enter a TEE execution context (`m9` — TEE primitives).
     TeeEnter,
     /// Exit the current TEE execution context (`m9`).

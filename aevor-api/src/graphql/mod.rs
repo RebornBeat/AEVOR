@@ -185,6 +185,9 @@ mod tests {
         fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
             Ok(None)
         }
+        fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
+            Ok(None)
+        }
         fn register_tee_provider(&mut self, _req: &aevor_client::transport::SignedTeeProviderRequest) -> ClientResult<bool> {
             Ok(true)
         }

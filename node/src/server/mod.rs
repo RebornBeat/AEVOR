@@ -336,7 +336,7 @@ impl NodeServer {
     fn is_read_only(request: &NodeRequest) -> bool {
         matches!(
             request,
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_)
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_)
         )
     }
 
@@ -364,6 +364,7 @@ impl NodeServer {
             }
             NodeRequest::Balance(addr) => Some(NodeResponse::Balance(engine.balance_of(*addr))),
             NodeRequest::TransactionStatus(hash) => Some(NodeResponse::TransactionStatus(engine.transaction_height(*hash))),
+            NodeRequest::TransactionEvents(hash) => Some(NodeResponse::TransactionEvents(engine.events_for_transaction(*hash))),
             NodeRequest::Submit(_) | NodeRequest::Stake(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
         }
     }
@@ -393,7 +394,7 @@ impl NodeServer {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) => {
+            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) => {
                 unreachable!("read-only requests are routed to process_read by is_read_only, never here")
             }
         }

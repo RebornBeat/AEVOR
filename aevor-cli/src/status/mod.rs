@@ -16,6 +16,13 @@ pub struct TransactionArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct EventsArgs {
+    /// The transaction hash whose emitted events to query (64 hex
+    /// characters) — §17.214/WU-26 `ea3`.
+    pub hash: String,
+}
+
+#[derive(Debug, Args)]
 pub struct ObjectArgs {
     /// The object id to query, as 64 hex characters (32 bytes) — e.g. a
     /// deployed contract's own storage slot, or the four u64 words a
@@ -52,6 +59,12 @@ pub enum StatusCommand {
     /// wrote it — printed as hex since a raw object's value has no
     /// self-describing type at this layer.
     Object(ObjectArgs),
+    /// Real `(topic, data)` events a transaction genuinely emitted via
+    /// `Instruction::Emit`, if this node has any on record
+    /// (§17.214/WU-26 `ea3` — this pass's own external-exposure half,
+    /// using the same `NodeConnection`/wire-protocol/REST wiring
+    /// `Object`/`Transaction` already established).
+    Events(EventsArgs),
 }
 
 #[derive(serde::Serialize)]
@@ -71,6 +84,12 @@ struct ObjectReport {
     id_hex: String,
     found: bool,
     value_hex: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct EventsReport {
+    hash_hex: String,
+    events: Option<Vec<(u64, u64)>>,
 }
 
 impl StatusCommand {
@@ -112,6 +131,15 @@ impl StatusCommand {
                     _ => (false, None),
                 };
                 output.print(&ObjectReport { id_hex: hex::encode(id.0.0), found, value_hex });
+                Ok(())
+            }
+            Self::Events(args) => {
+                let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
+                let hash = aevor_core::primitives::Hash256(hash_bytes);
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let events = conn.events_for_transaction(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&EventsReport { hash_hex: hex::encode(hash.0), events });
                 Ok(())
             }
             Self::Node | Self::Network | Self::Validators | Self::Consensus => {

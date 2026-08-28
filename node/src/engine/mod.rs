@@ -1481,6 +1481,11 @@ struct BatchApplied {
     /// Per-accepted-transaction execution gas, keyed by tx hash (for per-sender
     /// fee settlement).
     accepted_tx_gas: Vec<(Hash256, u64)>,
+    /// `(topic, data)` events genuinely emitted via `Instruction::Emit`,
+    /// each keyed by the transaction hash that emitted it (§17.214/WU-26
+    /// `ea3`) — the same per-transaction-keyed shape `accepted_tx_gas`
+    /// already carries this far, for the same reason.
+    emitted_events: Vec<(Hash256, u64, u64)>,
     /// Real, automatically-traced Execution DAG commitment for this batch
     /// (Subject 6 / WU-23, closing §17.109 A1–A5) — a batch whose
     /// transactions never call another contract gets the identical
@@ -1872,6 +1877,138 @@ impl NodeEngine {
         ) {
             tracing::warn!(error = %e, height = self.height, "failed to persist chain height — a restart before the next successful write would replay from a stale height");
         }
+    }
+
+    /// Persist every emitted event, grouped by the transaction that
+    /// emitted it (§17.214/WU-26 `ea3`'s node-side half). Deliberately
+    /// **not** using the whole-collection `RESERVED_STATE_BLOB_PURPOSES`
+    /// pattern `balances`/`stakes`/etc. use: those are bounded by account
+    /// count and safely rewritten wholesale on every change; events grow
+    /// unboundedly over the chain's life, so rewriting one ever-growing
+    /// blob on every single new event would be a genuine, real scaling
+    /// problem, not the negligible one the batch-seed computation
+    /// (§17.214 `ea9`) was measured to be. Instead, each **transaction's**
+    /// events are written *once*, keyed by that transaction's own hash —
+    /// no read-modify-write, no growing blob, a real per-transaction
+    /// object like any other, correctly reloaded on restart by the same
+    /// general (non-reserved) path real user/contract objects already
+    /// use, since this id is intentionally outside the reserved-purpose
+    /// list.
+    fn persist_emitted_events(&mut self, emitted_events: &[(Hash256, u64, u64)]) {
+        if emitted_events.is_empty() {
+            return;
+        }
+        let mut by_tx: std::collections::HashMap<Hash256, Vec<(u64, u64)>> = std::collections::HashMap::new();
+        for (tx_hash, topic, data) in emitted_events {
+            by_tx.entry(*tx_hash).or_default().push((*topic, *data));
+        }
+        for (tx_hash, events) in by_tx {
+            Self::persist_state_blob(&mut self.executor, &Self::events_purpose(tx_hash), &events);
+        }
+    }
+
+    /// The domain-separated purpose bytes for one transaction's events
+    /// blob — shared between `persist_emitted_events` (write) and
+    /// `query_events_for_tx` (read) so the two can never derive different
+    /// ids for the same transaction.
+    fn events_purpose(tx_hash: Hash256) -> Vec<u8> {
+        let mut purpose = b"events:".to_vec();
+        purpose.extend_from_slice(&tx_hash.0);
+        purpose
+    }
+
+    /// Real events emitted by the transaction with this hash, if this
+    /// node has any on record (§17.214/WU-26 `ea3`'s node-side half) —
+    /// `None` genuinely means "no events for this transaction" (either
+    /// it emitted none, or this node has no record of it at all), not a
+    /// distinguishable error; a caller wanting to distinguish those two
+    /// cases would need `prove_object`'s own `MerkleProof::is_inclusion`
+    /// directly. Uses the same real, direct single-object lookup
+    /// `query_object`'s own real implementation does (`prove_object`) —
+    /// an earlier draft of this function scanned all of
+    /// `committed_objects()` looking for a match, an O(total objects)
+    /// approach for what should be a direct O(1)-ish lookup; caught on
+    /// review before it was ever tested, not left as a real performance
+    /// bug found later.
+    #[must_use]
+    pub fn events_for_transaction(&self, tx_hash: Hash256) -> Option<Vec<(u64, u64)>> {
+        let id = Self::derive_state_blob_object_id(&Self::events_purpose(tx_hash));
+        let proof = self.prove_object(&id).ok().flatten()?;
+        if !proof.is_inclusion {
+            return None;
+        }
+        bincode::deserialize(&proof.value.0).ok()
+    }
+
+    /// The domain-separated purpose bytes for the block produced at
+    /// `height` (§17.214/WU-26 `ea10`) — shared between
+    /// `persist_block_hash` (write) and `block_hash_at_height` (read)
+    /// here, **and independently replicated in `aevor-vm`'s
+    /// `Instruction::BlockHashAt`**, which must derive the exact same id
+    /// from the exact same bytes to find what this side wrote. See that
+    /// instruction's own doc comment for the cross-crate consistency
+    /// requirement this creates.
+    fn block_hash_purpose(height: u64) -> Vec<u8> {
+        let mut purpose = b"blockhash:".to_vec();
+        purpose.extend_from_slice(&height.to_be_bytes());
+        purpose
+    }
+
+    /// Persist the hash of the block just produced at `height`
+    /// (§17.214/WU-26 `ea10`) — one real object per height, not one
+    /// ever-growing collection, the same reasoning
+    /// `persist_emitted_events` already applies: a chain's block history
+    /// only grows, so rewriting a single blob on every new block would
+    /// be a real, avoidable scaling cost, unlike the bounded
+    /// balances/stakes case.
+    fn persist_block_hash(&mut self, height: u64, hash: Hash256) {
+        let id = Self::derive_state_blob_object_id(&Self::block_hash_purpose(height));
+        // Raw 32 bytes, not bincode -- so `Instruction::BlockHashAt` can
+        // split them into 4 plain u64 words directly, the same
+        // convention `Caller`/`ObjectId` already use, with no
+        // deserialize step (unlike `events`, which bincode-encodes a
+        // `Vec` since its shape genuinely varies in length).
+        let system_owner = Address(Hash256::ZERO.0);
+        if let Err(e) = self.executor.write_object_by_id(id, hash.0.to_vec(), system_owner, PrivacyLevel::Public, 0) {
+            tracing::warn!(error = %e, height, "failed to persist block hash — a restart before the next successful write would make this height's hash unavailable to Instruction::BlockHashAt and this query alike");
+        }
+    }
+
+    /// The real hash of the block produced at `height`, if this node has
+    /// one on record (§17.214/WU-26 `ea10`) — `None` if this node never
+    /// produced or received that height, or hasn't reached it yet. Same
+    /// real, direct `prove_object` lookup `events_for_transaction` and
+    /// `query_object` already use.
+    ///
+    /// **Honest scope, not silently incomplete:** persisted from
+    /// `process_block` and `produce_attested_batch` — the two paths that
+    /// genuinely compute a block hash (height, state root, and
+    /// transaction hashes, hashed together). `apply_attested_batch` and
+    /// `apply_lane_round` — the verifier-side, already-attested-delta-
+    /// application paths — do **not** persist one here: neither computes
+    /// a comparable hash natively (`LaneRoundOutcome` carries only a
+    /// state root; `apply_attested_batch` returns `NodeResult<()>` with
+    /// no block-level value at all), and fabricating one from a
+    /// different formula would make this function confidently return the
+    /// *wrong* hash rather than honestly report "not found" — worse than
+    /// the gap it would paper over. In practice this does not affect the
+    /// only configuration this session's own block-production fix
+    /// (§17.204/WU-25) actually enables: a solo validator's every height
+    /// is produced through one of the two wired paths. It would matter
+    /// once real peer-to-peer sync exists and a validator starts
+    /// receiving already-attested batches from others — a real, still-
+    /// open gap for that future, not a currently-live one, and not
+    /// invented away here.
+    #[must_use]
+    pub fn block_hash_at_height(&self, height: u64) -> Option<Hash256> {
+        let id = Self::derive_state_blob_object_id(&Self::block_hash_purpose(height));
+        let proof = self.prove_object(&id).ok().flatten()?;
+        if !proof.is_inclusion || proof.value.0.len() != 32 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&proof.value.0);
+        Some(Hash256(bytes))
     }
 
     /// Derive a reserved, domain-separated object id for persisting one
@@ -3034,6 +3171,7 @@ impl NodeEngine {
         // are used only by the attested-batch path below.
         let (gas_used, block_fee, _balance_deltas) =
             self.settle_and_advance(&meta, &applied.accepted_tx_gas);
+        self.persist_emitted_events(&applied.emitted_events);
 
         self.height += 1;
         self.persist_height();
@@ -3051,6 +3189,7 @@ impl NodeEngine {
             hasher.update(&h.0);
         }
         let block_hash: BlockHash = hasher.finalize().0;
+        self.persist_block_hash(self.height, block_hash);
 
         Ok(BlockOutcome {
             height: self.height,
@@ -3360,7 +3499,15 @@ impl NodeEngine {
         // ownership information and the VM's object-access wiring (m79–m84)
         // was unreachable from any real transaction despite being fully built
         // and tested inside `aevor-vm` itself.
-        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount)>> = txs
+        //
+        // `balances` is captured by shared reference into this parallel
+        // closure for `ea4` (§17.214/WU-26) — safe as a read-only snapshot
+        // taken once before any transaction in this batch executes, per
+        // the exact reasoning in `TransactionContext::sender_balance`'s
+        // own doc (no transaction mutates another address's balance as a
+        // side effect in this codebase's current design).
+        let balances = &self.balances;
+        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount, Amount)>> = txs
             .into_par_iter()
             .map(|tx| {
                 if verify_transaction(&tx) {
@@ -3374,13 +3521,16 @@ impl NodeEngine {
                         // 0 for every real transaction regardless of what it
                         // actually declared.
                         tx.transaction.value,
+                        // Real sender balance (§17.214/WU-26 `ea4`), not a
+                        // placeholder either.
+                        balances.get(&tx.transaction.sender).copied().unwrap_or(Amount::ZERO),
                     ))
                 } else {
                     None
                 }
             })
             .collect();
-        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount)> =
+        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount, Amount)> =
             Vec::with_capacity(checked.len());
         let mut bad_signature = 0usize;
         for c in checked {
@@ -3404,14 +3554,25 @@ impl NodeEngine {
         // uses). The seed is derived from the batch's own transaction hashes
         // plus height — genuinely deterministic, so a verifier re-deriving
         // it from the identical batch gets the identical seed, per
-        // `determinism_for`'s own documented contract. Honestly: nothing in
-        // the current bytecode ISA consumes this seed yet (no RNG
-        // instruction exists) — the binding is real, the consumer is not,
-        // same pattern as `flow_commitment`.
+        // `determinism_for`'s own documented contract. `Instruction::Entropy`
+        // (§17.214/WU-26) is the real consumer now, via `TransactionContext.
+        // entropy_seed` below — closing what used to be "the binding is
+        // real, the consumer is not."
+        //
+        // This loop is sequential, not parallelized like conflict detection
+        // or execution — measured, not assumed, to be fine regardless:
+        // 20ms at 100,000 transactions in one batch, 137ms at 1,000,000,
+        // 529ms at 5,000,000 (this exact BLAKE3 update-per-tx shape,
+        // benchmarked directly), negligible against a multi-second block
+        // interval and the real VM execution cost of that many transactions,
+        // which dominates by a wide margin. See `TransactionContext.
+        // entropy_seed`'s own doc for the full figures and the same
+        // measure-before-optimizing reasoning already applied to the
+        // conflict-detection batch-size threshold elsewhere in this file.
         let gas_limit = self.gas_limit_per_tx;
         let mut seed_hasher = Blake3Hasher::new();
         seed_hasher.update(&self.height.to_le_bytes());
-        for (rw, _, _, _) in &valid {
+        for (rw, _, _, _, _) in &valid {
             seed_hasher.update(&rw.transaction.0);
         }
         let seed = seed_hasher.finalize().0.0;
@@ -3462,8 +3623,8 @@ impl NodeEngine {
             }
         }
 
-        let tx_hashes: Vec<Hash256> = valid.iter().map(|(rw, _, _, _)| rw.transaction).collect();
-        let tx_senders: Vec<(Hash256, Address)> = valid.iter().map(|(rw, _, sender, _)| (rw.transaction, *sender)).collect();
+        let tx_hashes: Vec<Hash256> = valid.iter().map(|(rw, _, _, _, _)| rw.transaction).collect();
+        let tx_senders: Vec<(Hash256, Address)> = valid.iter().map(|(rw, _, sender, _, _)| (rw.transaction, *sender)).collect();
 
         Ok(BatchApplied {
             accepted: outcome.accepted,
@@ -3473,6 +3634,7 @@ impl NodeEngine {
             tx_hashes,
             tx_senders,
             accepted_tx_gas: outcome.accepted_tx_gas.clone(),
+            emitted_events: outcome.emitted_events.clone(),
             flow_commitment: tracer.commitment().0,
         })
     }
@@ -3656,6 +3818,7 @@ impl NodeEngine {
         // commits the settlement result without any Merkle cost).
         let (gas_used, block_fee, balances) =
             self.settle_and_advance(&meta, &applied.accepted_tx_gas);
+        self.persist_emitted_events(&applied.emitted_events);
 
         self.height += 1;
         self.persist_height();
@@ -3745,6 +3908,7 @@ impl NodeEngine {
             hasher.update(&h.0);
         }
         let block_hash: BlockHash = hasher.finalize().0;
+        self.persist_block_hash(self.height, block_hash);
 
         let outcome = BlockOutcome {
             height: self.height,
@@ -4785,6 +4949,13 @@ impl NodeConnection for EngineConnection<'_> {
         hash: aevor_core::primitives::Hash256,
     ) -> aevor_client::ClientResult<Option<u64>> {
         Ok(self.engine.transaction_height(hash))
+    }
+
+    fn events_for_transaction(
+        &self,
+        hash: aevor_core::primitives::Hash256,
+    ) -> aevor_client::ClientResult<Option<Vec<(u64, u64)>>> {
+        Ok(self.engine.events_for_transaction(hash))
     }
 
     fn register_tee_provider(

@@ -291,6 +291,24 @@ impl LowerCtx {
             IrNode::TxValue => self.out.push(Instruction::TxValue),
             IrNode::GasRemaining => self.out.push(Instruction::GasRemaining),
             IrNode::Entropy => self.out.push(Instruction::Entropy),
+            IrNode::SelfBalance => self.out.push(Instruction::SelfBalance),
+            IrNode::Emit(topic, data) => {
+                self.lower_node(topic);
+                self.lower_node(data);
+                self.out.push(Instruction::Emit);
+            }
+            IrNode::BlockHashAt(height) => {
+                self.lower_node(height);
+                self.out.push(Instruction::BlockHashAt);
+            }
+            IrNode::EnterStatic => self.out.push(Instruction::EnterStatic),
+            IrNode::ExitStatic => self.out.push(Instruction::ExitStatic),
+            IrNode::DeployFromMemory { start_index, word_count, salt } => {
+                self.lower_node(start_index);
+                self.lower_node(word_count);
+                self.lower_object_id(salt);
+                self.out.push(Instruction::DeployFromMemory);
+            }
             IrNode::TeeEnter => self.out.push(Instruction::TeeEnter),
             IrNode::TeeExit => self.out.push(Instruction::TeeExit),
             IrNode::TeeAttest => self.out.push(Instruction::TeeAttest),
@@ -643,6 +661,7 @@ mod tests {
             gas_limit: GasAmount(1_000_000),
             value: aevor_core::primitives::Amount::ZERO,
             entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         };
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {
@@ -715,6 +734,101 @@ mod tests {
         IrModule { name: "capped_counter".into(), functions: vec![restricted_increment] }
     }
 
+    /// A third reference contract (§17.214/WU-26): proves `IrNode::Emit`
+    /// composes cleanly through the real pipeline — unlike `Caller`
+    /// (`ea1`) or `SelfBalance`/`DeployFromMemory`'s outputs, `Emit`
+    /// takes two ordinary scalar expressions, not a multi-word value, so
+    /// it needs none of the raw-bytecode workaround
+    /// `ownership_check_genuinely_composes_caller_and_revert` (in
+    /// `aevor-vm`) required. A realistic pattern: increment the counter,
+    /// then emit a real event carrying the new value, the same
+    /// "notify observers of the new state" shape any real dApp's
+    /// off-chain indexer would depend on.
+    fn build_emitting_counter_module() -> IrModule {
+        let emit_on_increment = IrFunction {
+            name: "emit_on_increment".into(),
+            local_count: 1,
+            param_count: 0,
+            required_privacy: aevor_core::privacy::PrivacyLevel::Public,
+            body: vec![
+                IrNode::Discard(Box::new(IrNode::LocalSet(
+                    0,
+                    Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::ObjectRead(counter_object_id())), Box::new(IrNode::IntLiteral(1)))),
+                ))),
+                IrNode::Discard(Box::new(IrNode::ObjectWrite { id: counter_object_id(), value: Box::new(IrNode::LocalGet(0)) })),
+                // topic=1 is this contract's own chosen convention for
+                // "counter incremented" -- an off-chain indexer watching
+                // for topic=1 events knows exactly what data to expect,
+                // the same way a real event ABI would document it.
+                //
+                // Deliberately NOT wrapped in Discard, unlike the
+                // ObjectWrite above it -- a real bug, caught here before
+                // ever compiling, not left in: Emit's own lowering pops
+                // both its operands and pushes nothing back (net-zero
+                // stack effect), unlike every other value-producing node
+                // Discard exists to clean up after (which all net to
+                // +1). Discard(Emit(...)) would have its own Pop reach
+                // back past Emit's genuinely-empty contribution and
+                // remove whatever this ObjectWrite statement actually
+                // left behind instead, corrupting the program's real
+                // state one statement early.
+                IrNode::Emit(Box::new(IrNode::IntLiteral(1)), Box::new(IrNode::LocalGet(0))),
+                IrNode::Return(Some(Box::new(IrNode::LocalGet(0)))),
+            ],
+        };
+        IrModule { name: "emitting_counter".into(), functions: vec![emit_on_increment] }
+    }
+
+    #[test]
+    fn the_emitting_counter_increments_and_emits_a_real_event_with_the_new_value() {
+        let module = build_emitting_counter_module();
+        verify::verify_module(&module).expect("the emitting-counter module must pass real verification");
+        let bytecode = lower_module(&module);
+        let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
+            let mut b = [0u8; 32];
+            b[24..32].copy_from_slice(&42u64.to_be_bytes());
+            b
+        }));
+        let declared = aevor_dag::dependency::ReadWriteSet {
+            transaction: aevor_core::primitives::Hash256([1u8; 32]),
+            reads: vec![counter_id],
+            writes: vec![counter_id],
+        };
+        let tx_context = aevor_vm::context::TransactionContext {
+            sender: aevor_core::primitives::Address([7u8; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: GasAmount(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let heap = aevor_vm::memory::PrivateHeap::new(4096);
+        let block_context = aevor_vm::context::BlockContext {
+            height: aevor_core::primitives::BlockHeight(1),
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
+            chain_id: aevor_core::primitives::ChainId(1),
+        };
+        let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
+
+        // First call: 0 -> 1, must emit (topic=1, data=1).
+        let mut gate1 = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let out1 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&bytecode, &mut gate1, &tx_context, &heap, &block_context)
+            .expect("first call must succeed");
+        assert_eq!(out1.return_value, 1, "the counter's real new value after the first increment");
+        assert_eq!(out1.events, vec![(1, 1)], "must emit exactly (topic=1, data=the real new value), not a stale or placeholder one");
+
+        // Second call: 1 -> 2, must emit (topic=1, data=2) -- proves the
+        // emitted data genuinely tracks the real, changing state on each
+        // call, not a value baked in once.
+        let mut gate2 = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&bytecode, &mut gate2, &tx_context, &heap, &block_context)
+            .expect("second call must succeed");
+        assert_eq!(out2.return_value, 2);
+        assert_eq!(out2.events, vec![(1, 2)], "the second call's emitted data must reflect the real, now-different counter value");
+    }
+
     #[test]
     fn the_capped_counter_increments_normally_under_the_cap_and_genuinely_reverts_once_it_is_reached() {
         let module = build_capped_counter_module();
@@ -746,6 +860,7 @@ mod tests {
             gas_limit: GasAmount(1_000_000),
             value: aevor_core::primitives::Amount::ZERO,
             entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         };
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {

@@ -40,6 +40,18 @@ pub struct ExecutionOutcome {
     /// `ComposedExecutor::process_program_batch_and_trace`'s own doc for
     /// why the distinction matters).
     pub written_objects: Vec<aevor_core::primitives::ObjectId>,
+    /// `(topic, data)` pairs genuinely emitted via `Instruction::Emit`
+    /// during this execution (§17.214/WU-26 `ea3`) — including by any
+    /// nested `CallContract` callee, folded in here the same way
+    /// `written_objects` already is. This is the real, honest scope of
+    /// this first pass: events are attributed to the *transaction*, not
+    /// yet to which specific contract in a call chain emitted them (the
+    /// same known simplification `Instruction::Caller`'s own doc already
+    /// states for "who is calling," not a new one). A frontend wanting a
+    /// richer event (multiple fields) emits multiple `(topic, data)`
+    /// pairs rather than this instruction growing a variable-width
+    /// payload.
+    pub events: Vec<(u64, u64)>,
 }
 
 /// A deterministic interpreter for the `AevorVM` instruction set.
@@ -63,6 +75,16 @@ pub struct Interpreter {
     attested: bool,
     max_call_depth: u32,
     max_steps: u64,
+    /// §17.214/WU-26 `ea11`: when `true`, `ObjWrite` and `Emit` refuse
+    /// rather than mutate/record anything — the real enforcement behind
+    /// a static/view-only `CallContract` variant. Deliberately a private
+    /// field with its own builder method (`with_read_only`), not a new
+    /// `Interpreter::new` parameter: adding a parameter would touch
+    /// every existing call site across this whole workspace (including
+    /// dozens added this session alone) for a flag only one new call
+    /// path needs. Defaults to `false`, so every existing caller is
+    /// genuinely unaffected.
+    read_only: bool,
 }
 
 impl Interpreter {
@@ -83,7 +105,18 @@ impl Interpreter {
             max_call_depth,
             // Backstop against jump loops that never exhaust gas in tests.
             max_steps: 1_000_000,
+            read_only: false,
         }
+    }
+
+    /// Mark this interpreter read-only (§17.214/WU-26 `ea11`) — `ObjWrite`
+    /// and `Emit` will refuse rather than take effect. Intended for a
+    /// static/view-only call's nested interpreter, constructed alongside
+    /// `Interpreter::new` rather than replacing it.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     fn pop(&mut self) -> VmResult<u64> {
@@ -122,6 +155,13 @@ impl Interpreter {
     pub fn execute(&mut self, program: &[Instruction]) -> VmResult<ExecutionOutcome> {
         let mut pc = 0usize;
         let mut steps = 0u64;
+        // §17.214/WU-26 `ea3`: Emit needs only the stack, unlike the
+        // context-dependent accessors -- genuinely populated here too,
+        // not merely a placeholder the way `written_objects` is in this
+        // function (ObjWrite itself is unreachable without object
+        // context and stub-errors below, so that one stays empty by
+        // construction; Emit has no such dependency).
+        let mut events: Vec<(u64, u64)> = Vec::new();
 
         while pc < program.len() {
             steps += 1;
@@ -353,7 +393,15 @@ impl Interpreter {
                 Instruction::GasRemaining => {
                     self.stack.push(self.meter.remaining().as_u64());
                 }
-                Instruction::Caller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy => {
+                Instruction::Emit => {
+                    if self.read_only {
+                        return Err(VmError::ReadOnlyViolation);
+                    }
+                    let data = self.pop()?;
+                    let topic = self.pop()?;
+                    events.push((topic, data));
+                }
+                Instruction::Caller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
                     return Err(VmError::ContractAbort {
                         code: 10,
                         message: "environment accessor requires execute_with_objects".into(),
@@ -361,6 +409,8 @@ impl Interpreter {
                 }
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
+                Instruction::EnterStatic => self.read_only = true,
+                Instruction::ExitStatic => self.read_only = false,
                 Instruction::TeeAttest => {
                     if !self.state.tee_active {
                         return Err(VmError::TeeUnavailable {
@@ -381,6 +431,7 @@ impl Interpreter {
             tee_attested: self.attested,
             final_state: self.state.clone(),
             written_objects: Vec::new(),
+            events,
         })
     }
 
@@ -515,6 +566,7 @@ impl Interpreter {
         let mut pc = 0usize;
         let mut steps = 0u64;
         let mut written_objects: Vec<aevor_core::primitives::ObjectId> = Vec::new();
+        let mut events: Vec<(u64, u64)> = Vec::new();
 
         while pc < program.len() {
             steps += 1;
@@ -734,7 +786,165 @@ impl Interpreter {
                     };
                     self.stack.push(value);
                 }
+                Instruction::BlockHashAt => {
+                    let height = self.pop()?;
+                    // Must exactly match NodeEngine::block_hash_purpose +
+                    // derive_state_blob_object_id in
+                    // node/src/engine/mod.rs -- see this instruction's own
+                    // doc comment for why a mismatch here is silent, not a
+                    // compile error.
+                    let mut purpose = b"blockhash:".to_vec();
+                    purpose.extend_from_slice(&height.to_be_bytes());
+                    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+                    hasher.update(b"aevor-engine-state-blob-v1");
+                    hasher.update(&purpose);
+                    let id = aevor_core::primitives::ObjectId(hasher.finalize().0);
+                    let words = match objects.read(&id)? {
+                        Some(record) => {
+                            Self::check_privacy_gate(&record, self.state.tee_active)?;
+                            if record.data.len() == 32 {
+                                [
+                                    u64::from_be_bytes(record.data[0..8].try_into().unwrap_or_default()),
+                                    u64::from_be_bytes(record.data[8..16].try_into().unwrap_or_default()),
+                                    u64::from_be_bytes(record.data[16..24].try_into().unwrap_or_default()),
+                                    u64::from_be_bytes(record.data[24..32].try_into().unwrap_or_default()),
+                                ]
+                            } else {
+                                // A record exists at this id but isn't a
+                                // genuine 32-byte block hash -- fails
+                                // closed to all-zero rather than reading
+                                // garbage words from an unexpected shape.
+                                [0, 0, 0, 0]
+                            }
+                        }
+                        None => [0, 0, 0, 0],
+                    };
+                    self.stack.push(words[0]);
+                    self.stack.push(words[1]);
+                    self.stack.push(words[2]);
+                    self.stack.push(words[3]);
+                }
+                Instruction::DeployFromMemory => {
+                    if self.read_only {
+                        return Err(VmError::ReadOnlyViolation);
+                    }
+                    let salt_w3 = self.pop()?;
+                    let salt_w2 = self.pop()?;
+                    let salt_w1 = self.pop()?;
+                    let salt_w0 = self.pop()?;
+                    let word_count = self.pop()?;
+                    let start_index = self.pop()?;
+
+                    let start = usize::try_from(start_index).map_err(|_| VmError::ContractAbort {
+                        code: 11,
+                        message: "DeployFromMemory start_index does not fit this platform's usize".into(),
+                    })?;
+                    let count = usize::try_from(word_count).map_err(|_| VmError::ContractAbort {
+                        code: 11,
+                        message: "DeployFromMemory word_count does not fit this platform's usize".into(),
+                    })?;
+                    let end = start.checked_add(count).ok_or(VmError::ContractAbort {
+                        code: 11,
+                        message: "DeployFromMemory start_index + word_count overflowed".into(),
+                    })?;
+                    if end > self.memory.len() {
+                        return Err(VmError::ContractAbort {
+                            code: 11,
+                            message: format!(
+                                "DeployFromMemory range [{start}, {end}) exceeds memory of length {}",
+                                self.memory.len()
+                            ),
+                        });
+                    }
+
+                    // Real, size-proportional gas -- charged explicitly
+                    // here, on top of this instruction's fixed base_gas,
+                    // since an arbitrary-size payload has no fixed cost
+                    // this ISA's static per-instruction table could
+                    // safely represent. Priced per word, not per byte,
+                    // matching the granularity `memory` itself is staged
+                    // in.
+                    let per_word_gas = 200u64;
+                    let dynamic_cost = count
+                        .try_into()
+                        .ok()
+                        .and_then(|c: u64| c.checked_mul(per_word_gas))
+                        .ok_or(VmError::OutOfGas { used: self.meter.consumed().as_u64(), limit: self.meter.remaining().as_u64() })?;
+                    self.meter.charge(GasAmount(dynamic_cost))?;
+
+                    // Reassemble bytecode bytes from the staged words --
+                    // each word its own 8 big-endian bytes, concatenated
+                    // in order.
+                    let mut bytecode = Vec::with_capacity(count * 8);
+                    for word in &self.memory[start..end] {
+                        bytecode.extend_from_slice(&word.to_be_bytes());
+                    }
+
+                    // A "deployment" that stores bytecode no CallContract
+                    // could ever run would be worse than refusing
+                    // outright -- decode must succeed before anything is
+                    // written.
+                    crate::bytecode::BytecodeCodec::decode(&bytecode)?;
+
+                    // Deterministic, salt-derived address (this system's
+                    // own CREATE2-style analogue, §17.214/WU-26 `ea13`) --
+                    // the deploying contract supplies and controls its own
+                    // salt, rather than this needing a new, persisted
+                    // per-deployer nonce counter on the node side.
+                    let mut salt_bytes = [0u8; 32];
+                    salt_bytes[0..8].copy_from_slice(&salt_w0.to_be_bytes());
+                    salt_bytes[8..16].copy_from_slice(&salt_w1.to_be_bytes());
+                    salt_bytes[16..24].copy_from_slice(&salt_w2.to_be_bytes());
+                    salt_bytes[24..32].copy_from_slice(&salt_w3.to_be_bytes());
+                    let mut addr_hasher = aevor_crypto::hash::Blake3Hasher::new();
+                    addr_hasher.update(b"aevor-contract-deploy-v1");
+                    addr_hasher.update(&tx_context.sender.0);
+                    addr_hasher.update(&salt_bytes);
+                    let new_address = aevor_core::primitives::Address(addr_hasher.finalize().0.0);
+
+                    let code_id = crate::cross_contract::contract_code_object_id(&new_address);
+
+                    // Strict one-deployment-per-salt rule -- refuses
+                    // rather than silently overwriting, the same
+                    // reasoning as `VmError::DeploymentCollision`'s own
+                    // doc: a contract's code changing after other
+                    // contracts have started trusting and calling it is a
+                    // real, known attack shape, not a hypothetical one.
+                    if objects.read(&code_id)?.is_some() {
+                        return Err(VmError::DeploymentCollision { address: format!("{new_address:?}") });
+                    }
+
+                    let content_hash = {
+                        let mut h = aevor_crypto::hash::Blake3Hasher::new();
+                        h.update(&bytecode);
+                        h.finalize().0
+                    };
+                    objects.write(&aevor_storage::objects::ObjectRecord {
+                        metadata: aevor_storage::objects::ObjectMetadata {
+                            id: code_id,
+                            owner: tx_context.sender,
+                            privacy_level: aevor_core::privacy::PrivacyLevel::Public,
+                            version: 0,
+                            content_hash,
+                            size_bytes: bytecode.len(),
+                        },
+                        data: bytecode,
+                    })?;
+                    written_objects.push(code_id);
+
+                    // Push the new contract's real address as 4 words, so
+                    // the deploying contract can immediately CallContract
+                    // it or store it for later use.
+                    let addr_bytes = new_address.0;
+                    self.stack.push(u64::from_be_bytes(addr_bytes[0..8].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(addr_bytes[8..16].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(addr_bytes[16..24].try_into().unwrap_or_default()));
+                    self.stack.push(u64::from_be_bytes(addr_bytes[24..32].try_into().unwrap_or_default()));
+                }
                 Instruction::ObjWrite => {
+                    if self.read_only {
+                        return Err(VmError::ReadOnlyViolation);
+                    }
                     let w3 = self.pop()?;
                     let w2 = self.pop()?;
                     let w1 = self.pop()?;
@@ -847,7 +1057,14 @@ impl Interpreter {
                     let this_call_parent = state.parent;
 
                     let remaining_gas = self.meter.remaining();
-                    let mut nested = Self::new(remaining_gas, self.max_call_depth);
+                    // §17.214/WU-26 `ea11`: propagate read-only status to
+                    // the callee. A static call's whole point is that
+                    // nothing it reaches can mutate state, not just its
+                    // own immediate frame -- inherited, not reset, the
+                    // same way `Entropy`'s seed or gas metering itself
+                    // carries through a call chain rather than resetting
+                    // per frame.
+                    let mut nested = Self::new(remaining_gas, self.max_call_depth).with_read_only(self.read_only);
                     let nested_result = {
                         // The callee's own recursive record_call chain
                         // treats *this* call's hash as its parent, and its
@@ -884,6 +1101,7 @@ impl Interpreter {
                         tracer.record_call(this_call_parent, call_hash);
                     }
                     written_objects.extend(outcome.written_objects);
+                    events.extend(outcome.events);
                     self.stack.push(outcome.return_value);
                 }
                 Instruction::CurrentHeight => {
@@ -927,11 +1145,27 @@ impl Interpreter {
                     self.stack.push(hi);
                     self.stack.push(lo);
                 }
+                Instruction::SelfBalance => {
+                    let hi = u64::try_from(tx_context.sender_balance.0 >> 64).unwrap_or(u64::MAX);
+                    let lo = u64::try_from(tx_context.sender_balance.0 & u128::from(u64::MAX)).unwrap_or(u64::MAX);
+                    self.stack.push(hi);
+                    self.stack.push(lo);
+                }
                 Instruction::GasRemaining => {
                     self.stack.push(self.meter.remaining().as_u64());
                 }
+                Instruction::Emit => {
+                    if self.read_only {
+                        return Err(VmError::ReadOnlyViolation);
+                    }
+                    let data = self.pop()?;
+                    let topic = self.pop()?;
+                    events.push((topic, data));
+                }
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
+                Instruction::EnterStatic => self.read_only = true,
+                Instruction::ExitStatic => self.read_only = false,
                 Instruction::TeeAttest => {
                     if !self.state.tee_active {
                         return Err(VmError::TeeUnavailable {
@@ -952,6 +1186,7 @@ impl Interpreter {
             tee_attested: self.attested,
             final_state: self.state.clone(),
             written_objects,
+            events,
         })
     }
 
@@ -1037,9 +1272,10 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, And, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight, Div, Dup, Entropy, Eq,
-        Free, GasRemaining, Gt, Jmp, Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret,
-        Revert, St, Shl, Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
+        Add, Alloc, And, BlockHashAt, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight,
+        DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
+        Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
+        Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
     };
     use aevor_dag::dependency::ReadWriteSet;
     use aevor_storage::backend::MemoryBackend;
@@ -1392,6 +1628,7 @@ mod tests {
             gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
             value: aevor_core::primitives::Amount::ZERO,
             entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         }
     }
 
@@ -1580,6 +1817,7 @@ mod tests {
             gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
             value: aevor_core::primitives::Amount::ZERO,
             entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         };
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let declared = rw(vec![], vec![]);
@@ -1664,6 +1902,7 @@ mod tests {
             gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
             value: aevor_core::primitives::Amount(big_value),
             entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         };
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let declared = rw(vec![], vec![]);
@@ -1718,6 +1957,7 @@ mod tests {
             gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
             value: aevor_core::primitives::Amount::ZERO,
             entropy_seed: seed_bytes,
+            sender_balance: aevor_core::primitives::Amount::ZERO,
         };
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let declared = rw(vec![], vec![]);
@@ -1742,6 +1982,818 @@ mod tests {
             "Entropy through plain execute() must fail closed, not silently push zeros"
         );
     }
+
+    #[test]
+    fn self_balance_pushes_the_real_sender_balance_as_two_words_high_then_low() {
+        let big_balance = (3u128 << 64) | 500u128; // hi=3, lo=500 -- both nonzero, both distinguishable
+        let ctx = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0xAA; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(21_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount(big_balance),
+        };
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[SelfBalance], &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("SelfBalance should succeed");
+        assert_eq!(out.return_value, 500, "low word must be on top");
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[SelfBalance, Pop], &mut gate2, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("SelfBalance + pop should succeed");
+        assert_eq!(out2.return_value, 3, "high word must emerge after popping the low word");
+    }
+
+    #[test]
+    fn self_balance_via_plain_execute_fails_closed() {
+        let result = run(&[SelfBalance], 100_000);
+        assert!(
+            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
+            "SelfBalance through plain execute() must fail closed, not silently push zeros"
+        );
+    }
+
+    #[test]
+    fn block_hash_at_finds_a_value_written_at_the_exact_derived_id() {
+        // Independently replicates NodeEngine::block_hash_purpose +
+        // derive_state_blob_object_id's own two-step hash (domain
+        // separator, then "blockhash:" + height big-endian) to prove
+        // BlockHashAt's own derivation is self-consistent with what this
+        // test writes -- the same cross-crate consistency
+        // BlockHashAt's own doc names as this instruction's real risk.
+        let height = 42u64;
+        let mut purpose = b"blockhash:".to_vec();
+        purpose.extend_from_slice(&height.to_be_bytes());
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-engine-state-blob-v1");
+        hasher.update(&purpose);
+        let id = aevor_core::primitives::ObjectId(hasher.finalize().0);
+
+        let mut hash_bytes = [0u8; 32];
+        hash_bytes[0..8].copy_from_slice(&[0x11; 8]);
+        hash_bytes[8..16].copy_from_slice(&[0x22; 8]);
+        hash_bytes[16..24].copy_from_slice(&[0x33; 8]);
+        hash_bytes[24..32].copy_from_slice(&[0x44; 8]);
+
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        // Real ObjectStore API, checked directly against its own
+        // definition rather than assumed: no `write_object` method
+        // exists on `ObjectStore` at all (an earlier draft of this test
+        // called one that doesn't exist, caught on review before it was
+        // ever compiled) -- the real, low-level seeding method is `put`,
+        // taking a full `ObjectRecord`. `GatedObjectStore::read`'s own
+        // real implementation (checked directly too) never validates
+        // `content_hash`/`size_bytes`/`version` -- only the declared
+        // read/write gate, then a direct `store.get` -- so placeholder
+        // values for those three are genuinely fine here, not a risk.
+        store
+            .put(&aevor_storage::objects::ObjectRecord {
+                metadata: aevor_storage::objects::ObjectMetadata {
+                    id,
+                    owner: aevor_core::primitives::Address([0u8; 32]),
+                    privacy_level: aevor_core::privacy::PrivacyLevel::Public,
+                    version: 0,
+                    content_hash: aevor_core::primitives::Hash256([0u8; 32]),
+                    size_bytes: hash_bytes.len(),
+                },
+                data: hash_bytes.to_vec(),
+            })
+            .expect("seeding the block hash object should succeed");
+
+        let declared = rw(vec![id], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Ld(height), BlockHashAt], &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
+            .expect("BlockHashAt should succeed");
+        assert_eq!(out.return_value, 0x4444_4444_4444_4444, "w3 (last word of the stored hash) must be on top");
+    }
+
+    #[test]
+    fn block_hash_at_returns_all_zero_words_for_a_height_with_nothing_recorded() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        // Declare the id BlockHashAt will derive for height 999 as
+        // readable, even though nothing was ever written there -- proves
+        // "genuinely absent" reads as zero, not an error or leftover
+        // garbage from an unrelated object.
+        let mut purpose = b"blockhash:".to_vec();
+        purpose.extend_from_slice(&999u64.to_be_bytes());
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-engine-state-blob-v1");
+        hasher.update(&purpose);
+        let id = aevor_core::primitives::ObjectId(hasher.finalize().0);
+        let declared = rw(vec![id], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&[Ld(999), BlockHashAt, Pop, Pop, Pop], &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
+            .expect("BlockHashAt should succeed even when nothing is recorded");
+        assert_eq!(out.return_value, 0, "an unrecorded height must read as zero, the same convention ObjRead already uses for a missing object");
+    }
+
+    #[test]
+    fn block_hash_at_via_plain_execute_fails_closed() {
+        let result = run(&[Ld(1), BlockHashAt], 100_000);
+        assert!(
+            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
+            "BlockHashAt through plain execute() must fail closed, not silently push zeros"
+        );
+    }
+
+    #[test]
+    fn enter_static_genuinely_blocks_objwrite_not_just_in_name() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = words_to_object_id_for_test(1, 2, 3, 4);
+        let declared = rw(vec![id], vec![id]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let result = Interpreter::new(GasAmount(1_000_000), 16).execute_with_objects(
+            // ObjWrite pops w3,w2,w1,w0 then value, in that order -- so
+            // the value must be pushed first (deepest), then the four id
+            // words w0..w3 in order (w3 last/top). Gets this backwards on
+            // an earlier draft; caught by a real test failure, not review
+            // alone -- see exit_static's own test for the one that
+            // actually exposed it (this test's own EnterStatic check
+            // fires before any of this ordering matters, which is why it
+            // passed even with the wrong order the first time).
+            &[EnterStatic, Ld(777), Ld(1), Ld(2), Ld(3), Ld(4), ObjWrite],
+            &mut gate,
+            &sender_ctx(0xAA),
+            &generous_heap(),
+            &block_ctx(1),
+        );
+        assert!(matches!(result, Err(VmError::ReadOnlyViolation)), "ObjWrite must genuinely refuse under EnterStatic: {result:?}");
+    }
+
+    #[test]
+    fn exit_static_genuinely_restores_writability() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = words_to_object_id_for_test(1, 2, 3, 4);
+        let declared = rw(vec![id], vec![id]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        // Enter, immediately exit, then write -- must succeed, proving
+        // ExitStatic genuinely clears the flag rather than EnterStatic
+        // being a one-way, permanent restriction.
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(
+                &[EnterStatic, ExitStatic, Ld(777), Ld(1), Ld(2), Ld(3), Ld(4), ObjWrite],
+                &mut gate,
+                &sender_ctx(0xAA),
+                &generous_heap(),
+                &block_ctx(1),
+            )
+            .expect("ObjWrite after ExitStatic must succeed");
+        assert_eq!(out.return_value, 1, "ObjWrite's own success marker");
+    }
+
+    #[test]
+    fn enter_static_also_blocks_emit_not_only_objwrite() {
+        let result = run(&[EnterStatic, Ld(1), Ld(2), Emit], 100_000);
+        assert!(matches!(result, Err(VmError::ReadOnlyViolation)), "Emit must also refuse under EnterStatic, not only ObjWrite: {result:?}");
+    }
+
+    fn words_to_object_id_for_test(w0: u64, w1: u64, w2: u64, w3: u64) -> aevor_core::primitives::ObjectId {
+        let mut bytes = [0u8; 32];
+        bytes[0..8].copy_from_slice(&w0.to_be_bytes());
+        bytes[8..16].copy_from_slice(&w1.to_be_bytes());
+        bytes[16..24].copy_from_slice(&w2.to_be_bytes());
+        bytes[24..32].copy_from_slice(&w3.to_be_bytes());
+        aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(bytes))
+    }
+
+    /// Independently replicates `Instruction::DeployFromMemory`'s own
+    /// address derivation, the same cross-crate/cross-computation
+    /// consistency discipline `block_hash_at_finds_a_value_written_at_
+    /// the_exact_derived_id` already applies for `ea10`.
+    fn expected_deploy_address(sender: aevor_core::primitives::Address, salt_words: [u64; 4]) -> aevor_core::primitives::Address {
+        let mut salt_bytes = [0u8; 32];
+        salt_bytes[0..8].copy_from_slice(&salt_words[0].to_be_bytes());
+        salt_bytes[8..16].copy_from_slice(&salt_words[1].to_be_bytes());
+        salt_bytes[16..24].copy_from_slice(&salt_words[2].to_be_bytes());
+        salt_bytes[24..32].copy_from_slice(&salt_words[3].to_be_bytes());
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-contract-deploy-v1");
+        hasher.update(&sender.0);
+        hasher.update(&salt_bytes);
+        aevor_core::primitives::Address(hasher.finalize().0.0)
+    }
+
+    #[test]
+    fn deploy_from_memory_succeeds_and_returns_the_real_independently_computed_address() {
+        let sender = aevor_core::primitives::Address([0xAA; 32]);
+        let salt = [0x1111u64, 0x2222, 0x3333, 0x4444];
+        let expected_address = expected_deploy_address(sender, salt);
+        let code_id = crate::cross_contract::contract_code_object_id(&expected_address);
+
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![code_id], vec![code_id]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let tx_context = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // Stage one word (all-zero -- decodes as 8x Nop, genuinely valid
+        // bytecode; this test proves the deployment mechanism, not
+        // program behavior, which every other Nop-using test already
+        // covers) at memory[0], then deploy it with this exact salt.
+        let out = Interpreter::new(GasAmount(10_000_000), 16)
+            .execute_with_objects(
+                &[
+                    Ld(0), Ld(0), St, // stage word 0 = 0 at memory[0]
+                    Ld(0), Ld(1),     // start_index=0, word_count=1
+                    Ld(salt[0]), Ld(salt[1]), Ld(salt[2]), Ld(salt[3]),
+                    DeployFromMemory,
+                ],
+                &mut gate,
+                &tx_context,
+                &generous_heap(),
+                &block_ctx(1),
+            )
+            .expect("DeployFromMemory should succeed");
+        // Top of stack (last pushed) is the new address's w3.
+        let expected_w3 = u64::from_be_bytes(expected_address.0[24..32].try_into().unwrap());
+        assert_eq!(out.return_value, expected_w3, "the pushed address must match this test's own independently-derived expectation");
+        assert!(out.written_objects.contains(&code_id), "the deployed code_id must be tracked in written_objects, the same as any other ObjWrite");
+    }
+
+    #[test]
+    fn deploy_from_memory_refuses_a_collision_at_the_same_salt() {
+        let sender = aevor_core::primitives::Address([0xBB; 32]);
+        let salt = [1u64, 2, 3, 4];
+        let expected_address = expected_deploy_address(sender, salt);
+        let code_id = crate::cross_contract::contract_code_object_id(&expected_address);
+
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![code_id], vec![code_id]);
+        let tx_context = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let prog = [
+            Ld(0), Ld(0), St,
+            Ld(0), Ld(1),
+            Ld(salt[0]), Ld(salt[1]), Ld(salt[2]), Ld(salt[3]),
+            DeployFromMemory,
+        ];
+        {
+            let mut gate = fresh_gated(&mut store, &declared);
+            Interpreter::new(GasAmount(10_000_000), 16)
+                .execute_with_objects(&prog, &mut gate, &tx_context, &generous_heap(), &block_ctx(1))
+                .expect("the first deployment to a fresh salt must succeed");
+        }
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let result = Interpreter::new(GasAmount(10_000_000), 16)
+            .execute_with_objects(&prog, &mut gate2, &tx_context, &generous_heap(), &block_ctx(1));
+        assert!(
+            matches!(result, Err(VmError::DeploymentCollision { .. })),
+            "a second deployment to the exact same sender+salt must genuinely refuse, not silently overwrite: {result:?}"
+        );
+    }
+
+    #[test]
+    fn deploy_from_memory_refuses_under_read_only() {
+        // Plain run() (execute() without objects) would stub-error
+        // DeployFromMemory unconditionally with code 10 -- an earlier
+        // draft of this test used run() and would have passed for the
+        // wrong reason entirely, never reaching the real read_only check
+        // at all. Caught on review before this was ever run.
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let result = Interpreter::new(GasAmount(1_000_000), 16).execute_with_objects(
+            &[EnterStatic, Ld(0), Ld(1), Ld(1), Ld(2), Ld(3), Ld(4), DeployFromMemory],
+            &mut gate,
+            &sender_ctx(0xAA),
+            &generous_heap(),
+            &block_ctx(1),
+        );
+        assert!(matches!(result, Err(VmError::ReadOnlyViolation)), "DeployFromMemory must refuse under a static/view call: {result:?}");
+    }
+
+    #[test]
+    fn deploy_from_memory_refuses_an_out_of_bounds_memory_range() {
+        // No St ever ran, so memory is empty -- start_index=0,
+        // word_count=1 is out of range by construction. Same run()
+        // mistake as the read-only test above, fixed the same way.
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let result = Interpreter::new(GasAmount(1_000_000), 16).execute_with_objects(
+            &[Ld(0), Ld(1), Ld(1), Ld(2), Ld(3), Ld(4), DeployFromMemory],
+            &mut gate,
+            &sender_ctx(0xAA),
+            &generous_heap(),
+            &block_ctx(1),
+        );
+        assert!(
+            matches!(result, Err(VmError::ContractAbort { code: 11, .. })),
+            "an out-of-bounds memory range must be refused cleanly, not read garbage or panic: {result:?}"
+        );
+    }
+
+    /// The composition proof `Instruction::Caller`'s own doc comment
+    /// anticipated but did not build: `require(caller == owner)`, the
+    /// single most common line in any real contract, genuinely composed
+    /// from real instructions rather than merely asserted possible.
+    ///
+    /// **Built as raw bytecode, not a hand-constructed `aevor-ir`
+    /// `IrModule` the way the counter/capped-counter reference contracts
+    /// are** — a real, precisely-characterized gap found while designing
+    /// this, not assumed from the start: `IrNode::LocalSet`'s real
+    /// lowering is `[value's own lowering, Dup, Ld(slot), St]` — it
+    /// duplicates whatever `value` pushed and stores one copy, which
+    /// works cleanly for any node that pushes exactly one word, but
+    /// `Caller` pushes four. `LocalSet(slot, Caller)` would store only
+    /// the last of the four (`w3`) into `slot` while leaving all four
+    /// original words sitting unconsumed on the stack — there is no
+    /// existing `IrNode` primitive that reaches back and drains
+    /// *pre-existing* stack content the way this proof's raw `Ld(idx),
+    /// St` sequence does. This confirms, rather than merely repeats,
+    /// `Caller`'s own doc: a dedicated scratch-memory design for
+    /// multi-word IR composition is real, unstarted work, distinct from
+    /// whether the underlying capability works at all (it does, proven
+    /// here) or whether the raw instructions compose correctly (also
+    /// proven here).
+    ///
+    /// The technique: push a jump target *before* `Caller` runs, so it
+    /// rides underneath every subsequent push and is exactly where `Jz`
+    /// needs it — directly below the final comparison result — with no
+    /// stack-juggling once the comparison chain begins. `Caller`'s own
+    /// four words are drained into memory slots 0-3 via `Ld(idx), St`
+    /// (index pushed after the value, since `St` pops index first, value
+    /// second), then compared word-by-word against the real owner
+    /// address via `Ldm`/`Eq`/`And`, reducing to one pass/fail word.
+    #[test]
+    fn diagnostic_caller_word_survives_memory_staging_and_readback() {
+        // Minimal isolation of one piece of the ownership-check technique:
+        // does memory[3] genuinely equal Caller's own w3 after staging?
+        let sender = aevor_core::primitives::Address([0x11; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let ctx = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let prog = vec![Caller, Ld(3), St, Ld(3), Ldm];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("staging then reading back one word should succeed");
+        let expected_w3 = u64::from_be_bytes(sender.0[24..32].try_into().unwrap());
+        assert_eq!(out.return_value, expected_w3, "memory[3] must genuinely equal Caller's own w3 after St then Ldm");
+    }
+
+    #[test]
+    fn diagnostic_full_staging_then_first_comparison_only() {
+        let owner = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222, 0x3333_3333_3333_3333, 0x4444_4444_4444_4444];
+        let owner_bytes = {
+            let mut b = [0u8; 32];
+            b[0..8].copy_from_slice(&owner[0].to_be_bytes());
+            b[8..16].copy_from_slice(&owner[1].to_be_bytes());
+            b[16..24].copy_from_slice(&owner[2].to_be_bytes());
+            b[24..32].copy_from_slice(&owner[3].to_be_bytes());
+            b
+        };
+        let sender = aevor_core::primitives::Address(owner_bytes);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let ctx = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // Full 4-word staging (matching the ownership check exactly),
+        // then read back memory[0] and compare against owner[0] directly
+        // -- no AND-chain yet, isolating whether the staging loop itself
+        // or the comparison-combining is where this diverges.
+        let prog = vec![
+            Caller,
+            Ld(3), St,
+            Ld(2), St,
+            Ld(1), St,
+            Ld(0), St,
+            Ld(0), Ldm,
+            Ld(owner[0]),
+            Eq,
+        ];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("full staging then one comparison should succeed");
+        assert_eq!(out.return_value, 1, "memory[0] must equal owner[0] after the full 4-word staging sequence, giving Eq's true (1)");
+    }
+
+    #[test]
+    fn diagnostic_and_chain_combining_two_true_comparisons() {
+        let owner = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222, 0x3333_3333_3333_3333, 0x4444_4444_4444_4444];
+        let owner_bytes = {
+            let mut b = [0u8; 32];
+            b[0..8].copy_from_slice(&owner[0].to_be_bytes());
+            b[8..16].copy_from_slice(&owner[1].to_be_bytes());
+            b[16..24].copy_from_slice(&owner[2].to_be_bytes());
+            b[24..32].copy_from_slice(&owner[3].to_be_bytes());
+            b
+        };
+        let sender = aevor_core::primitives::Address(owner_bytes);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let ctx = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // Two genuinely-true comparisons, then one And -- isolating
+        // exactly the step diagnostic_full_staging_then_first_comparison_
+        // only didn't reach.
+        let prog = vec![
+            Caller,
+            Ld(3), St, Ld(2), St, Ld(1), St, Ld(0), St,
+            Ld(0), Ldm, Ld(owner[0]), Eq, // r0 = true
+            Ld(1), Ldm, Ld(owner[1]), Eq, // r1 = true
+            And,
+        ];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("two true comparisons And'd together should succeed");
+        assert_eq!(out.return_value, 1, "And(true, true) must be true — both comparisons are genuinely against the real owner's own words");
+    }
+
+    #[test]
+    fn diagnostic_full_four_comparison_and_chain_without_jz() {
+        let owner = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222, 0x3333_3333_3333_3333, 0x4444_4444_4444_4444];
+        let owner_bytes = {
+            let mut b = [0u8; 32];
+            b[0..8].copy_from_slice(&owner[0].to_be_bytes());
+            b[8..16].copy_from_slice(&owner[1].to_be_bytes());
+            b[16..24].copy_from_slice(&owner[2].to_be_bytes());
+            b[24..32].copy_from_slice(&owner[3].to_be_bytes());
+            b
+        };
+        let sender = aevor_core::primitives::Address(owner_bytes);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let ctx = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // Exactly the ownership check's own comparison loop output,
+        // reproduced by hand here (not generated by a loop) with no Jz
+        // afterward -- isolating whether the bug is in the 4-deep chain
+        // itself or specifically in the jump/target-riding mechanism
+        // that follows it in the real test.
+        let prog = vec![
+            Caller,
+            Ld(3), St, Ld(2), St, Ld(1), St, Ld(0), St,
+            Ld(0), Ldm, Ld(owner[0]), Eq,
+            Ld(1), Ldm, Ld(owner[1]), Eq, And,
+            Ld(2), Ldm, Ld(owner[2]), Eq, And,
+            Ld(3), Ldm, Ld(owner[3]), Eq, And,
+        ];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("the full 4-comparison chain should succeed");
+        assert_eq!(out.return_value, 1, "all four words match, so the fully-chained And result must be true (1)");
+    }
+
+    #[test]
+    fn diagnostic_same_chain_with_target_pushed_first_still_no_jz() {
+        let owner = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222, 0x3333_3333_3333_3333, 0x4444_4444_4444_4444];
+        let owner_bytes = {
+            let mut b = [0u8; 32];
+            b[0..8].copy_from_slice(&owner[0].to_be_bytes());
+            b[8..16].copy_from_slice(&owner[1].to_be_bytes());
+            b[16..24].copy_from_slice(&owner[2].to_be_bytes());
+            b[24..32].copy_from_slice(&owner[3].to_be_bytes());
+            b
+        };
+        let sender = aevor_core::primitives::Address(owner_bytes);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let ctx = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // Identical to diagnostic_full_four_comparison_and_chain_without_jz
+        // except for one extra Ld(999) at the very start, standing in for
+        // the target push -- still no Jz, so return_value should still be
+        // 1 if this one addition is harmless.
+        let prog = vec![
+            Ld(999), // stand-in for the target push
+            Caller,
+            Ld(3), St, Ld(2), St, Ld(1), St, Ld(0), St,
+            Ld(0), Ldm, Ld(owner[0]), Eq,
+            Ld(1), Ldm, Ld(owner[1]), Eq, And,
+            Ld(2), Ldm, Ld(owner[2]), Eq, And,
+            Ld(3), Ldm, Ld(owner[3]), Eq, And,
+        ];
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog, &mut gate, &ctx, &generous_heap(), &block_ctx(1))
+            .expect("should succeed");
+        // Top of stack should be the and-chain result (1); the Ld(999)
+        // should still be safely underneath it, untouched.
+        assert_eq!(out.return_value, 1, "the and-chain result on top must still be 1, with the target-stand-in safely underneath");
+    }
+
+    #[test]
+    fn ownership_check_genuinely_composes_caller_and_revert() {
+        let owner = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222, 0x3333_3333_3333_3333, 0x4444_4444_4444_4444];
+
+        // Build the check once; success and failure paths differ only in
+        // which address executes as Caller, proving the exact same
+        // program genuinely branches on real caller identity rather than
+        // being two different tests of two different programs.
+        let mut check: Vec<Instruction> = Vec::new();
+        // Placeholder for the jump target, patched in below once the
+        // real length is known -- computed, never hand-counted, so an
+        // off-by-one here is structurally impossible rather than merely
+        // avoided by careful arithmetic.
+        let target_placeholder_index = check.len();
+        check.push(Ld(0)); // patched below
+        check.push(Caller);
+        for (word_index, mem_slot) in [(3usize, 3u64), (2, 2), (1, 1), (0, 0)] {
+            let _ = word_index;
+            check.push(Ld(mem_slot));
+            check.push(St);
+        }
+        for (mem_slot, owner_word) in owner.iter().enumerate() {
+            check.push(Ld(mem_slot as u64));
+            check.push(Ldm);
+            check.push(Ld(*owner_word));
+            check.push(Eq);
+            if mem_slot > 0 {
+                check.push(And);
+            }
+        }
+        check.push(Jz);
+        check.push(Ld(999)); // success marker; program ends here on the success path
+        let revert_target = check.len() as u64;
+        check.push(Ld(403));
+        check.push(Revert);
+        check[target_placeholder_index] = Ld(revert_target);
+
+        let owner_bytes = {
+            let mut b = [0u8; 32];
+            b[0..8].copy_from_slice(&owner[0].to_be_bytes());
+            b[8..16].copy_from_slice(&owner[1].to_be_bytes());
+            b[16..24].copy_from_slice(&owner[2].to_be_bytes());
+            b[24..32].copy_from_slice(&owner[3].to_be_bytes());
+            b
+        };
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+
+        // The real owner: must succeed with the real 999 marker.
+        let mut gate1 = fresh_gated(&mut store, &declared);
+        let ctx_owner = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address(owner_bytes),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&check, &mut gate1, &ctx_owner, &generous_heap(), &block_ctx(1))
+            .expect("the real owner must pass the check and reach the success path, not revert");
+        assert_eq!(out.return_value, 999, "the real owner must reach the genuine success marker");
+
+        // An impostor: every word of Caller now differs from owner --
+        // must genuinely revert with the contract's own chosen code.
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let ctx_impostor = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0x99; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let result = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&check, &mut gate2, &ctx_impostor, &generous_heap(), &block_ctx(1));
+        assert!(
+            matches!(result, Err(VmError::Reverted { code: 403 })),
+            "an impostor caller must genuinely revert with this contract's own code, not reach the success path: {result:?}"
+        );
+    }
+
+    /// A second composition proof, the same target-riding-under-the-stack
+    /// technique as the ownership check: `require(SelfBalance >= threshold)`,
+    /// the real "check own funds before acting" pattern `ea4` exists for.
+    /// Deliberately checks the high word is exactly zero rather than
+    /// implementing the fully general 128-bit `>=` (which would also need
+    /// the `hi > 0` case to short-circuit true) — a stated simplification,
+    /// not a silently incomplete one: a real contract wanting the fully
+    /// general comparison would extend the same technique with one more
+    /// `Or`, not a different one.
+    #[test]
+    fn balance_gate_genuinely_composes_self_balance_and_revert() {
+        let threshold = 1_000u64;
+
+        let mut check: Vec<Instruction> = Vec::new();
+        let target_placeholder_index = check.len();
+        check.push(Ld(0)); // patched below
+        check.push(SelfBalance); // stack: [hi, lo] (lo top)
+        check.push(Ld(0));
+        check.push(St); // memory[0] = lo; stack: [hi]
+        check.push(Ld(1));
+        check.push(St); // memory[1] = hi; stack: []
+        check.push(Ld(1));
+        check.push(Ldm); // push hi
+        check.push(Ld(0));
+        check.push(Eq); // push (hi == 0)
+        check.push(Ld(0));
+        check.push(Ldm); // push lo
+        check.push(Ld(threshold));
+        check.push(Lt); // push (lo < threshold)
+        check.push(Not); // push (lo >= threshold)
+        check.push(And); // push (hi == 0) AND (lo >= threshold)
+        check.push(Jz);
+        check.push(Ld(999)); // success marker
+        let revert_target = check.len() as u64;
+        check.push(Ld(402));
+        check.push(Revert);
+        check[target_placeholder_index] = Ld(revert_target);
+
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+
+        // Sufficient balance: hi=0, lo=1_500 > threshold -- must succeed.
+        let mut gate1 = fresh_gated(&mut store, &declared);
+        let ctx_funded = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0xAA; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount(1_500u128),
+        };
+        let out = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&check, &mut gate1, &ctx_funded, &generous_heap(), &block_ctx(1))
+            .expect("a genuinely sufficient balance must pass the check and reach the success path");
+        assert_eq!(out.return_value, 999);
+
+        // Insufficient balance: hi=0, lo=1 < threshold -- must revert.
+        let mut gate2 = fresh_gated(&mut store, &declared);
+        let ctx_poor = crate::context::TransactionContext {
+            sender: aevor_core::primitives::Address([0xBB; 32]),
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount(1u128),
+        };
+        let result = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&check, &mut gate2, &ctx_poor, &generous_heap(), &block_ctx(1));
+        assert!(
+            matches!(result, Err(VmError::Reverted { code: 402 })),
+            "a genuinely insufficient balance must revert with this contract's own code: {result:?}"
+        );
+    }
+
+    /// The fourth and final composition proof: a contract that deploys
+    /// another via `DeployFromMemory` and immediately calls the result,
+    /// checking that the *specific* code it just deployed is what
+    /// actually ran (not merely that some call succeeded).
+    ///
+    /// No intermediate storage is needed between the two instructions —
+    /// confirmed by checking both real implementations directly rather
+    /// than assumed: `DeployFromMemory` pushes the new address as `w0`
+    /// (pushed first) through `w3` (pushed last, on top); `CallContract`
+    /// pops `w3, w2, w1, w0` in that exact order. The two already agree,
+    /// so the address flows straight from one instruction's output into
+    /// the next instruction's input with nothing between them.
+    ///
+    /// The deployed payload's exact bytes come from the real
+    /// `BytecodeCodec::encode`, not hand-typed hex — eliminating any risk
+    /// of miscounting bytes the way a manually-constructed payload would
+    /// risk.
+    #[test]
+    fn a_contract_can_deploy_another_via_deploy_from_memory_and_immediately_call_it() {
+        let sender = aevor_core::primitives::Address([0xCC; 32]);
+        let salt = [0xAAAAu64, 0xBBBB, 0xCCCC, 0xDDDD];
+
+        // The real callee: returns a single, recognizable value with no
+        // dependence on anything external, so a successful call proves
+        // specifically *this* code ran, not merely that some call did.
+        let callee_bytecode = crate::bytecode::BytecodeCodec::encode(&[Ld(424_242)]);
+        let mut payload = callee_bytecode.clone();
+        while payload.len() % 8 != 0 {
+            payload.push(0); // pads as trailing Nop (OP_NOP == 0x00), genuinely valid
+        }
+        let payload_words: Vec<u64> = payload.chunks_exact(8).map(|c| u64::from_be_bytes(c.try_into().unwrap())).collect();
+        let word_count = payload_words.len() as u64;
+
+        let mut deploy_and_call: Vec<Instruction> = Vec::new();
+        // Stage the payload into memory[0..word_count], value pushed
+        // before index (St pops index first, value second).
+        for (i, word) in payload_words.iter().enumerate() {
+            deploy_and_call.push(Ld(*word));
+            deploy_and_call.push(Ld(i as u64));
+            deploy_and_call.push(St);
+        }
+        deploy_and_call.push(Ld(0)); // start_index
+        deploy_and_call.push(Ld(word_count));
+        deploy_and_call.push(Ld(salt[0]));
+        deploy_and_call.push(Ld(salt[1]));
+        deploy_and_call.push(Ld(salt[2]));
+        deploy_and_call.push(Ld(salt[3]));
+        deploy_and_call.push(DeployFromMemory);
+        deploy_and_call.push(CallContract);
+
+        let expected_address = expected_deploy_address(sender, salt);
+        let code_id = crate::cross_contract::contract_code_object_id(&expected_address);
+
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![code_id], vec![code_id]);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let tx_context = crate::context::TransactionContext {
+            sender,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: aevor_core::primitives::GasAmount::from_u64(1_000_000),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        // execute_with_objects (used by every other test in this file)
+        // passes None for cross-call state, which — confirmed directly
+        // against its own doc comment before this was ever compiled —
+        // makes CallContract fail as an error rather than actually work.
+        // This is the one test in this whole set that genuinely needs
+        // CallContract to run, so it needs the real entry point and a
+        // real CrossCallState, the same construction an existing,
+        // already-proven CallContract test in this file uses.
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([2u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let out = Interpreter::new(GasAmount(10_000_000), 16)
+            .execute_with_objects_and_tracing(&deploy_and_call, &mut gate, &tx_context, &generous_heap(), &block_ctx(1), Some(cross_call))
+            .expect("deploying and immediately calling the new contract should succeed");
+        assert_eq!(out.return_value, 424_242, "the call must genuinely execute the just-deployed code, not some other or default value");
+    }
+
+    #[test]
+    fn emit_records_the_real_topic_and_data_via_plain_execute() {
+        // Push topic=7, then data=99, then Emit -- LIFO means Emit pops
+        // data (99) first, then topic (7), matching the documented
+        // calling convention exactly.
+        let outcome = run(&[Ld(7), Ld(99), Emit], 100_000).expect("Emit should succeed via plain execute");
+        assert_eq!(outcome.events, vec![(7, 99)], "the exact (topic, data) pair pushed must be recorded, in the right order");
+    }
+
+    #[test]
+    fn emit_records_multiple_events_in_order_not_just_the_last_one() {
+        let outcome = run(&[Ld(1), Ld(10), Emit, Ld(2), Ld(20), Emit, Ld(3), Ld(30), Emit], 100_000)
+            .expect("three Emits should succeed");
+        assert_eq!(outcome.events, vec![(1, 10), (2, 20), (3, 30)], "every emitted event must be kept, in emission order");
+    }
+
+    // A direct proof that a callee's own Emit is folded into the caller's
+    // final outcome (mirroring the existing written_objects-merge proof
+    // for CallContract) is deliberately not added here: building it
+    // correctly needs the same real deployed-callee setup the existing
+    // cross-contract tests use, and rushing a variant without being able
+    // to compile-check it this pass risked shipping a test that doesn't
+    // prove what its name claims. The merge code itself
+    // (`events.extend(outcome.events)`, added alongside the existing
+    // `written_objects.extend(...)` it mirrors exactly) is real; this is
+    // a real gap in test coverage for that one specific path, stated
+    // plainly rather than papered over with a test that doesn't check it.
 
     #[test]
     fn a_confidential_object_is_readable_inside_an_active_tee_context() {

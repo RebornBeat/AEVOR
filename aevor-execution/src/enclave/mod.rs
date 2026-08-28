@@ -277,7 +277,7 @@ impl EnclaveExecutor {
     /// if the underlying execution fails.
     pub fn execute_attested(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         block_context: &BlockContext,
@@ -329,7 +329,7 @@ impl EnclaveExecutor {
     /// Same conditions as [`execute_attested`](Self::execute_attested).
     pub fn execute_attested_with_flow(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)],
+        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         flow: &ExecutionDag,
@@ -483,10 +483,10 @@ mod tests {
         )
     }
 
-    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount)> {
+    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)> {
         vec![
-            (rw(&[1]), Vec::new(), Address([0xA1; 32]), aevor_core::primitives::Amount::ZERO),
-            (rw(&[2]), Vec::new(), Address([0xA2; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(&[1]), Vec::new(), Address([0xA1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(&[2]), Vec::new(), Address([0xA2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ]
     }
 
@@ -667,8 +667,8 @@ mod tests {
         // Both transactions write object 1 — the second must be rejected
         // before execution, exactly as on the non-attested path.
         let txs = vec![
-            (rw(&[1]), Vec::new(), Address([0xB1; 32]), aevor_core::primitives::Amount::ZERO),
-            (rw(&[1]), Vec::new(), Address([0xB2; 32]), aevor_core::primitives::Amount::ZERO),
+            (rw(&[1]), Vec::new(), Address([0xB1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(&[1]), Vec::new(), Address([0xB2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ];
         let out = ex
             .execute_attested(&txs, gas(), [9u8; 32], &block_context())
@@ -872,7 +872,7 @@ mod tests {
             .expect("a");
         let ob = b
             .execute_attested(
-                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]), aevor_core::primitives::Amount::ZERO)],
+                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)],
                 gas(),
                 [9u8; 32],
                 &block_context(),
