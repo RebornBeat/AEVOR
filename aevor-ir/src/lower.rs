@@ -296,6 +296,24 @@ impl LowerCtx {
                 self.lower_node(topic);
                 self.lower_node(data);
                 self.out.push(Instruction::Emit);
+                // A real bug, found by actually running the first
+                // reference contract to use Emit (not caught by review
+                // alone): Instruction::Emit's own real effect pops both
+                // operands and pushes nothing back, net-zero -- unlike
+                // every other value-producing IrNode, which nets to +1.
+                // lower_function_with_call_patches appends an
+                // unconditional Pop after every top-level body
+                // statement, assuming that +1 convention; with Emit
+                // used bare (an earlier "fix" removed its Discard
+                // wrapper on the theory that Discard's own Pop was the
+                // problem, which was only half right) that Pop had
+                // nothing left to consume -- a genuine stack underflow,
+                // not a hypothetical one. Fixed at the one place that
+                // can't ripple into aevor-vm's own, already-proven
+                // Instruction::Emit: push a real, inert 0 here so
+                // IrNode::Emit's lowering nets to +1 like everything
+                // else, leaving the raw instruction itself untouched.
+                self.out.push(Instruction::Ld(0));
             }
             IrNode::BlockHashAt(height) => {
                 self.lower_node(height);

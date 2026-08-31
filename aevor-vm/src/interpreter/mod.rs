@@ -2554,12 +2554,38 @@ mod tests {
                 check.push(And);
             }
         }
+        // A real bug, found through instrumented runtime observation
+        // after exhaustive static review found nothing: bytecode has no
+        // implicit "return here" boundary between a success marker and
+        // whatever comes immediately after it in the instruction list --
+        // an earlier version of this test pushed the revert path
+        // directly after the success marker with nothing separating
+        // them, so the success path fell straight through into
+        // Ld(403)/Revert every time, regardless of whether the
+        // comparison genuinely passed. Confirmed directly: a full
+        // per-instruction PC trace showed Ld(999) execute, immediately
+        // followed by Ld(403) and Revert, with no jump involved -- pure
+        // sequential fall-through.
+        //
+        // Fixed by inverting the condition (Not) and reordering: Jz now
+        // jumps to the success marker when the check genuinely passed
+        // (inverted cond == 0), and the revert path is the immediate
+        // fall-through otherwise -- with the success marker as the
+        // absolute last instruction in the program, so there is
+        // structurally nothing left to fall through into once it runs.
+        check.push(Not);
         check.push(Jz);
-        check.push(Ld(999)); // success marker; program ends here on the success path
-        let revert_target = check.len() as u64;
+        // Fall-through (inverted cond != 0, meaning the real check did
+        // NOT pass) is the revert path, immediately next -- no jump
+        // needed to reach it.
         check.push(Ld(403));
         check.push(Revert);
-        check[target_placeholder_index] = Ld(revert_target);
+        // The jump target: the success marker, placed as the absolute
+        // last instruction in the program specifically so nothing comes
+        // after it to fall through into.
+        let success_target = check.len() as u64;
+        check.push(Ld(999));
+        check[target_placeholder_index] = Ld(success_target);
 
         let owner_bytes = {
             let mut b = [0u8; 32];
@@ -2637,12 +2663,18 @@ mod tests {
         check.push(Lt); // push (lo < threshold)
         check.push(Not); // push (lo >= threshold)
         check.push(And); // push (hi == 0) AND (lo >= threshold)
+        // Same real bug and same fix as ownership_check_genuinely_
+        // composes_caller_and_revert, found and fixed there first: the
+        // success marker must be the absolute last instruction with
+        // nothing after it to fall through into, and the jump must
+        // target success (on the inverted condition), not revert.
+        check.push(Not);
         check.push(Jz);
-        check.push(Ld(999)); // success marker
-        let revert_target = check.len() as u64;
         check.push(Ld(402));
         check.push(Revert);
-        check[target_placeholder_index] = Ld(revert_target);
+        let success_target = check.len() as u64;
+        check.push(Ld(999));
+        check[target_placeholder_index] = Ld(success_target);
 
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let declared = rw(vec![], vec![]);

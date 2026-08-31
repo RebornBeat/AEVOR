@@ -3459,31 +3459,59 @@ per-instruction tests above.** Every `ea1`-`ea13` instruction had only ever been
 bytecode arrays exercising one instruction each) or, for `ea1`/`ea2`, individually — never composed
 together the way a real contract actually uses them, the exact gap that let real bugs slip past isolated
 testing twice already this session (the `ObjWrite` push-order mistake, the `EnterStatic`/`ExitStatic`
-ordering mistake). Four real proofs close it:
+ordering mistake). It kept paying off at exactly this level: two more real, load-bearing bugs were found
+only once these proofs were actually run, not by review alone, however careful. Four real proofs close it:
 - **`require(caller == owner)`** (`ea1`+`ea2`): built as raw bytecode, not a composed `IrModule` — this
   itself surfaced a real, precisely-characterized gap rather than an assumed one: `IrNode::LocalSet`'s real
   lowering (`value, Dup, Ld(slot), St`) duplicates and stores whatever `value` pushes, correct for any
   single-word node but silently wrong for `Caller`'s four words, confirming rather than merely repeating
-  what `Caller`'s own doc already flagged as unbuilt (a dedicated scratch-memory design). The real owner
-  succeeds with a genuine marker; an impostor reverts with the contract's own chosen code.
+  what `Caller`'s own doc already flagged as unbuilt (a dedicated scratch-memory design). **A second real
+  bug, found only by running it, not by any amount of review beforehand:** bytecode has no implicit "stop
+  here" boundary — an earlier version of this test placed the success marker directly before the revert
+  path with nothing separating them, so a genuinely successful check still fell straight through into
+  `Ld(403)`/`Revert` every time. Exhaustive static re-reading of `Jz`, the dispatch loop's own `pc`
+  increment, and the jump-target arithmetic (each independently correct) could not find this — it took a
+  full per-instruction PC trace at runtime to see `Ld(999)` execute and immediately fall into `Ld(403)`
+  with no jump involved. Fixed by inverting the condition and reordering so the success marker is the
+  program's absolute last instruction, with nothing left to fall through into. The real owner now
+  genuinely succeeds; an impostor genuinely reverts with the contract's own chosen code.
 - **A real emitted event** (`ea3`): built as a genuine `IrModule` through the full verify→lower→execute
-  pipeline — no raw-bytecode workaround needed, since `Emit` takes two ordinary scalar expressions. Caught
-  a real bug before it ever compiled: `Emit` was wrapped in `Discard`, matching a nearby statement's own
-  style, but `Emit`'s real lowering nets to *zero* stack effect (pops both operands, pushes nothing back) —
-  unlike every other value-producing node `Discard` exists to clean up after (which all net to +1).
-  `Discard(Emit(...))` would have reached back past Emit's genuinely-empty contribution and corrupted
-  whatever the *previous* statement had actually left behind. Fixed by using `Emit` bare.
-- **`require(SelfBalance >= threshold)`** (`ea4`): the same target-riding raw-bytecode technique.
-  Documented as checking the high word is exactly zero rather than the fully general 128-bit comparison —
-  a stated simplification, not a hidden one.
-- **Deploy then immediately call the result** (`ea13` + `CallContract`): caught the most consequential
-  mistake of the four — an early draft used `execute_with_objects`, the same entry point every other test
-  in this file uses, and only checking its real implementation directly (rather than assuming it was
-  general-purpose) revealed it passes `None` for cross-call state, which its own doc comment states makes
-  `CallContract` fail as an error rather than work. Fixed with a real `CrossCallState`, built by copying an
-  already-proven example elsewhere in the same file rather than inventing one. Confirms `DeployFromMemory`'s
-  push order and `CallContract`'s pop order already agree exactly (checked directly, not assumed) — the new
-  address flows from one instruction's output straight into the next's input with nothing between them.
+  pipeline — no raw-bytecode workaround needed, since `Emit` takes two ordinary scalar expressions.
+  **Two real bugs here, not one — the first caught by review, the second only by actually running it.**
+  First: `Emit` was wrapped in `Discard`, matching a nearby statement's own style, but `Emit`'s real
+  lowering nets to *zero* stack effect (pops both operands, pushes nothing back) — unlike every other
+  value-producing node `Discard` exists to clean up after (which all net to +1). Fixed by using `Emit`
+  bare — but that fix was only half right, and the reference contract still failed with a genuine stack
+  underflow the first time it actually ran. The real cause: `lower_function_with_call_patches` appends an
+  *unconditional* `Pop` after every top-level body statement, on the same +1-net assumption, regardless of
+  `Discard`-wrapping — with `Emit` genuinely netting to zero, that automatic `Pop` had nothing left to
+  consume. Fixed at the one place that couldn't ripple into `aevor-vm`'s own, already-proven
+  `Instruction::Emit`: `IrNode::Emit`'s lowering now pushes an inert `Ld(0)` after the instruction, so it
+  nets to +1 like everything else, purely at the IR level.
+- **`require(SelfBalance >= threshold)`** (`ea4`): the same raw-bytecode, target-riding technique as the
+  ownership check, and the exact same fall-through bug, found and fixed the same way once the first one was
+  understood. Documented as checking the high word is exactly zero rather than the fully general 128-bit
+  comparison — a stated simplification, not a hidden one.
+- **Deploy then immediately call the result** (`ea13` + `CallContract`): the one proof that was correct on
+  its first real run. Confirms `DeployFromMemory`'s push order and `CallContract`'s pop order already agree
+  exactly (checked directly): the new address flows from one instruction's output straight into the next's
+  input with nothing between them.
+
+**A systematic finding, worth stating once rather than leaving scattered per-instruction, surfaced by
+tracing the `Emit` bug to its real root cause:** every multi-word environment accessor genuinely mismatches
+`lower_function_with_call_patches`'s +1-net-per-statement assumption, not just `Caller`. Checked directly
+for all seven, not assumed from the pattern: `Caller` nets +4, `Entropy` nets +4, `DeployFromMemory` nets
++4, `TxValue` nets +2, `SelfBalance` nets +2, `BlockHashAt` nets +3, `Emit` nets 0 — none is +1. Only
+`Emit`'s mismatch crashes loudly (a stack underflow, since 0 < 1); the others would silently leave 1-3 extra
+words as stack pollution for whatever statement runs next if ever used bare as a top-level body statement
+or as a sub-expression somewhere expecting exactly one value, the harder kind of bug to catch since nothing
+would visibly fail at the point it happens. None of this session's reference contracts trigger it (each
+multi-word node here is either used at the raw-bytecode level, where this convention doesn't apply, or —
+for `Emit`, now fixed — padded to net +1), but a real, still-open design gap remains for whoever eventually
+builds a language frontend on this IR: a coherent way to use a multi-word accessor's result as an ordinary
+sub-expression (a comparison operand, a function argument) doesn't exist yet, the same gap `Caller`'s own
+doc already named for its own case, now confirmed to be the general case, not a special one. Documented in
+`docs/guides/part03-developers/3.06-the-contract-environment.md` as part of `ea14`'s own update this pass.
 
 All four in `aevor-vm/src/interpreter/mod.rs` (the emitting-counter contract in `aevor-ir/src/lower.rs`,
 following the counter/capped-counter reference-contract discipline). Not yet compiled or run this pass.
@@ -3609,9 +3637,10 @@ determinism & cross-platform conformance *(also in WU-12)*
 design investigation with no new code needed (this system's flat object model already provides
 delegate-call's functional goal via `ObjRead` + `CallContract`); `ea14` closed as
 `docs/guides/part03-developers/3.06-the-contract-environment.md`. Full regression, every crate this WU
-touches: `aevor-vm` 206/206, `aevor-ir` 28/28, `aevor-execution` 116/116, `aevor-cli` 74/74, `node`
-263/263 — 687 tests, zero failures, all before this pass's 4 new composition proofs, not yet compiled or
-run) · 246+ docs · every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is
+touches, including the 4 composition proofs and both real bugs they found and fixed (the fall-through bug
+in `ownership_check`/`balance_gate`, the `Emit` stack-underflow bug): `aevor-vm` 214/214, `aevor-ir`
+29/29, `aevor-execution` 116/116, `aevor-cli` 74/74, `node` 263/263 — 706 tests, zero failures) · 246+
+docs · every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is
 omitted — each appears in exactly one unit. G-18 (peer-to-peer transfer) remains recorded without a fixed
 slot per its own note (§17.123) — a separate, still-open sequencing decision, not resolved by WU-23's
 insertion here, and directly relevant to WU-26's `ea4` (a contract cannot query a balance it could ever
