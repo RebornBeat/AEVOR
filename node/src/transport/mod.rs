@@ -106,22 +106,27 @@ mod tests {
     }
 
     fn sample_lane(id: u8) -> LaneBlock {
-        use aevor_core::primitives::Hash256;
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed([id; 32]);
+        let attestation = crate::engine::ExecutionAttestation::seal(
+            &signer,
+            [0u8; 32],
+            [1u8; 32],
+            [2u8; 32],
+            [3u8; 32],
+            [4u8; 32],
+            [5u8; 32],
+            [7u8; 32],
+            [8u8; 32],
+            [6u8; 32],
+            [0u8; 32],
+            0,
+            0,
+            [0u8; 32],
+        );
         LaneBlock {
             lane_id: u32::from(id),
-            producer: Hash256([id; 32]),
-            attestation: crate::engine::ExecutionAttestation::seal(
-                Hash256([id; 32]),
-                [0u8; 32],
-                [1u8; 32],
-                [2u8; 32],
-                [3u8; 32],
-                [4u8; 32],
-                [5u8; 32],
-                [7u8; 32],
-                [8u8; 32],
-                [6u8; 32],
-            ),
+            producer: attestation.producer,
+            attestation,
             delta: crate::engine::StateDelta::default(),
         }
     }

@@ -435,7 +435,7 @@ impl NodeServer {
         // Other staked addresses are real (their stake is genuine) but
         // report a generic "Candidate"/"Joining" role/status here, stated
         // honestly rather than fabricated.
-        let is_self = addr == aevor_core::primitives::Address::from_bytes(engine.validator_id().0);
+        let is_self = addr == engine.attestation_address();
         let (role, status, weight) = if is_self {
             (
                 engine.validator_info().role.to_string(),
@@ -607,12 +607,17 @@ mod tests {
         // with (from_bytes([1u8;32])) is NOT the same as a real Ed25519
         // derivation, so construct a wallet and set the engine's identity
         // to match it, mirroring how a real deployment would configure
-        // validator_id from its real signing key.
+        // validator_id from its real signing key. D-9: "match it" means
+        // holding the SAME key, not deriving from the wallet's address —
+        // `Ed25519KeyPair::from_seed(wallet_addr.0)` would produce a
+        // genuinely different keypair whose own derived address is not
+        // `wallet_addr`, which is exactly the `derive_address`-is-not-an-
+        // identity-function lesson this fix depends on getting right.
         let wallet = Ed25519KeyPair::from_seed([101u8; 32]);
         let wallet_addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         {
             let mut e = engine.write().unwrap();
-            e.set_validator_id(Hash256(wallet_addr.0));
+            e.set_attestation_key(Ed25519KeyPair::from_seed([101u8; 32]));
             e.fund(wallet_addr, Amount::from_nano(1_000));
         }
         let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::RegisterValidator, 500, 1);
@@ -709,8 +714,8 @@ mod tests {
         // An attacker who intercepts a real Stake request cannot relabel it
         // as RegisterValidator (or anything else) to get a different effect.
         let (addr, engine) = start_server("tampered-op");
-        let (wallet, self_addr) = funded_wallet(&engine, 109, Amount::from_nano(1_000));
-        engine.write().unwrap().set_validator_id(Hash256(self_addr.0));
+        let (wallet, _self_addr) = funded_wallet(&engine, 109, Amount::from_nano(1_000));
+        engine.write().unwrap().set_attestation_key(Ed25519KeyPair::from_seed([109u8; 32]));
         let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
         req.operation = StakeOperationKind::RegisterValidator; // tampered after signing
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
@@ -757,7 +762,18 @@ mod tests {
     // ===== §17.156 — real slash-report RPC, over real TCP =====
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
-        crate::engine::ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
+        crate::engine::ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+    }
+
+    /// The address a seed's derived attestation actually resolves to —
+    /// matches production's real `PublicKey(offender.0).to_address()`
+    /// derivation in `apply_slashing_evidence`, unlike
+    /// `Address::from_bytes(seed.0)` which only matched by coincidence
+    /// before D-9.
+    fn offender_address(seed: Hash256) -> Address {
+        let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed(seed.0);
+        aevor_core::primitives::PublicKey(key.public_key_bytes()).to_address()
     }
 
     fn equivocation_evidence(offender: Hash256, a: &crate::engine::ExecutionAttestation, b: &crate::engine::ExecutionAttestation) -> aevor_consensus::slashing::SlashingEvidence {
@@ -774,19 +790,19 @@ mod tests {
     fn genuine_slash_evidence_over_real_tcp_is_accepted_and_applied() {
         let (addr, engine) = start_server("slash-rpc-real");
         let offender = Hash256([90u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         engine.write().unwrap().fund(offender_addr, Amount::from_nano(10_000));
         engine.write().unwrap().stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [9u8; 32], [3u8; 32]);
-        let evidence = equivocation_evidence(offender, &att_a, &att_b);
+        let evidence = equivocation_evidence(att_a.producer, &att_a, &att_b);
 
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let result = conn.submit_slash_report(&evidence);
         assert!(result.is_ok(), "genuine equivocation evidence must be accepted over the real RPC: {result:?}");
         let penalties = result.unwrap();
-        assert_eq!(penalties[0].offender, offender);
+        assert_eq!(penalties[0].offender, att_a.producer);
         assert!(penalties[0].slash_amount > Amount::ZERO, "a real, staked offender must receive a real, nonzero penalty");
         assert_eq!(engine.write().unwrap().stake_of(offender_addr), Amount::from_nano(9_500), "the stake must genuinely have been reduced by the real server, not just reported reduced");
     }

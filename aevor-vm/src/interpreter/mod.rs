@@ -788,36 +788,35 @@ impl Interpreter {
                 }
                 Instruction::BlockHashAt => {
                     let height = self.pop()?;
-                    // Must exactly match NodeEngine::block_hash_purpose +
-                    // derive_state_blob_object_id in
+                    // Must exactly match `NodeEngine::block_hash_purpose` in
                     // node/src/engine/mod.rs -- see this instruction's own
                     // doc comment for why a mismatch here is silent, not a
                     // compile error.
+                    //
+                    // p14 regression, found and fixed this pass: this used
+                    // to derive an object id and call `objects.read(&id)`
+                    // against the object domain -- but `persist_block_hash`
+                    // writes into `META_DOMAIN` now, which the object
+                    // domain's read path can never see. Reads metadata
+                    // directly instead. No privacy gate here (unlike a real
+                    // object read) because a block hash isn't a
+                    // privacy-scoped user object -- it's unconditional,
+                    // inherently public chain state, the same reasoning
+                    // that exempts it from the read-write-set gate too.
                     let mut purpose = b"blockhash:".to_vec();
                     purpose.extend_from_slice(&height.to_be_bytes());
-                    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
-                    hasher.update(b"aevor-engine-state-blob-v1");
-                    hasher.update(&purpose);
-                    let id = aevor_core::primitives::ObjectId(hasher.finalize().0);
-                    let words = match objects.read(&id)? {
-                        Some(record) => {
-                            Self::check_privacy_gate(&record, self.state.tee_active)?;
-                            if record.data.len() == 32 {
-                                [
-                                    u64::from_be_bytes(record.data[0..8].try_into().unwrap_or_default()),
-                                    u64::from_be_bytes(record.data[8..16].try_into().unwrap_or_default()),
-                                    u64::from_be_bytes(record.data[16..24].try_into().unwrap_or_default()),
-                                    u64::from_be_bytes(record.data[24..32].try_into().unwrap_or_default()),
-                                ]
-                            } else {
-                                // A record exists at this id but isn't a
-                                // genuine 32-byte block hash -- fails
-                                // closed to all-zero rather than reading
-                                // garbage words from an unexpected shape.
-                                [0, 0, 0, 0]
-                            }
-                        }
-                        None => [0, 0, 0, 0],
+                    let words = match objects.metadata_read(&purpose)? {
+                        Some(data) if data.len() == 32 => [
+                            u64::from_be_bytes(data[0..8].try_into().unwrap_or_default()),
+                            u64::from_be_bytes(data[8..16].try_into().unwrap_or_default()),
+                            u64::from_be_bytes(data[16..24].try_into().unwrap_or_default()),
+                            u64::from_be_bytes(data[24..32].try_into().unwrap_or_default()),
+                        ],
+                        // Either no entry, or one that exists but isn't a
+                        // genuine 32-byte block hash -- fails closed to
+                        // all-zero rather than reading garbage words from
+                        // an unexpected shape.
+                        _ => [0, 0, 0, 0],
                     };
                     self.stack.push(words[0]);
                     self.stack.push(words[1]);
@@ -1603,7 +1602,7 @@ mod tests {
     }
 
     fn fresh_gated<'a>(
-        store: &'a mut ObjectStore,
+        store: &'a ObjectStore,
         declared: &'a ReadWriteSet,
     ) -> crate::objects::GatedObjectStore<'a> {
         crate::objects::GatedObjectStore::new(store, declared)
@@ -2028,10 +2027,6 @@ mod tests {
         let height = 42u64;
         let mut purpose = b"blockhash:".to_vec();
         purpose.extend_from_slice(&height.to_be_bytes());
-        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
-        hasher.update(b"aevor-engine-state-blob-v1");
-        hasher.update(&purpose);
-        let id = aevor_core::primitives::ObjectId(hasher.finalize().0);
 
         let mut hash_bytes = [0u8; 32];
         hash_bytes[0..8].copy_from_slice(&[0x11; 8]);
@@ -2050,21 +2045,14 @@ mod tests {
         // `content_hash`/`size_bytes`/`version` -- only the declared
         // read/write gate, then a direct `store.get` -- so placeholder
         // values for those three are genuinely fine here, not a risk.
+        // p14: the instruction reads META_DOMAIN, keyed by the SAME purpose
+        // bytes production writes (persist_block_hash → write_metadata_by_id
+        // → put_meta) — seed that domain, not the object domain.
         store
-            .put(&aevor_storage::objects::ObjectRecord {
-                metadata: aevor_storage::objects::ObjectMetadata {
-                    id,
-                    owner: aevor_core::primitives::Address([0u8; 32]),
-                    privacy_level: aevor_core::privacy::PrivacyLevel::Public,
-                    version: 0,
-                    content_hash: aevor_core::primitives::Hash256([0u8; 32]),
-                    size_bytes: hash_bytes.len(),
-                },
-                data: hash_bytes.to_vec(),
-            })
-            .expect("seeding the block hash object should succeed");
+            .put_meta(&purpose, &hash_bytes.to_vec())
+            .expect("seeding the block hash metadata should succeed");
 
-        let declared = rw(vec![id], vec![]);
+        let declared = rw(vec![], vec![]);
         let mut gate = fresh_gated(&mut store, &declared);
         let out = Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&[Ld(height), BlockHashAt], &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
@@ -2249,6 +2237,11 @@ mod tests {
             Interpreter::new(GasAmount(10_000_000), 16)
                 .execute_with_objects(&prog, &mut gate, &tx_context, &generous_heap(), &block_ctx(1))
                 .expect("the first deployment to a fresh salt must succeed");
+        // ep1: commit the first deployment's buffered code write, so the
+        // second gate genuinely collides with committed state.
+        for record in gate.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
         }
         let mut gate2 = fresh_gated(&mut store, &declared);
         let result = Interpreter::new(GasAmount(10_000_000), 16)
@@ -2815,17 +2808,65 @@ mod tests {
         assert_eq!(outcome.events, vec![(1, 10), (2, 20), (3, 30)], "every emitted event must be kept, in emission order");
     }
 
-    // A direct proof that a callee's own Emit is folded into the caller's
-    // final outcome (mirroring the existing written_objects-merge proof
-    // for CallContract) is deliberately not added here: building it
-    // correctly needs the same real deployed-callee setup the existing
-    // cross-contract tests use, and rushing a variant without being able
-    // to compile-check it this pass risked shipping a test that doesn't
-    // prove what its name claims. The merge code itself
-    // (`events.extend(outcome.events)`, added alongside the existing
-    // `written_objects.extend(...)` it mirrors exactly) is real; this is
-    // a real gap in test coverage for that one specific path, stated
-    // plainly rather than papered over with a test that doesn't check it.
+    // The callee-events-merge gap this comment used to document is now
+    // closed by a_callees_own_emitted_events_are_genuinely_folded_into_
+    // the_callers_outcome below, built once the real deployed-callee
+    // setup (deploy_bytecode + a real CrossCallState) was available to
+    // model it on correctly rather than rushed.
+
+    /// Closes a test-coverage gap this file previously documented in a
+    /// comment rather than fixed: the callee-events merge
+    /// (`events.extend(outcome.events)`, mirroring the existing
+    /// `written_objects.extend(...)` beside it) was real code with no
+    /// direct proof. It matters concretely for `WU-22`'s whole dApp list
+    /// — an indexer watching a DEX's `Swap` or a marketplace's `Sold`
+    /// event must still see it when the emitting contract was reached
+    /// through a call chain rather than invoked directly, which is the
+    /// normal case for any app built from composable contracts.
+    #[test]
+    fn a_callees_own_emitted_events_are_genuinely_folded_into_the_callers_outcome() {
+        let callee = aevor_core::primitives::Address([7u8; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        // Callee emits (topic=555, data=666) -- values nothing in the
+        // caller ever produces, so seeing them in the caller's own
+        // outcome proves they genuinely came from the callee.
+        deploy_bytecode(&mut store, callee, &[Ld(555), Ld(666), Emit, Ld(1)]);
+
+        let declared = ReadWriteSet {
+            transaction: aevor_core::primitives::Hash256([1u8; 32]),
+            reads: vec![crate::cross_contract::contract_code_object_id(&callee)],
+            writes: vec![],
+        };
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        // Caller emits its own event first, then calls the callee --
+        // proving the merge appends rather than replaces, and that both
+        // survive together.
+        let mut program = vec![Ld(111), Ld(222), Emit];
+        program.extend(addr_words(7));
+        program.push(CallContract);
+        let out = Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64)
+            .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+            .expect("the cross-contract call should succeed");
+        assert!(
+            out.events.contains(&(111, 222)),
+            "the caller's own event must survive the merge, not be replaced by the callee's: {:?}",
+            out.events
+        );
+        assert!(
+            out.events.contains(&(555, 666)),
+            "the callee's own event must genuinely appear in the caller's final outcome -- this is what an indexer depends on: {:?}",
+            out.events
+        );
+    }
 
     #[test]
     fn a_confidential_object_is_readable_inside_an_active_tee_context() {
@@ -3022,7 +3063,11 @@ mod tests {
         Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&prog, &mut gate, &sender_ctx(0xCC), &generous_heap(), &block_ctx(100))
             .expect("write should succeed");
-        drop(gate);
+        // ep1: writes are buffered in the gate — apply them (the executor's
+        // PASS 3) before anything inspects the store.
+        for record in gate.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
         let owner = store.get(&oid(20)).unwrap().unwrap().metadata.owner;
         assert_eq!(
             owner,
@@ -3050,6 +3095,11 @@ mod tests {
             .execute_with_objects(&prog, &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(100))
             .expect("write should succeed");
         assert_eq!(out.return_value, 1, "ObjWrite pushes 1 on success");
+        // ep1: writes are buffered in the gate — apply them (the executor's
+        // PASS 3) before anything inspects the store.
+        for record in gate.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
 
         // Now read it back (needs read declared too — re-declare read+write).
         let declared2 = rw(vec![oid(7)], vec![]);
@@ -3087,7 +3137,11 @@ mod tests {
         Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&prog1, &mut gate1, &sender_ctx(0xAA), &generous_heap(), &block_ctx(100))
             .unwrap();
-        drop(gate1);
+        // ep1: writes are buffered in the gate — apply them (the executor's
+        // PASS 3) before anything inspects the store.
+        for record in gate1.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
         let first_owner = store.get(&oid(3)).unwrap().unwrap().metadata.owner;
 
         // Second write to the SAME object — owner must be preserved, not reset.
@@ -3101,7 +3155,11 @@ mod tests {
         Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&prog2, &mut gate2, &sender_ctx(0xBB), &generous_heap(), &block_ctx(100))
             .unwrap();
-        drop(gate2);
+        // ep1: writes are buffered in the gate — apply them (the executor's
+        // PASS 3) before anything inspects the store.
+        for record in gate2.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
         let record = store.get(&oid(3)).unwrap().unwrap();
         assert_eq!(record.metadata.owner, first_owner, "owner must be preserved across a re-write");
         assert_eq!(record.metadata.version, 1, "version must advance on the second write");

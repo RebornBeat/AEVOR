@@ -23,6 +23,13 @@ pub enum TeePlatform {
     RiscvKeystone,
     /// AWS Nitro Enclaves.
     AwsNitro,
+    /// No real hardware — a producer signature over the body is the only
+    /// guarantee (ep5.5). Permitted on testnet/devnet only (ep5.6/ep5.7);
+    /// its trust root is the producer's own key, not a vendor chain. Same
+    /// verification path as every other platform (`platform()`/`verify()`
+    /// both handle it), which is what makes D-9's path-identical goal
+    /// literally true rather than a `None`-shaped special case.
+    Simulation,
 }
 
 impl TeePlatform {
@@ -34,6 +41,7 @@ impl TeePlatform {
             Self::ArmTrustZone => "ARM-TrustZone",
             Self::RiscvKeystone => "RISC-V-Keystone",
             Self::AwsNitro => "AWS-Nitro",
+            Self::Simulation => "Simulation",
         }
     }
 
@@ -60,6 +68,9 @@ impl TeePlatform {
             Self::AmdSev => 128 * 1024 * 1024 * 1024, // 128 GiB (VM memory)
             Self::ArmTrustZone => 64 * 1024 * 1024,   // 64 MiB (typical)
             Self::AwsNitro => 4 * 1024 * 1024 * 1024, // 4 GiB (configurable)
+            // No real hardware ceiling — this is a nominal value only, not a
+            // measured limit, since Simulation has no enclave at all.
+            Self::Simulation => 256 * 1024 * 1024,
         }
     }
 }

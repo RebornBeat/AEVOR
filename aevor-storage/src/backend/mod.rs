@@ -73,6 +73,22 @@ pub trait StorageBackend: Send + Sync {
     /// # Errors
     /// Returns an error if the underlying store cannot be read.
     fn scan(&self) -> StorageResult<Vec<(StorageKey, StorageValue)>>;
+
+    /// Scan only the entries whose key starts with `prefix` (p14).
+    ///
+    /// The default filters [`Self::scan`], which is **correct but not
+    /// fast** — it still reads everything, it just returns less. That is
+    /// deliberate: it keeps this addition non-breaking for every existing
+    /// implementor. A backend that can seek by prefix should override;
+    /// `LogBackend`'s in-memory index is already keyed and could be
+    /// range-scanned for a real efficiency win later without blocking this
+    /// change.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying store cannot be read.
+    fn scan_prefix(&self, prefix: &[u8]) -> StorageResult<Vec<(StorageKey, StorageValue)>> {
+        Ok(self.scan()?.into_iter().filter(|(k, _)| k.as_bytes().starts_with(prefix)).collect())
+    }
 }
 
 /// Append-only, log-structured backend — a pure-Rust durable key-value store

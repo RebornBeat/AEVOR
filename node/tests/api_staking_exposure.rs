@@ -83,11 +83,22 @@ fn staking_tx(wallet: &Ed25519KeyPair, tx_type: TransactionType, payload: Vec<u8
 /// Real equivocation evidence, the same shape `node::engine`'s own
 /// `slashing_transaction_tests` module builds: two attestations from the
 /// same producer/prior_root that disagree on `new_root`.
+/// C-20: the offender identity that actually reaches slashing is the
+/// ATTESTED producer (the derived public key), and production converts it
+/// to an address via `PublicKey(producer.0).to_address()` — NOT by
+/// reinterpreting the raw seed as address bytes. Every test that funds or
+/// asserts a slashed offender must use this same derivation.
+fn offender_address(offender: Hash256) -> Address {
+    let signer = Ed25519KeyPair::from_seed(offender.0);
+    aevor_core::primitives::PublicKey(signer.public_key_bytes()).to_address()
+}
+
 fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
-    let att_a = ExecutionAttestation::seal(offender, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32]);
-    let att_b = ExecutionAttestation::seal(offender, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32]);
+    let signer = Ed25519KeyPair::from_seed(offender.0);
+    let att_a = ExecutionAttestation::seal(&signer, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
+    let att_b = ExecutionAttestation::seal(&signer, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
     SlashingEvidence {
-        offender,
+        offender: att_a.producer,
         evidence_type: SlashingEvidenceType::Equivocation,
         evidence_a: bincode::serialize(&att_a).unwrap(),
         evidence_b: Some(bincode::serialize(&att_b).unwrap()),
@@ -163,13 +174,17 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
 async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-slash");
     let offender = Hash256([77u8; 32]);
-    let offender_addr = Address::from_bytes(offender.0);
+    let offender_addr = offender_address(offender);
     {
         let mut eng = engine.write().unwrap();
         eng.fund(offender_addr, Amount::from_nano(10_000));
         eng.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
     }
     let reporter = Ed25519KeyPair::from_seed([33u8; 32]);
+    {
+        let mut eng = engine.write().unwrap();
+        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000));
+    }
     let evidence = genuine_equivocation_evidence(offender);
     let payload = bincode::serialize(&evidence).unwrap();
 
@@ -255,13 +270,17 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
 async fn grpc_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("grpc-slash");
     let offender = Hash256([88u8; 32]);
-    let offender_addr = Address::from_bytes(offender.0);
+    let offender_addr = offender_address(offender);
     {
         let mut eng = engine.write().unwrap();
         eng.fund(offender_addr, Amount::from_nano(10_000));
         eng.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
     }
     let reporter = Ed25519KeyPair::from_seed([36u8; 32]);
+    {
+        let mut eng = engine.write().unwrap();
+        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000));
+    }
     let evidence = genuine_equivocation_evidence(offender);
     let payload = bincode::serialize(&evidence).unwrap();
 

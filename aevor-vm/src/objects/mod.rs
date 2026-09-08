@@ -102,8 +102,24 @@ impl VmObject {
 /// [`VmError::UndeclaredObjectAccess`], never silently widened or logged-and-
 /// allowed.
 pub struct GatedObjectStore<'a> {
-    store: &'a mut aevor_storage::objects::ObjectStore,
+    /// Shared, **immutable** access. Was `&'a mut ObjectStore`, which forced
+    /// the executor's parallel pass to take a global `Mutex` and hold it
+    /// across each transaction's *entire* bytecode execution (ep1) — reads
+    /// need no exclusivity: `ObjectStore::get` takes `&self`, and its
+    /// backend is `StorageBackend: Send + Sync`.
+    store: &'a aevor_storage::objects::ObjectStore,
     declared: &'a aevor_dag::dependency::ReadWriteSet,
+    /// This transaction's writes, in order, not yet applied to `store`.
+    ///
+    /// **Read-through, and that is load-bearing.** `read`/`exists` consult
+    /// this buffer before the store, because a transaction genuinely reads
+    /// its own earlier writes within the same execution: `ObjWrite` derives
+    /// `version = prev.version + 1` and preserves `owner`/`privacy_level`
+    /// from the prior record, and `DeployFromMemory` reads the code object
+    /// to detect a collision before writing it. Without read-through, a
+    /// transaction writing the same object twice would stop incrementing
+    /// versions and gate privacy against stale metadata.
+    buffered: Vec<aevor_storage::objects::ObjectRecord>,
 }
 
 impl<'a> GatedObjectStore<'a> {
@@ -111,10 +127,39 @@ impl<'a> GatedObjectStore<'a> {
     /// through it.
     #[must_use]
     pub fn new(
-        store: &'a mut aevor_storage::objects::ObjectStore,
+        store: &'a aevor_storage::objects::ObjectStore,
         declared: &'a aevor_dag::dependency::ReadWriteSet,
     ) -> Self {
-        Self { store, declared }
+        Self { store, declared, buffered: Vec::new() }
+    }
+
+    /// This transaction's buffered writes, in order. Consumes the gate so a
+    /// buffer cannot be drained twice or read after being handed off.
+    #[must_use]
+    pub fn into_writes(self) -> Vec<aevor_storage::objects::ObjectRecord> {
+        self.buffered
+    }
+
+    /// Most recent buffered write for `id`, if any. Last write wins within
+    /// one transaction, so scan from the back.
+    fn buffered_get(&self, id: &aevor_core::primitives::ObjectId) -> Option<&aevor_storage::objects::ObjectRecord> {
+        self.buffered.iter().rev().find(|r| r.metadata.id == *id)
+    }
+
+    /// Read an engine-metadata blob directly, bypassing the object-domain
+    /// read-write-set gate entirely (chain metadata — block hashes, emitted
+    /// events — is not a user/contract object the transaction declared
+    /// reads/writes over; it's unconditional chain state, the same
+    /// exemption `BlockRound`/`ChainId`/other chain-context instructions
+    /// already have). Added to fix a real p14 regression: `BlockHashAt`
+    /// (and any future instruction reading chain metadata) was calling
+    /// [`Self::read`] against the object domain, which p14 moved this data
+    /// out of entirely — the read could never find anything post-p14.
+    ///
+    /// # Errors
+    /// [`VmError::ObjectStorageError`] if the backend read fails.
+    pub fn metadata_read(&self, purpose: &[u8]) -> crate::VmResult<Option<Vec<u8>>> {
+        self.store.get_meta(purpose).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
     }
 
     /// Read an object. Refuses (does not attempt the storage lookup at all)
@@ -133,6 +178,9 @@ impl<'a> GatedObjectStore<'a> {
                 access: "read",
             });
         }
+        if let Some(record) = self.buffered_get(id) {
+            return Ok(Some(record.clone()));
+        }
         self.store
             .get(id)
             .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
@@ -142,27 +190,28 @@ impl<'a> GatedObjectStore<'a> {
     /// **specifically** writes, not reads: an object declared only for
     /// reading must not become writable just because it was touched.
     ///
+    /// Buffered, not applied immediately (ep1) — kept as an append rather
+    /// than an in-place replace so the transaction's write *order* survives
+    /// to the applying pass; `buffered_get`'s reverse scan gives
+    /// last-write-wins for reads in the meantime.
+    ///
     /// # Errors
     /// [`VmError::UndeclaredObjectAccess`] if `id` is not declared for
-    /// writing; [`VmError::ObjectStorageError`] if the backend write fails.
-    pub fn write(
-        &mut self,
-        record: &aevor_storage::objects::ObjectRecord,
-    ) -> crate::VmResult<()> {
+    /// writing.
+    pub fn write(&mut self, record: &aevor_storage::objects::ObjectRecord) -> crate::VmResult<()> {
         if !self.declared.writes.contains(&record.metadata.id) {
             return Err(crate::VmError::UndeclaredObjectAccess {
                 id: format!("{:?}", record.metadata.id),
                 access: "write",
             });
         }
-        self.store
-            .put(record)
-            .map(|_| ())
-            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+        self.buffered.push(record.clone());
+        Ok(())
     }
 
     /// Whether an object exists, subject to the same read-declaration gate as
     /// [`Self::read`] — existence is still information about the object.
+    /// Read-through, same as `read`.
     ///
     /// # Errors
     /// Same conditions as [`Self::read`].
@@ -172,6 +221,9 @@ impl<'a> GatedObjectStore<'a> {
                 id: format!("{id:?}"),
                 access: "read",
             });
+        }
+        if self.buffered_get(id).is_some() {
+            return Ok(true);
         }
         self.store
             .exists(id)
@@ -226,7 +278,11 @@ mod tests {
         let declared = rw_set(vec![], vec![oid(1)]);
         let mut gate = GatedObjectStore::new(&mut store, &declared);
         gate.write(&record(oid(1))).expect("declared write must succeed");
-        drop(gate);
+        // ep1: writes are buffered in the gate — apply them (the executor's
+        // PASS 3) before anything inspects the store.
+        for record in gate.into_writes() {
+            store.put(&record).expect("applying buffered writes must succeed");
+        }
         assert!(store.exists(&oid(1)).unwrap(), "the write must have actually reached the backend");
     }
 

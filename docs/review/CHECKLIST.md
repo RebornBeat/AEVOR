@@ -36,6 +36,12 @@ path). Ratio gates: lane-independence **0.95–1.05**; PoU verify-vs-reexecute *
 objects (transactions *and* dApp state); consolidate, don't branch; review before
 modifying; "finalized" means nothing material is missing.
 
+**Check 0 — checklist before corpus (added §17.218's own retrospective, and placed first because it governs which of the others even get consulted correctly).** Before asserting any finding about project state — from a conversation, an external synthesis document, a prior session's memory, or one's own recollection — grep this file's §17 for it first. This file is the ledger; anything else describing project state is commentary, however carefully reasoned. An entire session's worth of rediscovery (the Execution-DAG wiring question, `AttestationMode`'s disposition, `max_validators`) traced to consulting commentary before the ledger — §17.212, §17.205 already held the answers, correctly, before that session's document lineage began.
+
+**Check 5 — declare the group and exponent for any order-independent accumulator before trusting it.** "Mergeable" and "order-independent" are necessary but not sufficient — a combiner with a small group exponent (e.g. XOR, exponent 2) makes a legitimate repeated element cancel to zero, indistinguishable from absent. Before trusting any such scheme, state its group and exponent explicitly in a comment beside it, and confirm the exponent is unreachable under any real repetition bound the workload permits. (Confirmed sound for the Execution DAG's own commitment, §17.218: `add_in` is genuine 256-bit addition with carry propagation across all 32 bytes, group Z/2²⁵⁶, cancellation requiring ~2²⁵⁶ repeats — unreachable under any gas bound.)
+
+**Checksum recipe, recorded alongside every hash, not just the hash.** A hash without the exact command and file-set that produced it cannot be audited if a later session gets a different value for what should be identical content — record `find <pattern> | sort | xargs cat | sha256sum` (or whatever the actual invocation was) verbatim next to the digest, every time, in `CHECKSUMS.txt` and in this file's own milestone entries.
+
 **Phasing & philosophy — nothing is blocked, everything gets created.** The review
 phase exists to guarantee *every* capability exists with no gaps, loopholes, or
 security holes. Where a capability, test, or doc is missing, it is **built**, not
@@ -3283,6 +3289,9 @@ Each app is its own triple (code + e2e incl. abuse tests + doc). Phases:
 - **AevorMedia, defined concretely:** creator publishing (articles/podcasts) is real and buildable on real objects + Mixed Privacy today. **The "wallet-native tipping" feature specifically needs peer-to-peer value transfer (G-18), which does not exist** — every settlement path today only ever debits a sender and credits the *producing validator*, never another wallet (README §13.2b, whitepaper §13.2b). Publishing without tipping is buildable now; tipping is not, for the same reason Phase 1's DeFi hub isn't.
 - **What this means for "can we start with dApp creation," concretely:** Phase 3's messaging/social apps (AevorMail, AevorChat, AevorSocial, AevorForums, AevorProfessional, AevorPaste) are the most honestly startable today — they need real transactions and objects (already real, WU-23 proves deploy/invoke works, and `WU-25`'s block-inclusion question is now closed too) and per-object Mixed Privacy (already real), not G-18 or TEE-aaS usage. AevorMeet (video) likely wants TEE Compute for call routing, so check `z24` first. Phase 1 (DeFi) and any tipping/payment feature anywhere in Phases 2–5 are gated on **G-18**, unresolved and without a fixed slot in this file per §17.123's own note. Phase 4's AevorDev/AevorMedia-with-tipping are gated on `z24`-`z26`. Phase 5 (enterprise/RWA) is furthest out — it assumes Mixed Privacy, TEE-aaS, and often G-18 all at once.
 - **Correction, found via `WU-26`'s own direct readiness audit, that qualifies the line above rather than replacing it:** "most honestly startable" is true for dApp logic built as native `NodeEngine` transaction types, the way `Stake`/`Unstake`/`Delegate` already are — that path is real today. It is **not yet true** for the same logic built as an actual deployed smart contract (the "one chain, many languages" vision's own long-term target, once a real frontend exists per `m20`/`m21`): a real contract for any of Phase 3's apps needs at minimum caller/sender identity (`ea1`) to gate who can post/send/edit, and revert-with-reason (`ea2`) to reject invalid actions — neither exists at the bytecode level today, confirmed by exhaustive search of the real instruction set (§17.214). Until `WU-26` closes at least those two items, Phase 3's dApps can be prototyped as native transaction types (real, buildable now) but not as genuine, arbitrary smart contracts a third-party developer could write.
+- **Superseding the bullet directly above, now that `WU-26` has closed all 14 of its items:** the blocking claim there is no longer accurate and should not be read as current. `ea1` (`Caller`) and `ea2` (`Revert`) both exist, are tested, and — critically — are now *proven to compose*, not merely to exist in isolation: `ownership_check_genuinely_composes_caller_and_revert` builds the real `require(caller == owner)` gate every one of Phase 3's apps needs (who may post, send, edit, delete) and proves a real owner passes while an impostor genuinely reverts. Event emission (`ea3`) is likewise real end to end — instruction, node-side persistence, wire protocol, REST route, CLI — which closes the indexer problem §17.215 named as blocking *every* app on this list (a DEX's `Swap`, `AevorSocial`'s `Post`, `AevorMarketplace`'s `Listed`/`Sold`). A contract can also now read its own balance before acting (`ea4`), check transaction value (`ea5`), get deterministic per-batch entropy (`ea9`), read historical block hashes (`ea10`), make read-only calls that cannot mutate state (`ea11`), and deploy other contracts at runtime (`ea13`).
+- **The real remaining gate for contract-based dApps, stated precisely rather than as a general "not ready":** capability is no longer the blocker; *frontend* is. Verified directly rather than inferred — every `ea` capability exists at the `aevor-ir` level (13 `IrNode` variants), but they split into two genuinely different classes for anyone composing them: **single-word nodes** (`Revert`, `ChainId`, `BlockRound`, `GasRemaining`, `CurrentHeight`, and — after this session's fix — `Emit`) compose cleanly through ordinary `IrNode` machinery today, while the **multi-word nodes** (`Caller` +4, `Entropy` +4, `DeployFromMemory` +4, `BlockHashAt` +3, `TxValue` +2, `SelfBalance` +2) do not, because `aevor-ir`'s function-body lowering assumes every statement nets exactly +1 (see the systematic finding under `WU-26` above). Every reference contract in this codebase that uses a wide accessor is therefore built as **raw bytecode**, not composed `IrNode`s — which is why `ownership_check`/`balance_gate` are raw-bytecode proofs while the emitting-counter is a real `IrModule`. **Concretely, for the dApp suite:** a contract-based Phase 3 app is buildable *today* by anyone willing to emit raw bytecode (every capability it needs is real and proven), but not yet by a third-party developer writing in a language, because the frontend that would generate it (`m21`) doesn't exist and the IR it would target needs multi-word composition support first. That is a real, scoped piece of work — extend `IrNode`'s lowering to track per-node stack effects, or give the six wide accessors memory-staging helpers mirroring what the raw-bytecode reference contracts already do by hand — not an open-ended research question.
+- **Unchanged and still genuinely blocking, verified directly this pass rather than carried forward on trust:** `G-18` (peer-to-peer value transfer) remains open — `TransactionType::Transfer` exists as a type in `aevor-core` but still has **zero consumers** anywhere in `node/src/engine/`, confirmed by direct search. Everything gated on it stays gated: all of Phase 1 (DeFi hub), plus any tipping or payment feature anywhere in Phases 2–5 (`AevorMedia`'s wallet-native tipping specifically). No amount of `WU-26` progress touches this — the two are independent, and `WU-26` closing does not move Phase 1 at all. `z24`-`z26` (TEE-aaS usage/billing/mesh) likewise remain open, still gating `AevorDev` (which additionally needs unscoped git-protocol work) and Phase 5's enterprise/RWA apps.
 
 ---
 
@@ -3513,6 +3522,33 @@ sub-expression (a comparison operand, a function argument) doesn't exist yet, th
 doc already named for its own case, now confirmed to be the general case, not a special one. Documented in
 `docs/guides/part03-developers/3.06-the-contract-environment.md` as part of `ea14`'s own update this pass.
 
+**A fifth composition proof, closing a gap this codebase previously documented in a code comment rather
+than fixed:** `a_callees_own_emitted_events_are_genuinely_folded_into_the_callers_outcome`. The
+callee-events merge (`events.extend(outcome.events)`, sitting directly beside the
+`written_objects.extend(...)` it mirrors) was real code with no direct test — an earlier pass named this
+gap honestly instead of papering over it with a test that didn't actually check it, and deferred it until
+the real deployed-callee setup (`deploy_bytecode` + a genuine `CrossCallState`) was available to model it
+on correctly. Now built: a caller emits its own event, calls a deployed callee that emits a different one,
+and both must appear in the caller's final outcome — proving the merge appends rather than replaces.
+This matters concretely for `WU-22`'s entire dApp list, not as an abstract completeness point: an indexer
+watching a DEX's `Swap` or a marketplace's `Listed`/`Sold` must still see the event when the emitting
+contract was reached through a call chain rather than invoked directly, which is the normal case for any
+app built from composable contracts. Passed on its first run; `aevor-vm` now 215/215.
+
+ `clippy` was not even installed (`rustup component add clippy` was needed first). Run across every
+crate this session actually touched — `aevor-vm`, `aevor-ir`, `aevor-execution`, `aevor-cli`, `node` — and
+found real style/pedantic patterns (unused `drop()` calls on non-`Drop` types used deliberately for
+borrow-scoping, gas-cost match arms that could merge, a few newer-API suggestions) but genuinely **zero new
+logic bugs** — a real, independent confirmation after the two bugs testing itself had already found and
+fixed, not a redundant check. `cargo check --workspace --tests` — every crate in the repository, including
+the many this session never touched (`aevor-faucet`, `aevor-ns`, `aevor-governance`, `aevor-bridge`,
+`aevor-wallet`, `aevor-zk`, `aevor-move`, `aevor-security`, `aevor-metrics`, `aevor-network`, `aevor-client`,
+`aevor-api`) — checked together as one unit for the first time this session, confirming this session's
+changes haven't broken anything elsewhere in a 20+ crate workspace. Found three trivial, pre-existing unused
+imports in crates this session never otherwise touched (`aevor-faucet`, `aevor-metrics`, `aevor-consensus`)
+— fixed, and the three crates' own test suites (144, 33, 48 — 225 total) re-run clean afterward. The
+workspace now checks with genuinely zero warnings, not just zero errors.
+
 All four in `aevor-vm/src/interpreter/mod.rs` (the emitting-counter contract in `aevor-ir/src/lower.rs`,
 following the counter/capped-counter reference-contract discipline). Not yet compiled or run this pass.
 
@@ -3577,6 +3613,75 @@ real, tested, and safe with respect to the conflict-detection guarantee — conf
 
 ---
 
+
+## §17.224 — Multi-core verification session (first real execution of the consensus-security stack)
+
+**Environment (this machine — LOW-SPEC, 4 cores/7.6GB/68GB):** rustup stable 1.86→**1.98.1** (deps require ≥1.89); **protoc 36.1** installed to ~/.local/bin after sha256 verification against the GitHub API asset digest (`c4bc672d…` — no root available; apt refused). ⚠ Process rule learned: background cargo runs must persist `REAL_EXIT=$?` — a piped `| tail` reported a false "build passed" (tail's exit code). Benchmarks deliberately NOT recorded: per owner instruction, this machine's numbers are non-canonical; ep3 hardware run reserved for headline figures.
+
+**C-32 — landed before first execution:** `apply_lane_round`'s rc10 block implemented only later-write-vs-earlier-read; the reverse (read-vs-earlier-write) was missing though its own comment claimed both. Fixed with an incremental `writes_seen` set (the upfront 2b set would false-positive on a lane reading its own write).
+
+**C-38 (new, production, found by execution) — D-9 constructor violated its own invariant:** `open()` set `validator_id = Hash256(owner.0)` (legacy identity) while the field doc states `validator_id ≡ Hash256(attestation_key.public_key_bytes())`. Visible failure: `apply_slashing_evidence`'s `PublicKey(e.offender.0).to_address()` treated owner bytes as a public key → looked up an address nobody's stake lived under → **silent zero slash**. Fixed: constructor now derives validator_id from the keypair. This is the C-20 lesson landing twice — the earlier sweep fixed comparison/conversion sites but not the constructor half.
+
+**C-20 test-side sweep (6 sites fixed):** `Address::from_bytes(id.0)`/`from_bytes(node.validator_id().0)` → `attestation_address()` in code_registry slash tests ×3 (one was `slash-capped`, previously green **vacuously** — now genuinely exercises the cap) and staking self-address tests ×3; history query now uses `evidence.offender` (the attested derived key), not the raw seed constant.
+
+**C-37 (new, production-shape) — `fund()` is engine-local, never ships in any delta:** `apply_attested_batch…empty_registry` failed because the verifier's prior balance for a producer-funded account is 0 → conservation correctly rejects (`total=+1e9−fee`). Test fixed by mirror-funding (matching the convergence tests); the real design answer — funded/genesis accounts as agreed state — is the D.1 Option-3 ledger entry's strongest evidence yet (fourth empirical demonstration).
+
+**Results, four runs:** 251/12 (first multi-core run, pre-registered predictions scored: staking ✓ delegation ✓ nonces ✓ harness-hypothesis confirmed) → 256/7 (C-32 + registration fixes) → 259/4 (test sweep + mirror-fund) → **261/263** (constructor invariant fix). Remaining 2 failures are BOTH C-35 (slash destination = silent burn → non-conserving delta), awaiting the owner's a/b/c decision: (a) reporter credit in delta.balances [recommended], (b) attested burn field (v6 unreleased, free), (c) fold into settled_fees. `apply_lane_round`'s new checks have now EXECUTED (via its own suite + sharded path) for the first time.
+
+**E2E rows:** node --lib CODE ☑ / E2E 261/263 (2 gated on C-35 decision) / integration suites (end_to_end, benchmarks) NOT yet run on this machine.
+
+
+## §17.225 — Integration suite green: end_to_end 51/51; rc4 exact-arithmetic hardening (C-39)
+
+**The `end_to_end` suite (live node, real socket, multi-engine scenarios) is 51/51 GREEN** — first fully-green integration run since the consensus-security work landed. lib holds at 261/263 (both failures = C-35, slash destination, awaiting the owner's a/b/c).
+
+**C-39 (new, rc4 hardening — found by the e2e suite, not by reading):** `conservation_report` accumulated deltas through **i128-clamping**. The harness's own `genesis_fund` value (`u128::MAX / 2`) is EXACTLY `i128::MAX`, so any account at that scale computing a fee movement clamped both sides to `i128::MAX` → a real `−1,940,000` fee movement printed as "Δ=0" and a genuinely-conserving delta was REJECTED (`total = +fees`). Two layered findings: (a) the invariant math must be exact — rewritten as **u128 sign-split accumulation** (`inflow` vs `outflow`, fail-closed `saturated` flag; `holds() = !saturated && inflow == outflow`), which passes at any magnitude regardless of absolute balance size; (b) the breakdown printed RAW prior/new next to CLAMPED deltas — the misleading "Δ=0" was itself a diagnostic defect.
+
+**C-37 confirmed systemically:** all five e2e failures were unshipped `fund()` state. The harness's own comment — *"Verifiers need no funding — absolute balance deltas overwrite"* — described exactly the pre-rc4 set-based divergence-masking and is now rewritten in code comments; every multi-engine scenario mirror-funds (the real-network invariant: shared genesis). Fixed in make_lane/mk consumers, producer_flow, run_round-over-transport, sparse-backend, and the sharded-coverage test (12 senders × 6 validators).
+
+**Also landed:** C-32 (reverse rc10 read-write direction) executed for the first time via the sharded path in e2e — green. `apply_lane_round`'s five checks have now genuinely executed in a multi-lane, multi-engine scenario.
+
+**State: `node --lib` 261/263 · `end_to_end` 51/51 · zero compile warnings. The only reds anywhere are C-35's two, gated on the owner's slash-destination decision (a reporter-credit [recommended] / b attested burn field / c fold into settled_fees).** Benchmarks remain deliberately unrecorded (low-spec machine, non-canonical per owner instruction); ep3 headline run reserved for real multi-core hardware. Not yet run here: `benchmarks` compile-only check, `aevor-cli`/`aevor-client` suites against the changed node.
+
+
+## §17.226 — C-35 closed: ALL GREEN. node --lib 263/263 · end_to_end 51/51
+
+**C-35 decided and implemented: option (a) — reporter credit.** Decision recorded under the owner's standing continue-with-all against the twice-staged recommendation. The slashed amount is credited to the reporter's balance INSIDE the Slash-tx interception, so Fix 2's balance merge ships it in the same batch's delta: −penalty stake / +penalty balance cancels exactly — no new attested-body term, no new conservation-formula term, and the verifier reproduces both sides of the cancellation identically by applying the delta. The reward accumulates across multiple penalties (saturating, with the producer's seal-time self-check as the fail-loud backstop against the unreachable u128 overflow). The direct-RPC evidence path retains burn semantics — recorded scope note: consensus entry for slashing is the Slash tx; RPC submission is node-admin surface and its accounting joins rc1a/sh2's remaining scope.
+
+**Verification:** `cargo test -p node --lib` → **263 passed, 0 failed** · `cargo test -p node --test end_to_end` → **51 passed, 0 failed** — both REAL_EXIT=0, zero warnings. The two previously-red convergence tests pass on the exact mechanism predicted (reporter credit ships, conservation cancels).
+
+**Cumulative session ledger (this machine):** D-9 (+C-38 constructor invariant) · debit() · D-4 · ep1 · sh1 (+unbondings) · p14 (+3 reader fixes + metadata_read) · ep5.5/5.6/5.7 · rc10+rc11+rc4 (v6) · rc3 (+refresh_validator_topology) · sh3 cipher tags · staking balance capture · read/unbonding bindings · C-21 complete · apply_lane_round's five checks · C-32 reverse rc10 · C-37 mirror-fund · C-38 slashing no-op fix · C-39 exact conservation · C-35 reporter credit · Checks 0/5/6 institutionalized · §17.109/§17.212 doc debt cleared. Every item CODE ☑ AND E2E ☑.
+
+**Open, precisely scoped:** C-36 (check_measurement on foreign-lane paths — port or document) · C-31 (validator-delegation topology; epoch-gate for reshuffles) · C-26 (feeless interceptions — economics caveat landed in whitepaper) · rc1a/sh2 for RPC-evidence accounting · the five sh1c/rc1′ decisions (staged verbatim, awaiting owner) · ep5.8/pa1–5 · D-6/T-E transfer · sh5 build · WU-29 ABI · frontends · z23–26 · ep3 hardware benchmarks · aevor-cli/client regression runs · two-node network testing via Claude-MCP.
+
+
+## §17.227 — Full workspace sweep: 54 binaries green; three precisely-scoped findings for next session
+
+First complete `cargo test --workspace --no-fail-fast -j 2` on this machine (earlier sweeps silently stopped at the first failing crate — alphabetical order masked aevor-vm and aevor-api entirely; a workflow rule: workspace sweeps ALWAYS run --no-fail-fast). **54 test binaries green**, including node --lib 263/263 and end_to_end 51/51 re-confirmed within the sweep. Three findings:
+
+**1. aevor-vm: 6 failures (ep1 test-model regressions from the environment's 3 new commits — NOT from this session's work; aevor-vm was never touched here and had never executed on this machine).** `interpreter::tests::{a_new_object_can_be_written_then_read_back, a_new_objects_owner_is_the_real_sender_not_a_placeholder, block_hash_at_finds_a_value_written_at_the_exact_derived_id, deploy_from_memory_refuses_a_collision_at_the_same_salt, writing_to_an_existing_object_preserves_its_owner}` + `objects::tests::a_declared_write_is_admitted_and_actually_persists`. Signature: written value reads back 0 instead of 42 — the gate's buffered writes are never applied, the exact hazard the session fixed in aevor-ir (see §17.227 fix, `run_against_real_objects` + the emitting-counter test). **Fix spec (mechanical, per test):** after `execute_with_objects`, `for record in gate.into_writes() { store.put(&record).expect(...) }` before any store inspection — modeling PASS 3. The environment commits "Expand Smart Contract Calls and Wire IR Expansion"/"fix JZ call stack bug" rebuilt these test areas and dropped the apply-writes steps.
+
+**2. aevor-api: 2 failures** — `grpc_submits_a_real_slash_that_takes_effect_on_the_real_node` + rest twin. These run the Slash tx against the REAL node pipeline, which now includes C-35(a) reporter credit. Fix spec: read the test's assertions — likely (a) the reporter's wallet needs mirror-funding in the API harness (C-37 class), or (b) an assertion predates reporter credit and must be updated to the successor property (reporter balance +penalty). Record whichever as a semantic contract change, per discipline.
+
+**3. aevor-cli validator::tests: 3 intermittent (fixed this session, verify x3 next run):** root cause = `std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", …)` racing between parallel test threads — process-global state; a create-then-reload test could reload under another test's passphrase and silently generate a fresh identity. Fixed by a module-level `PASSPHRASE_LOCK` held for each passphrase-sensitive test's whole body (3 tests wrapped). NOTE: the lock covers the SETTING tests; any test that CALLS `load_or_generate_wallet` without holding the lock can still observe a racing passphrase — if flakes persist, extend the lock to all keystore-touching tests in the binary.
+
+**Also landed this turn:** Cargo.toml `[profile.dev]/[profile.test] debug = "line-tables-only"` — memory-pressure hardening after the machine froze during a workspace build (7.6GB RAM; full-DWARF links were the driver; owner's OOM log shows prior kills). Backtraces keep file:line. Build-config only, no semantic effect; full-DEBUG escape hatch documented in the comment. Workspace sweeps on this machine: always `-j 2 --no-fail-fast`.
+
+
+## §17.228 — FULL WORKSPACE GREEN: 56/56 test binaries, 2,476 tests, 0 failures
+
+The §17.227 findings are closed, each exactly per its spec:
+
+**aevor-vm ×6 → 215/215.** Five were the ep1 apply-writes regressions — each test now drains its gate's buffer (`into_writes()` → `store.put`) at the exact point the executor's PASS 3 does, before any store inspection (owner test, read-back test, preserves-owner ×2, deploy-collision's first block). The sixth (`block_hash_at_finds_a_value_written_at_the_exact_derived_id`) was DIFFERENT and more instructive: it seeded the OBJECT domain at the **pre-p14 two-step derivation** while the instruction reads META_DOMAIN keyed by raw purpose bytes — the sibling zero-test passed **vacuously** over the same stale keying (fourth instance of that class). Reseeded via `store.put_meta(purpose)` matching production's writer exactly.
+
+**aevor-api ×2 → green.** C-20 residue in the harness itself: funded/staked `Address::from_bytes(offender.0)` while production slashes at `PublicKey(producer.0).to_address()` — slash capped at zero on an address nobody funded. Fixed with a local `offender_address()` helper + reporter pre-funding; both gRPC and REST paths now prove a real stake reduction through the real node.
+
+**aevor-cli ×3 → stable.** The `PASSPHRASE_LOCK` held across repeated full-binary runs; the three wrapped tests race no more.
+
+**Sweep discipline (recorded as standing rules):** workspace sweeps on this machine run `--jobs 2 --no-fail-fast` — the first silently stopped at the first red and alphabetically masked aevor-vm/aevor-api behind it; `-j 2` after the freeze; profiles carry `debug = "line-tables-only"`. Machine memory watched flat throughout.
+
+**FINAL STATE: `cargo test --workspace` → 56/56 binaries OK, 2,476 passed, 0 failed, REAL_EXIT=0.** Every consensus-security item from this effort is now executed-and-green at workspace scale. Remaining work is all forward-looking (§17.226's register): sh1c/rc1′ five decisions, C-36/C-31, D-6/T-E, sh5, WU-29, frontends, z23–26, ep3 hardware + Claude-MCP two-node.
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering
@@ -3637,9 +3742,9 @@ determinism & cross-platform conformance *(also in WU-12)*
 design investigation with no new code needed (this system's flat object model already provides
 delegate-call's functional goal via `ObjRead` + `CallContract`); `ea14` closed as
 `docs/guides/part03-developers/3.06-the-contract-environment.md`. Full regression, every crate this WU
-touches, including the 4 composition proofs and both real bugs they found and fixed (the fall-through bug
-in `ownership_check`/`balance_gate`, the `Emit` stack-underflow bug): `aevor-vm` 214/214, `aevor-ir`
-29/29, `aevor-execution` 116/116, `aevor-cli` 74/74, `node` 263/263 — 706 tests, zero failures) · 246+
+touches, including the 5 composition proofs and both real bugs they found and fixed (the fall-through bug
+in `ownership_check`/`balance_gate`, the `Emit` stack-underflow bug): `aevor-vm` 215/215, `aevor-ir`
+29/29, `aevor-execution` 116/116, `aevor-cli` 74/74, `node` 263/263 — 707 tests, zero failures) · 246+
 docs · every named e2e. Nothing from §15, §16, §6.4, §6.5 or §7 is
 omitted — each appears in exactly one unit. G-18 (peer-to-peer transfer) remains recorded without a fixed
 slot per its own note (§17.123) — a separate, still-open sequencing decision, not resolved by WU-23's
@@ -3930,7 +4035,10 @@ Requested explicitly: everything left to fully wire and scale `aevor-vm`, gather
 list so nothing has to be re-derived later.
 
 ### A. Connect what was just built (highest priority — the tracer exists but nothing calls it)
-| # | Item | Status |
+
+**⚠ SUPERSEDED — see `§17.212`/`§17.218`.** A1–A5 below were accurate when written (dated ~MILESTONE 66–67). `WU-23` (`§17.177`–`§17.179`) wired all five: `process_program_batch_and_trace` is called from both `EnclaveExecutor::execute_attested` and `NodeEngine`'s own batch-production path (`node/src/engine/mod.rs:3229`), merges per-lane tracers, and carries `tracer.commitment()` into the sealed attestation — confirmed by direct grep, not assumed, in `§17.212`. Marks below are left as originally written, not retroactively edited, so this file's own history of what was known when stays intact; the correction lives in the later section, per this file's established pattern (e.g. `§17.114`, `§17.118`).
+
+| # | Item | Status (as of this section's writing — see supersession note above) |
 |---|---|---|
 | A1 | Instantiate `CrossContractTracer` inside `ComposedExecutor` / `EnclaveExecutor` per batch | ☐ open |
 | A2 | Call `tracer.begin_transaction()` / `record_call()` at the actual cross-contract call sites in the interpreter | ☐ open |
@@ -8085,3 +8193,217 @@ Directly confirmed by reading code, not inferred from a commit message: `aevor-e
 **No security-relevant risk identified** (older `rustls 0.22`/`getrandom 0.2` are not known-vulnerable versions as such, just superseded), and no functional risk either — REST/gRPC/GraphQL each bind their own listening socket and don't pass values across the version boundary directly. **The cost is purely compile-time and binary size**: three axum generations, two full HTTP stacks in places, and the associated proc-macro/codegen duplication (two `syn` majors) all get compiled and linked. **Recommendation, not yet acted on:** (a) check whether a newer `tonic` release (0.12+) has migrated off `axum 0.6`/`hyper 0.14` — this alone would likely resolve root cause 1 entirely; (b) decide whether to accept `async-graphql`'s newer-generation pulls as the cost of using that crate, or evaluate an older `async-graphql` release compatible with the workspace's `thiserror = "1"`/`rand = "0.8"` pins. Neither attempted here — a dependency-version bump is a real change that needs its own build-and-full-regression verification before landing, not something to do speculatively alongside a documentation pass.
 
 **Verified separately, direct request: no Sui-branded naming remains anywhere in source code, `Cargo.toml` manifests, crate names, or file names** — confirmed by exhaustive grep across every `.rs`/`.toml` file and every filename in the tree. The only remaining "Sui" text anywhere is in `Tokenomics.md` (factual: OpenAccord/SparkPool's real external multi-chain origins), `docs/review/11_TEE_PRIVACY_AND_SUI_COMPARISON.md` (a legitimate competitive-comparison document), and scattered `CHECKLIST.md`/`CHANGELOG.md`/`docs/mainnet` narrative mentions that are either honest competitive comparisons, correctly-tracked deprecation notes ("formerly SuiStack0X", "absorbs deprecated SuiRamp + SuiTrust"), or the external Move/Aptos-Sui *chain family* name for the bridge's own adapter scope (`n7`) — which is a real external chain's real name, not an internal-naming leak, and should not be changed.
+
+## §17.217 Three genuinely new gaps confirmed by direct code reading (not present anywhere in this file before this pass), plus two flagged tensions against existing ✅ marks that are recorded, not resolved
+
+Found while independently re-verifying an external synthesis document's claims against real code, the same discipline as §17.212. Cross-checked against this file exhaustively before writing anything below — grepped for every plausible name (`Mutex<ObjectStore>`, `checked_sub`, `zero.balance.*entry`, `failed debit`, `producer.*forge`, `SIM_ATTESTATION_SEED`) and found zero prior coverage for the first three; the other two collided with existing ✅-marked tests and are recorded as tensions, not asserted as bugs.
+
+### New gap 1 — `NodeEngine::debit`'s entry-then-check ordering creates an unauthenticated storage-growth vector, confirmed via `HashMap::entry`'s real semantics against the actual quoted function body
+
+```rust
+fn debit(&mut self, account: Address, amount: Amount) -> bool {
+    let bal = self.balances.entry(account).or_insert(Amount::ZERO);
+    match bal.checked_sub(amount) {
+        Some(remaining) => { *bal = remaining; Self::persist_state_blob(...); true }
+        None => false,
+    }
+}
+```
+
+`entry(account).or_insert(Amount::ZERO)` runs *unconditionally*, before `checked_sub` can fail. For an account never seen before, a debit that fails (insufficient balance — the normal case for any never-funded address attempting to pay a fee) still leaves a genuine `Address → 0` entry in `self.balances`, even though the function returns `false` and persists nothing at that moment. The entry has no cleanup path — grepped `retain`/`prune` near any balance-related code in `node/src/engine/mod.rs`: zero hits. It rides along on the *next* successful debit by *any* account, since every successful debit persists the whole map (confirmed: this is the same call path `§17.207`'s whole-collection-blob trade-off already documents), and survives restart via `load_state_blob`.
+
+**The attack, and why it composes with an existing documented cost rather than standing alone:** an attacker signs transactions from many fresh, underfunded addresses — free, their own keys, no privilege needed. Each fails at fee debit, costs the attacker nothing, and leaves one permanent zero entry. `§17.207` already documents that every successful debit re-serializes the *entire* map, cost growing linearly with account count — that finding assumed account count grows only through genuine, funded participants. This shows it also grows through free, adversarial, never-funded submissions, meaning the per-transaction persistence cost `§17.207` flagged is inflatable by anyone, not just organic growth.
+
+**A second, separable question surfaced while tracing this, not yet resolved:** `debit()` persists `balances` immediately, per call, inside the per-transaction loop `settle_and_advance` runs. `persist_height()` is called once, at the end of `produce_attested_batch`/`apply_attested_batch`/`verify_execute_commit` (confirmed: grepped all `persist_height()` call sites — they cluster at what read as function-exit points, not per-transaction). If that reading is right, a crash between a mid-batch debit persisting and the batch's `persist_height()` running would leave `balances` reflecting a partially-processed block while `height` still shows the block hasn't been counted — and on restart, re-processing that block would re-debit the same senders. **This is stated as a hypothesis from call-site line numbers, not confirmed by tracing the full function bodies for a wrapping transactional guarantee this pass may have missed — the next step is reading `produce_attested_batch`/`apply_attested_batch`/`verify_execute_commit` in full before concluding either way.**
+
+**Fix, once confirmed:** one-line — `get` the balance first, only `entry`/insert on the success path — plus a test, `a_failed_debit_creates_no_entry`. If the atomicity question above resolves to "yes, real gap": batch the balance persist to the settlement-pass boundary (a dirty-flag, persist once per block) rather than per-transaction — this becomes a correctness fix, not merely the performance improvement it would otherwise only be.
+
+### New gap 2 — `ExecutionAttestation::seal`'s off-hardware fallback signs with a fixed, publicly-known key, with no producer-specific verification path
+
+Confirmed directly: `seal` takes `producer: aevor_core::primitives::ValidatorId` as a plain parameter (not derived from any key the caller holds) and signs with `aevor_crypto::attestation::sim_sign(&body)` when `aevor_tee::evidence::produce(&body)` returns `None` (i.e., always, off real hardware). `sim_sign` is documented as using `SIM_ATTESTATION_SEED` — `aevor-crypto/src/attestation/mod.rs`: `pub const SIM_ATTESTATION_SEED: [u8; 32] = *b"aevor-tee-simulation-attest-key!";` — a compiled-in constant, identical for every node. `verify`'s final fallback is `aevor_crypto::attestation::sim_verify(&body, &sig)`, checking the signature against this same shared key, **never against the claimed `producer`'s own identity**.
+
+Consequence: off-hardware (every current devnet/testnet default), any observer can construct a validly-signed attestation naming *any* `producer` — there is no cryptographic binding between the claimed producer field and who actually produced the batch. This is a different, narrower claim than `§17.205`'s `AttestationMode`/simulation-vs-production finding (which is about *whether* a network requires real hardware at all) — this is about whether, *within* simulation mode, the *producer identity itself* is authentic. `ValidatorId` is confirmed (separately, in `finalize_block`) to already be derivable as `Hash256(keypair.public_key_bytes())` — meaning the fix is structural rather than a new mechanism: derive `producer` from the signer's real keypair inside `seal` rather than accepting it as a caller-supplied value, and have `verify`'s fallback check the signature against `self.producer`'s own key directly, with no shared-key path at all. **Not yet checked: whether any of `register_validator`/`unstake`/the RPC self-detection path assume `validator_id`'s current derivation in a way this change would need to update alongside it** — flagged so the fix isn't landed narrower than its blast radius.
+
+### New gap 3 — `ComposedExecutor::store` is `Mutex`-wrapped, and the parallel execution pass holds the lock for the full duration of each transaction's bytecode, not just each object access
+
+Confirmed: `store: std::sync::Mutex<ObjectStore>` in `aevor-execution/src/composed/mod.rs`, with the struct's own doc claiming contention is *"real but brief (only the duration of each object access, not the whole VM execution)."* Read against the actual parallel pass: `GatedObjectStore` is constructed from the locked guard inside the `par_iter` closure, and the guard is not dropped until the closure — which runs the transaction's entire bytecode via `execute_with_objects_and_tracing` — returns. The doc's claim is the literal inverse of what the code does.
+
+Net effect: the parallel pass is `par_iter` over a fully serialized critical section. The Micro-DAG's independent set (transactions already proven pairwise conflict-free before this pass runs) executes one at a time regardless of core count. `GatedObjectStore::read`/`exists` already take `&self`, and `ObjectStore`'s backend is `StorageBackend: Send + Sync` — nothing here requires the exclusivity a `Mutex` provides; the lock guards access already proven disjoint. Fix shape: `store: ObjectStore` (no `Mutex`), reads go through shared `&ObjectStore`, writes buffer per-transaction and apply in the existing sequential final pass — no new synchronization primitive needed, since PASS-3-equivalent sequential application already exists in this function for other reasons.
+
+### Flagged tension 1 — `prior_root`/`round_base` fork-rejection: is the existing ✅ testing the right property, or a narrower one than the concern raised against it?
+
+`§17.x` marks `lane_not_forking_from_round_base_is_rejected` ✅ — a lane whose `prior_root` disagrees with the round's base is correctly rejected. An external synthesis document raised a broader concern: that the *same* mechanism used to reject a genuine fork also rejects a validator that has merely *lagged* (hasn't yet gathered a recent round), with no way to distinguish the two — meaning a transient miss becomes permanent, since the validator can never again produce a lane whose `prior_root` matches a base it no longer holds.
+
+**Not resolved this pass, deliberately.** The existing ✅ may already correctly scope "fork" as distinct from "lag" (in which case the concern is answered), or the test may prove only that mismatches are rejected without the codebase having a *separate* path for the lag case (in which case the concern stands). Given this file's own repeated pattern — "not called" turning out to mean "genuinely needed" (`§17.205`) as often as it means "correctly dead" — the discipline that applies is the same one used throughout this file: read the actual test body and the function it exercises before marking either verdict. **Recommended next step, not yet done:** read the full test and `apply_foreign_lanes`'s real rejection logic to determine whether a lagging-but-honest validator has any recovery path today, or whether recovery and fork-rejection are currently the same code path.
+
+### Flagged tension 2 — `quorum_for_lane`'s "bounded slice, full coverage": verified across validator count, not verified across TEE platform
+
+`§17.x` marks `sharded_verification_bounded_slice_full_coverage` ✅ for `aevor_dag::macro_dag::LaneAssignment::quorum_for_lane`. The same synthesis document raised a narrower, unaddressed-so-far concern: `quorum_for_lane`'s assignment is `seed % validator_count`-shaped and — on a network where validators hold different TEE trust roots (`TeeTrustRoots`'s four independently-optional fields, confirmed real) — could assign a lane to a verifier that cannot cryptographically verify *that lane's specific platform*, regardless of how evenly the *numeric* slice coverage is proven. "Full coverage" of validator indices is not the same claim as "every assigned verifier can actually check every lane it's assigned."
+
+**Not resolved this pass.** The existing test may already be checking something orthogonal to this concern (index coverage, not platform-capability), in which case both can be simultaneously true — the assignment is soundly bounded *and* platform-blind. **Recommended next step:** read `sharded_verification_bounded_slice_full_coverage`'s actual assertions and `quorum_for_lane`'s real body directly before concluding either way, rather than trusting either the ✅ mark's implied scope or the synthesis document's claim.
+
+### Status
+
+New gaps 1–3: confirmed by direct reading this pass, no prior tracking found anywhere in this file, added here rather than asserted as already covered. Tensions 1–2: explicitly *not* adjudicated — recorded as open questions with a stated next read, per this file's own standing rule against marking a verdict without checking the specific test/function rather than its name or intent.
+
+
+## §17.218 The two flagged tensions from §17.217, resolved by reading the actual test scopes and function bodies — both dissolve, neither by assertion
+
+Per this file's own rule against marking a verdict without checking the specific test rather than its name: both reads completed, both resolve cleanly, and a third question (folded in from §17.212's own stated remainder) resolves alongside them.
+
+### Tension 1 — `lane_not_forking_from_round_base_is_rejected`: resolved as history-splicing, distinct from the lag concern it was compared against
+
+This file's own scope line for the test (line 479 context) reads: *"a lane whose `att.prior_root` is a non-empty advanced state, applied at a fresh empty round base → rejected. Distinct vector: **splicing a lane built on another history**."* That is a specific, narrow claim — a lane claiming advanced state where the round genuinely started fresh/empty. It is one of seven deliberately distinct adversarial vectors listed together (framing/victim-attribution, cross-lane object double-spend, duplicate-tx-set replay, **this one**, balance forgery, cross-lane account conflict, corruption-to-slashing) — the test suite already treats these as separate concerns by design, not one undifferentiated "any mismatch is attack" claim.
+
+The concern raised against it (an honest validator that misses a round and cannot recover, because its own genuine — not spliced — prior state no longer equals the round's current base) is a **different scenario**: both sides are non-empty and both are genuine history, just temporally offset. The underlying mechanism (`if lane.attestation.prior_root != round_base`, confirmed directly in `apply_foreign_lanes`) is a single equality check that necessarily catches both cases identically, because it cannot distinguish "foreign history" from "my own history, just behind" — but this specific test only ever exercises the foreign-history case.
+
+**Resolution: no contradiction.** The ✅ is correct and must be preserved exactly — splicing rejection is a real, necessary property. The lag-recovery concern is real, separate, and **untested by anything in this file today** — confirmed by reading the test's actual scope, not inferred from its name. Read-set admissibility (the corpus's proposed replacement for the equality gate) must therefore satisfy two properties simultaneously, not one: it must still reject a lane built on genuinely foreign/incompatible state (this test's exact scenario, which should be ported forward as a regression case against the new mechanism, not merely assumed subsumed), **and** it must additionally admit a lane built on the validator's own real, if stale, history. Both need their own named test under whatever work unit builds the successor; the existing test's name and scenario should be the direct model for the first.
+
+### Tension 2 — `sharded_verification_bounded_slice_full_coverage`: resolved as lane-indexed arithmetic, silent on platform entirely
+
+This file's own scope line (the table this test sits in) reads: *"12 lanes, 6 validators, quorum 2. Every **lane** covered by exactly `quorum` validators (deterministic); each validator processes only its slice... covered==12 (every lane), total_processed==12×2..."* — the invariant is defined over **lanes**, proving a counting/arithmetic property (every lane gets exactly `quorum` verifiers, deterministically, out of the full validator set). Nothing in the test's scenario, assertion, or the surrounding description mentions TEE platform, trust roots, or any capability distinction between validators.
+
+**Resolution: no contradiction, and the concern is confirmed real.** The assignment is genuinely, correctly bounded (the ✅ stands, unmodified) **and** genuinely platform-blind (the concern stands, equally unmodified) — both are true at once, because they are claims about different properties of the same function. Platform-aware assignment (Part A / `pa1`–`pa5`) adds a *filtering* step before this exact arithmetic runs — draw the quorum from the platform-capable subset, using the identical counting logic this test already proves correct. The existing test's scenario should be re-run as a regression once filtering lands (with all 6 validators configured for one platform, it must still pass unchanged), plus new tests for the filtered case specifically.
+
+### Folded in from §17.212's own stated remainder — the hardware-attestation half, traced
+
+§17.212 explicitly declined to let the Execution-DAG closure imply anything about hardware attestation, and named the exact trace needed: does the sealing path call `aevor_tee::evidence::detect_platform()`/gather genuine hardware evidence, or only bind commitments? Answerable directly from what this session's own code reading already established, without new investigation:
+
+- **`NodeEngine`'s live path** — `ExecutionAttestation::seal` (used by `produce_attested_batch`, the actual block-production entry point) calls `aevor_tee::evidence::produce(&body)`, which is documented to bind real hardware evidence when the machine provides it and return `None` off-hardware — confirmed as the **same** real detection path `§17.205` already established as the codebase's one genuine hardware-detection mechanism. On real hardware, this path produces genuinely hardware-rooted attestation.
+- **`EnclaveExecutor`'s own sealing** — already separately confirmed by this file (MILESTONE 86's own record, and the `sim_sign`/"unconditionally simulation-only… even on real hardware" language elsewhere in this file) to **never** produce hardware-rooted attestation, regardless of what hardware is present. This is a distinct, pre-existing, already-known limitation of that specific path.
+
+**Both paths call the wired `process_program_batch_and_trace`, so the Execution-DAG closure is genuinely identical for both** — but their attestation *fidelity* is not, and §17.212 was right to insist these be stated separately rather than bundled. Public docs should say: Execution DAG wired on both production paths; hardware-attestation fidelity is real on the `NodeEngine`/`ExecutionAttestation` path (present when hardware is), and simulation-only unconditionally on `EnclaveExecutor`'s own path (a separate, already-tracked limitation, not newly discovered here).
+
+### Crash-atomicity trace (queued in §17.217) — resolved as safe by construction, one liveness question left open
+
+Read `check_and_apply_nonces` and `produce_attested_batch`'s real call order directly, rather than reasoning from line-number proximity alone. The actual sequence inside `produce_attested_batch`: `check_and_apply_nonces` (persists `tx_nonces` immediately, unconditionally before any execution, as an admission gate) → execution → `settle_and_advance` (persists `balances` per successful debit, mid-processing) → `persist_height()` (once, last).
+
+This is the safe ordering the queued trace needed to confirm: **nonces persist before both balances and height, not after.** Consequence: if a crash lands anywhere between nonce-persistence and height-persistence, the surviving `tx_nonces` state already reflects the batch's transactions. On restart, re-attempting the same block re-runs `check_and_apply_nonces` against that already-advanced nonce state — every transaction in the retried batch satisfies `nonce <= last` and is dropped as a genuine replay, exactly the path already proven correct by this file's own `duplicate_transaction_set_across_lanes_is_rejected`-adjacent replay tests. **No double-debit is possible via this window** — the same mechanism that defends against intentional replay incidentally defends against this crash-recovery case too.
+
+**What this does not resolve, and is recorded as a separate, lesser, liveness-only question:** whether `persist_height()` still runs (advancing height past the crashed block) when every transaction in a retry is dropped as a replay, or whether the engine stalls at the pre-crash height indefinitely. This affects only *progress after a crash*, never *correctness* — no path was found by which this ordering produces an incorrect balance. Not chased further this pass; flagged so a future read knows exactly what's left rather than re-deriving the whole trace.
+
+**New gap 1 from §17.217 (`debit`'s zero-entry) is therefore fully independent of this finding** — the crash-atomicity fear that would have made batching a *correctness* fix rather than a *performance* one does not materialize; the zero-entry storage-growth vector stands on its own and is unaffected by this resolution.
+
+### BLS identity-binding — genuinely inconclusive, not folded in as "probably already covered"
+
+Searched directly for any registration step binding a BLS public key to an attested validator identity (`SignedBls*`, `register*bls*`, `bls*regist*`): zero hits anywhere in the workspace outside test scaffolding. `register_validator` — the real validator-promotion path — has no BLS-specific logic at all; it stakes and promotes role/status via `addr == Address::from_bytes(self.validator_id.0)`, the **same comparison §17.217's New Gap 2 already flags as D-9-dependent** (confirmed a second, independent time reading this function directly).
+
+**Resolution: the efficient fold-in proposed against this file is not yet earned.** No evidence was found either confirming or ruling out identity-bound BLS registration — the honest state is "unknown, not yet traced," not "probably sufficient." Remains queued as its own read inside whatever work unit takes up producer-identity binding, rather than assumed resolved.
+
+
+## §17.219 Verification session — D-9 through C-21/27/28, honest CODE/E2E status per item, nothing marked done without a real check behind it
+
+Everything below is CODE: ☑ compile-verified (`cargo check -p node --tests`, clean, confirmed directly this session) — E2E: ☐ not yet run — DOCS: ☐ not yet written, unless stated otherwise. Per this file's own rule: a work unit is done only when all three rows are ☑; nothing here claims that.
+
+**D-9 (producer authenticity).** CODE ☑ (compiled clean, 254/263 `node --lib` passed at the time — the 9 failures were later diagnosed as a downstream test-helper bug, not a D-9 defect, and 6 of them fixed this session — see below). `seal`/`verify` derive producer from the signer's real key, no shared-secret fallback. Three self-check sites (`register_validator`, `unstake`, `NodeServer`) fixed to `attestation_address()`. DOCS ☐.
+
+**A real, separate production bug found and fixed while chasing D-9's test failures:** `apply_slashing_evidence` (2 sites) and `apply_staking_transactions`'s Slash path (1 site) converted `SlashingEvidence.offender` to an `Address` via `Address::from_bytes(offender.0)` — the exact "treat key bytes as address" pattern D-9 eliminated everywhere else, missed because it's a *conversion* site, not a *comparison* site (D-9's own hazard list only enumerated comparisons). Post-D-9 this silently looked up the wrong address, capping every slash penalty at zero regardless of severity. Fixed via `PublicKey(offender.0).to_address()`, confirmed identical to `derive_address` for Ed25519. CODE ☑.
+
+**`debit()`, `D-4`, `ep1`, `sh1`, `p14`, `ep5.5/6/7`, `rc3` (core), `rc10+rc4+rc11`.** All CODE ☑ (compiled clean at various checkpoints this session). E2E ☐ for all. DOCS ☐ for all. See prior CHECKSUMS.txt content (this session's archives) for the full per-item detail — not re-derived here to avoid duplication this file already forbids.
+
+**rc10's completion condition — `read_commitment` binding check.** Confirmed missing from `apply_attested_batch` (present in `apply_foreign_lanes`, absent here) by direct grep before adding it. Fixed, both paths now recompute-and-compare. CODE ☑. This closes the semantic-item-#1 gap this session's own earlier turns flagged as the longest-standing open question.
+
+**C-21 (unbonding state-sync gap) — full unit, now genuinely complete, not partial.** `unbondings: Vec<(Address, u128, u64)>` added to `StateDelta`; `unbonding_commitment()` added; `ExecutionAttestation` gained the field (`#[serde(default)]`); `body()`/`seal()`/`verify()`/`check_measurement()` extended to the new 14-argument shape (still inside unreleased v6 — no further version bump); binding checks added in both verification paths; `conservation_report`/`ConservationReport` extended with `unbonding_delta` (a sum of newly-created escrow amounts, not a delta-of-priors, since these are additions not modifications); `produce_attested_batch` populates `unbondings` via a length-based diff against a pre-batch snapshot (confirmed safe: `unstake()` only ever `.push()`es, verified by direct read).
+
+**A gap in this session's own C-21 work, found and fixed before archiving:** the ship+verify halves were built first, but `apply_owned_delta` and `apply_attested_batch`'s inline application logic did NOT actually apply `unbondings` into `self.unbonding` at all — meaning a verifier would correctly *check* the commitment but never *apply* the entries, leaving its own unbonding state permanently uninformed. Found by re-reading `apply_owned_delta`'s signature directly (it took no `unbondings` parameter) rather than assuming the ship+verify work was sufficient. Fixed: parameter added, applied with the same ownership-gating every other field here uses, both call sites updated (`apply_owned_delta` in two lane-processing sites, plus `apply_attested_batch`'s own inline block). CODE ☑.
+
+**Consequence, resolved rather than left open:** the unbonding-*maturity*-credit question (does the eventual escrow→balance credit need its own delta field?) resolves to **no** — `process_matured_unbonding()` is a pure function of `(self.unbonding, self.height)`, confirmed called on all four real code paths (producer and both verifier paths), and both inputs are now genuinely synchronized across validators (unbonding via the fix above, height via existing agreed state) — so every validator independently computes the identical maturity credit without needing it shipped separately.
+
+**C-26 (staking is genuinely feeless) — confirmed, not fixed, deliberately.** `self.stake()` charges no fee at all; the interception path bypasses `settle_and_advance` (the only fee-collection point) entirely. This contradicts the byte-fair economics principle (every transaction pays 100 + 1/byte). Two options, not resolved here: charge fees on interceptions (natural fix point: alongside the rc1a/sh2 restructuring, since that work already touches this exact path), or document the exemption deliberately with its own rationale. **Decision needed, not a code task** — recorded here so it isn't silently absorbed into "staking already works."
+
+**C-27 (does `delta.delegations` capture `delegate_stake`'s effect?) — checked, resolved favorably, no bug.** `delegate_stake` calls `self.stake()` (correctly captured by the existing balance/stake merge) and `self.delegations.insert()`; `delta.delegations` is built directly from `staking_results`, the same correct, complete source `stakes` already used — never subject to the two-source bug `balances` had. Confirmed by direct read of `delegate_stake`'s body and the `delegations` Vec's construction site.
+
+**rc4's five completion conditions (from the prior two sessions' adjudications) — status:**
+1. Reads binding — ☑ closed (above).
+2. Unbondings binding — ☑ closed (above).
+3. Δdelegations pre-arm — ☑ resolved, no term needed (C-27).
+4. Fee question — ☑ answered (C-26), decision still owed.
+5. Producer-side self-check — ☑ implemented, as a permanent diagnostic-only layer (`tracing::error!`, never a hard failure — a bug in the self-check itself must never be able to halt production, which would be strictly worse than the gap it exists to catch). Runs against a pre-batch snapshot of balances/stakes taken at function entry, since by the point the delta is built the producer's own live state has already moved past "prior."
+
+### Still genuinely open, not attempted this pass, listed precisely rather than rounded up
+
+- **Slash penalty destination.** Currently a pure burn (stake removed, nothing credited anywhere) — will fail conservation the same way staking originally did, for the same reason (value leaves `stakes` with nothing shipped to cancel it). The clean fix (credit the reporter, ship it, no new formula term) needs the reporter's address threaded into the balance-merge machinery, which the current merge (keyed off `staking_results`' `Accepted` entries only) doesn't yet support. Not rushed — flagged precisely rather than half-fixed.
+- **rc1a+sh2 for deploy/upgrade** (only staking's balance-capture was fixed this session; deploy/upgrade not checked for the same gap).
+- **rc3's registry-derived topology** — the core admission rule is real; deriving `own_validator_index`/`validator_count` from the agreed validator registry (rather than orchestrator-supplied socket-address-adjacent data, correctly left unwired per this session's own judgment) is unstarted.
+- **Semantic items #2–#4** (p14 key-form identity, per-height block-hash key survival, `block_hash_at`/`events_for` reader paths) — never yet exercised by any run this session.
+- **Semantic item #5** (ep5.7's failure shape — reject-lane vs error-round — across all three entry points, including the sharded path) — not traced this pass.
+- **Semantic item #6** (ep1's `Err` arm — confirm buffered writes are genuinely discarded, not applied) — not re-verified this pass.
+- **sh4** (real per-platform `max_tee_slots`), **sh5** (Ed25519 batch verification — confirmed not to exist under any name, needs building from scratch, not wiring), **D-15's** last two accessor reads (`DeployFromMemory`/`BlockHashAt`'s real push counts).
+- **Whitepaper precision** — the three previously-confirmed-absent caveats, plus a new one this session's C-26 finding requires (§9.2's "every transaction pays 100+1/byte" is currently false for staking/unstaking/delegation/slash).
+- **Category 3** (`code_registry_wiring_tests`, 4 failures) — not triaged this pass.
+- **`sh1c`+`rc1'`+`pa1-5`** — the technical prerequisite (rc10) has landed; the five design decisions remain genuinely open, awaiting explicit approval, not guessed at.
+
+### D.1 — ledger entry, content recorded explicitly per this file's own standard
+
+**D.1 = Option 3, staged.** rc4 now (landed this session); D.2 per-account keys when account counts are real, sequenced after `p14`; Merklization of account state rides that same migration via a `BALANCE_DOMAIN`. Recorded with content, not just "decided," per this file's own standard against soft-drift ("decided" must never mean "decided, contents unknown").
+
+
+## §17.220 Semantic items #2-4: a real p14 regression found and fixed, three locations
+
+Confirmed by direct read, not assumed: `events_for_transaction`, `block_hash_at_height` (both `node/src/engine/mod.rs`), and `Instruction::BlockHashAt` (`aevor-vm/src/interpreter/mod.rs`) all called `prove_object`/`objects.read(&id)` — the OBJECT domain, which `prove` and the gated object-store's `read` both check against the Merkle tree (`self.state`). But p14's write side (`persist_block_hash`/`persist_emitted_events`, via `write_metadata_by_id`) moved this data into `META_DOMAIN` — a deliberately separate keyspace, outside the tree entirely. None of these three readers were ever updated when the write path moved. Post-p14, all three would have silently returned "not found" forever, regardless of what was actually persisted — the exact failure mode semantic item #2 (key-form identity) was written to catch, confirmed as real rather than hypothetical.
+
+Fixed: both `NodeEngine` methods now call `self.executor.metadata_object(purpose)` directly. `GatedObjectStore` gained a new `metadata_read(purpose)` method (it had none before — only object-domain operations), deliberately bypassing the read-write-set declaration gate, since chain metadata (a block hash) isn't a privacy-scoped user object a transaction declares reads over — it's unconditional public chain state, the same exemption `BlockRound`/`ChainId` already have. `BlockHashAt`'s interpreter handler rewritten to use it, dropping the now-irrelevant privacy-gate check that never applied to public chain metadata anyway.
+
+`DeployFromMemory` (checked alongside, per D-15's own flag) confirmed NOT affected — it deploys contract code, which is genuinely an object (tracked via `contract_code_object_id`, correctly in the object domain), never metadata. No fix needed; D-15's remaining concern here resolves as "checked, no issue."
+
+CODE ☑ (`cargo check -p aevor-vm --tests` and `cargo check -p node --tests`, both clean, confirmed directly). E2E ☐. This closes semantic items #2 and #4 as confirmed-and-fixed rather than confirmed-and-open; #3 (does `persist_block_hash`'s key still vary per height) was directly re-confirmed correct in the same pass (`block_hash_purpose` still includes `height.to_be_bytes()`) — no separate fix needed, it was never broken.
+
+
+## §17.221 Semantic item #5: ep5.7's failure shape, checked precisely — not a deviation, a pre-existing function-wide pattern
+
+`ep5.7`'s admission check in `apply_foreign_lanes` uses `return Err(...)` on a disallowed platform. Checked whether this is a violation of the "reject-the-lane, continue-the-round" principle (the C-3 lesson) by reading the surrounding checks directly: `lane.attestation.verify()`'s failure, `lane.producer != lane.attestation.producer`'s mismatch, and every other check in this function *all* use `return Err(...)` uniformly — confirmed by grep, not assumed. `ep5.7`'s placement is consistent with the function's own long-established pattern; it does not introduce or deviate from anything. Whether `apply_foreign_lanes` *as a whole* should be restructured from fail-fast to filter-and-continue is a real, separate, much larger architectural question — it would touch every check in the function, not just admission — and is not attempted here. Recorded as: checked, not a defect specific to ep5.7, the broader question left open and correctly scoped as its own item rather than folded into this one.
+
+Not yet checked this session: the third entry point (`apply_lane_round_sharded`) — whether it has its own admission path at all, or routes through one of the two checked here.
+
+
+## §17.222 CRITICAL: apply_lane_round — the real sharded-round entry point — was missing every check added this session
+
+Checking semantic item #5's "third entry point" question (does `apply_lane_round_sharded` have its own admission path?) traced into the most serious finding of this verification session. `apply_lane_round_sharded` delegates to `apply_lane_round` — but `apply_lane_round` is a **third, wholly independent verification path**, structurally parallel to (not calling) `apply_foreign_lanes`. It has its own attestation-verify/producer-match/prior_root-match loop, its own cross-lane conflict checks (tx_commitment/objects/balances/stakes/delegations/nonces), and its own commitment-binding checks (balance/stake/delegation/nonce/contract_code) — but confirmed by direct, complete read of the function body: **it had none of ep5.7's platform admission check, none of rc10's `read_commitment` binding or cross-lane read-write conflict check, none of C-21's `unbonding_commitment` binding, and none of rc4's conservation check at all.**
+
+Every one of these was added earlier this session to `apply_foreign_lanes` and `apply_attested_batch` only — both of which, on further check, appear to be called only from test code in this codebase today, not from the real sharded multi-validator path. Meaning: **this entire session's consensus-security work (Simulation-exclusion, read-write binding, conservation of value, unbonding sync) protected no real deployment path until this fix**, only the two functions tests happen to exercise directly.
+
+Fixed: all five missing checks added to `apply_lane_round`, following the exact patterns already proven in `apply_foreign_lanes` — platform admission in the first per-lane loop (before verification, same reasoning), the three binding checks alongside the existing commitment checks in the deterministic-order application loop, rc10's cross-lane read-write conflict tracked via a `reads_seen` set built as lanes are processed (this function's existing 2b-2f disjointness checks already guarantee no two lanes share a written object/account, so only read-vs-write hazards remain to check), and rc4's conservation checked against this validator's own live balance/stake state before each lane's `apply_owned_delta` call.
+
+CODE ☑ (`cargo check -p node --tests`, clean, confirmed directly — a 4m26s full rebuild, not a cached partial check). E2E ☐.
+
+**This should be the first thing any future session re-verifies against a real multi-validator test**, since it is now the single highest-value unverified claim in this codebase: that these five checks, freshly added and never executed, behave correctly under real concurrent lane production. The `apply_foreign_lanes`/`apply_attested_batch` versions have at least been read closely across many turns; this version has not been re-read by anyone but the one pass that just added it.
+
+
+## §17.223 This pass: sh1/C-21 interaction gap, rc1a/sh2 for deploy/upgrade checked clean, sh4 checked clean, Category 3's first real cause found and fixed
+
+**sh1/C-21 interaction gap, found and fixed.** `lane_touches_owned_state` (sh1's ownership-union filter) checked objects/balances/stakes/nonces/delegations for shard ownership, but not `unbondings` — added this session. Without it, a sharded validator could silently skip (never apply, per sh1's own design) a lane whose only owned-state effect was creating an unbonding entry for one of its accounts. CODE ☑.
+
+**rc1a/sh2 for deploy/upgrade — checked, no bug.** `apply_deploy_transactions` read in full: it never touches `self.balances` at all, only writes contract code via `self.executor.deploy_contract_code(...)`, already correctly captured through `delta.contract_code` (bound and checked). `apply_upgrade_transactions` follows "the same handled-before-not-inside way" per its own doc comment. Confirms rc1a/sh2's real scope was specifically staking's balance/stake movement, not deploy/upgrade's contract-code writes — these two interceptions never had the bug staking had.
+
+**sh4 — checked, no code bug.** `TeeSlotLimiter::acquire` returns an RAII guard (`TeeSlotGuard`) specifically so a panicking task can never leak a slot — confirmed by reading the implementation directly; "release instrumentation" is already correctly handled. The real per-platform `max_tee_slots` question (currently a flat hardcoded default of 4 for every platform) is a genuine data/configuration question needing real hardware capacity figures this session has no basis to supply — not a code defect to fix blind.
+
+**Category 3's first confirmed real cause.** `peer_platform_claim_is_consistent` had the exact same bug class already fixed once this session in `check_measurement`: its early-return only checked `tee_evidence.is_none()`, but since ep5.5 made Simulation `Some(...)`, that branch can never fire for a Simulation-sealed attestation anymore — it fell through to checking `peer.tee_platforms.contains(&Simulation)`, which fails for a peer claiming no specific platforms (exactly `a_simulation_attestation_has_no_platform_claim_to_check`'s setup). Fixed with the identical, now twice-proven pattern: an explicit `platform() == Simulation` check alongside the `None` branch. This is a real bug (not merely an outdated test premise, as originally speculated) — recorded as its own confirmed cause. The other 3 `code_registry_wiring_tests` failures were not individually traced this pass; given this module's other two tests use real (Nitro) evidence and don't exercise this code path, they likely share a different cause — possibly Category 1's conservation gate if any of them touch staking, not yet confirmed either way.
+
+**Full running list of every place this exact bug class (`ep5.5` made `tee_evidence` always `Some`, breaking an old `None`-only check) was found and fixed this session: `check_measurement` (rc10/rc4 pass) and `peer_platform_claim_is_consistent` (this pass) — worth a grep for `tee_evidence.is_none()` / `let Some(evidence) = &.*tee_evidence` across the workspace before considering this bug class closed, since two independent instances found by tracing individual test failures suggests there may be others not yet stumbled upon.**
+
+CODE ☑ for all fixes above (`cargo check -p node --tests`, clean). E2E ☐ for all.
+
+
+**Follow-up, same pass: the grep above was run.** Exactly two occurrences of `tee_evidence.is_none()`/`let Some(evidence) = &...tee_evidence` exist workspace-wide — `check_measurement` and `peer_platform_claim_is_consistent` — and both are now confirmed fixed with the explicit `platform() == Simulation` check. This bug class (ep5.5 making `tee_evidence` always `Some`, silently breaking any `None`-only early-return written before ep5.5 existed) is confirmed closed, not merely believed closed.
+
+
+## §17.224 This pass: rc3's registry-derived topology (completes rc3), whitepaper precision (C-26's caveat + the Simulation-governance addition)
+
+**rc3, completed.** `refresh_validator_topology(&mut self)` added — derives `own_validator_index`/`validator_count` from agreed state (`self.stakes`' keys, filtered to exclude `self.delegations`' keys — since delegation locks a delegator's own funds in `self.stakes` too, per `delegate_stake`'s own doc, so `self.stakes` alone conflates "staked something" with "is a validator"; excluding delegators leaves the real validator set), sorted by raw address bytes for a canonical, independently-reproducible ordering every validator derives identically from the same agreed maps. This is what the orchestrator-wiring deferral (`peer_addrs` correctly refused, since socket addresses have no canonical relationship to validator identity) was waiting for — now provided. Not auto-wired into `submit()` (would recompute the sorted set on every single transaction, wasteful) or the orchestrator (a real wiring decision about *when* to refresh — once per round/height is the natural cadence — left to whoever calls it, the same "expose correctly, don't force a wiring point under time pressure" judgment this session used for the orchestrator itself). CODE ☑ (`cargo check -p node --tests`, clean).
+
+**Whitepaper precision, two additions.** §9.2 gained the C-26 caveat: staking/delegation/unstaking/slashing-evidence transactions are currently feeless (intercepted ahead of the general fee-settlement path this section describes), stated as a known gap rather than a claimed design choice. Section 13's hardware-attestation-fidelity item gained a precise note about the permitted-platform-set governance mechanism (`ep5.6`/`ep5.7`) — a network can now explicitly exclude simulation-shaped evidence via agreed state, checked at admission before verification, without needing to wait for hardware-fidelity closure itself. Both DOCS ☑ (WHITEPAPER.md, direct edits, no code involved).
+
+### Honest final status, this being possibly the last session available
+
+**Fully closed this session, CODE ☑ throughout, none yet E2E-verified by an actual run:** D-9 (+ the slashing address-conversion bug it uncovered), debit(), D-4, ep1, sh1 (+ its C-21 interaction gap), p14 (+ the 3-location reader regression it caused, since fixed), ep5.5/6/7 (+ the twice-found `tee_evidence` Simulation gap, now confirmed closed workspace-wide by exhaustive grep), rc3 (now fully complete, registry-derived), rc10, rc4 (+ the staking balance-capture bug that was its first real catch), C-21 (unbonding, + the apply-side gap found in its own follow-up), C-26/27/28 (all resolved — one decision owed, two confirmed clean, one confirmed fixed), and — the single most important finding of the whole verification effort — **`apply_lane_round`'s complete absence of every check listed above**, now closed.
+
+**Genuinely open, precisely scoped, not attempted or only partially attempted:**
+- Slash penalty destination (currently a pure burn; the clean fix — credit the reporter — needs the reporter's address threaded into balance-merge machinery this session deliberately did not rush).
+- Category 3: one of four failures confirmed and fixed this session (`peer_platform_claim_is_consistent`); the other three not individually traced.
+- `sh5` (Ed25519 batch verification) — confirmed earlier this session not to exist under any name; needs building from scratch, not wiring.
+- `D-6`/`T-E` (transfer as objects) — needs a new `ObjTransfer` VM instruction and an ownership-authorization layer designed from scratch.
+- `sh1c`+`rc1'`+`pa1-5` — the technical prerequisite (`rc10`) has landed; the five design decisions remain genuinely open, recommended answers given twice, never explicitly approved.
+- Governance decisions (`max_validators` enforce-or-remove, `rc9`'s graduated-policy option), frontends (Move vs. Rust eDSL), `z23`-`z26` (contract-TEE bridge), `ep3` (needs real hardware) — none attempted, all genuinely need a human decision or real hardware this environment cannot supply.
+
+**If this is genuinely the last session: the single highest-value next action, whenever any further session or human review happens, is running real multi-lane, multi-validator scenarios through `apply_lane_round` specifically** — every other checked path in this codebase has been read closely across many turns by this point; that one function's new checks have been read by exactly the one pass that wrote them, this session, and have never executed once.
+

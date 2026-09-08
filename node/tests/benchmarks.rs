@@ -277,7 +277,6 @@ fn bench_state_proof_latency() {
 #[test]
 #[ignore = "benchmark; run with --ignored --nocapture --release"]
 fn bench_bls_finality_scaling() {
-    use aevor_core::primitives::Hash256;
     use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 
     println!("\n=== AEVOR BLS aggregate finality: verification cost vs committee size ===");
@@ -708,12 +707,12 @@ fn bench_multi_lane_round() {
             // validator_id via open_engine's fixed owner address), not an engine or
             // macro-DAG defect — the check itself is exactly the anti-framing
             // defense it says it is.
-            eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
+            eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
             let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
             eng.fund(sender, Amount::from_nano(u128::MAX / 2));
             let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);
             let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-            lanes.push(LaneBlock { lane_id, producer: aevor_core::primitives::Hash256([lane_id as u8; 32]), attestation, delta });
+            lanes.push(LaneBlock { lane_id, producer: attestation.producer, attestation, delta });
             let _ = std::fs::remove_file(dir.join("state.log"));
         }
         // Apply the whole round on a fresh verifier.
@@ -758,12 +757,12 @@ fn bench_sharded_verification_scaling() {
             let mut eng = open_engine(&dir);
             // Same producer-identity fix as bench_multi_lane_round: each lane's
             // engine must carry the validator_id its LaneBlock.producer claims.
-            eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
+            eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
             let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
             eng.fund(sender, Amount::from_nano(u128::MAX / 2));
             let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id as u32 * per_lane, sender);
             let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-            lanes.push(LaneBlock { lane_id: lane_id as u32, producer: aevor_core::primitives::Hash256([lane_id as u8; 32]), attestation, delta });
+            lanes.push(LaneBlock { lane_id: lane_id as u32, producer: attestation.producer, attestation, delta });
             let _ = std::fs::remove_file(dir.join("state.log"));
         }
         // Measure ONLY validator-0's assigned slice.
@@ -1145,14 +1144,14 @@ fn bench_state_sharding_scaling() {
         let dir = bench_dir("shard-scale-src");
         let mut eng = open_engine(&dir);
         // Same producer-identity fix as bench_multi_lane_round.
-        eng.set_validator_id(aevor_core::primitives::Hash256([lane_id as u8; 32]));
+        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
         eng.fund(sender, Amount::from_nano(u128::MAX / 2));
         let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);
         let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
         lanes.push(LaneBlock {
             lane_id,
-            producer: aevor_core::primitives::Hash256([lane_id as u8; 32]),
+            producer: attestation.producer,
             attestation,
             delta,
         });
@@ -1199,7 +1198,6 @@ fn bench_round_constant_breakdown() {
     // regardless: attestation verification (per lane), cross-lane conflict checks
     // (per object/account), and deterministic ordering (per lane). This isolates
     // them so we know which is worth sharding and which is noise.
-    use aevor_core::primitives::Hash256;
     use node::engine::LaneBlock;
     let per_lane = 2000u32;
     let lanes_n = 8u32;
@@ -1209,7 +1207,7 @@ fn bench_round_constant_breakdown() {
         let wallet = Ed25519KeyPair::from_seed([(lane_id + 1) as u8; 32]);
         let dir = bench_dir("brk-src");
         let mut eng = open_engine(&dir);
-        eng.set_validator_id(Hash256([lane_id as u8; 32]));
+        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
         eng.fund(sender, Amount::from_nano(u128::MAX / 2));
         let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);
@@ -1275,7 +1273,6 @@ fn bench_round_constant_breakdown() {
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 fn bench_sharded_conflict_checking() {
     // The payoff for sharding the one per-round cost that scales with objects.
-    use aevor_core::primitives::Hash256;
     use node::engine::LaneBlock;
     use node::sharding::ShardingMode;
     let per_lane = 2000u32;
@@ -1286,7 +1283,7 @@ fn bench_sharded_conflict_checking() {
         let wallet = Ed25519KeyPair::from_seed([(lane_id + 1) as u8; 32]);
         let dir = bench_dir("scc-src");
         let mut eng = open_engine(&dir);
-        eng.set_validator_id(Hash256([lane_id as u8; 32]));
+        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
         eng.fund(sender, Amount::from_nano(u128::MAX / 2));
         let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);
@@ -1326,7 +1323,6 @@ fn bench_monolithic_apply_breakdown() {
     // What dominates apply for a MONOLITHIC validator (the production default)?
     // Sharding divides storage; but if a deployment stays monolithic, which cost
     // should be attacked, and does the object-space partition help there too?
-    use aevor_core::primitives::Hash256;
     use node::engine::LaneBlock;
     let per_lane = 2000u32;
     let lanes_n = 8u32;
@@ -1336,7 +1332,7 @@ fn bench_monolithic_apply_breakdown() {
         let wallet = Ed25519KeyPair::from_seed([(lane_id + 1) as u8; 32]);
         let dir = bench_dir("mono-brk-src");
         let mut eng = open_engine(&dir);
-        eng.set_validator_id(Hash256([lane_id as u8; 32]));
+        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender = Address::from_bytes([(lane_id as u8).wrapping_add(1); 32]);
         eng.fund(sender, Amount::from_nano(u128::MAX / 2));
         let txs = disjoint_batch_offset_from(&wallet, per_lane, lane_id * per_lane, sender);

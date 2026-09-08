@@ -54,6 +54,28 @@ impl std::fmt::Debug for EncryptionKey {
 /// A decryption key — alias for `EncryptionKey` (symmetric cipher).
 pub type DecryptionKey = EncryptionKey;
 
+/// Which symmetric cipher encrypted an [`EncryptedData`] (sh3) — recorded at
+/// encryption time, not re-detected at decryption time. This distinction
+/// matters: encryption may run on a different machine than decryption (a
+/// keystore file moves with its owner), so decrypt must dispatch on what was
+/// *actually used*, never on the current machine's own hardware capability,
+/// or a file encrypted with AES-NI on one machine would fail to decrypt on
+/// a machine without it, and vice versa.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CipherKind {
+    /// Every `EncryptedData` value that existed before this field did was,
+    /// unconditionally, ChaCha20-Poly1305 — the only cipher ever called in
+    /// this codebase's history until this fix. `#[default]` so
+    /// `#[serde(default)]` on the struct field below deserializes an
+    /// old-format file (with no `cipher` field at all) as this variant,
+    /// which is the historically correct answer, not a guess.
+    #[default]
+    ChaCha20Poly1305,
+    /// Preferred when the encrypting machine's hardware provides AES-NI
+    /// (`aevor_crypto::acceleration::capabilities().prefer_aes()`).
+    Aes256Gcm,
+}
+
 /// Encrypted data with authentication tag and nonce.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncryptedData {
@@ -63,6 +85,12 @@ pub struct EncryptedData {
     pub auth_tag: AuthTag,
     /// Nonce used during encryption (12 bytes).
     pub nonce: Nonce,
+    /// Which cipher actually produced this ciphertext (sh3). `#[serde(default)]`
+    /// so a value serialized before this field existed deserializes as
+    /// `ChaCha20Poly1305` — the only cipher ever used before this fix, not a
+    /// guess.
+    #[serde(default)]
+    pub cipher: CipherKind,
 }
 
 /// ChaCha20-Poly1305 AEAD cipher.
@@ -96,7 +124,7 @@ impl ChaCha20Poly1305Cipher {
         let mut auth_tag = [0u8; 16];
         auth_tag.copy_from_slice(&tag);
 
-        Ok(EncryptedData { ciphertext: buffer, auth_tag: AuthTag(auth_tag), nonce })
+        Ok(EncryptedData { ciphertext: buffer, auth_tag: AuthTag(auth_tag), nonce, cipher: CipherKind::ChaCha20Poly1305 })
     }
 
     /// Decrypt ciphertext and verify authentication tag.
@@ -156,7 +184,7 @@ impl AesGcmCipher {
         let mut auth_tag = [0u8; 16];
         auth_tag.copy_from_slice(&tag);
 
-        Ok(EncryptedData { ciphertext: buffer, auth_tag: AuthTag(auth_tag), nonce })
+        Ok(EncryptedData { ciphertext: buffer, auth_tag: AuthTag(auth_tag), nonce, cipher: CipherKind::Aes256Gcm })
     }
 
     /// Decrypt ciphertext and verify authentication tag.

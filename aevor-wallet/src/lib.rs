@@ -368,6 +368,19 @@ struct KeystoreFile {
     nonce: String,
     ciphertext: String,
     tag: String,
+    /// Which symmetric cipher actually encrypted this file (sh3) — read at
+    /// load time to select the matching decrypt call, never re-detected
+    /// from the *loading* machine's own hardware, since a keystore file
+    /// moves with its owner and may be decrypted on different hardware
+    /// than encrypted it. `#[serde(default)]` so a file written before
+    /// this field existed deserializes as `"chacha20poly1305"` — the only
+    /// cipher this wallet ever used before this fix, not a guess.
+    #[serde(default = "default_keystore_cipher")]
+    cipher: String,
+}
+
+fn default_keystore_cipher() -> String {
+    "chacha20poly1305".to_string()
 }
 
 const KEYSTORE_VERSION: u32 = 1;
@@ -392,7 +405,7 @@ impl Keystore {
     /// Returns an error if entropy generation, key derivation, encryption, or the
     /// filesystem write fails.
     pub fn save(wallet: &Wallet, passphrase: &str, path: &std::path::Path) -> WalletResult<()> {
-        use aevor_crypto::encryption::{ChaCha20Poly1305Cipher, EncryptionKey};
+        use aevor_crypto::encryption::{AesGcmCipher, ChaCha20Poly1305Cipher, EncryptionKey};
 
         let mut salt = [0u8; 16];
         getrandom::getrandom(&mut salt).map_err(|e| WalletError::Entropy(e.to_string()))?;
@@ -401,8 +414,25 @@ impl Keystore {
         // The cipher generates its own nonce, which is returned alongside the
         // ciphertext and stored so decryption can reproduce it.
         let secret = wallet.secret_bytes();
-        let encrypted = ChaCha20Poly1305Cipher::encrypt(&key, &secret, &[])
-            .map_err(|e| WalletError::KeyDerivation(e.to_string()))?;
+        // sh3: prefer AES-256-GCM when this machine's hardware provides
+        // AES-NI, otherwise ChaCha20-Poly1305 — the choice this codebase's
+        // own doc comments on both ciphers already specified but nothing
+        // ever consulted. Which cipher was actually used is recorded in
+        // `cipher` below, read back at load time, so decryption dispatches
+        // on what encryption really did, never on the loading machine's own
+        // (possibly different) hardware.
+        let use_aes = aevor_crypto::acceleration::capabilities().prefer_aes();
+        let (encrypted, cipher_name) = if use_aes {
+            (
+                AesGcmCipher::encrypt(&key, &secret, &[]).map_err(|e| WalletError::KeyDerivation(e.to_string()))?,
+                "aes256gcm",
+            )
+        } else {
+            (
+                ChaCha20Poly1305Cipher::encrypt(&key, &secret, &[]).map_err(|e| WalletError::KeyDerivation(e.to_string()))?,
+                "chacha20poly1305",
+            )
+        };
 
         let file = KeystoreFile {
             version: KEYSTORE_VERSION,
@@ -413,6 +443,7 @@ impl Keystore {
             nonce: hex::encode(encrypted.nonce.0),
             ciphertext: hex::encode(&encrypted.ciphertext),
             tag: hex::encode(encrypted.auth_tag.0),
+            cipher: cipher_name.to_string(),
         };
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| WalletError::Format(e.to_string()))?;
@@ -458,9 +489,25 @@ impl Keystore {
             ciphertext: unhex(&file.ciphertext, "ciphertext")?,
             nonce: CipherNonce::from_bytes(nonce_bytes),
             auth_tag: AuthTag(tag_bytes),
+            // The cipher variant here is cosmetic for this construction —
+            // dispatch below reads `file.cipher` directly, never this
+            // struct's own tag, since that's what makes decryption correct
+            // on hardware different from whatever encrypted the file.
+            cipher: aevor_crypto::encryption::CipherKind::default(),
         };
-        let secret = ChaCha20Poly1305Cipher::decrypt(&key, &encrypted, &[])
-            .map_err(|_| WalletError::Decryption)?;
+        // sh3: dispatch on what encryption actually recorded (`file.cipher`),
+        // never on this machine's own hardware capability — a keystore
+        // moves with its owner and may be decrypted on different hardware
+        // than encrypted it. Unrecognized values fall back to ChaCha20 —
+        // the pre-sh3 universal default — rather than failing outright,
+        // matching the same "empty/default means the old behavior" pattern
+        // `#[serde(default)]` already establishes for the field itself.
+        let secret = if file.cipher == "aes256gcm" {
+            aevor_crypto::encryption::AesGcmCipher::decrypt(&key, &encrypted, &[])
+        } else {
+            ChaCha20Poly1305Cipher::decrypt(&key, &encrypted, &[])
+        }
+        .map_err(|_| WalletError::Decryption)?;
         let scheme = Scheme::parse(&file.scheme)
             .map_err(|e| WalletError::Format(e.to_string()))?;
         Wallet::from_secret_bytes(scheme, &secret)

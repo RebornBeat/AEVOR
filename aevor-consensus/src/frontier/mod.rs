@@ -53,7 +53,7 @@ impl UncorruptedFrontierVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::{BlockHash, BlockHeight, Hash256, ValidatorWeight};
+    use aevor_core::primitives::{BlockHeight, Hash256, ValidatorWeight};
     use aevor_core::consensus::{ConsensusTimestamp, SecurityLevel};
     use aevor_core::state::UncorruptedFrontier;
     use aevor_core::storage::MerkleRoot;

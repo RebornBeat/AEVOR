@@ -239,6 +239,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
     b"code_registry",
     b"trust_roots",
     b"tee_allocator",
+    b"permitted_platforms",
 ];
 
 /// The running node: real subsystems, composed.
@@ -317,6 +318,33 @@ pub struct NodeEngine {
     /// zero is the honest "no policy configured yet" starting point, not a
     /// vulnerability).
     min_validator_stake: Amount,
+    /// Which TEE platforms this network accepts lanes from (ep5.6) —
+    /// agreed engine state, not local config (`require_production`'s old
+    /// disconnected chain, `§17.205`, was exactly the class of bug this
+    /// avoids: a per-node value deciding lane validity forks the network by
+    /// configuration divergence, no attacker needed). Empty means
+    /// unrestricted — every platform including `Simulation` is permitted —
+    /// matching `min_validator_stake`'s own "zero is the honest
+    /// no-policy-set-yet default, not a vulnerability" precedent. A real
+    /// deployment sets this explicitly at genesis to exclude `Simulation`;
+    /// nothing does that automatically.
+    permitted_platforms: std::collections::HashSet<aevor_core::tee::TeePlatform>,
+    /// This validator's own index into the deterministic producer-assignment
+    /// window (rc3) — `H(sender) mod validator_count == own_validator_index`
+    /// is the rule `submit` enforces. Defaults to 0 with `validator_count`
+    /// defaulting to 1 (below), so `H(sender) mod 1 == 0` is unconditionally
+    /// true for every sender — a solo/monolithic node's default behavior is
+    /// unaffected, matching the "permissive by default" precedent every
+    /// other consensus-relevant field here already sets.
+    own_validator_index: usize,
+    /// Total validator count for the same rc3 rule. **Not persisted** —
+    /// unlike `permitted_platforms`/`min_validator_stake`, this is not a
+    /// value validators must *agree* on to avoid a fork; it only decides
+    /// which sender's transactions *this* node accepts at admission, a
+    /// purely local routing question. A wrong/stale value here misroutes
+    /// submissions (rejected, resubmit elsewhere), it does not cause any
+    /// validator to disagree with another about consensus state.
+    validator_count: usize,
     /// The unbonding period `NodeServer`'s staking RPC applies (§17.150) —
     /// a server-side POLICY value, never something a client requests (a
     /// client cannot pick its own unbonding period). Matches
@@ -372,6 +400,14 @@ pub struct NodeEngine {
     /// This validator's consensus identity, bound into every attestation it seals
     /// so its lanes cannot be re-attributed by an attacker.
     validator_id: aevor_core::primitives::ValidatorId,
+    /// The Ed25519 keypair this validator seals attestations with (D-9).
+    ///
+    /// **Invariant: `validator_id` is always `Hash256(attestation_key.public_key_bytes())`.**
+    /// Maintained by construction — [`Self::set_attestation_key`] is the only
+    /// way to change either, and derives `validator_id` from the key — so a
+    /// lane's claimed producer and the key that actually signed for it can
+    /// never disagree.
+    attestation_key: aevor_crypto::signatures::Ed25519KeyPair,
     /// Wraps real execution so it runs *through* the runtime, not merely
     /// alongside it (§17.136/§17.137's still-open item, now closed) — the
     /// same discipline `aevor-execution::enclave::EnclaveExecutor` already
@@ -422,7 +458,7 @@ pub struct NodeEngine {
     /// this is the actual "which platform is this node" record that other
     /// validators would check a peer's registration against.
     ///
-    /// Kept in sync with `validator_id` (see [`Self::set_validator_id`]) —
+    /// Kept in sync with `validator_id` (see [`Self::set_attestation_key`]) —
     /// two fields for the same identity would be a bug waiting to diverge.
     validator_info: aevor_core::validator::ValidatorInfo,
 }
@@ -431,6 +467,71 @@ pub struct NodeEngine {
 /// without re-executing: object writes (committed to the state root) plus the
 /// per-account balance changes from fee settlement. Balances are applied to the
 /// in-memory ledger (cheap `HashMap` writes) and committed via a single hash in
+/// Full breakdown of a [`StateDelta::conservation_report`] computation
+/// (rc4) — permanent operational diagnostics, not a debug-only aid: a
+/// validator that rejects a block for non-conservation must be able to say
+/// *why*, with numbers, since the alternative is re-deriving this by hand
+/// against a live network. `holds()` is the pass/fail the caller acts on;
+/// `Display`-ing the whole report is what goes into the rejection reason.
+#[derive(Debug, Clone)]
+pub struct ConservationReport {
+    /// rc4 hardening (found by the e2e suite): the signed `total` below
+    /// clamps through i128, so balances beyond i128::MAX — the e2e harness's
+    /// own `u128::MAX / 2` genesis funding sits EXACTLY at that boundary —
+    /// computed false deltas: a real fee movement printed as "Δ=0" and a
+    /// conserving delta was rejected. These two accumulators are the EXACT
+    /// invariant in u128 sign-split form: every increase (balance/stake/
+    /// unbonding credits, settled fees) sums into `inflow`; every decrease
+    /// (debits, issuance) into `outflow`. Conservation holds iff equal.
+    pub inflow: u128,
+    pub outflow: u128,
+    /// True if any accumulator saturated — fail-closed: `holds` is false,
+    /// never silently approximate.
+    pub saturated: bool,
+    /// Σ(new_balance − prior_balance) across every address in the delta.
+    pub balance_delta: i128,
+    /// Σ(new_stake − prior_stake) across every address in the delta.
+    pub stake_delta: i128,
+    /// Σ(escrowed amount) across every newly-created unbonding entry in the
+    /// delta (C-21) — an addition, not a delta-of-priors, since these are
+    /// new entries, not modifications to an existing total.
+    pub unbonding_delta: i128,
+    pub settled_fees: u128,
+    pub issuance: u128,
+    /// `balance_delta + stake_delta + settled_fees - issuance` — zero iff
+    /// conservation holds.
+    pub total: i128,
+    /// Per-address (prior, new, delta) for every balance change, in delta
+    /// order — the first thing to read when `total != 0`.
+    pub balance_breakdown: Vec<(Address, u128, u128, i128)>,
+    /// Per-address (prior, new, delta) for every stake change.
+    pub stake_breakdown: Vec<(Address, u128, u128, i128)>,
+}
+
+impl ConservationReport {
+    #[must_use]
+    pub fn holds(&self) -> bool {
+        !self.saturated && self.inflow == self.outflow
+    }
+}
+
+impl std::fmt::Display for ConservationReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "conservation total={} (balance_delta={}, stake_delta={}, unbonding_delta={}, settled_fees={}, issuance={})",
+            self.total, self.balance_delta, self.stake_delta, self.unbonding_delta, self.settled_fees, self.issuance
+        )?;
+        for (addr, prior, new, d) in &self.balance_breakdown {
+            writeln!(f, "  balance {addr:?}: prior={prior} new={new} Δ={d}")?;
+        }
+        for (addr, prior, new, d) in &self.stake_breakdown {
+            writeln!(f, "  stake {addr:?}: prior={prior} new={new} Δ={d}")?;
+        }
+        Ok(())
+    }
+}
+
 /// the attestation body — NOT into the Merkle state root — so verifiers stay
 /// balance-consistent without the per-insert Merkle cost that root commitment
 /// would impose (measured at +112–136% on the verify path).
@@ -500,6 +601,26 @@ pub struct StateDelta {
     /// `Monolithic` one, since `apply_owned_delta` previously had no path
     /// into `self.executor` at all.
     pub contract_code: Vec<(ObjectId, Vec<u8>, Address)>,
+    /// Object ids this lane's transactions declared as **reads** (rc10) —
+    /// distinct from `objects`, which carries only writes. Enables
+    /// cross-lane read-write conflict detection: two lanes writing
+    /// different objects are not necessarily safe to both apply if one
+    /// *read* what the other *writes* — `StateDelta` carried writes only
+    /// before this, which was sound only because every lane shared a
+    /// common `prior_root` fork point (snapshot isolation over that
+    /// point). Committed via [`Self::read_commitment`], the same pattern
+    /// as every other field here.
+    pub reads: Vec<ObjectId>,
+    /// Addresses with stake mid-withdrawal this delta touches, as
+    /// `(address, escrowed_amount, release_height)` (C-21) — closes a real
+    /// state-sync gap: `unbonding` was, until this field existed, a
+    /// `NodeEngine`-only field never carried in `StateDelta` at all, so a
+    /// verifying validator had no path to learn that another producer's
+    /// unstake moved value `stakes → unbonding` — only that stake
+    /// decreased, with nothing to account for where it went. Committed via
+    /// [`Self::unbonding_commitment`], the same pattern as every other
+    /// field here.
+    pub unbondings: Vec<(Address, u128, u64)>,
 }
 
 impl StateDelta {
@@ -514,6 +635,159 @@ impl StateDelta {
             h.update(&amt.to_le_bytes());
         }
         h.finalize().0 .0
+    }
+
+    /// BLAKE3 commitment over declared reads (rc10) — same pattern as
+    /// [`Self::balance_commitment`], over object ids rather than
+    /// address/amount pairs.
+    #[must_use]
+    pub fn read_commitment(reads: &[ObjectId]) -> [u8; 32] {
+        let mut h = Blake3Hasher::new();
+        for id in reads {
+            h.update(&id.as_hash().0);
+        }
+        h.finalize().0 .0
+    }
+
+    /// BLAKE3 commitment over unbonding entries (C-21) — same pattern as
+    /// every other commitment here.
+    #[must_use]
+    pub fn unbonding_commitment(unbondings: &[(Address, u128, u64)]) -> [u8; 32] {
+        let mut h = Blake3Hasher::new();
+        for (addr, amount, release_height) in unbondings {
+            h.update(&addr.0);
+            h.update(&amount.to_le_bytes());
+            h.update(&release_height.to_le_bytes());
+        }
+        h.finalize().0 .0
+    }
+
+    /// Whether this delta is consistent with conservation of value (rc4):
+    /// `Σ(Δbalances) + Σ(Δstakes) + settled_fees == 0` at any height past
+    /// genesis, since balance changes exactly three ways on a running
+    /// chain — fees (debited from a sender into `validator_reward`, a
+    /// separate field not carried in `balances`), staking (moves value
+    /// between `balances` and `stakes`, both carried here), and genesis
+    /// funding (`fund()` already returns `false` at any `height != 0`, so
+    /// there is no minting primitive on a running chain — `issuance` is
+    /// carried for completeness and is always `0` today, not because the
+    /// check assumes it, but because nothing produces a nonzero value).
+    ///
+    /// **⚠ Confirmed incomplete, live investigation:** `unbonding` (stake
+    /// mid-withdrawal, escrowed but not yet released to `balances`) is a
+    /// `NodeEngine`-only field — never carried in `StateDelta` at all. An
+    /// unstake moves value `stakes → unbonding`, which this formula cannot
+    /// see: it observes only the `stakes` decrease, with nothing to cancel
+    /// it, so a genuine, correct unstake will show a residual imbalance
+    /// here until `unbonding` deltas are threaded into the shipped delta
+    /// (a real state-sync gap beyond this formula — a verifier's own
+    /// `unbonding` map has no path to learn of another producer's unstake
+    /// at all today, not only for conservation purposes).
+    ///
+    /// Every term is computable from this delta plus the verifier's own
+    /// prior balance for each changed address — no re-execution needed —
+    /// **except** that `balances`/`stakes` here carry *absolute new*
+    /// values, not deltas, so the verifier must be given each address's
+    /// *prior* value via `prior_balance`/`prior_stake` to compute the
+    /// actual change. This proves the attested delta is *possible*;
+    /// commitment checks elsewhere prove it is the *attested* one — they
+    /// are independent checks and neither implies the other.
+    #[must_use]
+    pub fn conservation_report(
+        &self,
+        prior_balance: impl Fn(&Address) -> u128,
+        prior_stake: impl Fn(&Address) -> u128,
+        settled_fees: u128,
+        issuance: u128,
+    ) -> ConservationReport {
+        let mut balance_delta: i128 = 0;
+        // Exact signed accumulation: each entry's movement is added to the
+        // positive or negative side in u128 — no i128 clamp can lose it.
+        let account = |move_pos: u128, move_neg: u128, acc: &mut (u128, u128, bool)| {
+            acc.0 = acc.0.saturating_add(move_pos);
+            acc.1 = acc.1.saturating_add(move_neg);
+            acc.2 |= move_pos.checked_add(move_neg).is_none();
+        };
+        let mut acc = (0u128, 0u128, false);
+        let mut balance_breakdown = Vec::with_capacity(self.balances.len());
+        for (addr, new_balance) in &self.balances {
+            let prior = prior_balance(addr);
+            let (pos, neg) = if *new_balance >= prior { (*new_balance - prior, 0) } else { (0, prior - *new_balance) };
+            account(pos, neg, &mut acc);
+            let d = i128::try_from(*new_balance).unwrap_or(i128::MAX) - i128::try_from(prior).unwrap_or(i128::MAX);
+            balance_delta += d;
+            balance_breakdown.push((*addr, prior, *new_balance, d));
+        }
+        let mut stake_delta: i128 = 0;
+        let mut stake_breakdown = Vec::with_capacity(self.stakes.len());
+        for (addr, new_stake) in &self.stakes {
+            let prior = prior_stake(addr);
+            let (pos, neg) = if *new_stake >= prior { (*new_stake - prior, 0) } else { (0, prior - *new_stake) };
+            account(pos, neg, &mut acc);
+            let d = i128::try_from(*new_stake).unwrap_or(i128::MAX) - i128::try_from(prior).unwrap_or(i128::MAX);
+            stake_delta += d;
+            stake_breakdown.push((*addr, prior, *new_stake, d));
+        }
+        // C-21: unbonding entries in the delta are NEWLY-CREATED escrow
+        // entries this batch (an unstake moving value out of `stakes`), not
+        // modifications to an existing per-address total the way
+        // balances/stakes are — so there is no "prior" to look up here, only
+        // a sum of what's being newly escrowed. The value already left
+        // `stakes` (reflected as a negative `stake_delta` above); adding it
+        // here is what cancels that decrease, the same cancellation
+        // relationship `settled_fees` has to a fee-driven balance decrease.
+        let unbonding_delta: i128 = self
+            .unbondings
+            .iter()
+            .map(|(_, amount, _)| i128::try_from(*amount).unwrap_or(i128::MAX))
+            .sum();
+        // A fee payment shows up as a NEGATIVE Δbalance for the sender (value
+        // leaving the tracked balance/stake space into validator_reward,
+        // which this function never sees) — so the fee-collected term must
+        // be ADDED to cancel that negative, not subtracted. Issuance is the
+        // mirror case: newly-minted value shows as a POSITIVE Δbalance with
+        // no corresponding decrease anywhere tracked here, so it is
+        // subtracted. Caught by re-deriving from the fee-payment case
+        // concretely (Δbalance = -F, settled_fees = F must sum to zero)
+        // rather than trusting the first draft's sign.
+        let total = balance_delta + stake_delta + unbonding_delta + i128::try_from(settled_fees).unwrap_or(i128::MAX)
+            - i128::try_from(issuance).unwrap_or(i128::MAX);
+        // Exact sides: increases and settled fees are inflows; decreases and
+        // issuance are outflows. The unbonding entries are newly-escrowed
+        // value (outflow from stake, already counted above) — inflow here.
+        account(settled_fees, issuance, &mut acc);
+        account(unbonding_delta.max(0) as u128, 0, &mut acc);
+        let (inflow, outflow) = (acc.0, acc.1);
+        let saturated = acc.2
+            || inflow.checked_add(outflow).is_none();
+        ConservationReport {
+            inflow,
+            outflow,
+            saturated,
+            balance_delta,
+            stake_delta,
+            unbonding_delta,
+            settled_fees,
+            issuance,
+            total,
+            balance_breakdown,
+            stake_breakdown,
+        }
+    }
+
+    /// Boolean form of [`Self::conservation_report`], for call sites that
+    /// only need pass/fail — prefer `conservation_report` directly at any
+    /// site that logs or returns an error, so a rejection carries the
+    /// numbers, not just the fact.
+    #[must_use]
+    pub fn conservation_holds(
+        &self,
+        prior_balance: impl Fn(&Address) -> u128,
+        prior_stake: impl Fn(&Address) -> u128,
+        settled_fees: u128,
+        issuance: u128,
+    ) -> bool {
+        self.conservation_report(prior_balance, prior_stake, settled_fees, issuance).total == 0
     }
 
     /// BLAKE3 commitment over the stake changes (canonical address order) —
@@ -624,7 +898,7 @@ pub struct LaneRoundOutcome {
 /// moving to the same new version. This is the mechanism that keeps every node on
 /// the same finalized code — divergence is not merely discouraged, it is
 /// cryptographically rejected at verification.
-pub const PROTOCOL_RULES_VERSION: u32 = 5; // §17.182: contract_code_commitment now part of the signed body
+pub const PROTOCOL_RULES_VERSION: u32 = 6; // rc11: read_commitment + settled_fees + issuance now part of the signed body (rc10/rc4)
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -708,6 +982,43 @@ pub struct ExecutionAttestation {
     /// type is needed.
     #[serde(default)]
     pub flow_commitment: [u8; 32],
+    /// BLAKE3 commitment over declared reads (rc10, see
+    /// [`StateDelta::read_commitment`]) — closes a real asymmetry: intra-lane
+    /// conflict detection (`aevor-dag::dependency`) is complete (WAW/RAW/WAR),
+    /// but inter-lane checking compared writes against writes only, sound
+    /// *only* because every lane forked from the same `prior_root` (snapshot
+    /// isolation over that common point). `#[serde(default)]` so an
+    /// attestation sealed before this field existed still deserializes.
+    #[serde(default)]
+    pub read_commitment: [u8; 32],
+    /// BLAKE3 commitment over unbonding entries (C-21, see
+    /// [`StateDelta::unbonding_commitment`]) — closes the state-sync gap
+    /// where a verifier had no path to learn that another producer's
+    /// unstake moved value `stakes → unbonding`: only that stake decreased,
+    /// with nothing accounting for where it went, making a genuine unstake
+    /// indistinguishable from value destruction under rc4's conservation
+    /// check. `#[serde(default)]` for the same reason as every field added
+    /// after this type's first version.
+    #[serde(default)]
+    pub unbonding_commitment: [u8; 32],
+    /// Total fees this batch settled (rc4) — bound into the attested body
+    /// so a verifier can check the conservation invariant
+    /// (`Σ(Δbalances) + Σ(Δstakes) + settled_fees - issuance == 0`,
+    /// [`StateDelta::conservation_holds`]) without re-executing: every other
+    /// term is computable from the delta and the verifier's own prior
+    /// state, but fees settled are not otherwise part of the attested body.
+    /// `#[serde(default)]` for the same reason as every other field added
+    /// after this type's first version.
+    #[serde(default)]
+    pub settled_fees: u128,
+    /// Total new value issued this batch (rc4) — carried for completeness
+    /// alongside `settled_fees` in the same conservation check. Always `0`
+    /// on a running chain: `fund()` already returns `false` at any
+    /// `height != 0`, so there is no minting primitive past genesis: this
+    /// field exists so the invariant is stated completely, not because
+    /// anything today produces a nonzero value for it.
+    #[serde(default)]
+    pub issuance: u128,
 }
 
 impl ExecutionAttestation {
@@ -723,8 +1034,12 @@ impl ExecutionAttestation {
         noc: &[u8; 32],
         ccc: &[u8; 32],
         flow: &[u8; 32],
+        readc: &[u8; 32],
+        settled_fees: u128,
+        issuance: u128,
+        unbc: &[u8; 32],
     ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(324);
+        let mut b = Vec::with_capacity(356);
         // Bind WHO produced this transition. Without it, lane attribution is
         // attacker-mutable metadata: a forged lane could name a victim as its
         // producer and the victim would be slashed for it.
@@ -738,6 +1053,14 @@ impl ExecutionAttestation {
         b.extend_from_slice(noc);
         b.extend_from_slice(ccc);
         b.extend_from_slice(flow);
+        // rc10/rc4: read commitment, settled fees, issuance — all part of
+        // the finalized rule set this PROTOCOL_RULES_VERSION bump covers.
+        b.extend_from_slice(readc);
+        b.extend_from_slice(&settled_fees.to_le_bytes());
+        b.extend_from_slice(&issuance.to_le_bytes());
+        // C-21: unbonding commitment — added within the same unreleased v6
+        // body as the fields above, not a further version bump.
+        b.extend_from_slice(unbc);
         // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
         // abuse guard) into the attested body. A validator running a different
         // rule version signs a different body, so verifiers on another version
@@ -754,10 +1077,25 @@ impl ExecutionAttestation {
     /// device). Off-hardware (tests, non-enclave nodes) there is no device, so it
     /// falls back to the simulation signature — the same call, correct in both
     /// environments.
+    ///
+    /// # Producer authenticity (D-9)
+    ///
+    /// Takes the signer's real keypair, never a bare `ValidatorId`. `producer`
+    /// is derived here, from `signer.public_key_bytes()` — it is not accepted
+    /// from the caller, so an attestation naming a producer whose key the
+    /// caller does not hold cannot be constructed at all. This closes a real
+    /// forgery hole: off-hardware, the previous signature signed every body
+    /// with `sim_sign`'s fixed, publicly-known key regardless of which
+    /// `producer` value was passed in, so any observer could mint an
+    /// attestation naming any validator as producer, and `detect_lane_corruption`'s
+    /// own "attribute to the ATTESTED producer, never the claimed field" defense
+    /// was hollow off-hardware — attested and claimed were the same forgeable
+    /// value. Signing with the producer's own key makes that structurally
+    /// impossible rather than merely checked.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn seal(
-        producer: aevor_core::primitives::ValidatorId,
+        signer: &aevor_crypto::signatures::Ed25519KeyPair,
         prior_root: [u8; 32],
         new_root: [u8; 32],
         tx_commitment: [u8; 32],
@@ -767,12 +1105,26 @@ impl ExecutionAttestation {
         nonce_commitment: [u8; 32],
         contract_code_commitment: [u8; 32],
         flow_commitment: [u8; 32],
+        read_commitment: [u8; 32],
+        settled_fees: u128,
+        issuance: u128,
+        unbonding_commitment: [u8; 32],
     ) -> Self {
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment);
-        let signature = aevor_crypto::attestation::sim_sign(&body).to_vec();
-        // Bind the body into real hardware evidence on whichever TEE this machine
-        // provides; `None` off-hardware (simulation), which is a few path checks.
-        let tee_evidence = aevor_tee::evidence::produce(&body).ok().flatten();
+        let producer = aevor_core::primitives::Hash256(signer.public_key_bytes());
+        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment, &read_commitment, settled_fees, issuance, &unbonding_commitment);
+        // The producer's OWN key, not the shared, publicly-known simulation key.
+        let signature = signer.sign(&body).0 .0.to_vec();
+        // Bind the body into real hardware evidence on whichever TEE this
+        // machine provides; off-hardware, `Simulation` — a real platform
+        // (ep5.5), not the absence of one, which is what makes every
+        // platform-aware mechanism defined on a testnet that hasn't
+        // provisioned real hardware yet.
+        let tee_evidence = Some(
+            aevor_tee::evidence::produce(&body)
+                .ok()
+                .flatten()
+                .unwrap_or(aevor_tee::evidence::AttestationEvidence::Simulation),
+        );
         Self {
             producer,
             prior_root,
@@ -786,6 +1138,10 @@ impl ExecutionAttestation {
             signature,
             tee_evidence,
             flow_commitment,
+            read_commitment,
+            settled_fees,
+            issuance,
+            unbonding_commitment,
         }
     }
 
@@ -794,7 +1150,11 @@ impl ExecutionAttestation {
     /// When a real hardware attestation document is present it is verified
     /// cryptographically — certificate chain to the pinned AWS Nitro root and the
     /// `COSE_Sign1` ES384 signature — and checked to bind exactly this transition's
-    /// body. Otherwise the simulation signature is checked. This is the
+    /// body. Otherwise **the producer's own signature is checked against the
+    /// producer id, which IS its Ed25519 public key** (D-9) — there is
+    /// deliberately no fallback to a shared simulation key: that fallback is
+    /// exactly what made off-hardware attestations forgeable and slashing
+    /// attribution reversible. This is the
     /// per-attestation self-check; a production deployment additionally calls
     /// [`Self::check_measurement`] to enforce *which* enclave image is allowed.
     ///
@@ -821,20 +1181,34 @@ impl ExecutionAttestation {
             &self.nonce_commitment,
             &self.contract_code_commitment,
             &self.flow_commitment,
+            &self.read_commitment,
+            self.settled_fees,
+            self.issuance,
+            &self.unbonding_commitment,
         );
-        if let Some(evidence) = &self.tee_evidence {
+        match &self.tee_evidence {
             // Real hardware evidence: verify it cryptographically and confirm it
             // binds exactly this transition. Platforms whose trust root is
             // network configuration (TrustZone, Keystone) fail closed here
             // unless the caller has configured them via `roots`.
-            return evidence
-                .verify(roots)
-                .is_ok_and(|verified| verified.user_data == body);
+            Some(evidence) if evidence.platform() != aevor_core::tee::TeePlatform::Simulation => {
+                evidence.verify(roots).is_ok_and(|verified| verified.user_data == body)
+            }
+            // `Simulation` (ep5.5), or `None` (kept for back-compat with any
+            // attestation sealed before this variant existed) — verify the
+            // producer's OWN signature against the producer id, which IS its
+            // Ed25519 public key (D-9). Deliberately NO fallback to a shared
+            // sim key — that fallback was the forgery hole. This is the one
+            // place that check can happen at all: `AttestationEvidence::Simulation`
+            // carries no payload of its own to verify against, precisely
+            // because `producer`/`signature` are only both in scope here.
+            _ => {
+                let Ok(sig): Result<[u8; 64], _> = self.signature.as_slice().try_into() else {
+                    return false;
+                };
+                aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&self.producer.0, &body, &sig)
+            }
         }
-        let Ok(sig): Result<[u8; 64], _> = self.signature.as_slice().try_into() else {
-            return false;
-        };
-        aevor_crypto::attestation::sim_verify(&body, &sig)
     }
 
     /// Enforce that the producing enclave runs a network-accepted image (the
@@ -855,6 +1229,17 @@ impl ExecutionAttestation {
         let Some(evidence) = &self.tee_evidence else {
             return true; // simulation: no hardware code-identity to enforce
         };
+        // Since ep5.5, `Simulation` is `Some(...)`, not `None` — the check
+        // above alone no longer catches it. Simulation has no real enclave
+        // and therefore no measurable code identity either, so it must be
+        // excluded here the same way `None` always was, or every
+        // simulation-sealed attestation would fall through to comparing
+        // Simulation's deliberately-empty measurements against a registry
+        // expecting real ones — rejecting code that never claimed to run in
+        // a real enclave in the first place.
+        if evidence.platform() == aevor_core::tee::TeePlatform::Simulation {
+            return true;
+        }
         let body = Self::body(
             &self.producer,
             &self.prior_root,
@@ -866,6 +1251,10 @@ impl ExecutionAttestation {
             &self.nonce_commitment,
             &self.contract_code_commitment,
             &self.flow_commitment,
+            &self.read_commitment,
+            self.settled_fees,
+            self.issuance,
+            &self.unbonding_commitment,
         );
         evidence
             .verify(roots)
@@ -879,11 +1268,11 @@ impl ExecutionAttestation {
 #[cfg(test)]
 mod execution_attestation_tests {
     use super::ExecutionAttestation;
-    use aevor_core::primitives::Hash256;
 
     fn seal(flow: [u8; 32]) -> ExecutionAttestation {
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed([1u8; 32]);
         ExecutionAttestation::seal(
-            Hash256([1u8; 32]),
+            &signer,
             [10u8; 32],
             [20u8; 32],
             [30u8; 32],
@@ -893,6 +1282,10 @@ mod execution_attestation_tests {
             [51u8; 32],
             [55u8; 32],
             flow,
+            [0u8; 32],
+            0,
+            0,
+            [0u8; 32],
         )
     }
 
@@ -1138,6 +1531,13 @@ mod code_registry_wiring_tests {
         let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([77u8; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         assert!(producer.fund(addr, Amount::from_nano(1_000_000_000)));
+        // C-37: `fund()` is engine-local and never ships in any delta, so the
+        // verifier must hold the same pre-existing balance or rc4's
+        // conservation check correctly rejects the batch (Δbalance =
+        // +(1e9 − fee) with no compensating prior). Mirrors the convergence
+        // tests' mirror-fund setup; the real design answer (funded accounts
+        // as agreed genesis/state) is the D.1 Option-3 ledger entry.
+        assert!(verifier.fund(addr, Amount::from_nano(1_000_000_000)));
         let tx = aevor_crypto::agility::sign_transaction(
             aevor_core::transaction::Transaction::new_simple(
                 wallet.public_key_multi(),
@@ -1198,12 +1598,13 @@ mod code_registry_wiring_tests {
     #[test]
     fn set_validator_id_keeps_validator_info_in_sync() {
         let mut node = open("validator-info-sync");
-        let new_id = Hash256([0xAB; 32]);
-        node.set_validator_id(new_id);
-        assert_eq!(node.validator_id(), new_id);
+        let new_key = Ed25519KeyPair::from_seed([0xAB; 32]);
+        let expected_id = Hash256(new_key.public_key_bytes());
+        node.set_attestation_key(new_key);
+        assert_eq!(node.validator_id(), expected_id);
         assert_eq!(
             node.validator_info().id,
-            new_id,
+            expected_id,
             "validator_info.id must never diverge from validator_id"
         );
     }
@@ -1258,13 +1659,18 @@ mod code_registry_wiring_tests {
             flow_commitment: [0u8; 32],
             nonce_commitment: [0u8; 32],
             contract_code_commitment: [0u8; 32],
+            read_commitment: [0u8; 32],
+            settled_fees: 0,
+            issuance: 0,
+            unbonding_commitment: [0u8; 32],
         }
     }
 
     #[test]
     fn a_simulation_attestation_has_no_platform_claim_to_check() {
         let peer = candidate_claiming(vec![]);
-        let att = ExecutionAttestation::seal(Hash256([9u8; 32]), [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
+        let signer_9 = aevor_crypto::signatures::Ed25519KeyPair::from_seed([9u8; 32]);
+        let att = ExecutionAttestation::seal(&signer_9, [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
         assert!(NodeEngine::peer_platform_claim_is_consistent(&peer, &att));
     }
 
@@ -1434,7 +1840,7 @@ mod code_registry_wiring_tests {
     fn a_validator_with_real_stake_is_genuinely_slashed_a_nonzero_amount() {
         let mut node = open("slash-real-amount");
         let id = node.validator_id();
-        let addr = Address::from_bytes(id.0);
+        let addr = node.attestation_address();
         node.fund(addr, Amount::from_nano(10_000));
         node.stake(addr, Amount::from_nano(10_000)).unwrap();
         let penalties = node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::DoubleSign)]);
@@ -1446,7 +1852,7 @@ mod code_registry_wiring_tests {
     fn a_slash_genuinely_removes_the_amount_from_the_offenders_real_stake() {
         let mut node = open("slash-removes-stake");
         let id = node.validator_id();
-        let addr = Address::from_bytes(id.0);
+        let addr = node.attestation_address();
         node.fund(addr, Amount::from_nano(10_000));
         node.stake(addr, Amount::from_nano(10_000)).unwrap();
         node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::DoubleSign)]);
@@ -1457,7 +1863,7 @@ mod code_registry_wiring_tests {
     fn a_slash_larger_than_the_remaining_stake_is_capped_not_refused() {
         let mut node = open("slash-capped");
         let id = node.validator_id();
-        let addr = Address::from_bytes(id.0);
+        let addr = node.attestation_address();
         node.fund(addr, Amount::from_nano(3));
         node.stake(addr, Amount::from_nano(3)).unwrap();
         let penalties = node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::DoubleSign)]);
@@ -1582,49 +1988,45 @@ impl NodeEngine {
                 subsystem: "state".to_string(),
                 reason: e.to_string(),
             })?;
-        // Reloaded here, in the same pass as every other committed
-        // object (§17.206) — previously hardcoded to 0 unconditionally,
-        // meaning every restart silently discarded real chain progress.
-        // `None` genuinely means "no prior chain history" (a fresh
-        // genesis), not a parsing failure being swallowed: a corrupt or
-        // truncated height value here would indicate real storage
-        // corruption, which committed_objects() itself would already
-        // have surfaced as an error before this loop ever runs.
-        let mut reloaded_height: Option<u64> = None;
-        // §17.207: the same reload pass now also collects every reserved
-        // engine-state blob (balances, stakes, slashing_history, etc.) —
-        // precomputed once per call, cheap relative to the storage scan
-        // itself, and keeps the per-object check below a simple lookup
-        // rather than recomputing every purpose's hash for every object.
-        let reserved_purpose_ids: std::collections::HashMap<aevor_core::primitives::ObjectId, &'static [u8]> =
-            RESERVED_STATE_BLOB_PURPOSES.iter().map(|p| (Self::derive_state_blob_object_id(p), *p)).collect();
+        // p14: `committed_objects()` now scans only `OBJECT_DOMAIN` — height
+        // and every reserved engine-state blob live in a separate
+        // `META_DOMAIN` and structurally cannot appear here at all. The
+        // skip list this loop used to need is *gone*, not extended: every
+        // item `committed` yields is unconditionally a real object.
+        //
+        // This replaces the prior id-matching skip list, which could only
+        // ever recognise metadata whose id was known in advance — so
+        // `persist_block_hash` (one object per height) and
+        // `persist_emitted_events` (one per transaction) could never be
+        // recognised by it: they were reloaded into the authenticated state
+        // tree having never been in it, and the root diverged across
+        // restart. It also meant startup deserialized every record ever
+        // written, growing linearly with chain history — `committed_objects`
+        // now reads only the object domain, so that cost no longer includes
+        // metadata at all.
+        for (id, data) in committed {
+            state.insert(&Self::state_key(&id), StorageValue::from_bytes(data));
+        }
+
+        // Height and every reserved engine-state blob are read directly from
+        // the metadata domain, by purpose, rather than recovered from a scan
+        // (§17.206/§17.207, now on p14's domain separation). `None` for
+        // height genuinely means "no prior chain history" (a fresh genesis);
+        // a reserved purpose with no stored blob is simply absent from
+        // `reserved_blobs`, exactly as `load_state_blob` (unchanged below)
+        // already expects.
+        let reloaded_height = executor
+            .metadata_object(&CHAIN_HEIGHT_OBJECT_ID.as_hash().0)
+            .ok()
+            .flatten()
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
+            .map(u64::from_be_bytes);
         let mut reserved_blobs: std::collections::HashMap<aevor_core::primitives::ObjectId, Vec<u8>> =
             std::collections::HashMap::new();
-        for (id, data) in committed {
-            if id == CHAIN_HEIGHT_OBJECT_ID {
-                if let Ok(bytes) = <[u8; 8]>::try_from(data.as_slice()) {
-                    reloaded_height = Some(u64::from_be_bytes(bytes));
-                }
-                continue;
+        for purpose in RESERVED_STATE_BLOB_PURPOSES {
+            if let Ok(Some(data)) = executor.metadata_object(purpose) {
+                reserved_blobs.insert(Self::derive_state_blob_object_id(purpose), data);
             }
-            if reserved_purpose_ids.contains_key(&id) {
-                reserved_blobs.insert(id, data);
-                continue;
-            }
-            // Deliberate design choice, not an oversight: `continue` above
-            // means height and every reserved engine-state blob are
-            // durably persisted (they survive a restart) but are NOT
-            // inserted into `state` — the authenticated Merkle state tree
-            // real user/contract objects go into. They are chain-level
-            // metadata, kept separate from the tree that consensus
-            // actually verifies proofs against. If these values should
-            // also be part of consensus-verified state (provable to a
-            // light client, for instance, rather than only a durable
-            // local convenience for this validator's own restarts), that
-            // is a different, larger design decision than what this fix
-            // implements — flagging it explicitly here so a future reader
-            // does not mistake the omission for a bug.
-            state.insert(&Self::state_key(&id), StorageValue::from_bytes(data));
         }
 
         Ok(Self {
@@ -1647,13 +2049,35 @@ impl NodeEngine {
             stakes: Self::load_state_blob(&reserved_blobs, b"stakes").unwrap_or_default(),
             unbonding: Self::load_state_blob(&reserved_blobs, b"unbonding").unwrap_or_default(),
             min_validator_stake: Self::load_state_blob(&reserved_blobs, b"min_validator_stake").unwrap_or(Amount::ZERO),
+            permitted_platforms: Self::load_state_blob(&reserved_blobs, b"permitted_platforms").unwrap_or_default(),
+            // Not persisted (see the field's own doc) — a fresh open always
+            // starts solo/monolithic-safe (index 0 of 1) until
+            // `set_validator_topology` is called with the real values.
+            own_validator_index: 0,
+            validator_count: 1,
             unbonding_period_blocks: Self::load_state_blob(&reserved_blobs, b"unbonding_period_blocks").unwrap_or(0),
             stake_request_nonces: Self::load_state_blob(&reserved_blobs, b"stake_request_nonces").unwrap_or_default(),
             tx_nonces: Self::load_state_blob(&reserved_blobs, b"tx_nonces").unwrap_or_default(),
             delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
             sharding: crate::sharding::ShardingMode::Monolithic,
-            validator_id: aevor_core::primitives::Hash256(owner.0),
+            // D-9 invariant (see the fields' own docs): validator_id is
+            // ALWAYS Hash256(attestation_key.public_key_bytes()). This
+            // constructor previously set validator_id to Hash256(owner.0) —
+            // the legacy pre-D-9 identity — violating the invariant on every
+            // freshly-opened engine until set_attestation_key ran. The
+            // visible failure: apply_slashing_evidence converts e.offender
+            // via PublicKey(validator_id.0).to_address(), which treated
+            // owner-address bytes as a public key and looked up an address
+            // nobody's stake lived under, silently slashing zero. The old
+            // "identity unchanged" comment below was the bug's own
+            // justification: it preserved a legacy value nothing under D-9
+            // can validly sign for, since seal derives the producer from
+            // the signing key, not from this field.
+            attestation_key: aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0),
+            validator_id: aevor_core::primitives::Hash256(
+                aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0).public_key_bytes(),
+            ),
             runtime: aevor_tee::runtime::TeeRuntime::new(
                 // The REAL detected platform, not a single value hardcoded
                 // for every validator regardless of its actual hardware —
@@ -1710,9 +2134,59 @@ impl NodeEngine {
 
     /// Set this validator's consensus identity (defaults to its owner address).
     /// It is bound into every attestation this node seals.
-    pub fn set_validator_id(&mut self, id: aevor_core::primitives::ValidatorId) {
+    pub fn set_attestation_key(&mut self, key: aevor_crypto::signatures::Ed25519KeyPair) {
+        let id = aevor_core::primitives::Hash256(key.public_key_bytes());
+        self.attestation_key = key;
         self.validator_id = id;
         self.validator_info.id = id; // kept in sync — see the struct field's own doc
+        // Installing an identity can itself complete the promotion condition:
+        // `open_from_genesis` registers genesis validators *during
+        // construction*, before an operator's real key can possibly be
+        // installed, so registration-time promotion alone would miss the
+        // case where this node only now learns it holds that validator's key.
+        let self_addr = self.attestation_address();
+        if self.stakes.contains_key(&self_addr) {
+            self.promote_if_self(self_addr);
+        }
+    }
+
+    /// The account address this node's attestation key derives to (D-9).
+    ///
+    /// Deliberately routed through [`aevor_crypto::agility::derive_address`],
+    /// the same function every transaction's sender derivation uses, rather
+    /// than reinterpreting the key bytes as an address: the two are
+    /// genuinely different values — `derive_address` runs a real
+    /// `PublicKey::to_address()` derivation, confirmed by reading it, not
+    /// the identity function `Address::from_bytes(validator_id.0)` assumed
+    /// before D-9 (when `validator_id` was still `Hash256(owner.0)`, that
+    /// assumption happened to hold; it does not once `validator_id` is a
+    /// real Ed25519 public key).
+    #[must_use]
+    pub fn attestation_address(&self) -> Address {
+        use aevor_crypto::agility::Signer;
+        aevor_crypto::agility::derive_address(&self.attestation_key.public_key_multi())
+    }
+
+    #[must_use]
+    pub fn attestation_public_key(&self) -> [u8; 32] {
+        self.attestation_key.public_key_bytes()
+    }
+
+    /// Promote this validator to Full/Active if `addr` is this node's own
+    /// attestation address (D-9). Extracted so both `register_validator` and
+    /// `set_attestation_key` can trigger it — promotion depends on **two**
+    /// independently-timed facts (registered, and this node holds the key),
+    /// and either can arrive first.
+    fn promote_if_self(&mut self, addr: Address) {
+        if addr != self.attestation_address() {
+            return;
+        }
+        self.validator_info.role = aevor_core::validator::ValidatorRole::Full;
+        self.validator_info.status = aevor_core::validator::ValidatorStatus::Active;
+        self.validator_info.weight = aevor_core::primitives::ValidatorWeight::from_u64(
+            u64::try_from(self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO).0 / 1_000_000_000)
+                .unwrap_or(u64::MAX),
+        );
     }
 
     /// This validator's own registration record — role, status, weight, and
@@ -1748,6 +2222,18 @@ impl NodeEngine {
             // against either way.
             return true;
         };
+        // Since ep5.5, `tee_evidence` is always `Some(...)` — Simulation
+        // included — so the `None` branch above can no longer catch it,
+        // exactly the same gap `check_measurement` already had and was
+        // fixed for. A peer's declared capabilities are about *hardware*
+        // it claims to have; Simulation isn't hardware, so there is
+        // nothing here for a peer's claim list to be consistent *or*
+        // inconsistent with — the same "no real platform to check against"
+        // reasoning the `None` branch already states, just needing to
+        // additionally cover Simulation's `Some` shape.
+        if evidence.platform() == aevor_core::tee::TeePlatform::Simulation {
+            return true;
+        }
         peer.tee_platforms.contains(&evidence.platform())
     }
 
@@ -1767,6 +2253,107 @@ impl NodeEngine {
     pub fn set_min_validator_stake(&mut self, min: Amount) {
         self.min_validator_stake = min;
         Self::persist_state_blob(&mut self.executor, b"min_validator_stake", &self.min_validator_stake);
+    }
+
+    /// Set which TEE platforms this network accepts lanes from (ep5.6).
+    ///
+    /// Intended to be set once, at genesis — local config may *propose*
+    /// this value, but nothing should override it afterward, since two
+    /// validators disagreeing here would disagree about whether the same
+    /// lane is valid, which is a fork by configuration divergence, not an
+    /// attack. Persisted the same way every other consensus-relevant
+    /// parameter is (`min_validator_stake`'s own pattern), specifically so
+    /// it is agreed, durable network state rather than a per-node value.
+    pub fn set_permitted_platforms(&mut self, platforms: std::collections::HashSet<aevor_core::tee::TeePlatform>) {
+        self.permitted_platforms = platforms;
+        Self::persist_state_blob(&mut self.executor, b"permitted_platforms", &self.permitted_platforms);
+    }
+
+    /// Whether `platform` is currently accepted (ep5.6/ep5.7).
+    ///
+    /// An empty permitted set means unrestricted (every platform, including
+    /// `Simulation`, is permitted) — the same "zero/empty is the honest
+    /// no-policy-set-yet default" precedent `min_validator_stake` already
+    /// establishes. A real deployment must set this explicitly to exclude
+    /// `Simulation`; nothing does that automatically.
+    #[must_use]
+    pub fn platform_is_permitted(&self, platform: aevor_core::tee::TeePlatform) -> bool {
+        self.permitted_platforms.is_empty() || self.permitted_platforms.contains(&platform)
+    }
+
+    /// Configure this validator's own index and the total validator count
+    /// for rc3's deterministic producer-assignment rule.
+    ///
+    /// Not agreed consensus state — see the fields' own doc. Each validator
+    /// calls this with its own real values at startup (mirroring how the
+    /// orchestrator already computes `expected_lanes = peer_addrs.len() + 1`
+    /// for the exact same "count myself plus my peers" quantity).
+    pub fn set_validator_topology(&mut self, own_validator_index: usize, validator_count: usize) {
+        self.own_validator_index = own_validator_index;
+        self.validator_count = validator_count.max(1);
+    }
+
+    /// Derive and set this validator's own topology from the agreed
+    /// validator registry (rc3, the completion this session's earlier
+    /// orchestrator-wiring deferral was waiting for) — rather than from
+    /// network-adjacent data like socket addresses, which have no canonical
+    /// relationship to validator identity ordering (the reason that wiring
+    /// was correctly refused earlier).
+    ///
+    /// The validator set itself: every address in `self.stakes` that is
+    /// NOT a delegator (a key in `self.delegations`) — since `delegate_stake`
+    /// locks a delegator's own funds in `self.stakes` exactly like a
+    /// self-stake does (their own doc, see `delegate_stake`), `self.stakes`
+    /// alone conflates "staked something" with "is a validator"; excluding
+    /// `self.delegations`' keys removes exactly the delegators, leaving
+    /// self-stakers — the actual validator set.
+    ///
+    /// Ordering: sorted by raw address bytes. Every validator computes this
+    /// from the same agreed `self.stakes`/`self.delegations` maps (both
+    /// persisted, agreed state, unlike orchestrator-local peer lists), so
+    /// every validator derives the identical ordering and therefore the
+    /// identical index for the same identity — the property rc3 always
+    /// needed and the orchestrator-wiring deferral was correctly waiting
+    /// for something like this to provide.
+    ///
+    /// Intended to be called at the start of each round/height's admission
+    /// window (the validator set changes over time as stake/unstake/slash
+    /// happen), not once at startup only — unlike `attestation_key`, this is
+    /// meant to be refreshed, not fixed at construction.
+    pub fn refresh_validator_topology(&mut self) {
+        let mut validators: Vec<Address> = self
+            .stakes
+            .keys()
+            .filter(|addr| !self.delegations.contains_key(addr))
+            .copied()
+            .collect();
+        validators.sort_by(|a, b| a.0.cmp(&b.0));
+        let count = validators.len().max(1);
+        let own_addr = self.attestation_address();
+        let index = validators.iter().position(|a| *a == own_addr).unwrap_or(0);
+        self.set_validator_topology(index, count);
+    }
+
+    /// Whether `sender` is assigned to *this* validator under rc3's rule
+    /// (rc3) — `H(sender) mod validator_count == own_validator_index`.
+    /// `submit` rejects anything else, closing a real, zero-cost,
+    /// zero-privilege DoS: with no ownership check, the same signed
+    /// transaction sent to two validators produced two lanes both
+    /// carrying that sender's nonce, and the round rejected outright —
+    /// either from different commitments (nonce conflict) or, if the
+    /// mempools happened to match exactly, each validator discarding the
+    /// other's genuine lane as its own echo (before D-4's fix; D-4 alone
+    /// does not close this — a submitter choosing to target *multiple*
+    /// distinct validators with the same sender still produces the
+    /// nonce-conflict fork D-4 cannot help with, since the lanes
+    /// genuinely differ in content).
+    #[must_use]
+    pub fn sender_is_assigned_to_self(&self, sender: &Address) -> bool {
+        let mut h = Blake3Hasher::new();
+        h.update(&sender.0);
+        let digest = h.finalize().0 .0;
+        let seed = u64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]));
+        (seed % self.validator_count as u64) as usize == self.own_validator_index
     }
 
     /// Configure the unbonding period `NodeServer`'s staking RPC applies
@@ -1863,18 +2450,12 @@ impl NodeEngine {
     /// preferable to aborting a block that already, genuinely, applied).
     fn persist_height(&mut self) {
         let data = self.height.to_be_bytes().to_vec();
-        // A sentinel owner address, not any real identity — this object
-        // is chain metadata, not something meaningfully "owned" by any
-        // account, and this write never goes through the real ownership-
-        // gated user-facing path in the first place.
-        let system_owner = Address(Hash256::ZERO.0);
-        if let Err(e) = self.executor.write_object_by_id(
-            CHAIN_HEIGHT_OBJECT_ID,
-            data,
-            system_owner,
-            PrivacyLevel::Public,
-            0,
-        ) {
+        // p14: metadata domain, not the object domain — height is chain-level
+        // state, never part of the authenticated object tree. Real byte
+        // purpose (the reserved object id's own hash bytes), not routed
+        // through `write_object_by_id` at all — no owner/privacy/version to
+        // track for a metadata blob.
+        if let Err(e) = self.executor.write_metadata_by_id(&CHAIN_HEIGHT_OBJECT_ID.as_hash().0, &data) {
             tracing::warn!(error = %e, height = self.height, "failed to persist chain height — a restart before the next successful write would replay from a stale height");
         }
     }
@@ -1932,12 +2513,17 @@ impl NodeEngine {
     /// bug found later.
     #[must_use]
     pub fn events_for_transaction(&self, tx_hash: Hash256) -> Option<Vec<(u64, u64)>> {
-        let id = Self::derive_state_blob_object_id(&Self::events_purpose(tx_hash));
-        let proof = self.prove_object(&id).ok().flatten()?;
-        if !proof.is_inclusion {
-            return None;
-        }
-        bincode::deserialize(&proof.value.0).ok()
+        // p14 regression, found and fixed this pass: `persist_emitted_events`
+        // (via `persist_state_blob`) writes into `META_DOMAIN` now, not the
+        // object domain `prove_object`'s Merkle proof checks — this reader
+        // was never updated when that write path moved, so it could never
+        // find its data again after p14 landed. Read directly from
+        // metadata instead of through a Merkle proof, since metadata is
+        // deliberately outside the authenticated tree by design (see
+        // `META_DOMAIN`'s own doc) — there is no proof to check here, only
+        // whether the blob exists.
+        let data = self.executor.metadata_object(&Self::events_purpose(tx_hash)).ok().flatten()?;
+        bincode::deserialize(&data).ok()
     }
 
     /// The domain-separated purpose bytes for the block produced at
@@ -1962,14 +2548,19 @@ impl NodeEngine {
     /// be a real, avoidable scaling cost, unlike the bounded
     /// balances/stakes case.
     fn persist_block_hash(&mut self, height: u64, hash: Hash256) {
-        let id = Self::derive_state_blob_object_id(&Self::block_hash_purpose(height));
+        // p14: metadata domain, keyed directly by the purpose bytes — no
+        // ObjectId derivation needed, `write_metadata_by_id` hashes the
+        // purpose internally. One object per height, which is exactly why
+        // this could never live in the old fixed skip-list: a per-instance
+        // id, known only at write time, can never appear in a list written
+        // in advance.
+        let purpose = Self::block_hash_purpose(height);
         // Raw 32 bytes, not bincode -- so `Instruction::BlockHashAt` can
         // split them into 4 plain u64 words directly, the same
         // convention `Caller`/`ObjectId` already use, with no
         // deserialize step (unlike `events`, which bincode-encodes a
         // `Vec` since its shape genuinely varies in length).
-        let system_owner = Address(Hash256::ZERO.0);
-        if let Err(e) = self.executor.write_object_by_id(id, hash.0.to_vec(), system_owner, PrivacyLevel::Public, 0) {
+        if let Err(e) = self.executor.write_metadata_by_id(&purpose, &hash.0) {
             tracing::warn!(error = %e, height, "failed to persist block hash — a restart before the next successful write would make this height's hash unavailable to Instruction::BlockHashAt and this query alike");
         }
     }
@@ -2001,14 +2592,16 @@ impl NodeEngine {
     /// invented away here.
     #[must_use]
     pub fn block_hash_at_height(&self, height: u64) -> Option<Hash256> {
-        let id = Self::derive_state_blob_object_id(&Self::block_hash_purpose(height));
-        let proof = self.prove_object(&id).ok().flatten()?;
-        if !proof.is_inclusion || proof.value.0.len() != 32 {
+        // Same p14 regression as `events_for_transaction` above, same fix:
+        // read metadata directly rather than through a Merkle proof that
+        // can never find data p14 moved out of the object domain.
+        let bytes = self.executor.metadata_object(&Self::block_hash_purpose(height)).ok().flatten()?;
+        if bytes.len() != 32 {
             return None;
         }
-        let mut bytes = [0u8; 32];
-        bytes.copy_from_slice(&proof.value.0);
-        Some(Hash256(bytes))
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&bytes);
+        Some(Hash256(out))
     }
 
     /// Derive a reserved, domain-separated object id for persisting one
@@ -2052,14 +2645,9 @@ impl NodeEngine {
             tracing::warn!(purpose = %String::from_utf8_lossy(purpose), "failed to serialize engine state blob for persistence");
             return;
         };
-        let system_owner = Address(Hash256::ZERO.0);
-        if let Err(e) = executor.write_object_by_id(
-            Self::derive_state_blob_object_id(purpose),
-            data,
-            system_owner,
-            PrivacyLevel::Public,
-            0,
-        ) {
+        // p14: metadata domain, keyed directly by `purpose` — no ObjectId
+        // derivation needed, `write_metadata_by_id` hashes it internally.
+        if let Err(e) = executor.write_metadata_by_id(purpose, &data) {
             tracing::warn!(error = %e, purpose = %String::from_utf8_lossy(purpose), "failed to persist engine state blob — a restart before the next successful write would replay from a stale value");
         }
     }
@@ -2198,14 +2786,7 @@ impl NodeEngine {
     /// Same as [`Self::stake`].
     pub fn register_validator(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
         self.stake(addr, amount)?;
-        if addr == Address::from_bytes(self.validator_id.0) {
-            self.validator_info.role = aevor_core::validator::ValidatorRole::Full;
-            self.validator_info.status = aevor_core::validator::ValidatorStatus::Active;
-            self.validator_info.weight = aevor_core::primitives::ValidatorWeight::from_u64(
-                u64::try_from(self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO).0 / 1_000_000_000)
-                    .unwrap_or(u64::MAX),
-            );
-        }
+        self.promote_if_self(addr);
         Ok(())
     }
 
@@ -2293,7 +2874,7 @@ impl NodeEngine {
         self.unbonding.push((addr, amount, self.height + unbonding_period_blocks));
         Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
         Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
-        if addr == Address::from_bytes(self.validator_id.0) && remaining == Amount::ZERO {
+        if addr == self.attestation_address() && remaining == Amount::ZERO {
             self.validator_info.status = aevor_core::validator::ValidatorStatus::Leaving;
         }
         Ok(())
@@ -2392,7 +2973,21 @@ impl NodeEngine {
             // existed in this build at all; now that it does, feeding it a
             // fabricated zero would make every computed slash_amount zero
             // too, no matter how serious the violation).
-            let current_stake = self.stake_of(Address::from_bytes(e.offender.0));
+            //
+            // D-9 correction: `e.offender` (== `attestation.producer`) is the
+            // producer's raw Ed25519 public key bytes, not an address —
+            // `Address::from_bytes` reinterpreted those bytes directly,
+            // which was only ever correct back when `validator_id` WAS
+            // `Hash256(owner.0)`. Post-D-9 this silently looked up the wrong
+            // address: `stake_of` on an address nobody's stake is actually
+            // held under returns zero, capping every computed slash_amount
+            // at zero regardless of severity — the penalty was computed
+            // but had no real effect. `PublicKey(e.offender.0).to_address()`
+            // is the real derivation (confirmed identical to
+            // `derive_address` for Ed25519, the only scheme a producer
+            // signs with today).
+            let offender_addr = aevor_core::primitives::PublicKey(e.offender.0).to_address();
+            let current_stake = self.stake_of(offender_addr);
             let mut penalty = policy.compute(e.evidence_type, current_stake);
             penalty.offender = e.offender; // compute() leaves a zero placeholder; the real id is in the evidence
             // Actually remove the slashed amount from the offender's real
@@ -2402,7 +2997,6 @@ impl NodeEngine {
             if penalty.slash_amount > Amount::ZERO {
                 let actual_slash = Amount(penalty.slash_amount.0.min(current_stake.0));
                 let remaining = Amount(current_stake.0.saturating_sub(actual_slash.0));
-                let offender_addr = Address::from_bytes(e.offender.0);
                 if remaining == Amount::ZERO {
                     self.stakes.remove(&offender_addr);
                 } else {
@@ -2601,6 +3195,7 @@ impl NodeEngine {
         delegations: &[(Address, Address)],
         nonces: &[(Address, u64)],
         contract_code: &[(ObjectId, Vec<u8>, Address)],
+        unbondings: &[(Address, u128, u64)],
     ) -> usize {
         let mut stored = 0usize;
         for (object_id, data, owner, privacy_level, version) in objects {
@@ -2647,6 +3242,21 @@ impl NodeEngine {
         for (account, new_nonce) in nonces {
             if self.sharding.owns_account(account) {
                 self.tx_nonces.insert(*account, *new_nonce);
+            }
+        }
+        // C-21: without this, a verifier's own `self.unbonding` never
+        // learns of another producer's unstake at all — its commitment was
+        // being checked (bound to the attestation) but never actually
+        // applied, which is the exact gap this addition closes. Pushed,
+        // not merged/deduped, matching how these are genuinely new escrow
+        // entries this batch created (the same reasoning
+        // `StateDelta::conservation_report`'s own unbonding handling
+        // already uses) — this function's callers are trusted not to
+        // re-apply the same lane twice, the same trust every other field
+        // here already extends to its own callers.
+        for (account, amount, release_height) in unbondings {
+            if self.sharding.owns_account(account) {
+                self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
             }
         }
         // Deliberately NOT gated by sharding (§17.182) — this is the fix,
@@ -2770,10 +3380,18 @@ impl NodeEngine {
     /// Debit an account by `amount`, returning `true` on success. Fails (no
     /// change) if the balance is insufficient.
     fn debit(&mut self, account: Address, amount: Amount) -> bool {
-        let bal = self.balances.entry(account).or_insert(Amount::ZERO);
-        match bal.checked_sub(amount) {
+        // Checked via `get` first, not `entry().or_insert()` — the latter
+        // unconditionally created an `Address -> 0` entry even on a FAILED
+        // debit (insufficient balance), which for a never-before-seen
+        // address is free, attacker-repeatable storage growth: every failed
+        // debit from a fresh address left a permanent zero entry, riding
+        // along on the next successful debit's whole-map persist and
+        // surviving restart. `get` performs no insertion; `insert` below
+        // only runs on the success path.
+        let current = self.balances.get(&account).copied().unwrap_or(Amount::ZERO);
+        match current.checked_sub(amount) {
             Some(remaining) => {
-                *bal = remaining;
+                self.balances.insert(account, remaining);
                 Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
                 true
             }
@@ -3104,6 +3722,14 @@ impl NodeEngine {
         if !self.subnet.admits(tx.sender()) {
             return false;
         }
+        // rc3: reject before spending cycles on signature verification if
+        // this sender isn't assigned to this validator at all — cheap (one
+        // hash), and it's exactly the ordering that makes misrouting cost
+        // an attacker nothing extra: rejected before any real work runs on
+        // their behalf, not after.
+        if !self.sender_is_assigned_to_self(&tx.sender()) {
+            return false;
+        }
         if !verify_transaction(&tx) {
             return false;
         }
@@ -3348,13 +3974,50 @@ impl NodeEngine {
                     };
                     match self.submit_verified_slashing_evidence(evidence) {
                         Ok(penalties) => {
-                            for penalty in penalties {
-                                let offender_addr = Address::from_bytes(penalty.offender.0);
+                            // C-35 (option a — reporter credit, decided under
+                            // the owner's continue-with-all against the staged
+                            // recommendation): the slashed amount must land
+                            // SOMEWHERE consensus-visible, or the delta ships
+                            // a stake decrease with no compensating inflow
+                            // and every verifier's conservation check
+                            // correctly rejects it — the removed value would
+                            // have vanished (a silent burn the formula cannot
+                            // see; confirmed live: conservation total=-500 on
+                            // a 500-nano slash). The slash REWARD goes to the
+                            // reporter: −penalty stake / +penalty balance
+                            // cancels exactly, with no new attested-body term
+                            // and no new conservation-formula term. Credited
+                            // HERE, inside the interception, so Fix 2's
+                            // balance merge ships the reporter's new absolute
+                            // balance in this same batch's delta — and on the
+                            // verifier, applying the delta reproduces both
+                            // sides of the cancellation identically.
+                            let reporter_addr = aevor_crypto::agility::derive_address(&tx.transaction.sender_public_key);
+                            let mut reward = Amount::ZERO;
+                            for penalty in &penalties {
+                                reward = Amount(reward.0.saturating_add(penalty.slash_amount.0));
+                                let offender_addr = aevor_core::primitives::PublicKey(penalty.offender.0).to_address();
                                 staking_results.push((
                                     hash,
                                     StakingTxResult::Accepted {
                                         addr: offender_addr,
                                         resulting_stake: self.stake_of(offender_addr).0,
+                                        delegated_to: None,
+                                    },
+                                ));
+                            }
+                            if reward != Amount::ZERO {
+                                let entry = self.balances.entry(reporter_addr).or_insert(Amount::ZERO);
+                                // u128::MAX nano ≈ 3.4e29 AVR — unreachable in
+                                // practice; if it ever saturates, the producer's
+                                // own seal-time conservation self-check screams
+                                // pre-broadcast (fail-loud backstop, not silent).
+                                *entry = Amount(entry.0.saturating_add(reward.0));
+                                staking_results.push((
+                                    hash,
+                                    StakingTxResult::Accepted {
+                                        addr: reporter_addr,
+                                        resulting_stake: self.stake_of(reporter_addr).0,
                                         delegated_to: None,
                                     },
                                 ));
@@ -3721,6 +4384,27 @@ impl NodeEngine {
         txs: Vec<SignedTransaction>,
     ) -> NodeResult<AttestedBatch> {
         let prior_root = self.state.root();
+        // Snapshot of balances/stakes BEFORE anything in this batch mutates
+        // them (rc4 completion condition #5 — a producer-local conservation
+        // self-check). Cloned once, here, specifically because every
+        // mutation below (`apply_staking_transactions`, `settle_and_advance`)
+        // changes `self.balances`/`self.stakes` in place — by the time the
+        // shipped delta is built, `self.balances.get(addr)` would return the
+        // *post*-batch value, which is useless as "prior" for a self-check
+        // that exists to catch exactly this class of capture bug before it
+        // reaches the network. A verifier's own conservation check uses its
+        // own pre-batch state correctly, because a verifier's state genuinely
+        // hasn't moved yet when it checks — a producer's has, which is why
+        // this needs its own snapshot rather than reusing that pattern.
+        let pre_batch_balances = self.balances.clone();
+        let pre_batch_stakes = self.stakes.clone();
+        // C-21: `unstake` only ever `.push()`es to `self.unbonding` (confirmed
+        // by direct read), never inserts elsewhere or removes within this
+        // function — `process_matured_unbonding` (which does remove) runs
+        // later, after the delta is built — so a length-based diff against
+        // this snapshot correctly isolates only the entries this batch
+        // creates.
+        let pre_batch_unbonding_len = self.unbonding.len();
         // Real nonce enforcement (§17.172) — before ANY type-specific
         // dispatch, since a sender's nonce sequence is shared across every
         // transaction type (staking and otherwise). Closes a real gap:
@@ -3749,9 +4433,16 @@ impl NodeEngine {
         // transactions it coordinates (monolithic executes all).
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
         let (affordable, meta, insufficient_funds) = self.affordability_filter(txs);
+        // Captured before `affordable` is moved into `verify_execute_commit`
+        // below (rc10) — declared reads for every transaction attempted in
+        // this batch, not only the ones that ultimately execute
+        // successfully. Deliberately the safe direction: a transaction that
+        // fails execution didn't actually read anything meaningful in the
+        // final state, so including its declared read here is conservative
+        // (a cross-lane combination might be rejected that was actually
+        // safe) rather than unsafe (never under-declares).
+        let reads: Vec<ObjectId> = affordable.iter().flat_map(|tx| tx.transaction.declared_read_set()).collect();
         let applied = self.verify_execute_commit(affordable)?;
-
-        // Materialize the object delta (written object -> data, plus the
         // metadata needed to genuinely reconstruct it elsewhere) for
         // shipment.
         let mut objects: Vec<(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)> =
@@ -3816,8 +4507,41 @@ impl NodeEngine {
         // balance changes that ride in the delta and are committed in the
         // attestation body (object writes are committed via the state root; this
         // commits the settlement result without any Merkle cost).
-        let (gas_used, block_fee, balances) =
+        let (gas_used, block_fee, balances_from_fees) =
             self.settle_and_advance(&meta, &applied.accepted_tx_gas);
+        // rc1a/sh2's proven-necessary completion: `settle_and_advance` only
+        // ever reports fee-paying VM transactions' balance changes — it has
+        // no visibility into what `apply_staking_transactions` already did
+        // to `self.balances` earlier in this same function (stake/unstake/
+        // delegate/slash all debit or credit a balance directly via
+        // `self.stake`/`self.unstake`/`self.debit`). Confirmed empirically:
+        // a live staking test showed `balance_delta=0, stake_delta=3000` —
+        // the sender's debit was silently absent from the shipped delta,
+        // while `stakes` (below) was always correctly built from
+        // `staking_results`. This merges the same class of data `stakes`
+        // already captures correctly, reading each touched address's real,
+        // current (post-mutation) balance — not re-deriving a delta, since
+        // `self.balances` already holds the right absolute value.
+        //
+        // A `HashMap` merge, not a `Vec` append: a staking transaction's
+        // sender and a fee-paying transaction's sender are disjoint sets by
+        // this engine's own design (interceptions run before the VM/gas
+        // path), but a HashMap makes that an enforced invariant rather than
+        // an assumed one — two entries for the same address would silently
+        // double-count in `conservation_report`'s sum.
+        let mut balances_by_addr: std::collections::HashMap<Address, u128> = balances_from_fees.into_iter().collect();
+        for (_, result) in &staking_results {
+            if let StakingTxResult::Accepted { addr, .. } = result {
+                balances_by_addr.insert(*addr, self.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
+            }
+        }
+        let balances: Vec<(Address, u128)> = balances_by_addr.into_iter().collect();
+        // C-21: entries created this batch only (see the snapshot's own doc
+        // at function entry for why a length-based diff is safe here).
+        let unbondings: Vec<(Address, u128, u64)> = self.unbonding[pre_batch_unbonding_len..]
+            .iter()
+            .map(|(addr, amount, release_height)| (*addr, amount.0, *release_height))
+            .collect();
         self.persist_emitted_events(&applied.emitted_events);
 
         self.height += 1;
@@ -3867,7 +4591,43 @@ impl NodeEngine {
             })
             .collect();
         let stake_commitment = StateDelta::stake_commitment(&stakes);
+        let unbonding_commitment = StateDelta::unbonding_commitment(&unbondings);
         let delegation_commitment = StateDelta::delegation_commitment(&delegations);
+        // Producer-local conservation self-check (rc4 completion condition
+        // #5) — run before sealing, against the pre-batch snapshot taken at
+        // function entry. Loud (`tracing::error!`), not a hard failure: a
+        // bug in this check itself must never be able to halt block
+        // production, which would be strictly worse than the silent capture
+        // gap it exists to catch. Its entire value is converting a future
+        // capture/ordering bug from a network-wide verifier rejection (the
+        // failure mode this session's own staking bug demonstrated) into a
+        // loud, local, pre-broadcast signal — this is the validation loop
+        // this environment's build cost otherwise denies during
+        // development, and it stays on in production for the same reason.
+        {
+            let self_check = StateDelta {
+                objects: Vec::new(),
+                balances: balances.clone(),
+                stakes: stakes.clone(),
+                delegations: Vec::new(),
+                nonces: Vec::new(),
+                contract_code: Vec::new(),
+                reads: Vec::new(),
+                unbondings: unbondings.clone(),
+            }
+            .conservation_report(
+                |addr| pre_batch_balances.get(addr).map_or(0, |a| a.0),
+                |addr| pre_batch_stakes.get(addr).map_or(0, |a| a.0),
+                block_fee.0,
+                0,
+            );
+            if !self_check.holds() {
+                tracing::error!(
+                    height = self.height,
+                    "producer's own batch does not conserve value before sealing — this attestation would be rejected by any verifier: {self_check}"
+                );
+            }
+        }
         let nonce_commitment = StateDelta::nonce_commitment(&nonces);
         let contract_code_commitment = StateDelta::contract_code_commitment(&contract_code);
 
@@ -3884,9 +4644,16 @@ impl NodeEngine {
         // only a batch with a genuine cross-contract call now gets a real,
         // non-empty one.
         let flow_commitment = applied.flow_commitment;
+        // rc10/rc4: read commitment over the reads captured before
+        // verify_execute_commit consumed `affordable`; fees settled this
+        // batch, already returned by settle_and_advance above; issuance is
+        // always 0 on a running chain (fund() blocks minting past genesis).
+        let read_commitment = StateDelta::read_commitment(&reads);
+        let settled_fees = block_fee.0;
+        let issuance: u128 = 0;
 
         let attestation = ExecutionAttestation::seal(
-            self.validator_id,
+            &self.attestation_key,
             prior_root.0 .0,
             state_root.0 .0,
             tx_commitment.0,
@@ -3896,6 +4663,10 @@ impl NodeEngine {
             nonce_commitment,
             contract_code_commitment,
             flow_commitment,
+            read_commitment,
+            settled_fees,
+            issuance,
+            unbonding_commitment,
         );
 
         let mut hasher = Blake3Hasher::new();
@@ -3922,7 +4693,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations, nonces, contract_code }))
+        Ok((outcome, attestation, StateDelta { objects, balances, stakes, delegations, nonces, contract_code, reads, unbondings }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -3941,10 +4712,44 @@ impl NodeEngine {
         attestation: &ExecutionAttestation,
         delta: &StateDelta,
     ) -> NodeResult<()> {
+        // Admission-time platform check (ep5.7) — same rule and same reason
+        // as `apply_foreign_lanes`: membership, checked before verification,
+        // not verification failure, is the defense. See that function's
+        // comment for the full reasoning.
+        let claimed_platform = attestation
+            .tee_evidence
+            .as_ref()
+            .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+        if !self.platform_is_permitted(claimed_platform) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "tee_policy".to_string(),
+                reason: format!(
+                    "attested batch claims platform {} which is not in this network's permitted set",
+                    claimed_platform.name()
+                ),
+            });
+        }
         if !attestation.verify(&self.trust_roots) {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "execution attestation failed verification".to_string(),
+            });
+        }
+        // rc4: same conservation check `apply_foreign_lanes` applies to each
+        // foreign lane — a cryptographically valid attestation over a
+        // non-conserving delta must still be rejected. Checked against this
+        // validator's own current balance/stake for exactly the accounts
+        // `delta` touches, before anything below applies those changes.
+        let conservation = delta.conservation_report(
+            |addr| self.balances.get(addr).map_or(0, |a| a.0),
+            |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+            attestation.settled_fees,
+            attestation.issuance,
+        );
+        if !conservation.holds() {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("attested batch delta does not conserve value: {conservation}"),
             });
         }
         // Code-identity / corruption-detection check (§17.138): `.verify()`
@@ -4032,6 +4837,28 @@ impl NodeEngine {
                 reason: "contract code delta does not match attested contract code commitment".to_string(),
             });
         }
+        // rc10 completion condition: without this, `delta.reads` is unbound
+        // data — a crafted delta could declare a convenient read set (one
+        // that's admissible against current state) while the attestation
+        // committed to a different or empty one, defeating the whole point
+        // of the cross-lane read-write check that consumes it. Same
+        // recompute-compare pattern as every field above; `apply_foreign_lanes`
+        // already had this — this path did not, confirmed by direct read
+        // before adding it.
+        if StateDelta::read_commitment(&delta.reads) != attestation.read_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "declared reads do not match attested read commitment".to_string(),
+            });
+        }
+        // C-21 completion: without this, unbondings would repeat exactly
+        // the advisory-field gap just closed for reads.
+        if StateDelta::unbonding_commitment(&delta.unbondings) != attestation.unbonding_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "unbonding delta does not match attested unbonding commitment".to_string(),
+            });
+        }
         // Apply the object delta directly — NO VM execution, NO signature re-check.
         // Also into self.executor (§17.191, same bug class as §17.182):
         // without it, this validator could never itself read an object it
@@ -4089,6 +4916,15 @@ impl NodeEngine {
         // this step only records the result.
         for (account, new_nonce) in &delta.nonces {
             self.tx_nonces.insert(*account, *new_nonce);
+        }
+        // C-21: same gap this closes in apply_owned_delta — without it,
+        // this path (apply_attested_batch, a genuinely separate code path
+        // from apply_owned_delta's) would verify the unbonding commitment
+        // but never actually apply the entries, leaving this validator's
+        // own `self.unbonding` never informed of another producer's
+        // unstake.
+        for (account, amount, release_height) in &delta.unbondings {
+            self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
         }
         // §17.207: same gated persistence as apply_owned_delta's own
         // equivalent step — this function is a genuinely separate code
@@ -4155,6 +4991,28 @@ impl NodeEngine {
         // 1. Verify every lane's PoU attestation and that each forked from the
         //    same round base (concurrent production from one prior state).
         for lane in &lanes {
+            // ep5.7 (found missing from this function this pass — it was
+            // only ever added to `apply_foreign_lanes`/`apply_attested_batch`,
+            // never here, even though THIS is the function
+            // `apply_lane_round_sharded` — the real sharded, multi-validator
+            // entry point — actually calls). Same rule, same reasoning:
+            // membership checked before verification, since a disallowed
+            // platform's evidence would otherwise verify successfully.
+            let claimed_platform = lane
+                .attestation
+                .tee_evidence
+                .as_ref()
+                .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+            if !self.platform_is_permitted(claimed_platform) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "tee_policy".to_string(),
+                    reason: format!(
+                        "lane {} claims platform {} which is not in this network's permitted set",
+                        lane.lane_id,
+                        claimed_platform.name()
+                    ),
+                });
+            }
             if !lane.attestation.verify(&self.trust_roots) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
@@ -4305,6 +5163,19 @@ impl NodeEngine {
         //    and applied to the in-memory ledger.
         let mut ordered_lanes = Vec::with_capacity(lanes.len());
         let mut objects_applied = 0usize;
+        // rc10: cross-lane read-write conflict tracking, same reasoning and
+        // pattern as `apply_foreign_lanes` — this validator's own state
+        // (nothing applied yet in this round) seeds an empty base, since
+        // `apply_lane_round` (unlike `apply_foreign_lanes`) has no separate
+        // "own" lane distinct from the set being processed here.
+        let mut reads_seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
+        // C-32: the reverse rc10 direction needs its own incremental
+        // record of writes processed so far. The upfront `written` set
+        // (2b) holds every lane's writes including this one, so consulting
+        // it directly would false-positive on a lane reading its own
+        // write — the same reason `apply_foreign_lanes` checks against an
+        // incrementally-built set rather than a precomputed one.
+        let mut writes_seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
         for h in &ordering.ordered_blocks {
             let lane = lane_by_hash
                 .get(&h.0)
@@ -4356,7 +5227,71 @@ impl NodeEngine {
                     reason: format!("lane {} contract code delta does not match its contract code commitment", lane.lane_id),
                 });
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            // rc10/C-21 completion conditions — found missing from this
+            // function this pass, same as ep5.7 above: added to
+            // `apply_foreign_lanes`/`apply_attested_batch` only, never here.
+            if StateDelta::read_commitment(&lane.delta.reads) != lane.attestation.read_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} declared reads do not match its read commitment", lane.lane_id),
+                });
+            }
+            if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
+                });
+            }
+            // rc4: conservation, checked against this validator's own
+            // current balance/stake for exactly the accounts this lane's
+            // delta touches — correct regardless of processing order here
+            // for the same reason `apply_foreign_lanes` documents: the
+            // cross-lane conflict checks above (2c/2d) already guarantee no
+            // two lanes in this round touch the same account.
+            let conservation = lane.delta.conservation_report(
+                |addr| self.balances.get(addr).map_or(0, |a| a.0),
+                |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+                lane.attestation.settled_fees,
+                lane.attestation.issuance,
+            );
+            if !conservation.holds() {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} delta does not conserve value: {conservation}", lane.lane_id),
+                });
+            }
+            // rc10 cross-lane read-write conflict, BOTH directions (C-32 —
+            // this block previously implemented only the first). The 2b–2f
+            // upfront checks guarantee no two lanes *write* the same
+            // object/account, but they say nothing about a lane *reading*
+            // state another lane writes: lane A writing X and lane B
+            // reading X is a genuine dependency between supposedly
+            // independent lanes, and whichever order they apply in, one of
+            // them executed against state the other replaced. Mirrors
+            // `apply_foreign_lanes`'s two checks: (1) this lane's writes
+            // landing on state an earlier lane read, (2) this lane reading
+            // state an earlier lane wrote — each checked against the
+            // incrementally-built sets, so a lane's own reads/writes never
+            // false-positive against each other.
+            for (object_id, ..) in &lane.delta.objects {
+                if reads_seen.contains(object_id) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!("lane {} writes an object an earlier lane read (cross-lane read-write conflict)", lane.lane_id),
+                    });
+                }
+            }
+            for object_id in &lane.delta.reads {
+                if writes_seen.contains(object_id) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!("lane {} reads an object an earlier lane wrote (cross-lane read-write conflict)", lane.lane_id),
+                    });
+                }
+            }
+            reads_seen.extend(lane.delta.reads.iter().copied());
+            writes_seen.extend(lane.delta.objects.iter().map(|(o, ..)| *o));
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code, &lane.delta.unbondings);
             ordered_lanes.push(lane.lane_id);
         }
         self.height += 1;
@@ -4411,6 +5346,8 @@ impl NodeEngine {
     ) -> NodeResult<LaneRoundOutcome> {
         let mut objects: std::collections::HashSet<ObjectId> =
             own.delta.objects.iter().map(|(o, ..)| *o).collect();
+        let mut reads: std::collections::HashSet<ObjectId> =
+            own.delta.reads.iter().copied().collect();
         let mut accounts: std::collections::HashSet<Address> =
             own.delta.balances.iter().map(|(a, _)| *a).collect();
         let mut stake_accounts: std::collections::HashSet<Address> =
@@ -4427,6 +5364,31 @@ impl NodeEngine {
 
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
+            // Admission-time platform check (ep5.7) — runs BEFORE
+            // verification, deliberately, and is load-bearing precisely
+            // because of that ordering. A lane claiming `Simulation` on a
+            // network that excludes it *would verify* — it is valid
+            // simulation evidence, the producer really does hold that key —
+            // so relying on verification failure is not a defense at all.
+            // The defense is membership, not cryptography. `None`
+            // (an attestation sealed before ep5.5's Simulation variant
+            // existed) is treated the same as `Simulation`, matching
+            // `ExecutionAttestation::verify`'s own back-compat handling.
+            let claimed_platform = lane
+                .attestation
+                .tee_evidence
+                .as_ref()
+                .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+            if !self.platform_is_permitted(claimed_platform) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "tee_policy".to_string(),
+                    reason: format!(
+                        "foreign lane {} claims platform {} which is not in this network's permitted set",
+                        lane.lane_id,
+                        claimed_platform.name()
+                    ),
+                });
+            }
             if !lane.attestation.verify(&self.trust_roots) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
@@ -4492,6 +5454,66 @@ impl NodeEngine {
                     reason: format!("foreign lane {} contract code delta does not match its contract code commitment", lane.lane_id),
                 });
             }
+            if StateDelta::read_commitment(&lane.delta.reads) != lane.attestation.read_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} declared reads do not match its read commitment", lane.lane_id),
+                });
+            }
+            if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
+                });
+            }
+            // rc4: cryptographically-valid attestation over a non-conserving
+            // delta must still be rejected — commitments prove the delta is
+            // the attested one; this proves the attested one is *possible*.
+            // Neither implies the other. Checked against THIS validator's
+            // own current balance/stake for exactly the accounts this
+            // lane's delta touches — correct regardless of what order
+            // foreign lanes are processed in, because the write-write
+            // conflict checks below (and above, for accounts already
+            // claimed) guarantee two lanes never touch the same account,
+            // so an earlier lane's `apply_owned_delta` in this same loop
+            // cannot have already mutated the specific accounts THIS lane
+            // reports on.
+            let conservation = lane.delta.conservation_report(
+                |addr| self.balances.get(addr).map_or(0, |a| a.0),
+                |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+                lane.attestation.settled_fees,
+                lane.attestation.issuance,
+            );
+            if !conservation.holds() {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("foreign lane {} delta does not conserve value: {conservation}", lane.lane_id),
+                });
+            }
+            // rc10: cross-lane read-write conflict. Write-write conflicts
+            // are checked separately below (existing, unchanged); this
+            // catches the asymmetric case a write-only comparison cannot:
+            // this lane's writes landing on state an earlier lane (or
+            // `own`) *read*, or this lane *reading* state an earlier lane
+            // wrote — either way, the two lanes are not actually
+            // independent, even though neither wrote the same object twice.
+            for (object_id, ..) in &lane.delta.objects {
+                if reads.contains(object_id) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!("lane {} writes an object an earlier lane read (cross-lane read-write conflict)", lane.lane_id),
+                    });
+                }
+            }
+            for object_id in &lane.delta.reads {
+                if objects.contains(object_id) {
+                    return Err(NodeError::SubsystemCrash {
+                        subsystem: "macro_dag".to_string(),
+                        reason: format!("lane {} reads an object an earlier lane wrote (cross-lane read-write conflict)", lane.lane_id),
+                    });
+                }
+            }
+            reads.extend(lane.delta.reads.iter().copied());
             for (object_id, ..) in &lane.delta.objects {
                 if !objects.insert(*object_id) {
                     return Err(NodeError::SubsystemCrash {
@@ -4532,7 +5554,7 @@ impl NodeEngine {
                     });
                 }
             }
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code, &lane.delta.unbondings);
         }
 
         let mut all: Vec<([u8; 32], u32)> = foreign
@@ -4749,6 +5771,22 @@ impl NodeEngine {
     /// # Errors
     /// Propagates the same verification, fork-point, and cross-lane conflict errors
     /// as [`Self::apply_lane_round`], applied to the assigned slice.
+    /// # Two partitionings, and they answer different questions
+    ///
+    /// **Verification assignment governs who *checks* a lane; state
+    /// ownership governs who *applies* it. They must not share a filter.**
+    /// (sh1). The prior filter used verification assignment alone to decide
+    /// *application* too — a validator that owned state a lane wrote, but
+    /// was not in that lane's verification quorum, silently dropped it,
+    /// diverging its shard permanently with no error. The fix is a union,
+    /// not a swap: dropping verification scoping entirely would forfeit the
+    /// load-bounding this method exists to provide. Every retained lane is
+    /// still verified in full here — scoping verification to the assigned
+    /// quorum specifically (sh1c) needs a cross-validator certificate first
+    /// (an unverified-but-applied lane, applied only because *someone else*
+    /// is trusted to have checked it, is unsound without one — see the
+    /// design record for why), and is real, separate, larger work, not
+    /// bundled into this fix.
     pub fn apply_lane_round_sharded(
         &mut self,
         lanes: Vec<LaneBlock>,
@@ -4756,18 +5794,48 @@ impl NodeEngine {
         validator_count: usize,
         quorum_size: usize,
     ) -> NodeResult<LaneRoundOutcome> {
-        let assigned: Vec<LaneBlock> = lanes
+        let retained: Vec<LaneBlock> = lanes
             .into_iter()
             .filter(|l| {
-                LaneAssignment::is_assigned(
+                let assigned = LaneAssignment::is_assigned(
                     validator_index,
                     &Hash256(l.attestation.tx_commitment),
                     validator_count,
                     quorum_size,
-                )
+                );
+                assigned || self.lane_touches_owned_state(l)
             })
             .collect();
-        self.apply_lane_round(assigned)
+        self.apply_lane_round(retained)
+    }
+
+    /// Whether `lane` writes any state this validator stores (sh1).
+    ///
+    /// Checks every kind the delta carries — objects and all four
+    /// account-keyed maps — because a lane crediting an account in this
+    /// shard matters exactly as much as one writing an object in it; a
+    /// delegation's *validator* side is checked alongside its delegator,
+    /// since either address's shard could own the effect. In `Monolithic`
+    /// mode `owns_object`/`owns_account` are unconditionally `true`, so this
+    /// is trivially true for any non-empty delta — correct: an unsharded
+    /// validator owns everything and must apply every lane.
+    fn lane_touches_owned_state(&self, lane: &LaneBlock) -> bool {
+        lane.delta.objects.iter().any(|(id, ..)| self.sharding.owns_object(id))
+            || lane.delta.balances.iter().any(|(a, _)| self.sharding.owns_account(a))
+            || lane.delta.stakes.iter().any(|(a, _)| self.sharding.owns_account(a))
+            || lane.delta.nonces.iter().any(|(a, _)| self.sharding.owns_account(a))
+            || lane
+                .delta
+                .delegations
+                .iter()
+                .any(|(delegator, validator)| self.sharding.owns_account(delegator) || self.sharding.owns_account(validator))
+            // C-21: found missing this pass — an unstake escrowing value
+            // for an account in this shard matters exactly as much as a
+            // direct balance/stake write to it; omitting it here would mean
+            // a sharded validator silently skips (never applies, per sh1's
+            // own union-filter design) a lane whose ONLY owned-state effect
+            // was creating an unbonding entry for one of its accounts.
+            || lane.delta.unbondings.iter().any(|(a, ..)| self.sharding.owns_account(a))
     }
 
     /// Inspect a round's lanes for corruption and return slashing evidence
@@ -5032,7 +6100,7 @@ mod staking_tests {
     #[test]
     fn register_validator_promotes_self_to_active_full_with_real_weight() {
         let mut node = open("register-self");
-        let self_addr = Address::from_bytes(node.validator_id().0);
+        let self_addr = node.attestation_address();
         node.fund(self_addr, Amount::from_nano(5_000_000_000)); // 5 AVR
         assert_eq!(node.validator_info().role, aevor_core::validator::ValidatorRole::Candidate);
         assert!(node.register_validator(self_addr, Amount::from_nano(5_000_000_000)).is_ok());
@@ -5099,7 +6167,7 @@ mod staking_tests {
     #[test]
     fn a_validator_that_fully_unstakes_itself_moves_to_leaving() {
         let mut node = open("leaving");
-        let self_addr = Address::from_bytes(node.validator_id().0);
+        let self_addr = node.attestation_address();
         node.fund(self_addr, Amount::from_nano(1_000));
         node.register_validator(self_addr, Amount::from_nano(1_000)).unwrap();
         assert!(node.unstake(self_addr, Amount::from_nano(1_000), 5).is_ok());
@@ -5467,7 +6535,7 @@ mod delegated_staking_tests {
     #[test]
     fn delegating_does_not_promote_the_targets_own_validator_status() {
         let mut node = open("no-unilateral-promotion");
-        let self_addr = Address::from_bytes(node.validator_id().0);
+        let self_addr = node.attestation_address();
         let delegator = Address::from_bytes([78u8; 32]);
         node.fund(delegator, Amount::from_nano(1_000));
         assert_eq!(node.validator_info().role, aevor_core::validator::ValidatorRole::Candidate);
@@ -5761,14 +6829,30 @@ mod slashing_transaction_tests {
     // Same proven shape as verified_slashing_evidence_tests' own helper —
     // simulation-signed attestations genuinely pass `.verify()` off-hardware.
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
+        ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+    }
+
+    /// The address a seed's derived attestation actually resolves to (the
+    /// same address `apply_slashing_evidence`'s fixed production path now
+    /// looks up) — for funding/staking a test's intended target *before*
+    /// building its attestation, matching production's real derivation
+    /// rather than `Address::from_bytes(seed.0)`, which only matched by
+    /// coincidence before D-9 changed what `producer` means. One keypair
+    /// per seed, used for everything: `attestation(seed, ...)` derives the
+    /// same signer internally, so funding this address is guaranteed
+    /// consistent with whatever producer identity the attestation ends up
+    /// naming.
+    fn offender_address(seed: Hash256) -> Address {
+        let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed(seed.0);
+        aevor_core::primitives::PublicKey(key.public_key_bytes()).to_address()
     }
 
     fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [9u8; 32], [3u8; 32]); // same producer/prior_root, different new_root
         SlashingEvidence {
-            offender,
+            offender: att_a.producer,
             evidence_type: SlashingEvidenceType::Equivocation,
             evidence_a: bincode::serialize(&att_a).unwrap(),
             evidence_b: Some(bincode::serialize(&att_b).unwrap()),
@@ -5797,7 +6881,7 @@ mod slashing_transaction_tests {
     fn genuine_slash_evidence_via_a_real_transaction_applies_a_real_penalty() {
         let mut node = open("genuine");
         let offender = Hash256([90u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         node.fund(offender_addr, Amount::from_nano(10_000));
         node.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
@@ -5812,7 +6896,7 @@ mod slashing_transaction_tests {
     fn a_slash_transaction_with_a_bad_signature_has_no_effect() {
         let mut node = open("bad-sig");
         let offender = Hash256([92u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         node.fund(offender_addr, Amount::from_nano(10_000));
         node.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
@@ -5853,7 +6937,7 @@ mod slashing_transaction_tests {
     fn an_unverifiable_evidence_type_via_transaction_is_refused_matching_the_direct_rpc_path() {
         let mut node = open("unverifiable-type");
         let offender = Hash256([96u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         node.fund(offender_addr, Amount::from_nano(10_000));
         node.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
@@ -5878,7 +6962,7 @@ mod slashing_transaction_tests {
         // stake moves.
         let mut node = open("reporter-vs-offender");
         let offender = Hash256([98u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         node.fund(offender_addr, Amount::from_nano(10_000));
         node.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
@@ -5894,7 +6978,7 @@ mod slashing_transaction_tests {
     #[test]
     fn a_slash_transaction_converges_across_producer_and_verifier() {
         let offender = Hash256([100u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         let reporter = Ed25519KeyPair::from_seed([101u8; 32]);
 
         let mut producer = open("converge-producer");
@@ -5931,7 +7015,7 @@ mod slashing_transaction_tests {
         // raw evidence. Locked in as a test, not just asserted in prose —
         // if this behavior ever silently changes, this test catches it.
         let offender = Hash256([110u8; 32]);
-        let offender_addr = Address::from_bytes(offender.0);
+        let offender_addr = offender_address(offender);
         let reporter = Ed25519KeyPair::from_seed([111u8; 32]);
 
         let mut producer = open("history-producer");
@@ -5941,10 +7025,16 @@ mod slashing_transaction_tests {
         verifier.fund(offender_addr, Amount::from_nano(10_000));
         verifier.stake(offender_addr, Amount::from_nano(10_000)).unwrap();
 
-        let tx = slash_tx(&reporter, &genuine_equivocation_evidence(offender), 0);
+        // C-20: the evidence chain stores the ATTESTED producer (the derived
+        // public key), not the raw seed constant this test started from —
+        // history queries must query by the same identity the record
+        // actually carries.
+        let evidence = genuine_equivocation_evidence(offender);
+        let offender_id = evidence.offender;
+        let tx = slash_tx(&reporter, &evidence, 0);
         let (_, attestation, delta) = producer.produce_attested_batch(vec![tx]).unwrap();
 
-        assert_eq!(producer.slashing_history().slash_count_for(&offender), 1, "the producer, which genuinely ran the evidence check, must have a real history entry");
+        assert_eq!(producer.slashing_history().slash_count_for(&offender_id), 1, "the producer, which genuinely ran the evidence check, must have a real history entry");
         verifier.apply_attested_batch(&attestation, &delta).unwrap();
         assert_eq!(
             verifier.slashing_history().slash_count_for(&offender), 0,
@@ -6076,7 +7166,7 @@ mod genesis_tests {
             genesis_dir("self-genesis"), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus,
         )
         .unwrap();
-        node.set_validator_id(Hash256(owner.0)); // this node's own identity IS the genesis validator
+        node.set_attestation_key(kp); // this node's own identity IS the genesis validator
         // Re-derive by re-opening isn't needed; role/status were already set
         // during open_from_genesis's register_validator call using the SAME
         // validator_id the constructor assigned from `owner`.
@@ -6430,7 +7520,16 @@ mod verified_slashing_evidence_tests {
     }
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
-        ExecutionAttestation::seal(producer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32])
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
+        ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+    }
+
+    /// See the identical helper in `slashing_transaction_tests` for the full
+    /// rationale — duplicated here because these are sibling `mod` blocks,
+    /// the same reason `attestation` itself is duplicated.
+    fn offender_address(seed: Hash256) -> Address {
+        let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed(seed.0);
+        aevor_core::primitives::PublicKey(key.public_key_bytes()).to_address()
     }
 
     fn evidence_from(offender: Hash256, a: &ExecutionAttestation, b: &ExecutionAttestation) -> SlashingEvidence {
@@ -6453,9 +7552,9 @@ mod verified_slashing_evidence_tests {
         // DIFFERENT claimed outcomes. This is what equivocation actually is.
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [9u8; 32], [3u8; 32]);
-        let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
+        let result = node.submit_verified_slashing_evidence(evidence_from(att_a.producer, &att_a, &att_b));
         assert!(result.is_ok(), "genuinely conflicting, validly-signed attestations from the same producer must be accepted: {result:?}");
-        assert_eq!(result.unwrap()[0].offender, offender);
+        assert_eq!(result.unwrap()[0].offender, att_a.producer);
     }
 
     #[test]
@@ -6464,7 +7563,7 @@ mod verified_slashing_evidence_tests {
         let offender = Hash256([78u8; 32]);
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [2u8; 32], [4u8; 32]); // same new_root, different tx_commitment
-        let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
+        let result = node.submit_verified_slashing_evidence(evidence_from(att_a.producer, &att_a, &att_b));
         assert!(result.is_ok(), "a conflict in tx_commitment alone (even with matching new_root) is still genuine equivocation");
     }
 
@@ -6476,7 +7575,7 @@ mod verified_slashing_evidence_tests {
         let offender = Hash256([79u8; 32]);
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]); // identical outcome
-        let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
+        let result = node.submit_verified_slashing_evidence(evidence_from(att_a.producer, &att_a, &att_b));
         assert!(result.is_err(), "identical, non-conflicting attestations must never be accepted as equivocation evidence");
     }
 
@@ -6488,7 +7587,7 @@ mod verified_slashing_evidence_tests {
         // conflict about the same one.
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [99u8; 32], [9u8; 32], [3u8; 32]);
-        let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
+        let result = node.submit_verified_slashing_evidence(evidence_from(att_a.producer, &att_a, &att_b));
         assert!(result.is_err(), "attestations about genuinely different contexts (different prior_root) are not evidence of equivocation");
     }
 
@@ -6558,13 +7657,13 @@ mod verified_slashing_evidence_tests {
     fn a_rejected_submission_applies_no_consequence_at_all() {
         let mut node = open("no-partial-effect");
         let offender = Hash256([86u8; 32]);
-        let addr = Address::from_bytes(offender.0);
+        let addr = offender_address(offender);
         node.fund(addr, Amount::from_nano(10_000));
         node.stake(addr, Amount::from_nano(10_000)).unwrap();
         // Identical attestations — a rejected submission.
         let att_a = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
         let att_b = attestation(offender, [1u8; 32], [2u8; 32], [3u8; 32]);
-        let result = node.submit_verified_slashing_evidence(evidence_from(offender, &att_a, &att_b));
+        let result = node.submit_verified_slashing_evidence(evidence_from(att_a.producer, &att_a, &att_b));
         assert!(result.is_err());
         assert_eq!(node.stake_of(addr), Amount::from_nano(10_000), "a rejected submission must leave the target's stake completely untouched");
     }
@@ -7097,7 +8196,7 @@ mod block_production_solo_validator_tests {
         .expect("open must succeed");
         let cfg = RoundConfig {
             lane_id: 1,
-            producer: super::Hash256(owner.0),
+            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0),
             // The exact formula the orchestrator's real fix relies on:
             // zero peers means expected_lanes == 1, satisfied by this
             // validator's own lane with no waiting required.

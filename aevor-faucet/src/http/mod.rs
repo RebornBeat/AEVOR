@@ -43,7 +43,6 @@ impl FaucetServer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::SocketAddr;
     use crate::faucet::{Faucet, FaucetConfig};
 
     fn test_faucet() -> Faucet {

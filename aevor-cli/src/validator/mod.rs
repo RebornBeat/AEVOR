@@ -659,6 +659,8 @@ mod tests {
 
     #[test]
     fn a_nonexistent_path_generates_and_persists_a_real_encrypted_keystore() {
+        let _passphrase_guard = PASSPHRASE_LOCK.lock().unwrap();
+
         std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "test-passphrase-for-validator-mod");
         let path = temp_keystore_path("bootstrap");
         let _ = std::fs::remove_file(&path);
@@ -672,8 +674,20 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
+        /// The keystore passphrase lives in process-global env state, and the
+    /// test harness runs tests as parallel threads: two tests setting
+    /// different passphrases race, and a create-then-reload sequence can
+    /// reload under the OTHER test's passphrase — the reload then falls
+    /// back to generating a fresh identity and the round-trip assertion
+    /// fails intermittently (observed only under the workspace sweep, never
+    /// solo). Every passphrase-sensitive test holds this lock for its
+    /// whole body; env state is process-global, so the lock must be too.
+    static PASSPHRASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
     fn loading_a_previously_generated_keystore_recovers_the_same_identity() {
+        let _passphrase_guard = PASSPHRASE_LOCK.lock().unwrap();
+
         // Real persistence, proven by round-trip, not assumed: generate,
         // drop, reload, and confirm the SAME address comes back.
         std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "test-passphrase-for-validator-mod");
@@ -690,6 +704,8 @@ mod tests {
 
     #[test]
     fn loading_an_existing_keystore_with_the_wrong_passphrase_fails_loudly() {
+        let _passphrase_guard = PASSPHRASE_LOCK.lock().unwrap();
+
         std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "correct-passphrase");
         let path = temp_keystore_path("wrong-pass");
         let _ = std::fs::remove_file(&path);

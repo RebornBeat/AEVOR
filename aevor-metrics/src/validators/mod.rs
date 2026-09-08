@@ -18,7 +18,7 @@ pub struct ValidatorSummary { pub total: usize, pub active: usize, pub avg_liven
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::{Amount, Hash256, ValidatorId};
+    use aevor_core::primitives::{Hash256, ValidatorId};
 
     fn vid(n: u8) -> ValidatorId { Hash256([n; 32]) }
 

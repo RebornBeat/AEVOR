@@ -1,0 +1,12 @@
+AEVOR archive checksums
+Generated: 2026-09-08 (FULL WORKSPACE GREEN: 56/56 binaries, 2476 tests, 0 failures - cargo test --workspace -j 2 --no-fail-fast, REAL_EXIT=0)
+Session: C-32/C-35(a)/C-37/C-38/C-39 landed; aevor-ir+vm apply-writes restored; api slash harness fixed; cli race locked; profiles hardened
+Recipe: rustc 1.98.1 + protoc 36.1 (sha256-verified); PROTOC set; debug=line-tables-only
+
+SHA-256 (AEVOR.zip):
+2b3e15e5a8d127cc79a29e4c48e62fa0644fdfefe9babe18aba21f965fd717a5
+
+SHA-256 (source-only):
+bfb7655734c79172c53e2760b6ee0fe9ffdd216d2b31e766e458e040c55e532a
+
+FAILING: NONE.

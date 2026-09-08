@@ -33,6 +33,39 @@ impl StorageKey {
         Self(blake3::hash(&input).as_bytes().to_vec())
     }
 
+    /// Create a **domain-prefixed** key (p14): a 4-byte tag derived from
+    /// `domain`, followed by the same domain-separated hash [`Self::from_hash`]
+    /// produces.
+    ///
+    /// With every key an unstructured hash (as `from_hash` alone produces), a
+    /// store has exactly one flat namespace, and enumerating *any* subset
+    /// means deserializing *all* of it. That caused two real problems:
+    /// correctness (per-instance ids — one block-hash object per height, one
+    /// event object per transaction — can never appear in a fixed skip list
+    /// known in advance, so they were reloaded into the authenticated state
+    /// tree having never been in it, and the root diverged across restart)
+    /// and scaling (startup deserialized every record ever written, growing
+    /// linearly with total chain history).
+    ///
+    /// The tag is `blake3(domain)[..4]` rather than the raw domain bytes so
+    /// every key stays fixed-width — a variable-length prefix would make
+    /// `object` and `objectx` ambiguous under prefix matching.
+    pub fn in_domain(domain: &[u8], key: &[u8]) -> Self {
+        let mut out = Vec::with_capacity(4 + 32);
+        out.extend_from_slice(&Self::domain_tag(domain));
+        out.extend_from_slice(Self::from_hash(domain, key).as_bytes());
+        Self(out)
+    }
+
+    /// The 4-byte prefix every [`Self::in_domain`] key in `domain` starts
+    /// with — what [`crate::storage`]'s prefix-scan callers filter on.
+    #[must_use]
+    pub fn domain_tag(domain: &[u8]) -> [u8; 4] {
+        let h = blake3::hash(domain);
+        let b = h.as_bytes();
+        [b[0], b[1], b[2], b[3]]
+    }
+
     /// View raw bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

@@ -77,12 +77,24 @@ pub struct ProgramOutcome {
 /// A composed executor wiring DAG conflict detection, BLAKE3 hashing, and
 /// object storage into a single write path.
 pub struct ComposedExecutor {
-    /// `Mutex`-wrapped so `process_program_batch`'s parallel pass (§6.4c6/v7)
-    /// can construct a per-transaction [`GatedObjectStore`] safely — programs
-    /// have disjoint read/write sets by construction, so lock contention is
-    /// real but brief (only the duration of each object access, not the
-    /// whole VM execution).
-    store: std::sync::Mutex<ObjectStore>,
+    /// The object store, held directly — **no `Mutex`** (ep1).
+    ///
+    /// Was `Mutex<ObjectStore>`, and the lock was taken *inside*
+    /// `process_program_batch`'s `par_iter` closure with the resulting
+    /// `GatedObjectStore` borrowing the guard across the *whole* of
+    /// `execute_with_objects_and_tracing` — so the "parallel" pass was
+    /// `par_iter` over a fully serialized critical section. No benchmark
+    /// caught it because every figure in `BENCHMARK_LEDGER.md` was measured
+    /// on an nproc=1 container, where a mutex is nearly free.
+    ///
+    /// The lock is gone rather than made finer, because the contention it
+    /// guarded never existed: the conflict-rejection pass has already
+    /// proven the executing set pairwise disjoint. Reads go through shared
+    /// `&ObjectStore` (its backend is `StorageBackend: Send + Sync`);
+    /// writes buffer per-transaction in `GatedObjectStore` and are applied
+    /// by the existing sequential final pass, which already applies writes
+    /// for other reasons.
+    store: ObjectStore,
     rejections: RejectionLog,
     owner: Address,
     privacy: PrivacyLevel,
@@ -100,7 +112,7 @@ impl ComposedExecutor {
     #[must_use]
     pub fn new(owner: Address, privacy: PrivacyLevel) -> Self {
         Self {
-            store: std::sync::Mutex::new(ObjectStore::new(Box::new(MemoryBackend::new()))),
+            store: ObjectStore::new(Box::new(MemoryBackend::new())),
             rejections: RejectionLog::new(),
             owner,
             privacy,
@@ -118,7 +130,7 @@ impl ComposedExecutor {
         privacy: PrivacyLevel,
     ) -> Self {
         Self {
-            store: std::sync::Mutex::new(ObjectStore::new(backend)),
+            store: ObjectStore::new(backend),
             rejections: RejectionLog::new(),
             owner,
             privacy,
@@ -183,8 +195,6 @@ impl ComposedExecutor {
         // Next version = previous version + 1 (or 0 for a new object).
         let previous = self
             .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
         let version = previous.map_or(0, |record| record.metadata.version + 1);
@@ -210,8 +220,6 @@ impl ComposedExecutor {
         };
 
         self.store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .put(&record)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))?;
         Ok(())
@@ -229,8 +237,6 @@ impl ComposedExecutor {
     /// Returns an error if the storage read fails.
     pub fn object(&self, id: &ObjectId) -> crate::ExecutionResult<Option<ObjectRecord>> {
         self.store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))
     }
@@ -263,7 +269,7 @@ impl ComposedExecutor {
         let mut hasher = Blake3Hasher::new();
         hasher.update(&bytecode);
         let content_hash = hasher.finalize().0;
-        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = &mut self.store;
         // Real version increment on redeploy (WU-08 v6, §17.186 finding B),
         // matching write_object's own established pattern exactly — this
         // was previously hardcoded to 0 unconditionally, inconsistent with
@@ -312,7 +318,7 @@ impl ComposedExecutor {
         upgrader: Address,
     ) -> crate::ExecutionResult<()> {
         let id = aevor_vm::cross_contract::contract_code_object_id(&address);
-        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = &mut self.store;
         let previous = guard
             .get(&id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
@@ -380,7 +386,7 @@ impl ComposedExecutor {
         let mut hasher = Blake3Hasher::new();
         hasher.update(&bytecode);
         let content_hash = hasher.finalize().0;
-        let mut guard = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = &mut self.store;
         let previous = guard
             .get(&code_id)
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
@@ -447,11 +453,34 @@ impl ComposedExecutor {
             data,
         };
         self.store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .put(&record)
             .map(|_| ())
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// Write a raw engine-metadata blob (p14) — chain-level state (height,
+    /// a per-height block hash, a per-transaction event, a reserved
+    /// consensus-state blob) that is durable but deliberately never enters
+    /// the authenticated object state tree. Unlike [`Self::write_object_by_id`],
+    /// no `ObjectRecord` wrapper (owner/privacy/version/content-hash) is
+    /// built — metadata has no such properties to track.
+    ///
+    /// # Errors
+    /// Returns an error if the backend write fails.
+    pub fn write_metadata_by_id(&mut self, purpose: &[u8], data: &[u8]) -> crate::ExecutionResult<()> {
+        self.store
+            .put_meta(purpose, data)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata write failed: {e}")))
+    }
+
+    /// Read a raw engine-metadata blob written via [`Self::write_metadata_by_id`].
+    ///
+    /// # Errors
+    /// Returns an error if the backend read fails.
+    pub fn metadata_object(&self, purpose: &[u8]) -> crate::ExecutionResult<Option<Vec<u8>>> {
+        self.store
+            .get_meta(purpose)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata read failed: {e}")))
     }
 
     /// Enumerate all committed objects as `(id, data)`.
@@ -464,8 +493,6 @@ impl ComposedExecutor {
     pub fn committed_objects(&self) -> crate::ExecutionResult<Vec<(ObjectId, Vec<u8>)>> {
         let records = self
             .store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .all_records()
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage scan failed: {e}")))?;
         Ok(records
@@ -624,11 +651,11 @@ impl ComposedExecutor {
         let vm_config = VmConfig::default();
         let store = &self.store;
         let tee_slots = &self.tee_slots;
-        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>, Vec<(u64, u64)>)> = programs
+        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>, Vec<(u64, u64)>, Vec<aevor_storage::objects::ObjectRecord>)> = programs
             .par_iter()
             .zip(accepted.par_iter())
             .map(|(prog, (rw, _bytecode, sender, value, sender_balance))| match prog {
-                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new()),
+                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new(), Vec::new()),
                 Some(program) => {
                     // Real hardware-resource limiting (WU-08 v3b, §17.190):
                     // held for the whole execution, not just the exact
@@ -658,8 +685,10 @@ impl ComposedExecutor {
                         entropy_seed: seed,
                         sender_balance: *sender_balance,
                     };
-                    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let mut gate = GatedObjectStore::new(&mut guard, rw);
+                    // No lock (ep1) — `store` is a shared `&ObjectStore`;
+                    // the gate buffers this transaction's writes and PASS 3
+                    // (below, already sequential) applies them.
+                    let mut gate = GatedObjectStore::new(store, rw);
                     // A fresh tracer + depth guard per transaction — lazy
                     // registration means a transaction that never calls
                     // another contract contributes nothing, so this is
@@ -681,8 +710,13 @@ impl ComposedExecutor {
                     match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
                         .execute_with_objects_and_tracing(program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
                     {
-                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects, e.events),
-                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new()),
+                        // A failed transaction's writes are discarded, never
+                        // applied — strictly better than the prior direct-write
+                        // behavior (a partial write from a failing transaction
+                        // could reach the store); this is a genuine, narrow
+                        // semantic change, not merely a mechanical one.
+                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects, e.events, gate.into_writes()),
+                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new(), Vec::new()),
                     }
                 }
             })
@@ -702,16 +736,28 @@ impl ComposedExecutor {
         };
 
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events)) in accepted.iter().zip(exec.iter()) {
-            batch_tracer.merge(tracer);
-            if *ok {
+        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec.into_iter()) {
+            batch_tracer.merge(&tracer);
+            if ok {
+                // Apply this transaction's buffered writes (ep1) — the gate
+                // no longer persists on `write()`, it buffers; this is the
+                // one place those writes actually reach `self.store`, in
+                // this pass's existing deterministic order. A node-local
+                // disk fault here is a fault this validator can recover
+                // from on restart reconstruction; making it reject a block
+                // every other validator accepted would be strictly worse,
+                // so failures are swallowed the same way this pass already
+                // treats `write_contract_code_by_id`'s own writes below.
+                for record in buffered {
+                    let _ = self.store.put(&record);
+                }
                 outcome.accepted += 1;
-                outcome.total_gas_used += *gas_used;
-                outcome.accepted_tx_gas.push((rw.transaction, *gas_used));
-                for (topic, data) in events {
+                outcome.total_gas_used += gas_used;
+                outcome.accepted_tx_gas.push((rw.transaction, gas_used));
+                for (topic, data) in &events {
                     outcome.emitted_events.push((rw.transaction, *topic, *data));
                 }
-                if *executed {
+                if executed {
                     outcome.programs_executed += 1;
                 }
                 for object_id in &rw.writes {

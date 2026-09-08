@@ -60,6 +60,14 @@ impl PlatformDetection {
             TeePlatform::ArmTrustZone => crate::trustzone::detect_capabilities(),
             TeePlatform::RiscvKeystone => crate::keystone::detect_capabilities(),
             TeePlatform::AwsNitro     => crate::nitro::detect_capabilities(),
+            // Simulation (ep5.5) has no real or simulated-for-testing
+            // hardware backend at this layer — it is a consensus-level
+            // concept (a producer signature over the attestation body,
+            // verified via `AttestationEvidence::Simulation`'s own path),
+            // not a platform this module detects capabilities for.
+            TeePlatform::Simulation => Err(crate::TeeError::PlatformUnavailable {
+                platform: "Simulation".to_string(),
+            }),
         }
     }
 
@@ -88,6 +96,12 @@ impl PlatformDetection {
             TeePlatform::ArmTrustZone => crate::trustzone::generate_report(user_data),
             TeePlatform::RiscvKeystone => crate::keystone::generate_report(user_data),
             TeePlatform::AwsNitro     => crate::nitro::generate_report(user_data),
+            // Same reasoning as detect_capabilities above: Simulation has no
+            // hardware or simulated-hardware report to generate at this
+            // layer.
+            TeePlatform::Simulation => Err(crate::TeeError::PlatformUnavailable {
+                platform: "Simulation".to_string(),
+            }),
         }
     }
 }

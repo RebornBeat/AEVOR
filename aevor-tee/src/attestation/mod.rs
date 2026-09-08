@@ -49,6 +49,12 @@ fn platform_tag(p: TeePlatform) -> u8 {
         TeePlatform::ArmTrustZone => 3,
         TeePlatform::RiscvKeystone => 4,
         TeePlatform::AwsNitro => 5,
+        // Simulation's attestation is verified through
+        // `AttestationEvidence::Simulation`'s own path (D-9's producer-key
+        // check), not through this module's RemoteAttestation/report
+        // mechanism — this tag exists for completeness (the match must be
+        // exhaustive) rather than because this path is exercised for it.
+        TeePlatform::Simulation => 6,
     }
 }
 

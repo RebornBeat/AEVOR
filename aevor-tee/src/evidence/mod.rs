@@ -70,6 +70,15 @@ pub enum AttestationEvidence {
         /// The 1352-byte Keystone report.
         report: Vec<u8>,
     },
+    /// No real hardware (ep5.5) — a deliberate, permitted-on-testnet/devnet-only
+    /// platform, not the absence of one. Carries no payload of its own: the
+    /// real check this stands in for is a signature by the producer's own
+    /// key over the attestation body, which only [`ExecutionAttestation`]
+    /// (the caller, which alone holds `producer` and `signature` together)
+    /// can perform — see [`Self::verify`]'s doc for why this variant's own
+    /// `verify` cannot make that check itself. Its trust root is the
+    /// producer's own key, not a vendor certificate chain.
+    Simulation,
 }
 
 impl AttestationEvidence {
@@ -82,6 +91,7 @@ impl AttestationEvidence {
             Self::SevSnp { .. } => TeePlatform::AmdSev,
             Self::TrustZone { .. } => TeePlatform::ArmTrustZone,
             Self::Keystone { .. } => TeePlatform::RiscvKeystone,
+            Self::Simulation => TeePlatform::Simulation,
         }
     }
 
@@ -111,17 +121,39 @@ impl AttestationEvidence {
                 })
             }
             Self::Sgx { quote, pck_chain } => {
-                // When the network pins an Intel root, the PCK chain must root there.
-                if let Some(fp) = roots.sgx_root_fingerprint.as_ref() {
-                    crate::sgx::verify::verify_pck_chain(pck_chain, fp)?;
-                }
+                // Fail closed, as TrustZone and Keystone already do (T-1).
+                //
+                // This was `if let Some(fp)`, which skipped PCK chain validation
+                // entirely when no Intel root was configured — leaving only
+                // `verify_quote`, a check of the quote's own structure and
+                // self-consistency. That verifies *integrity*, not *provenance*:
+                // an attacker generating a well-formed quote with their own key
+                // passed on any validator that had not pinned the Intel root.
+                // Provenance is the entire point of Proof of Uncorruption, so an
+                // unconfigured root must mean "I cannot verify this", never
+                // "I will verify it less".
+                //
+                // The consequence is accepted and matches TrustZone/Keystone: a
+                // validator can only verify platforms whose root it holds, so
+                // verifier assignment must be platform-aware and effective
+                // quorum is per-platform — but that must be uniform across all
+                // five platforms, or the weakest-configured one silently
+                // becomes the attack surface for every lane.
+                let fp = roots.sgx_root_fingerprint.as_ref().ok_or_else(|| TeeError::AttestationFailed {
+                    reason: "no Intel SGX root fingerprint configured in trust roots".to_string(),
+                })?;
+                crate::sgx::verify::verify_pck_chain(pck_chain, fp)?;
                 crate::sgx::verify::verify_quote(quote)
             }
             Self::SevSnp { report, vcek_der } => {
-                // The chip's VCEK must itself chain to AMD's root when configured.
-                if let Some(amd_root) = roots.amd_root_der.as_ref() {
-                    verify_cert_issued_by(vcek_der, amd_root)?;
-                }
+                // Fail closed for the same reason as SGX above (T-1): without
+                // AMD's root, the VCEK is unrooted and `verify_report` alone
+                // confirms only that the report is self-consistent with a
+                // certificate the attacker also supplied.
+                let amd_root = roots.amd_root_der.as_ref().ok_or_else(|| TeeError::AttestationFailed {
+                    reason: "no AMD root certificate configured in trust roots".to_string(),
+                })?;
+                verify_cert_issued_by(vcek_der, amd_root)?;
                 crate::sev::verify::verify_report(report, vcek_der)
             }
             Self::TrustZone { token } => {
@@ -137,6 +169,24 @@ impl AttestationEvidence {
                     })?;
                 crate::keystone::verify::verify_report(report, key)
             }
+            // Deliberately does not, and cannot, verify a signature itself
+            // (ep5.5) — this variant carries no payload, so there is
+            // nothing here to check against. `user_data` is left empty
+            // rather than made to equal the real body, because the actual
+            // security check — the producer's own signature over the body
+            // — can only be performed where the producer id and signature
+            // are both in scope together, which is `ExecutionAttestation::verify`
+            // (the caller), not here. That caller special-cases this
+            // platform *before* relying on this method's `user_data`
+            // comparison, precisely because this arm cannot make the real
+            // check on its own.
+            Self::Simulation => Ok(VerifiedEnclave {
+                platform: TeePlatform::Simulation,
+                measurements: Vec::new(),
+                user_data: Vec::new(),
+                nonce: Vec::new(),
+                timestamp_ms: None,
+            }),
         }
     }
 }
@@ -394,6 +444,32 @@ mod tests {
         }
         .verify(&empty);
         assert!(ks.is_err(), "Keystone requires a configured device key");
+    }
+
+    /// (T-1) Before this test, nothing in the suite distinguished "rejected
+    /// because malformed" from "rejected because unrooted": every malformed
+    /// SGX/AMD input above already failed inside `verify_quote`/`verify_report`
+    /// on its own, so the missing-root skip could regress silently and every
+    /// existing test would keep passing. This uses well-formed-shaped (if
+    /// otherwise invalid) inputs specifically so the *only* thing that can be
+    /// rejecting them is the root check itself.
+    #[test]
+    fn an_unconfigured_root_means_cannot_verify_on_every_platform_uniformly() {
+        let empty = TeeTrustRoots::default();
+        for (platform, evidence) in [
+            ("SGX", AttestationEvidence::Sgx { quote: vec![0; 10], pck_chain: vec![vec![1; 4]] }),
+            ("AMD SEV", AttestationEvidence::SevSnp { report: vec![0; 10], vcek_der: vec![1; 4] }),
+            ("TrustZone", AttestationEvidence::TrustZone { token: vec![9, 9] }),
+            (
+                "Keystone",
+                AttestationEvidence::Keystone { report: vec![0; crate::keystone::verify::REPORT_LEN] },
+            ),
+        ] {
+            assert!(
+                evidence.verify(&empty).is_err(),
+                "{platform}: an unconfigured trust root must mean 'I cannot verify this', never 'I will verify it less'"
+            );
+        }
     }
 
     #[test]

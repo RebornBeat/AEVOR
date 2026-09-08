@@ -22,7 +22,6 @@
 //! top of this exchange primitive; convergence, settlement, and the cross-lane
 //! double-spend defenses are already enforced by `apply_foreign_lanes`.
 
-use aevor_core::primitives::ValidatorId;
 use aevor_core::transaction::SignedTransaction;
 use aevor_network::gossip::{MessageTransport, NetworkMessage};
 
@@ -45,8 +44,11 @@ pub fn decode_lane(bytes: &[u8]) -> Option<LaneBlock> {
 pub struct RoundConfig {
     /// This validator's lane id for the round.
     pub lane_id: u32,
-    /// This validator's identity (producer of its lane).
-    pub producer: ValidatorId,
+    /// This validator's attestation **keypair** — the producer of its lane
+    /// (D-9). `ExecutionAttestation::seal` derives the producer id from the
+    /// key that signs the body, so configuring an identity here now requires
+    /// holding the key for it, not merely naming it.
+    pub producer: aevor_crypto::signatures::Ed25519KeyPair,
     /// Total lanes expected in the round (this validator + peers).
     pub expected_lanes: usize,
     /// Delay between empty inbox polls while waiting for peers' lanes.
@@ -74,13 +76,13 @@ pub fn run_round<T: MessageTransport>(
     //    The configured identity is what this validator ATTESTS as, so the lane's
     //    producer comes from the signed attestation rather than being carried
     //    alongside it as mutable metadata.
-    engine.set_validator_id(cfg.producer);
+    engine.set_attestation_key(cfg.producer.clone());
     let (_out, attestation, delta) = engine.produce_attested_batch(my_txs)?;
     let own = LaneBlock { lane_id: cfg.lane_id, producer: attestation.producer, attestation, delta };
     transport.broadcast(NetworkMessage::Block(encode_lane(&own)));
 
     // 3. Collect foreign lanes until quorum (dedup by tx_commitment; ignore echoes
-    //    of our own lane).
+    //    of our own lane — by producer identity, not content).
     let mut foreign: std::collections::HashMap<[u8; 32], LaneBlock> =
         std::collections::HashMap::new();
     let mut polls = 0usize;
@@ -89,7 +91,17 @@ pub fn run_round<T: MessageTransport>(
         for msg in transport.drain_inbound() {
             let NetworkMessage::Block(bytes) = msg else { continue };
             let Some(lane) = decode_lane(&bytes) else { continue };
-            if lane.attestation.tx_commitment != own.attestation.tx_commitment
+            // Echo suppression by producer identity (D-4), not by
+            // `tx_commitment`. The prior comparison silently discarded a
+            // genuine peer lane whenever two validators happened to hold
+            // identical mempools — a permanent, no-attacker-needed fork,
+            // since `foreign` would then never reach quorum. Comparing
+            // producers is sound only because `attestation.producer` is now
+            // derived from the signing key and verified against it (D-9),
+            // so it cannot be spoofed to impersonate our own echo. Two
+            // lanes with identical content but different producers are two
+            // real lanes; only our own id means our own broadcast.
+            if lane.attestation.producer != own.attestation.producer
                 && foreign.insert(lane.attestation.tx_commitment, lane).is_none()
             {
                 progressed = true;
@@ -250,21 +262,27 @@ mod tests {
 
     #[test]
     fn lane_wire_round_trip() {
+        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed([9u8; 32]);
+        let attestation = ExecutionAttestation::seal(
+            &signer,
+            [1u8; 32],
+            [2u8; 32],
+            [3u8; 32],
+            [4u8; 32],
+            [5u8; 32],
+            [6u8; 32],
+            [8u8; 32],
+            [9u8; 32],
+            [7u8; 32],
+            [0u8; 32],
+            0,
+            0,
+            [0u8; 32],
+        );
         let lane = LaneBlock {
             lane_id: 7,
-            producer: aevor_core::primitives::Hash256([9u8; 32]),
-            attestation: ExecutionAttestation::seal(
-                aevor_core::primitives::Hash256([9u8; 32]),
-                [1u8; 32],
-                [2u8; 32],
-                [3u8; 32],
-                [4u8; 32],
-                [5u8; 32],
-                [6u8; 32],
-                [8u8; 32],
-                [9u8; 32],
-                [7u8; 32],
-            ),
+            producer: attestation.producer,
+            attestation,
             delta: StateDelta::default(),
         };
         let bytes = encode_lane(&lane);
@@ -319,12 +337,18 @@ mod tests {
         let round_interval = std::time::Duration::from_millis(50);
         let cfg_a = RoundConfig {
             lane_id: 0,
-            producer: aevor_core::primitives::Hash256([0xAA; 32]),
+            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([0xAA; 32]),
             expected_lanes: 2,
             poll: std::time::Duration::from_millis(30),
             max_polls: 20,
         };
-        let cfg_b = RoundConfig { lane_id: 1, producer: aevor_core::primitives::Hash256([0xBB; 32]), ..cfg_a };
+        let cfg_b = RoundConfig {
+            lane_id: 1,
+            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([0xBB; 32]),
+            expected_lanes: cfg_a.expected_lanes,
+            poll: cfg_a.poll,
+            max_polls: cfg_a.max_polls,
+        };
 
         // Give A a real, signed transaction to propose in its first round.
         let tx = {
@@ -365,7 +389,7 @@ mod tests {
         let engine = std::sync::Arc::new(std::sync::RwLock::new(temp_engine("shutdown-proof")));
         let cfg = RoundConfig {
             lane_id: 0,
-            producer: aevor_core::primitives::Hash256([1u8; 32]),
+            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([1u8; 32]),
             expected_lanes: 1, // just this validator — always "converges" alone
             poll: std::time::Duration::from_millis(10),
             max_polls: 3,

@@ -11,9 +11,29 @@ use crate::{StorageError, StorageResult};
 /// Domain prefix for object storage keys.
 const OBJECT_DOMAIN: &[u8] = b"object";
 
+/// Domain for **engine metadata** (p14) — chain-level records that are
+/// durable but deliberately outside the authenticated object state:
+/// per-height block hashes, per-transaction emitted events, and the
+/// engine's reserved state blobs. Separating these lets [`ObjectStore::all_records`]
+/// enumerate real objects without reading metadata at all, fixing both a
+/// correctness bug (per-instance metadata ids can never appear in a fixed,
+/// known-in-advance skip list, so they were reloaded into the authenticated
+/// state tree having never been in it, and the root diverged across
+/// restart) and a scaling one (startup previously deserialized every
+/// record ever written, growing linearly with chain history).
+const META_DOMAIN: &[u8] = b"engine-meta";
+
 /// Build a storage key for an object ID.
 fn object_key(id: &ObjectId) -> StorageKey {
-    StorageKey::from_hash(OBJECT_DOMAIN, &id.as_hash().0)
+    StorageKey::in_domain(OBJECT_DOMAIN, &id.as_hash().0)
+}
+
+/// Build a storage key for an engine-metadata record, keyed by an arbitrary
+/// byte purpose (a reserved object id, a per-height block-hash purpose
+/// string, a per-transaction event key — anything that is durable chain
+/// state but not a user/contract object).
+fn meta_key(purpose: &[u8]) -> StorageKey {
+    StorageKey::in_domain(META_DOMAIN, purpose)
 }
 
 /// Metadata about a stored blockchain object.
@@ -159,16 +179,55 @@ impl ObjectStore {
     /// Used to reconstruct the authenticated state tree on startup and for state
     /// sync. Entries that do not deserialize as an `ObjectRecord` are skipped.
     ///
+    /// Scoped to `OBJECT_DOMAIN` only (p14) — this domain no longer contains
+    /// engine metadata at all, so this scan reads real objects exclusively,
+    /// not a fixed skip list's worth of everything-minus-known-purposes.
+    ///
     /// # Errors
     /// Returns an error if the backend scan fails.
     pub fn all_records(&self) -> StorageResult<Vec<ObjectRecord>> {
         let mut records = Vec::new();
-        for (_key, value) in self.backend.scan()? {
+        for (_key, value) in self.backend.scan_prefix(&StorageKey::domain_tag(OBJECT_DOMAIN))? {
             if let Ok(record) = bincode::deserialize::<ObjectRecord>(&value.0) {
                 records.push(record);
             }
         }
         Ok(records)
+    }
+
+    /// Write an engine-metadata blob (p14) — durable, but never inserted
+    /// into the authenticated object state tree on reload. `purpose` is any
+    /// stable byte key: a reserved object id's bytes, a per-height
+    /// block-hash purpose string, a per-transaction event key.
+    ///
+    /// # Errors
+    /// Returns an error if the backend write fails.
+    pub fn put_meta(&mut self, purpose: &[u8], data: &[u8]) -> StorageResult<()> {
+        self.backend.put(meta_key(purpose), aevor_core::storage::StorageValue::from_bytes(data.to_vec()))
+    }
+
+    /// Read an engine-metadata blob written via [`Self::put_meta`].
+    ///
+    /// # Errors
+    /// Returns an error if the backend read fails.
+    pub fn get_meta(&self, purpose: &[u8]) -> StorageResult<Option<Vec<u8>>> {
+        Ok(self.backend.get(&meta_key(purpose))?.map(|v| v.0))
+    }
+
+    /// Enumerate every stored engine-metadata blob as `(key_bytes, data)`.
+    ///
+    /// Used by the reload path to recover height and the reserved state
+    /// blobs without touching the object domain at all.
+    ///
+    /// # Errors
+    /// Returns an error if the backend scan fails.
+    pub fn all_meta_records(&self) -> StorageResult<Vec<(StorageKey, Vec<u8>)>> {
+        Ok(self
+            .backend
+            .scan_prefix(&StorageKey::domain_tag(META_DOMAIN))?
+            .into_iter()
+            .map(|(k, v)| (k, v.0))
+            .collect())
     }
 
     /// Check whether an object exists.

@@ -330,7 +330,20 @@ impl NodeOrchestrator {
                 let lane_id = u32::from_le_bytes([owner.0[0], owner.0[1], owner.0[2], owner.0[3]]) % 1000;
                 let round_cfg = crate::network::RoundConfig {
                     lane_id,
-                    producer: aevor_core::primitives::Hash256(owner.0),
+                    // Same derivation NodeEngine's own constructor uses for
+                    // `attestation_key` (`Ed25519KeyPair::from_seed(owner.0)`)
+                    // — so this validator's round-producer key and its
+                    // engine's own attestation key are the SAME keypair, and
+                    // `run_round`'s `set_attestation_key(cfg.producer.clone())`
+                    // is a no-op consistency preservation, not a silent
+                    // identity swap. Still a placeholder in the sense that a
+                    // real deployment should load a genuine operator key from
+                    // a keystore rather than derive one from the address —
+                    // that gap predates D-9 (the engine constructor already
+                    // had it) and is out of this fix's scope, which is making
+                    // the signature cryptographically bind to whatever key is
+                    // configured, not configuring the key itself.
+                    producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0),
                     expected_lanes: peer_addrs.len() + 1,
                     poll: std::time::Duration::from_millis(100),
                     max_polls: 50,

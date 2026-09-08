@@ -43,6 +43,10 @@ pub fn has_crypto_acceleration(platform: TeePlatform) -> bool {
             #[allow(unreachable_code)]
             true
         }
+        // No real enclave, so no hardware crypto acceleration of any kind
+        // to report — this is a software-only signature check (D-9), not
+        // an accelerable hardware path.
+        TeePlatform::Simulation => false,
     }
 }
 

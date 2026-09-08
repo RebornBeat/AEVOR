@@ -687,10 +687,21 @@ mod tests {
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
             chain_id: aevor_core::primitives::ChainId(1),
         };
-        Interpreter::new(GasAmount(1_000_000), 16)
+        let outcome = Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(bytecode, &mut gate, &tx_context, &heap, &block_context)
-            .unwrap_or_else(|e| panic!("the real reference counter contract must genuinely execute against real object storage, not abort: {e:?}"))
-            .return_value
+            .unwrap_or_else(|e| panic!("the real reference counter contract must genuinely execute against real object storage, not abort: {e:?}"));
+        // ep1: writes are BUFFERED in the gate, never applied directly — so
+        // this helper must apply this transaction's writes exactly as the
+        // executor's sequential pass does before returning. Each call here
+        // models one transaction against the shared store; without this
+        // drain the next call reads the stale prior state and the counter
+        // never advances past 1. (This fix point was applied once before
+        // and lost when the IR-expansion work rebuilt this test area —
+        // recorded so it is not re-derived a third time.)
+        for record in gate.into_writes() {
+            store.put(&record).expect("applying a buffered write to the real store must succeed");
+        }
+        outcome.return_value
     }
 
     #[test]
@@ -835,6 +846,12 @@ mod tests {
             .expect("first call must succeed");
         assert_eq!(out1.return_value, 1, "the counter's real new value after the first increment");
         assert_eq!(out1.events, vec![(1, 1)], "must emit exactly (topic=1, data=the real new value), not a stale or placeholder one");
+        // ep1: the first call's writes are buffered in its gate — apply them
+        // exactly as the executor's sequential pass does before the second
+        // call, or gate2 reads stale state and the counter never advances.
+        for record in gate1.into_writes() {
+            store.put(&record).expect("applying a buffered write to the real store must succeed");
+        }
 
         // Second call: 1 -> 2, must emit (topic=1, data=2) -- proves the
         // emitted data genuinely tracks the real, changing state on each

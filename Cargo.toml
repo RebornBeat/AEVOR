@@ -159,8 +159,15 @@ strip = true
 
 [profile.dev]
 opt-level = 0
-debug = true
+# Memory-pressure hardening (this machine: 7.6GB RAM): full DWARF made every
+# test-binary link load gigabytes of debug info, and a parallel workspace
+# build froze the machine before the OOM killer even fired. Line tables keep
+# panic backtraces useful (file:line) while cutting link memory and target/
+# size dramatically. Full debug remains available via `cargo ... --config
+# 'profile.dev.debug=true'` when explicitly needed.
+debug = "line-tables-only"
 
 [profile.test]
 opt-level = 1
+debug = "line-tables-only"
 
