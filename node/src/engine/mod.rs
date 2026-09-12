@@ -240,6 +240,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
     b"trust_roots",
     b"tee_allocator",
     b"permitted_platforms",
+    b"validator_registry",
 ];
 
 /// The running node: real subsystems, composed.
@@ -399,6 +400,13 @@ pub struct NodeEngine {
     sharding: crate::sharding::ShardingMode,
     /// This validator's consensus identity, bound into every attestation it seals
     /// so its lanes cannot be re-attributed by an attacker.
+    /// Validators registered ON THIS NODE (C-31): registration is RPC/
+    /// genesis-only — no `Register` TransactionType exists — so this is
+    /// node-local admission-policy state, not consensus state. It exists
+    /// because the old topology derivation (`stakes` keys minus
+    /// `delegations` keys) misclassified any validator that also delegated,
+    /// silently removing it from the routing set.
+    validator_registry: std::collections::HashSet<Address>,
     validator_id: aevor_core::primitives::ValidatorId,
     /// The Ed25519 keypair this validator seals attestations with (D-9).
     ///
@@ -2050,6 +2058,7 @@ impl NodeEngine {
             unbonding: Self::load_state_blob(&reserved_blobs, b"unbonding").unwrap_or_default(),
             min_validator_stake: Self::load_state_blob(&reserved_blobs, b"min_validator_stake").unwrap_or(Amount::ZERO),
             permitted_platforms: Self::load_state_blob(&reserved_blobs, b"permitted_platforms").unwrap_or_default(),
+            validator_registry: Self::load_state_blob(&reserved_blobs, b"validator_registry").unwrap_or_default(),
             // Not persisted (see the field's own doc) — a fresh open always
             // starts solo/monolithic-safe (index 0 of 1) until
             // `set_validator_topology` is called with the real values.
@@ -2321,12 +2330,12 @@ impl NodeEngine {
     /// happen), not once at startup only — unlike `attestation_key`, this is
     /// meant to be refreshed, not fixed at construction.
     pub fn refresh_validator_topology(&mut self) {
-        let mut validators: Vec<Address> = self
-            .stakes
-            .keys()
-            .filter(|addr| !self.delegations.contains_key(addr))
-            .copied()
-            .collect();
+        // C-31: derive from the registration set, not stakes-minus-
+        // delegations (which removed any validator that also delegated).
+        // A validator fully unstaking to zero STAYS registered — dropping
+        // it here would reshuffle every sender assignment mid-flight;
+        // formal exit/rotation is rc3's separate epoch-boundary concern.
+        let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
         validators.sort_by(|a, b| a.0.cmp(&b.0));
         let count = validators.len().max(1);
         let own_addr = self.attestation_address();
@@ -2786,6 +2795,10 @@ impl NodeEngine {
     /// Same as [`Self::stake`].
     pub fn register_validator(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
         self.stake(addr, amount)?;
+        // C-31: the registry, not map arithmetic, is the topology source —
+        // a validator that also delegates must stay routed.
+        self.validator_registry.insert(addr);
+        Self::persist_state_blob(&mut self.executor, b"validator_registry", &self.validator_registry);
         self.promote_if_self(addr);
         Ok(())
     }
@@ -4384,6 +4397,14 @@ impl NodeEngine {
         txs: Vec<SignedTransaction>,
     ) -> NodeResult<AttestedBatch> {
         let prior_root = self.state.root();
+        // rc3: refresh sender-routing topology EVERY block. Deterministic
+        // by construction — every producer derives the ordering from its
+        // own registration set at the same height, so assignment never
+        // depends on when a node last restarted. Trivial cost (sort of the
+        // registry). The old alternative — refreshing only on an epoch
+        // boundary — has no epoch machinery to hang on (epoch == height
+        // placeholder), and per-block is the tightest deterministic answer.
+        self.refresh_validator_topology();
         // Snapshot of balances/stakes BEFORE anything in this batch mutates
         // them (rc4 completion condition #5 — a producer-local conservation
         // self-check). Cloned once, here, specifically because every
@@ -5019,6 +5040,25 @@ impl NodeEngine {
                     reason: format!("lane {} attestation failed verification", lane.lane_id),
                 });
             }
+            // C-36: code-identity enforcement is the SAME policy on every
+            // lane-application path — a foreign lane is exactly as much an
+            // untrusted-producer attestation as a full batch is, and
+            // apply_attested_batch already enforced this. No-op off-hardware
+            // and for Simulation (check_measurement early-returns true).
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            if !lane.attestation.check_measurement(
+                &self.code_registry,
+                &self.trust_roots,
+                now_ms,
+                aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
+            ) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "attestation".to_string(),
+                    reason: format!("lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
+                });
+            }
             // The lane's claimed producer must be the one bound into the signed
             // attestation. Otherwise producer is attacker-mutable metadata and a
             // forged lane could be attributed to a victim validator (who would
@@ -5393,6 +5433,25 @@ impl NodeEngine {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
                     reason: format!("foreign lane {} attestation failed verification", lane.lane_id),
+                });
+            }
+            // C-36: code-identity enforcement is the SAME policy on every
+            // lane-application path — a foreign lane is exactly as much an
+            // untrusted-producer attestation as a full batch is, and
+            // apply_attested_batch already enforced this. No-op off-hardware
+            // and for Simulation (check_measurement early-returns true).
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            if !lane.attestation.check_measurement(
+                &self.code_registry,
+                &self.trust_roots,
+                now_ms,
+                aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
+            ) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "attestation".to_string(),
+                    reason: format!("foreign lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
                 });
             }
             if lane.producer != lane.attestation.producer {
@@ -5793,7 +5852,16 @@ impl NodeEngine {
         validator_index: usize,
         validator_count: usize,
         quorum_size: usize,
+        certificates: &[crate::sharding::LaneVerificationCertificate],
+        lane_set_commitment: [u8; 32],
     ) -> NodeResult<LaneRoundOutcome> {
+        // sh1c (decisions 1–3): an assigned validator verifies its lanes in
+        // full. An UNASSIGNED validator whose state a lane touches applies
+        // that lane ONLY on a valid certificate — the assigned quorum's
+        // communicated verdict — never on bare trust. A lane with neither
+        // assignment nor certificate is WITHHELD (decision 1), not applied:
+        // under rc1′ it is lag, not failure, and lag costs rewards, not
+        // stake (C-4). A NEGATIVE certificate is decisive (decision 3).
         let retained: Vec<LaneBlock> = lanes
             .into_iter()
             .filter(|l| {
@@ -5803,7 +5871,19 @@ impl NodeEngine {
                     validator_count,
                     quorum_size,
                 );
-                assigned || self.lane_touches_owned_state(l)
+                if assigned {
+                    return true; // assigned: verify in full via apply_lane_round
+                }
+                if !self.lane_touches_owned_state(l) {
+                    return false; // not ours, not assigned: someone else's lane
+                }
+                // Owned but unassigned: apply only on a valid positive
+                // certificate from the assigned quorum (decision 2's
+                // threshold is checked inside is_valid_for via `verdicts.len()`).
+                certificates.iter().any(|c| {
+                    c.is_valid_for(l.attestation.tx_commitment, lane_set_commitment, quorum_size)
+                        && c.verdicts.iter().all(|v| v.verdict)
+                })
             })
             .collect();
         self.apply_lane_round(retained)

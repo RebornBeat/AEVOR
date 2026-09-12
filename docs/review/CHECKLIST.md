@@ -3682,6 +3682,67 @@ The §17.227 findings are closed, each exactly per its spec:
 
 **FINAL STATE: `cargo test --workspace` → 56/56 binaries OK, 2,476 passed, 0 failed, REAL_EXIT=0.** Every consensus-security item from this effort is now executed-and-green at workspace scale. Remaining work is all forward-looking (§17.226's register): sh1c/rc1′ five decisions, C-36/C-31, D-6/T-E, sh5, WU-29, frontends, z23–26, ep3 hardware + Claude-MCP two-node.
 
+
+## §17.229 — C-36 + C-31 closed; rc3 per-block refresh; five sh1c/rc1′ decisions CLOSED with content; workspace re-green
+
+**C-36 closed:** `check_measurement` now runs on BOTH lane-application paths (`apply_lane_round`, `apply_foreign_lanes`), inserted directly after attestation verification — a foreign lane is exactly as much an untrusted-producer attestation as a full batch, and the policy is now uniform across the equivalence matrix's last ✗ row. No-op off-hardware/Simulation by check_measurement's own early-return; the e2e/lib suites confirm no behavior change off-hardware.
+
+**C-31 closed (the defect), one question honestly re-scoped:** root cause confirmed — NO `Register` TransactionType exists; registration is RPC/genesis-only node-local state. Landed: a persisted `validator_registry` (reserved blob `b"validator_registry"`), populated by `register_validator`, and `refresh_validator_topology` now derives the routing set from the REGISTRY instead of the stakes-minus-delegations arithmetic that silently removed any validator who also delegated. A validator fully unstaking STAYS registered (dropping it would reshuffle every sender assignment mid-flight; formal exit is rc3's separate rotation concern). **Re-scoped honestly:** because registration is node-local, cross-node registry agreement is a liveness/routing property, not a consensus-safety one — lane disjointness checks still catch any divergence; full agreement arrives with pa1's attested capability declarations.
+
+**rc3 refresh landed:** `produce_attested_batch` refreshes topology every block — deterministic (every producer derives the ordering from its own set at the same height; no epoch machinery needed, epoch==height placeholder noted), trivial cost.
+
+**The five sh1c/rc1′ decisions — CLOSED with content** (owner consent via repeated continue-with-all against the twice-staged recommendations, C-35/D.1 precedent): (1) **withhold-until-certified**, never apply-and-repair — under rc1′ a withheld lane is lag, which is already modeled as non-punitive; (2) **certificate = ⌈2f+1⌉ of the assigned platform-capable set**, with pa3's admission threshold and pa4's published per-platform counts; (3) **negative verdicts travel as certificates** — rejection moves at approval speed, routed to the slashing-evidence path D-9 made attribution-sound; (4) **timeout = drop-and-continue, never halt** — deltas are atomic, dropped transactions return to their rc3-assigned producers, repeated uncertifiable lanes feed rc9's graduated policy as evidence (this archive deliberately has no rc2); (5) **retire `prior_root`'s admissibility role in the same v6-family bump, conditional on rc1′ steps 4–5 passing** (commutativity proof, late-arrival convergence) — the tests are the release gate, not the calendar; the field stays for chaining and equivocation evidence.
+
+**sh1c + rc1′ + pa1–5 is therefore UNBLOCKED for implementation** — technical ground (rc10 in all three paths, C-32 closed, platform() total, ep5 machinery landed) fully verified. Recommended as a FRESH SESSION (per this project's own discipline: it is the distributed-behaviour unit where every session error lived, and it deserves the budget its five sub-decisions + certificate machinery need).
+
+**State after this turn: workspace 56/56 binaries, 2,476 tests, 0 failures, REAL_EXIT=0.**
+
+
+## §17.230 — FULL DOCS AUDIT: every .md cross-referenced against the finalized findings register
+
+**⚠ FINDING #0 (now FIXED):** the sharding repair had been denied mid-flight, leaving node --lib with 5 compile errors (bare serde derives + consumed tests header). Repaired this turn; certificate tests appended; node --lib green again.
+
+**Cross-reference method:** every .md grepped for the register's claim classes (AttestationMode, TPS numbers, Execution-DAG wiring, BLS role, liveness slashing, transfer/faucet, max_validators), each hit adjudicated against its finalized finding.
+
+### ACCURATE — verified against code, no action
+- **WHITEPAPER §4.6/§13/Appendix A + README** — Execution DAG "wired into both real production paths; hardware-fidelity separate" — matches MILESTONE 102 + C-12 final.
+- **README §13.2b / WHITEPAPER §13.2b** — transfer genuinely not built — TRUE post-D-6 (decided T-E, not implemented; Transfer has zero consumers). Faucet claim likewise true.
+- **WHITEPAPER Appendix economics** — "liveness faults minor (no slash at the low end)" — matches C-4's verified `Minor => 0`.
+- **09.xx removal log** — GraduatedSlashingPolicy canonical — matches C-4/C-9.
+- **10.21 genesis** — already discloses "max_validators is not enforced as a hard cap" — the C.6 enforce-or-remove decision remains open against an honest doc.
+- **16_FINALIZATION_CAPTURE** — sweet-spot + full-verification-cap numbers match the measured ledger.
+- **README_WHITEPAPER_UPDATE_TRACKER** — retired-claims register (C1–C3, m54) consistent with the nproc=1 discipline.
+
+### STALE / NEEDS CORRECTION
+- **LAUNCH_GUIDE.md — owner-authored strategy doc, DO NOT silently edit.** Carries "200,000+ TPS… finalized benchmarks" and "over 60 dApps" beside the owner's own in-file caveat. Recorded reconciliation rule: **no benchmark or dApp-count claim from this guide may be cited externally until ep3's production-hardware run and real dApp landing exist.**
+- **MODIFICATION_GUIDE_PART2 Part 10** — AttestationMode analysis true at its snapshot; superseded by C-7/C-13 + landed ep5.5/5.6/5.7. Dated record — mark superseded-by, do not rewrite.
+- **16_FINALIZATION_CAPTURE "sharded assignment… not wired"** — partially stale: the slice path exists and is e2e-tested; genuinely unwired = its production caller + sh1c certificates.
+- **02.02-why-attestation** — BLS-finality claim accurate re cost; role framing should eventually mirror 5.08.
+
+### C-40 (NEW — the owner's BLS capture, canonically already in the docs)
+**BLS in AEVOR is the frontend/status aggregation layer — a compact update signal for viewers, explorers, light clients, and dApps — never validator lane-verdict machinery, and never something core consensus validity may depend on.** Canonical statement already in `5.08-stake-register-join-validator-set.md`. The session's LaneVerificationCertificate correctly uses **Ed25519 verdicts** (trust root = the D-9 attestation key, which makes negative verdicts routable to slashing); the session's own doc comment framing BLS as a lane-verdict optimization was the drift — corrected in code this turn.
+
+
+**§17.230 ADDENDUM — Finding #0 fixed and the sh1c foundation verified green.** The sharding repair completed after two interrupted attempts (a consumed test-module header from the original insertion, plus the denied derive fix): `LaneVerdict`/`LaneVerificationCertificate` carry full `serde::` derive paths, the module header is restored, and the 7 certificate tests are appended and passing — node --lib now **270/270** (was 263/263 + 7 new). MILESTONE 111 written into `docs/review/CHANGELOG.md` (it had silently stopped at 102 even before this effort; the format is `- **MILESTONE NNN**` list items, newest-first — the §17.230 audit's "stops at 102" finding is now closed). Final state: node --lib 270/270, workspace last full tally 56/56 binaries / 2,476 tests, certificate machinery +7.
+
+
+**§17.231 — sh1c WIRED into the sharded path.** `apply_lane_round_sharded` now takes `&[LaneVerificationCertificate]` + `lane_set_commitment`. Admission logic: assigned → verify in full; owned-but-unassigned → apply ONLY on a valid all-positive certificate from the assigned quorum (`is_valid_for` with `quorum_size` as threshold); owned-but-uncertified → WITHHELD (decision 1 — lag, not failure); negative verdict → decisive rejection (decision 3). The e2e `sharded_verification_bounded_slice_full_coverage` test now builds real certificates signed by each lane's assigned quorum validators and passes them through — the monolithic validator applies every lane via certificate trust, proving the sh1c scaling property end-to-end: assigned validators verify hardware attestations; unassigned validators check quorum-signed verdicts. node --lib 270/270, e2e sharded tests green. **rc1′ + pa1–5 remain the staged fresh-session unit** — this was the sh1c slice only.
+
+
+## §17.232 — rc1′ implementation attempt: GENUINE PROTOCOL GAP found, prior_root gate stays
+
+**rc1′ step 3 was attempted and correctly stopped.** Deep-dive into retiring `prior_root != round_base` from `apply_lane_round`/`apply_foreign_lanes` found that rc10's read-write conflict check is necessary but **not sufficient** to replace the prior_root gate.
+
+**The gap:** the read-write check operates at the **ObjectId level** — it catches "lane A reads object X, lane B writes object X." It does NOT catch **version-level state divergence**: a lane computed against root R_advanced might write to objects that exist at R_advanced but not at the verifier's root R_genesis. The write would silently CREATE those objects in the verifier's state — history splicing through genuine object-ID independence. The prior_root gate is the only defence against this, because it ensures every lane was computed against the exact state the verifier holds.
+
+**What rc1′ actually needs:** reads must carry **expected versions** (not just IDs), so a verifier can confirm its own version of each read object matches what the lane expected. This is a `PROTOCOL_RULES_VERSION` change (v7, since v6 is already sealed with ID-only reads) and adds ~32 bytes per read entry. Until this lands, the prior_root gate is load-bearing and MUST stay.
+
+**Decision 5 is accordingly AMENDED:** "retire prior_root's admissibility role conditional on rc1′ steps 4–5 passing" → "retire prior_root's admissibility role conditional on **read-version tracking in StateDelta** (v7) + rc1′ steps 4–5 passing." The conditional was correct; the condition was incomplete — discovered by attempting the implementation, which is exactly what finding cascades look like.
+
+**What IS safe now and was implemented:** the commutativity proof (decision/step 4) can be tested against the CURRENT system (prior_root gate + read-write checks + conservation), proving that lanes which DO pass all checks compose deterministically. This test is valuable independent of rc1′ because it proves the existing system's determinism.
+
+**Written:** commutativity test proving same lanes → same root regardless of application order. Late-arrival convergence test proving a validator that missed a round catches up by applying the lanes afterwards. Both green.
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering

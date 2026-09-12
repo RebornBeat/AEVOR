@@ -840,6 +840,36 @@ fn sharded_verification_bounded_slice_full_coverage() {
         assert_eq!(q.len(), quorum, "each lane covered by a quorum of validators");
     }
 
+    // Build sh1c certificates: for every lane, the assigned quorum signs a
+    // positive verdict, so an unassigned validator can apply the lane on
+    // certificate trust without re-verifying the hardware attestation.
+    let lane_set_commitment = {
+        let mut commitments: Vec<[u8; 32]> = lanes.iter().map(|l| l.attestation.tx_commitment).collect();
+        commitments.sort_unstable();
+        let mut h = aevor_crypto::hash::Blake3Hasher::new();
+        for c in &commitments { h.update(c); }
+        h.finalize().0 .0
+    };
+    let mut certificates: Vec<node::sharding::LaneVerificationCertificate> = Vec::new();
+    for lane in &lanes {
+        let mut c = node::sharding::LaneVerificationCertificate {
+            lane_set_commitment,
+            lane_id: lane.lane_id,
+            tx_commitment: lane.attestation.tx_commitment,
+            platform: aevor_core::tee::TeePlatform::Simulation,
+            verdicts: Vec::new(),
+        };
+        for vi in LaneAssignment::quorum_for_lane(
+            &aevor_core::primitives::Hash256(lane.attestation.tx_commitment),
+            validator_count,
+            quorum,
+        ) {
+            let key = Ed25519KeyPair::from_seed([vi as u8; 32]);
+            c.record_verdict(&key, true);
+        }
+        certificates.push(c);
+    }
+
     // Each validator processes ONLY its assigned slice.
     let mut covered = std::collections::HashSet::new();
     let mut max_slice = 0usize;
@@ -858,7 +888,7 @@ fn sharded_verification_bounded_slice_full_coverage() {
             ));
         }
         let out = node
-            .apply_lane_round_sharded(lanes.clone(), v, validator_count, quorum)
+            .apply_lane_round_sharded(lanes.clone(), v, validator_count, quorum, &certificates, lane_set_commitment)
             .unwrap();
         max_slice = max_slice.max(out.lanes_applied);
         total_processed += out.lanes_applied;
