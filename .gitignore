@@ -19,3 +19,16 @@
 
 # Temporary files
 *.tmp
+
+# Archives (checksums are in CHECKSUMS.txt, the archive itself is never committed)
+*.zip
+*.tar.gz
+*.tar.xz
+
+# Large generated binaries
+*.aevor
+*.wasm
+
+# Keystore files (NEVER commit these)
+*.keystore
+*.keyfile
