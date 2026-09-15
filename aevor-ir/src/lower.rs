@@ -49,6 +49,25 @@ use aevor_vm::instructions::Instruction;
 /// of patch exist and are handled differently).
 type FunctionLowering = (Vec<Instruction>, Vec<(usize, FunctionIndex)>, Vec<usize>);
 
+/// D-15: the net number of values an `IrNode` leaves on the stack after
+/// `lower_node` emits its instructions. The function-body loop and
+/// `lower_block` both discard non-final statement values by emitting
+/// `Pop`s — but they previously assumed every node nets exactly +1.
+/// Multi-word accessors push more: `Caller`/`Entropy`/`DeployFromMemory`
+/// push 4 words, `BlockHashAt` pushes 3 net (pops 1 height, pushes 4 hash
+/// words), `TxValue`/`SelfBalance` push 2. Without tracking this, the
+/// single `Pop` after each statement leaves orphaned words that silently
+/// corrupt the stack for every subsequent statement.
+#[must_use]
+pub fn net_stack_effect(node: &IrNode) -> usize {
+    match node {
+        IrNode::Caller | IrNode::Entropy | IrNode::DeployFromMemory { .. } => 4,
+        IrNode::BlockHashAt(_) => 4,
+        IrNode::TxValue | IrNode::SelfBalance => 2,
+        _ => 1,
+    }
+}
+
 #[must_use]
 pub fn lower_module(module: &IrModule) -> Vec<Instruction> {
     // Pass 1: lower each function independently, keeping each one's own
@@ -115,12 +134,11 @@ fn lower_function_with_call_patches(function: &IrFunction) -> FunctionLowering {
     let mut ctx = LowerCtx { out: Vec::new(), patches: Vec::new(), return_patches: Vec::new(), call_patches: Vec::new() };
     for node in &function.body {
         ctx.lower_node(node);
-        // A top-level statement's yielded value is unused unless it's
-        // the function's own return — discard it so the stack doesn't
-        // silently accumulate garbage across statements. (A Return
-        // statement's own jump-to-end makes this Pop dead code at
-        // runtime for that specific statement, which is harmless.)
-        ctx.out.push(Instruction::Pop);
+        // D-15: multi-word accessors leave MORE than one value — emit
+        // one Pop per yielded value, not one per statement.
+        for _ in 0..net_stack_effect(node) {
+            ctx.out.push(Instruction::Pop);
+        }
     }
     // A function that falls off its own end without an explicit Return
     // returns 0.
@@ -348,10 +366,13 @@ impl LowerCtx {
         match block.split_last() {
             None => self.out.push(Instruction::Ld(0)), // an empty branch yields 0
             Some((last, rest)) => {
-                for node in rest {
-                    self.lower_node(node);
+            for node in rest {
+                self.lower_node(node);
+                // D-15: one Pop per yielded value, not one per statement.
+                for _ in 0..net_stack_effect(node) {
                     self.out.push(Instruction::Pop);
                 }
+            }
                 self.lower_node(last);
             }
         }
