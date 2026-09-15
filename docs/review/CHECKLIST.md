@@ -3743,6 +3743,13 @@ The §17.227 findings are closed, each exactly per its spec:
 
 **Written:** commutativity test proving same lanes → same root regardless of application order. Late-arrival convergence test proving a validator that missed a round catches up by applying the lanes afterwards. Both green.
 
+
+## §17.233 — D-15 CLOSED: per-node stack-effect tracking in IR lowering
+
+**D-15 was the dApp gate.** `lower_function_with_call_patches` and `lower_block` both emitted exactly one `Pop` per non-final statement, assuming every `IrNode` nets +1 on the stack. Multi-word accessors — `Caller`/`Entropy`/`DeployFromMemory` (+4), `BlockHashAt` (+3), `TxValue`/`SelfBalance` (+2) — left orphaned words that silently corrupted the stack for every subsequent statement. `Emit` was already fixed (compensating `Ld(0)` push, net 0). **Fixed:** `net_stack_effect(&IrNode) -> usize` function tracks per-node yields; both `lower_function_with_call_patches` and `lower_block` emit one Pop per yielded value. aevor-ir 29/29, workspace 56/56 / 2,483 / 0 failures. Committed `580bf9d`.
+
+**This unblocks the frontend track** — any language frontend composing multi-word accessors through `aevor-ir` can now trust the lowering to produce clean stack state. Without this, every Phase 3 dApp using `Caller` (ownership checks) or `TxValue` (value transfers) would have silently corrupted its own stack.
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering
