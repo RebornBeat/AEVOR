@@ -769,7 +769,7 @@ fn bench_sharded_verification_scaling() {
         let dv = bench_dir("shb-v0");
         let mut node = open_engine(&dv);
         let t = Instant::now();
-        let out = node.apply_lane_round_sharded(lanes, 0, n, quorum).unwrap();
+        let out = node.apply_lane_round_sharded(lanes, 0, n, quorum, &[], [0u8; 32]).unwrap();
         let wall = t.elapsed().as_secs_f64().max(1e-9);
         let slice_tx = f64::from(out.lanes_applied as u32 * per_lane);
         println!(
