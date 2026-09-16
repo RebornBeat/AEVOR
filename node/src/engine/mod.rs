@@ -241,6 +241,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
     b"tee_allocator",
     b"permitted_platforms",
     b"validator_registry",
+    b"validator_platforms",
 ];
 
 /// The running node: real subsystems, composed.
@@ -407,6 +408,12 @@ pub struct NodeEngine {
     /// `delegations` keys) misclassified any validator that also delegated,
     /// silently removing it from the routing set.
     validator_registry: std::collections::HashSet<Address>,
+    /// pa1: which TEE platform EACH registered validator declared at
+    /// registration time. Keyed by validator address, valued by platform.
+    /// This is the data that makes platform-aware quorum selection (pa2)
+    /// and the admission threshold (pa3) possible: without it, the engine
+    /// cannot know how many validators can verify each platform.
+    validator_platforms: std::collections::HashMap<Address, aevor_core::tee::TeePlatform>,
     validator_id: aevor_core::primitives::ValidatorId,
     /// The Ed25519 keypair this validator seals attestations with (D-9).
     ///
@@ -2059,6 +2066,7 @@ impl NodeEngine {
             min_validator_stake: Self::load_state_blob(&reserved_blobs, b"min_validator_stake").unwrap_or(Amount::ZERO),
             permitted_platforms: Self::load_state_blob(&reserved_blobs, b"permitted_platforms").unwrap_or_default(),
             validator_registry: Self::load_state_blob(&reserved_blobs, b"validator_registry").unwrap_or_default(),
+            validator_platforms: Self::load_state_blob(&reserved_blobs, b"validator_platforms").unwrap_or_default(),
             // Not persisted (see the field's own doc) — a fresh open always
             // starts solo/monolithic-safe (index 0 of 1) until
             // `set_validator_topology` is called with the real values.
@@ -2288,6 +2296,24 @@ impl NodeEngine {
     #[must_use]
     pub fn platform_is_permitted(&self, platform: aevor_core::tee::TeePlatform) -> bool {
         self.permitted_platforms.is_empty() || self.permitted_platforms.contains(&platform)
+    }
+
+    /// pa3 + pa4: how many registered validators can verify this platform.
+    /// Used by the admission threshold (reject lanes whose platform has too
+    /// few verifiers — the empty-quorum DoS defence) and exposed via RPC so
+    /// a network's per-platform verification floor is visible, not inferred.
+    #[must_use]
+    pub fn platform_verifier_count(&self, platform: aevor_core::tee::TeePlatform) -> usize {
+        self.validator_platforms.values().filter(|p| **p == platform).count()
+    }
+
+    /// pa3: whether this platform has enough configured verifiers to form
+    /// a quorum. The threshold is 2 (a minimum viable quorum); a platform
+    /// with fewer is rejected at admission, not held — the empty-quorum
+    /// DoS defence from §17.245.
+    #[must_use]
+    pub fn platform_has_sufficient_verifiers(&self, platform: aevor_core::tee::TeePlatform) -> bool {
+        self.platform_verifier_count(platform) >= 2
     }
 
     /// Configure this validator's own index and the total validator count
@@ -2798,7 +2824,13 @@ impl NodeEngine {
         // C-31: the registry, not map arithmetic, is the topology source —
         // a validator that also delegates must stay routed.
         self.validator_registry.insert(addr);
+        // pa1: record the validator's TEE platform so platform-aware
+        // quorum selection and the admission threshold have real data.
+        let detected = aevor_tee::evidence::detect_platform()
+            .unwrap_or(aevor_core::tee::TeePlatform::Simulation);
+        self.validator_platforms.insert(addr, detected);
         Self::persist_state_blob(&mut self.executor, b"validator_registry", &self.validator_registry);
+        Self::persist_state_blob(&mut self.executor, b"validator_platforms", &self.validator_platforms);
         self.promote_if_self(addr);
         Ok(())
     }
