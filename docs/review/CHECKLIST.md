@@ -3765,6 +3765,21 @@ The §17.227 findings are closed, each exactly per its spec:
 
 **What this means for the roadmap:** the consensus-security stack is now FULLY TESTED — every decision has been implemented, every property has been proven by a real test, and every finding has been either fixed or precisely scoped. The remaining work is all additive: pa1–5 capability declarations, D-6/T-E transfer objects, WU-29 ABI specification, frontends, z23–26 TEE bridge, ep3 production benchmarks, and Claude-MCP two-node testing. No known bugs, no known gaps, no known undefined behaviour.
 
+
+## §17.235 — C-41 (owner insight, FUTURE WORK): cross-platform TEE gateways/relays
+
+**Owner's capture, recorded verbatim in spirit:** the per-platform verification model limits validation to users with the SAME hardware. A **gateway/relay** architecture could bridge this: users from the same quorum group verify each other's outputs and convert them through relays into something mathematically proven — creating a deterministic, verifiable conversion path between platforms. Future work for when TEE devices are actually being tested. Owner explicitly: do NOT let this mess with scaling or performance.
+
+**What already partially addresses this:** the `LaneVerificationCertificate` (sh1c) IS a cross-platform bridge in miniature — an unassigned validator trusts the quorum's communicated verdict instead of re-verifying the hardware attestation itself. The certificate is a mathematically proven conversion from "someone with the right hardware checked this" to "I can trust this without having that hardware." The gateway concept extends this from per-lane to per-platform: dedicated relay nodes that sit between platform silos and provide attested translation.
+
+**Why it matters architecturally:** without gateways, a network's verification capacity for each platform is bounded by how many validators run that hardware. With gateways, a platform's verification capacity could be extended by SAME-platform peers converting their verified results into a form OTHER platforms can check — not by re-running the attestation (which requires the hardware) but by attesting to the ATTESTATION (which requires only a key).
+
+**What it must NOT do (owner's constraint):** no additional latency in the hot path, no additional attestation checks for validators that can already verify natively, no change to the certificate threshold or the admission rules. Gateways are a LAYER on top, not a modification of the core.
+
+**Status: FUTURE WORK.** Do not build until real TEE hardware testing begins (ep3). The sh1c certificate machinery is the correct foundation; gateways would build on top of it. Register under the D-6/T-E/ep3 architecture milestone.
+
+**No code changes. No scaling impact. Recorded for the architecture roadmap.**
+
 ## §17.99 FINAL WAVE — code-independent docs (~95, no work unit binds them)
 
 These document **already-finalized behaviour** and depend on no unbuilt code. They are LAST by the ordering
