@@ -2316,6 +2316,21 @@ impl NodeEngine {
         self.platform_verifier_count(platform) >= 2
     }
 
+    /// pa2: the sorted indices (into the sorted registry) of validators
+    /// whose declared platform matches `platform`. Every validator computes
+    /// the identical set from identical agreed data — determinism preserved.
+    #[must_use]
+    pub fn platform_capable_indices(&self, platform: aevor_core::tee::TeePlatform) -> Vec<usize> {
+        let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
+        validators.sort_by(|a, b| a.0.cmp(&b.0));
+        validators.iter().enumerate()
+            .filter(|(_, addr)| {
+                self.validator_platforms.get(*addr).map_or(false, |p| *p == platform)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     /// Configure this validator's own index and the total validator count
     /// for rc3's deterministic producer-assignment rule.
     ///
@@ -3630,6 +3645,7 @@ impl NodeEngine {
         // must be agreed on-chain, not silently reset from whatever a
         // node's local config file happens to say on any given restart.
         if engine.was_genuinely_fresh_at_open {
+
             engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
             engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
             let min_stake = Amount::from_nano(consensus.min_validator_stake);
@@ -3643,6 +3659,21 @@ impl NodeEngine {
                 let addr = aevor_crypto::agility::derive_address(&pubkey);
                 engine.fund(addr, min_stake);
                 engine.register_validator(addr, min_stake)?;
+            }
+            // ep5.8: genesis validation AFTER registration — a permitted-
+            // platform set that no registered validator can satisfy means
+            // the network cannot produce blocks for that platform. Fail
+            // loudly at genesis, not silently during operation.
+            for platform in &engine.permitted_platforms {
+                if !engine.platform_has_sufficient_verifiers(*platform) {
+                    return Err(NodeError::InitializationFailed {
+                        subsystem: "genesis".to_string(),
+                        reason: format!(
+                            "permitted platform {} has fewer than 2 registered verifiers — the network cannot form a quorum for this platform",
+                            platform.name()
+                        ),
+                    });
+                }
             }
             // The height marker itself must exist after genesis, even at
             // height 0 — otherwise the NEXT restart would see no height
