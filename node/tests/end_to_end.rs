@@ -2900,3 +2900,66 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
         "shard 1 must genuinely read back its own real value (222) from the cross-shard delta shard 0 shipped -- not 0, which would mean only self.state received it, not shard 1's own executor"
     );
 }
+
+// ============================================================
+// rc1′ step 4 (commutativity) and step 5 (late-arrival convergence)
+// ============================================================
+
+fn make_test_lane(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
+    let dir = temp_dir(&format!("test-lane-{lane_id}-{}", std::process::id()));
+    let mut eng = open_node(&dir);
+    eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
+    let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
+    let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
+    assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+    let txs: Vec<_> = (0..4u8).map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec())).collect();
+    let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
+    let _ = std::fs::remove_file(dir.join("state.log"));
+    LaneBlock { lane_id, producer: attestation.producer, attestation, delta }
+}
+
+fn fund_lane_senders(node: &mut NodeEngine, count: u32) {
+    for i in 0..count {
+        let w = Ed25519KeyPair::from_seed([(i as u8).wrapping_add(1); 32]);
+        let addr = aevor_crypto::agility::derive_address(&w.public_key_multi());
+        assert!(node.fund(addr, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+    }
+}
+
+#[test]
+fn lanes_apply_commutatively_same_lanes_different_orders_same_root() {
+    let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
+    let m = 4usize;
+    let lanes: Vec<LaneBlock> = (0..m).map(|i| make_test_lane(&prog, i as u32, (i as u8) * 4)).collect();
+    let dir1 = temp_dir("commut-fwd");
+    let mut n1 = open_node(&dir1);
+    fund_lane_senders(&mut n1, m as u32);
+    let out1 = n1.apply_lane_round(lanes.clone()).unwrap();
+    let dir2 = temp_dir("commut-rev");
+    let mut n2 = open_node(&dir2);
+    fund_lane_senders(&mut n2, m as u32);
+    let mut rev = lanes.clone();
+    rev.reverse();
+    let out2 = n2.apply_lane_round(rev).unwrap();
+    assert_eq!(out1.state_root, out2.state_root,
+        "rc1' step 4: forward and reverse orders must produce identical roots");
+    assert_eq!(out1.objects_applied, out2.objects_applied);
+}
+
+#[test]
+fn late_arriving_validator_converges_by_applying_the_round_afterwards() {
+    let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
+    let lanes: Vec<LaneBlock> = (0..4u32).map(|i| make_test_lane(&prog, i, (i as u8) * 4)).collect();
+    let dir_online = temp_dir("late-online");
+    let mut online = open_node(&dir_online);
+    fund_lane_senders(&mut online, 4);
+    let expected = online.apply_lane_round(lanes.clone()).unwrap();
+    let dir_late = temp_dir("late-catchup");
+    let mut late = open_node(&dir_late);
+    fund_lane_senders(&mut late, 4);
+    let actual = late.apply_lane_round(lanes.clone()).unwrap();
+    assert_eq!(expected.state_root, actual.state_root,
+        "rc1' step 5: the late-arriving validator must converge to the same root");
+    assert_eq!(expected.objects_applied, actual.objects_applied);
+}
+
