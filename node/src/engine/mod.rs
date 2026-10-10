@@ -2406,6 +2406,57 @@ impl NodeEngine {
         (seed % self.validator_count as u64) as usize == self.own_validator_index
     }
 
+    /// pa2: whether this validator is in the verifying quorum for
+    /// `lane_hash`, drawn ONLY from validators whose registered platform
+    /// matches the lane's claimed platform (Part A / §17.242).
+    ///
+    /// With no platform registry at all (`validator_platforms` empty — the
+    /// pre-pa state, and any network that has not yet registered validators
+    /// with platform detection), this falls back to the platform-blind
+    /// [`LaneAssignment::is_assigned`] draw — byte-for-byte the previous
+    /// behaviour, so sharding is never held hostage on platform
+    /// bookkeeping. Once any platform is registered, the quorum is drawn
+    /// from the capable subset in the same sorted-by-address index space
+    /// [`Self::refresh_validator_topology`] defines for
+    /// `own_validator_index` — `platform_capable_indices` sorts the same
+    /// registry the same way, so the two index spaces are one and the
+    /// draw is a pure function of agreed state.
+    ///
+    /// A lane whose platform has NO capable validators is assigned to
+    /// nobody — withheld everywhere (sh1c decision 1), which is exactly
+    /// the pa3 empty-quorum DoS posture: such a lane should have been
+    /// rejected at admission (`platform_has_sufficient_verifiers`), and
+    /// assigning it to nobody here is the second, stateless line of
+    /// defence.
+    ///
+    /// Uses `self.own_validator_index` (not a caller-supplied index) in the
+    /// platform-aware path deliberately: the draw's index space is the
+    /// sorted registry, and this validator's position in that space is by
+    /// definition the refreshed one. The fallback keeps the caller-supplied
+    /// `validator_index` for exact behavioural continuity with the
+    /// platform-blind draw it replaces.
+    #[must_use]
+    pub fn lane_assigned_to_self(
+        &self,
+        lane_hash: &Hash256,
+        platform: aevor_core::tee::TeePlatform,
+        validator_index: usize,
+        validator_count: usize,
+        quorum_size: usize,
+    ) -> bool {
+        if self.validator_platforms.is_empty() {
+            return LaneAssignment::is_assigned(validator_index, lane_hash, validator_count, quorum_size);
+        }
+        let capable = self.platform_capable_indices(platform);
+        if capable.is_empty() {
+            return false;
+        }
+        let b = lane_hash.0;
+        let seed = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        crate::sharding::quorum_for_lane_from_capable(seed, &capable, quorum_size)
+            .contains(&self.own_validator_index)
+    }
+
     /// Configure the unbonding period `NodeServer`'s staking RPC applies
     /// (§17.150) — a governance/deployment action, same shape as
     /// [`Self::set_min_validator_stake`].
@@ -5036,6 +5087,65 @@ impl NodeEngine {
         Ok(())
     }
 
+    /// sh5: one Ed25519 batch equation over every lane attestation in a round,
+    /// replacing N per-lane signature verifications with one on the hot path.
+    ///
+    /// Returns `true` only when **every** lane in `lanes` took the
+    /// Simulation/`None` signature branch of [`ExecutionAttestation::verify`]
+    /// and the batch equation accepted all `(producer, body, signature)`
+    /// triples together. Any hardware-evidence lane, any malformed signature
+    /// length, or a failed batch equation returns `false`, which makes callers
+    /// fall back to the ordinary per-lane `verify()` — so the failure path
+    /// pays full cost in exchange for naming the exact offending lane, and
+    /// only the success path changes behaviour. Fail-closed by construction:
+    /// there is no input for which the batch result lets an unverified
+    /// signature through.
+    ///
+    /// Hardware-evidence lanes are excluded here, not merely skipped: their
+    /// verification is platform-specific (Nitro document, SGX quote, …) and
+    /// binds the body via the evidence's own `user_data`, so they must always
+    /// take the per-lane path regardless of the batch outcome.
+    fn attestation_batch_signature_verifies<'a>(lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
+        let mut items: Vec<([u8; 32], Vec<u8>, [u8; 64])> = Vec::new();
+        for lane in lanes {
+            let att = &lane.attestation;
+            if matches!(
+                &att.tee_evidence,
+                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
+            ) {
+                return false;
+            }
+            let Ok(sig) = <[u8; 64]>::try_from(att.signature.as_slice()) else {
+                return false;
+            };
+            // Reconstruct the canonical body from the attestation's own stored
+            // fields — the identical 14-field body `verify()` reconstructs, so
+            // a signature that verifies here is byte-for-byte the signature
+            // `verify()` would have accepted per lane.
+            items.push((
+                att.producer.0,
+                ExecutionAttestation::body(
+                    &att.producer,
+                    &att.prior_root,
+                    &att.new_root,
+                    &att.tx_commitment,
+                    &att.balance_commitment,
+                    &att.stake_commitment,
+                    &att.delegation_commitment,
+                    &att.nonce_commitment,
+                    &att.contract_code_commitment,
+                    &att.flow_commitment,
+                    &att.read_commitment,
+                    att.settled_fees,
+                    att.issuance,
+                    &att.unbonding_commitment,
+                ),
+                sig,
+            ));
+        }
+        aevor_crypto::signatures::Ed25519KeyPair::verify_batch(&items)
+    }
+
     /// Apply a **multi-lane round**: the outputs of several validators that
     /// produced blocks *concurrently* in the same round (the macro-DAG). Each
     /// lane is PoU-attested; the lanes are ordered deterministically (leaderless
@@ -5072,6 +5182,11 @@ impl NodeEngine {
         }
         let round_base = self.state.root().0 .0;
 
+        // sh5: batch pre-pass — one equation for every Simulation/None
+        // signature in the round. On failure the per-lane `verify()` calls
+        // below still run for every lane and name the offender.
+        let batch_signatures_ok = Self::attestation_batch_signature_verifies(lanes.iter());
+
         // 1. Verify every lane's PoU attestation and that each forked from the
         //    same round base (concurrent production from one prior state).
         for lane in &lanes {
@@ -5097,7 +5212,16 @@ impl NodeEngine {
                     ),
                 });
             }
-            if !lane.attestation.verify(&self.trust_roots) {
+            // sh5: skip the per-lane signature work only when the batch
+            // pre-pass above accepted EVERY Simulation/None signature in this
+            // round AND this lane is one of those (hardware evidence always
+            // re-verifies per lane). On any batch failure every lane takes
+            // the full path, so the error below still names the offender.
+            let hardware_evidence = matches!(
+                &lane.attestation.tee_evidence,
+                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
+            );
+            if (hardware_evidence || !batch_signatures_ok) && !lane.attestation.verify(&self.trust_roots) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
                     reason: format!("lane {} attestation failed verification", lane.lane_id),
@@ -5465,6 +5589,12 @@ impl NodeEngine {
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
         ordered.sort_by_key(|l| l.attestation.tx_commitment);
 
+        // sh5: batch pre-pass — one equation for every Simulation/None
+        // signature among the foreign lanes (own was already verified by its
+        // producer path). On failure the per-lane `verify()` calls below
+        // still run for every lane and name the offender.
+        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
             // Admission-time platform check (ep5.7) — runs BEFORE
@@ -5492,7 +5622,15 @@ impl NodeEngine {
                     ),
                 });
             }
-            if !lane.attestation.verify(&self.trust_roots) {
+            // sh5: same batch short-circuit as `apply_lane_round` — hardware
+            // evidence and batch failures always take the full per-lane path.
+            let hardware_evidence = matches!(
+                &lane.attestation.tee_evidence,
+                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
+            );
+            if (hardware_evidence || !batch_signatures_ok)
+                && !lane.attestation.verify(&self.trust_roots)
+            {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
                     reason: format!("foreign lane {} attestation failed verification", lane.lane_id),
@@ -5928,9 +6066,20 @@ impl NodeEngine {
         let retained: Vec<LaneBlock> = lanes
             .into_iter()
             .filter(|l| {
-                let assigned = LaneAssignment::is_assigned(
-                    validator_index,
+                // pa2: the quorum is drawn from the platform-capable set for
+                // the lane's claimed platform (falling back to the
+                // platform-blind draw while no platforms are registered).
+                // `None` evidence is `Simulation`, matching the same
+                // back-compat rule `ExecutionAttestation::verify` applies.
+                let claimed_platform = l
+                    .attestation
+                    .tee_evidence
+                    .as_ref()
+                    .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+                let assigned = self.lane_assigned_to_self(
                     &Hash256(l.attestation.tx_commitment),
+                    claimed_platform,
+                    validator_index,
                     validator_count,
                     quorum_size,
                 );
@@ -6802,6 +6951,238 @@ mod delegated_staking_tests {
         let round_base = verifier.state_root().0 .0;
         let result = verifier.apply_foreign_lanes(round_base, &own_lane, std::slice::from_ref(&foreign_lane));
         assert!(result.is_err(), "the same delegator's delegation set by two lanes in one round must be rejected as a conflict");
+    }
+
+    // ===== §17.236 — sh5 wiring: one Ed25519 batch equation over a round's
+    // attestation signatures (the hot-path win), with a fail-closed fallback
+    // that still names the offending lane. The batch helper is private to the
+    // engine module and its result is not observable from outside — a silent
+    // always-false batch would still pass every round via the fallback — so
+    // these tests call it directly to pin that it is genuinely load-bearing
+    // (accepts a genuine multi-producer set), genuinely correct (rejects a
+    // tampered member), and genuinely scoped (refuses hardware evidence and
+    // malformed signatures rather than quietly dropping them from the
+    // equation). =====
+
+    /// Two lanes from two distinct producers, disjoint state (different
+    /// delegator and validator per lane), both forking from an identical
+    /// round base.
+    fn sh5_two_disjoint_lanes(tag_a: &str, tag_b: &str) -> (LaneBlock, LaneBlock) {
+        let wallet_a = Ed25519KeyPair::from_seed([71u8; 32]);
+        let delegator_a = aevor_crypto::agility::derive_address(&wallet_a.public_key_multi());
+        let wallet_b = Ed25519KeyPair::from_seed([72u8; 32]);
+        let delegator_b = aevor_crypto::agility::derive_address(&wallet_b.public_key_multi());
+        let validator_a = Address::from_bytes([73u8; 32]);
+        let validator_b = Address::from_bytes([74u8; 32]);
+
+        let mut producer_a = open(tag_a);
+        producer_a.fund(delegator_a, Amount::from_nano(1_000));
+        producer_a.fund(delegator_b, Amount::from_nano(1_000));
+        let tx_a = delegate_tx(&wallet_a, 100, validator_a, 0);
+        let (_, att_a, delta_a) = producer_a.produce_attested_batch(vec![tx_a]).unwrap();
+
+        let mut producer_b = open(tag_b);
+        producer_b.fund(delegator_a, Amount::from_nano(1_000));
+        producer_b.fund(delegator_b, Amount::from_nano(1_000));
+        let tx_b = delegate_tx(&wallet_b, 200, validator_b, 0);
+        let (_, att_b, delta_b) = producer_b.produce_attested_batch(vec![tx_b]).unwrap();
+
+        (
+            LaneBlock { lane_id: 0, producer: producer_a.validator_id(), attestation: att_a, delta: delta_a },
+            LaneBlock { lane_id: 1, producer: producer_b.validator_id(), attestation: att_b, delta: delta_b },
+        )
+    }
+
+    #[test]
+    fn sh5_batch_prepass_accepts_a_genuine_multi_producer_set() {
+        let (lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-accept-a", "sh5-accept-b");
+        assert!(
+            NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
+            "two valid signatures from two distinct producers must verify as one batch equation"
+        );
+    }
+
+    #[test]
+    fn sh5_batch_prepass_rejects_a_tampered_member_signature() {
+        let (mut lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-tamper-a", "sh5-tamper-b");
+        lane_a.attestation.signature[0] ^= 0xff;
+        assert!(
+            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
+            "one tampered signature must fail the whole batch — the round then falls back to per-lane verification to name the offender"
+        );
+    }
+
+    #[test]
+    fn sh5_batch_prepass_refuses_hardware_evidence_and_malformed_signatures() {
+        let (lane_a, mut lane_b) = sh5_two_disjoint_lanes("sh5-scope-a", "sh5-scope-b");
+
+        // Hardware evidence is platform-specific verification that binds the
+        // body via the evidence's own user_data — it can never be covered by
+        // the Ed25519 batch, so the helper must refuse the whole set rather
+        // than quietly verifying only the sim lanes while the caller skips
+        // the hardware lane's per-lane check.
+        lane_b.attestation.tee_evidence =
+            Some(aevor_tee::evidence::AttestationEvidence::Nitro { document: Vec::new() });
+        assert!(
+            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
+            "a hardware-evidence lane must force the full per-lane path for the entire set"
+        );
+
+        // A signature that cannot even be parsed as 64 bytes must not be
+        // silently dropped from the batch: refusal, not omission.
+        let (_, mut unparseable) = sh5_two_disjoint_lanes("sh5-scope-c", "sh5-scope-d");
+        unparseable.attestation.signature = vec![0u8; 63];
+        assert!(
+            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &unparseable]),
+            "a malformed signature must force the full per-lane path, where it fails closed"
+        );
+    }
+
+    #[test]
+    fn sh5_a_multi_producer_round_applies_through_the_batch_path() {
+        let (lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-round-a", "sh5-round-b");
+        let mut verifier = open("sh5-round-verifier");
+        let wallet_a = Ed25519KeyPair::from_seed([71u8; 32]);
+        let wallet_b = Ed25519KeyPair::from_seed([72u8; 32]);
+        verifier.fund(aevor_crypto::agility::derive_address(&wallet_a.public_key_multi()), Amount::from_nano(1_000));
+        verifier.fund(aevor_crypto::agility::derive_address(&wallet_b.public_key_multi()), Amount::from_nano(1_000));
+
+        let outcome = verifier.apply_lane_round(vec![lane_b, lane_a]).expect("a round of two valid, disjoint, distinct-producer lanes must apply");
+        assert_eq!(outcome.lanes_applied, 2, "both lanes must have been applied");
+    }
+
+    #[test]
+    fn sh5_one_tampered_signature_rejects_the_whole_round_and_names_the_lane() {
+        let (mut lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-round-tamper-a", "sh5-round-tamper-b");
+        lane_a.attestation.signature[0] ^= 0xff;
+        let mut verifier = open("sh5-round-tamper-verifier");
+        let wallet_a = Ed25519KeyPair::from_seed([71u8; 32]);
+        let wallet_b = Ed25519KeyPair::from_seed([72u8; 32]);
+        verifier.fund(aevor_crypto::agility::derive_address(&wallet_a.public_key_multi()), Amount::from_nano(1_000));
+        verifier.fund(aevor_crypto::agility::derive_address(&wallet_b.public_key_multi()), Amount::from_nano(1_000));
+
+        let Err(NodeError::SubsystemCrash { reason, .. }) = verifier.apply_lane_round(vec![lane_a, lane_b]) else {
+            panic!("a round containing one tampered attestation signature must be rejected outright");
+        };
+        assert!(
+            reason.contains("lane 0"),
+            "the fallback must name the offending lane, not just fail the round vaguely: {reason}"
+        );
+    }
+
+    // ===== §17.242/pa2 wiring — platform-aware quorum assignment. The
+    // registry is empty on a fresh engine, so the sharded path must behave
+    // EXACTLY as the platform-blind draw did; once platforms are registered,
+    // the draw must come from the capable subset only, in the same
+    // sorted-registry index space `refresh_validator_topology` defines, and
+    // an uncapable platform must be assigned to nobody (the stateless half
+    // of the empty-quorum DoS defence). =====
+
+    #[test]
+    fn pa2_unregistered_platforms_fall_back_to_the_platform_blind_draw() {
+        let node = open("pa2-fallback");
+        assert!(node.validator_platforms.is_empty(), "a fresh engine has no platform data");
+        for i in 0..32u64 {
+            let mut h = Hash256::ZERO.0;
+            h[..8].copy_from_slice(&i.to_le_bytes());
+            h[31] = (i * 7) as u8;
+            let lane_hash = Hash256(h);
+            for &idx in &[0usize, 1, 3, 6] {
+                assert_eq!(
+                    node.lane_assigned_to_self(&lane_hash, aevor_core::tee::TeePlatform::Simulation, idx, 8, 3),
+                    LaneAssignment::is_assigned(idx, &lane_hash, 8, 3),
+                    "with no platform registry, lane {i} idx {idx} must match the platform-blind draw exactly"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pa2_platform_aware_draw_is_capable_only_and_deterministic_across_validators() {
+        // Two engines with the SAME owner seed share a self address, so both
+        // register identical topology — the stand-in for two validators
+        // agreeing on the same registry.
+        let mut a = open("pa2-capable-a");
+        let mut b = open("pa2-capable-b");
+        let self_addr = a.attestation_address();
+        assert_eq!(b.attestation_address(), self_addr, "test premise: identical owner seed → identical self identity");
+
+        let other = Address::from_bytes([42u8; 32]);
+        for node in [&mut a, &mut b] {
+            node.register_validator(self_addr, Amount::from_nano(1_000));
+            node.validator_registry.insert(other);
+            // Heterogeneous platforms: self can verify Nitro, `other` only
+            // Simulation. (Off-hardware register_validator detects
+            // Simulation for everyone, so the Nitro entry is set directly —
+            // the field is agreed state, not machine observation.)
+            node.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
+            node.validator_platforms.insert(other, aevor_core::tee::TeePlatform::Simulation);
+            node.refresh_validator_topology();
+        }
+
+        // (a) The Simulation draw's outcome space is {`other`} and the Nitro
+        // draw's is {self} — `self` can never be assigned the Simulation
+        // lane, whatever the seed, which assertion (c) pins exactly for the
+        // Nitro side. Assertions (b) below pin that both engines agree on
+        // every verdict either way.
+        for i in 0..16u64 {
+            let mut h = Hash256::ZERO.0;
+            h[..8].copy_from_slice(&i.to_le_bytes());
+            let lane_hash = Hash256(h);
+            let sim_result = a.lane_assigned_to_self(&lane_hash, aevor_core::tee::TeePlatform::Simulation, 0, 2, 3);
+            let nitro_result = a.lane_assigned_to_self(&lane_hash, aevor_core::tee::TeePlatform::AwsNitro, 0, 2, 3);
+            // (b) determinism: both validators compute the identical verdict.
+            assert_eq!(
+                sim_result,
+                b.lane_assigned_to_self(&lane_hash, aevor_core::tee::TeePlatform::Simulation, 0, 2, 3),
+                "two validators with identical registries must agree on Simulation assignment for lane {i}"
+            );
+            assert_eq!(
+                nitro_result,
+                b.lane_assigned_to_self(&lane_hash, aevor_core::tee::TeePlatform::AwsNitro, 0, 2, 3),
+                "two validators with identical registries must agree on Nitro assignment for lane {i}"
+            );
+            // (c) The Nitro draw's outcome space is the capable set only:
+            // self can be assigned a Nitro lane only if self is
+            // Nitro-capable (it is), and the decision must equal the
+            // independent recomputation from the same agreed data.
+            let mut validators: Vec<Address> = a.validator_registry.iter().copied().collect();
+            validators.sort_by(|x, y| x.0.cmp(&y.0));
+            let own_idx = validators.iter().position(|x| *x == self_addr).unwrap_or(0);
+            let capable: Vec<usize> = validators
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| a.validator_platforms.get(*x).map_or(false, |p| *p == aevor_core::tee::TeePlatform::AwsNitro))
+                .map(|(i, _)| i)
+                .collect();
+            let expected = crate::sharding::quorum_for_lane_from_capable(
+                u64::from_le_bytes(lane_hash.0[0..8].try_into().unwrap_or([0; 8])),
+                &capable,
+                3,
+            )
+            .contains(&own_idx);
+            assert_eq!(nitro_result, expected, "the Nitro decision for lane {i} must equal the independent capable-set recomputation");
+        }
+    }
+
+    #[test]
+    fn pa2_a_platform_with_no_capable_verifiers_is_assigned_to_nobody() {
+        let mut node = open("pa2-empty-quorum");
+        let self_addr = node.attestation_address();
+        node.register_validator(self_addr, Amount::from_nano(1_000));
+        // Only Nitro in the registry: a Simulation-claimed lane has an
+        // empty capable set.
+        node.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
+        node.refresh_validator_topology();
+
+        for i in 0..8u64 {
+            let mut h = Hash256::ZERO.0;
+            h[..8].copy_from_slice(&i.to_le_bytes());
+            assert!(
+                !node.lane_assigned_to_self(&Hash256(h), aevor_core::tee::TeePlatform::Simulation, 0, 1, 3),
+                "a lane whose platform has no capable verifier must be assigned to nobody (withheld everywhere), lane {i}"
+            );
+        }
     }
 
     // ===== §17.172 — real nonce consensus (closes: nonce enforcement only

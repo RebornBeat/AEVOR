@@ -112,42 +112,36 @@ impl Ed25519KeyPair {
     pub fn verify_batch(items: &[( [u8; 32], Vec<u8>, [u8; 64] )]) -> bool {
         use curve25519_dalek::edwards::CompressedEdwardsY;
         use curve25519_dalek::scalar::Scalar;
-        use curve25519_dalek::traits::IsIdentity;
         use sha2::Digest;
 
         if items.is_empty() {
             return true; // vacuously true: no signatures to verify
         }
 
-        // Random coefficients — from the system CSPRNG. These prevent
-        // rogue-key attacks where an attacker crafts (R, s) pairs that
-        // cancel across the batch. Without randomization, batch
-        // verification is vulnerable to this class of attack.
-        let mut rng_seed = [0u8; 32];
-        // Simple CSPRNG from the system: enough for per-call randomization.
-        use std::time::{SystemTime, UNIX_EPOCH};
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        rng_seed[..8].copy_from_slice(&now.as_secs().to_le_bytes());
-        let pid = std::process::id().to_le_bytes();
-        rng_seed[8..12].copy_from_slice(&pid);
-        let nanos = now.as_secs().to_le_bytes();
-        rng_seed[12..20].copy_from_slice(&nanos[0..8]);
-        let mut rng_state = u64::from_le_bytes(rng_seed[..8].try_into().expect("8 bytes"));
-        let mut next_coeff = || {
-            rng_state = rng_state.wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            {
-                let mut wide = [0u8; 64];
-                wide[..8].copy_from_slice(&rng_state.to_le_bytes());
-                Scalar::from_bytes_mod_order_wide(&wide)
-            }
+        // Random coefficients — from the OS CSPRNG, expanded per signature
+        // with SHA-512 in counter mode. These prevent rogue-key attacks where
+        // an attacker crafts (R, s) pairs that cancel across the batch:
+        // predictability here is fatal, since coefficients an attacker can
+        // derive themselves make cancellation pairs computable. A failure to
+        // obtain entropy fails the whole batch (callers fall back to
+        // per-signature verification, which needs no randomness at all) —
+        // never an unrandomized or time-seeded fallback.
+        let mut seed = [0u8; 32];
+        if getrandom::getrandom(&mut seed).is_err() {
+            return false;
+        }
+        let next_coeff = |i: u64| {
+            let mut hasher = sha2::Sha512::new();
+            hasher.update(seed);
+            hasher.update(i.to_le_bytes());
+            Scalar::from_hash(hasher)
         };
 
         use curve25519_dalek::traits::Identity;
         let mut lhs = curve25519_dalek::edwards::EdwardsPoint::identity();
         let mut rhs = curve25519_dalek::edwards::EdwardsPoint::identity();
 
-        for (public_key, message, signature) in items {
+        for (i, (public_key, message, signature)) in items.iter().enumerate() {
             // Decompress the public key — fails on malformed keys.
             let compressed_a = match <[u8; 32]>::try_from(public_key.as_slice()) {
                 Ok(bytes) => CompressedEdwardsY(bytes),
@@ -185,7 +179,7 @@ impl Ed25519KeyPair {
             let h = Scalar::from_hash(hasher);
 
             // Random coefficient for this signature in the batch.
-            let coeff = next_coeff();
+            let coeff = next_coeff(i as u64);
 
             // LHS += (a·s)·B  — the scalar-half of the verification equation.
             lhs = lhs + coeff * scalar * curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
