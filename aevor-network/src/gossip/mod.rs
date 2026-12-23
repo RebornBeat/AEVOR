@@ -22,6 +22,11 @@ pub enum NetworkMessage {
     Transaction(Vec<u8>),
     /// A serialized block announcement.
     Block(Vec<u8>),
+    /// A serialized `LaneVerificationCertificate` (sh1c): an assigned
+    /// verifier's signed verdicts over its assigned lanes, consumed by
+    /// unassigned validators whose state those lanes touch. Payload is
+    /// already-serialized bytes like every other variant.
+    Certificate(Vec<u8>),
 }
 
 /// The transport a node uses to gossip with peers.
@@ -161,6 +166,7 @@ fn encode_message(message: &NetworkMessage) -> Vec<u8> {
     let (tag, payload): (u8, &[u8]) = match message {
         NetworkMessage::Transaction(b) => (0, b),
         NetworkMessage::Block(b) => (1, b),
+        NetworkMessage::Certificate(b) => (2, b),
     };
     let mut out = Vec::with_capacity(1 + payload.len());
     out.push(tag);
@@ -173,6 +179,7 @@ fn decode_message(bytes: &[u8]) -> Option<NetworkMessage> {
     match tag {
         0 => Some(NetworkMessage::Transaction(payload.to_vec())),
         1 => Some(NetworkMessage::Block(payload.to_vec())),
+        2 => Some(NetworkMessage::Certificate(payload.to_vec())),
         _ => None,
     }
 }

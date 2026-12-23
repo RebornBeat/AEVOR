@@ -896,6 +896,39 @@ pub struct LaneRoundOutcome {
     pub objects_applied: usize,
 }
 
+/// The mutable cross-lane conflict state one round's admission checks
+/// carry from lane to lane: the write-set, read-set, and per-kind
+/// account sets (sh1), plus the round's transaction-set identities.
+/// Seeded from `own`'s delta by whichever path iterates the round's
+/// foreign lanes — there is exactly ONE check sequence
+/// ([`Self::check_foreign_lane`]) and two consumers: the applying path
+/// ([`Self::apply_foreign_lanes`]) and the verdict path
+/// ([`Self::verify_lane_verdicts`], sh1c's assigned-verifier pass).
+/// One source of truth, so a check added to one consumer is added to
+/// both by construction — the C-29 lesson (checks that exist in one
+/// path but not its sibling) made structural.
+#[derive(Clone)]
+struct RoundConflictSets {
+    objects: std::collections::HashSet<ObjectId>,
+    reads: std::collections::HashSet<ObjectId>,
+    accounts: std::collections::HashSet<Address>,
+    stake_accounts: std::collections::HashSet<Address>,
+    delegation_accounts: std::collections::HashSet<Address>,
+    nonce_accounts: std::collections::HashSet<Address>,
+    tx_sets: std::collections::HashSet<[u8; 32]>,
+}
+
+/// One lane's verification verdict, as an assigned verifier reports it
+/// (sh1c): identity for the certificate, plus the boolean itself.
+#[derive(Clone, Copy, Debug)]
+pub struct LaneVerdictReport {
+    pub lane_id: u32,
+    pub tx_commitment: [u8; 32],
+    pub platform: aevor_core::tee::TeePlatform,
+    pub verdict: bool,
+}
+
+
 /// An attestation over a state transition produced by a validator's TEE.
 ///
 /// Binds the prior state root, the new state root, and a commitment to the
@@ -5565,26 +5598,539 @@ impl NodeEngine {
     /// Rejects a foreign lane with an invalid attestation, a wrong fork point, a
     /// balance delta not matching its commitment, or a cross-lane conflict.
     #[allow(clippy::too_many_lines)] // one linear sequence of round admission checks, same shape as apply_lane_round
+
+    /// The per-lane admission check sequence for a foreign lane — EVERY
+    /// check a lane must pass before this validator applies or positively
+    /// verdicts it, in the order they run. Returns `Err` naming the failed
+    /// check; on `Ok` the lane's identities have been inserted into `sets`
+    /// (a later lane in the same round is checked against them).
+    ///
+    /// Order-sensitivity note for the verdict consumer: all set mutations
+    /// happen at the END of the sequence, so a lane that fails a check has
+    /// inserted at most its `tx_commitment` into `sets`. The verdict path
+    /// (which continues past a negative verdict, per sh1c decision 4)
+    /// clones `sets` per lane and discards the clone on a negative verdict,
+    /// so a rejected lane cannot poison the checks of later lanes that
+    /// would apply fine once the rejected lane is dropped everywhere.
+    ///
+    /// # Errors
+    /// The first failed check, with a reason naming the lane and the check.
+    #[allow(clippy::too_many_lines)] // one linear sequence of admission checks
+    fn check_foreign_lane(
+        &self,
+        lane: &LaneBlock,
+        round_base: [u8; 32],
+        batch_signatures_ok: bool,
+        sets: &mut RoundConflictSets,
+    ) -> NodeResult<()> {
+        // Admission-time platform check (ep5.7) — runs BEFORE
+        // verification, deliberately, and is load-bearing precisely
+        // because of that ordering. A lane claiming `Simulation` on a
+        // network that excludes it *would verify* — it is valid
+        // simulation evidence, the producer really does hold that key —
+        // so relying on verification failure is not a defense at all.
+        // The defense is membership, not cryptography. `None`
+        // (an attestation sealed before ep5.5's Simulation variant
+        // existed) is treated the same as `Simulation`, matching
+        // `ExecutionAttestation::verify`'s own back-compat handling.
+        let claimed_platform = lane
+            .attestation
+            .tee_evidence
+            .as_ref()
+            .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+        if !self.platform_is_permitted(claimed_platform) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "tee_policy".to_string(),
+                reason: format!(
+                    "foreign lane {} claims platform {} which is not in this network's permitted set",
+                    lane.lane_id,
+                    claimed_platform.name()
+                ),
+            });
+        }
+        // sh5: same batch short-circuit as `apply_lane_round` — hardware
+        // evidence and batch failures always take the full per-lane path.
+        let hardware_evidence = matches!(
+            &lane.attestation.tee_evidence,
+            Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
+        );
+        if (hardware_evidence || !batch_signatures_ok)
+            && !lane.attestation.verify(&self.trust_roots)
+        {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: format!("foreign lane {} attestation failed verification", lane.lane_id),
+            });
+        }
+        // C-36: code-identity enforcement is the SAME policy on every
+        // lane-application path — a foreign lane is exactly as much an
+        // untrusted-producer attestation as a full batch is, and
+        // apply_attested_batch already enforced this. No-op off-hardware
+        // and for Simulation (check_measurement early-returns true).
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        if !lane.attestation.check_measurement(
+            &self.code_registry,
+            &self.trust_roots,
+            now_ms,
+            aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
+        ) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: format!("foreign lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
+            });
+        }
+        if lane.producer != lane.attestation.producer {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!(
+                    "foreign lane {} claims a producer that is not the attested one",
+                    lane.lane_id
+                ),
+            });
+        }
+        if lane.attestation.prior_root != round_base {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} did not fork from the round base", lane.lane_id),
+            });
+        }
+        if !sets.tx_sets.insert(lane.attestation.tx_commitment) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: "two lanes claim the same transaction set".to_string(),
+            });
+        }
+        if StateDelta::balance_commitment(&lane.delta.balances)
+            != lane.attestation.balance_commitment
+        {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} balance delta does not match commitment", lane.lane_id),
+            });
+        }
+        if StateDelta::stake_commitment(&lane.delta.stakes) != lane.attestation.stake_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} stake delta does not match commitment", lane.lane_id),
+            });
+        }
+        if StateDelta::delegation_commitment(&lane.delta.delegations) != lane.attestation.delegation_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} delegation delta does not match commitment", lane.lane_id),
+            });
+        }
+        if StateDelta::nonce_commitment(&lane.delta.nonces) != lane.attestation.nonce_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} nonce delta does not match commitment", lane.lane_id),
+            });
+        }
+        if !self.nonces_are_genuinely_valid(&lane.delta.nonces) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} includes a replayed or non-increasing nonce", lane.lane_id),
+            });
+        }
+        if StateDelta::contract_code_commitment(&lane.delta.contract_code) != lane.attestation.contract_code_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} contract code delta does not match its contract code commitment", lane.lane_id),
+            });
+        }
+        if StateDelta::read_commitment(&lane.delta.reads) != lane.attestation.read_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} declared reads do not match its read commitment", lane.lane_id),
+            });
+        }
+        if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
+            });
+        }
+        // rc4: cryptographically-valid attestation over a non-conserving
+        // delta must still be rejected — commitments prove the delta is
+        // the attested one; this proves the attested one is *possible*.
+        // Neither implies the other. Checked against THIS validator's
+        // own current balance/stake for exactly the accounts this
+        // lane's delta touches — correct regardless of what order
+        // foreign lanes are processed in, because the write-write
+        // conflict checks below (and above, for accounts already
+        // claimed) guarantee two lanes never touch the same account,
+        // so an earlier lane's `apply_owned_delta` in this same loop
+        // cannot have already mutated the specific accounts THIS lane
+        // reports on.
+        let conservation = lane.delta.conservation_report(
+            |addr| self.balances.get(addr).map_or(0, |a| a.0),
+            |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+            lane.attestation.settled_fees,
+            lane.attestation.issuance,
+        );
+        if !conservation.holds() {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("foreign lane {} delta does not conserve value: {conservation}", lane.lane_id),
+            });
+        }
+        // rc10: cross-lane read-write conflict. Write-write conflicts
+        // are checked separately below (existing, unchanged); this
+        // catches the asymmetric case a write-only comparison cannot:
+        // this lane's writes landing on state an earlier lane (or
+        // `own`) *read*, or this lane *reading* state an earlier lane
+        // wrote — either way, the two lanes are not actually
+        // independent, even though neither wrote the same object twice.
+        for (object_id, ..) in &lane.delta.objects {
+            if sets.reads.contains(object_id) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} writes an object an earlier lane read (cross-lane read-write conflict)", lane.lane_id),
+                });
+            }
+        }
+        for object_id in &lane.delta.reads {
+            if sets.objects.contains(object_id) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("lane {} reads an object an earlier lane wrote (cross-lane read-write conflict)", lane.lane_id),
+                });
+            }
+        }
+        sets.reads.extend(lane.delta.reads.iter().copied());
+        for (object_id, ..) in &lane.delta.objects {
+            if !sets.objects.insert(*object_id) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("object written by two lanes (cross-lane double-spend) at lane {}", lane.lane_id),
+                });
+            }
+        }
+        for (account, _) in &lane.delta.balances {
+            if !sets.accounts.insert(*account) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("account settled by two lanes (cross-lane balance conflict) at lane {}", lane.lane_id),
+                });
+            }
+        }
+        for (account, _) in &lane.delta.stakes {
+            if !sets.stake_accounts.insert(*account) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("account's stake settled by two lanes (cross-lane stake conflict) at lane {}", lane.lane_id),
+                });
+            }
+        }
+        for (delegator, _) in &lane.delta.delegations {
+            if !sets.delegation_accounts.insert(*delegator) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("account's delegation settled by two lanes (cross-lane delegation conflict) at lane {}", lane.lane_id),
+                });
+            }
+        }
+        for (account, _) in &lane.delta.nonces {
+            if !sets.nonce_accounts.insert(*account) {
+                return Err(NodeError::SubsystemCrash {
+                    subsystem: "macro_dag".to_string(),
+                    reason: format!("account's nonce advanced in two lanes (cross-lane nonce conflict) at lane {}", lane.lane_id),
+                });
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The assigned-verifier's pass (sh1c decisions 2+3): run the FULL
+    /// per-lane admission check sequence over `lanes` — the identical
+    /// sequence [`Self::apply_foreign_lanes`] runs — WITHOUT applying
+    /// anything, and return one verdict per lane. A failed check is a
+    /// NEGATIVE verdict and the pass continues (decision 3: negative
+    /// verdicts travel as certificates; decision 4: drop-and-continue,
+    /// never halt) — deliberately unlike the applying path, where the
+    /// first failed check aborts the round.
+    ///
+    /// Why per-lane continuation is sound here: every check in
+    /// [`Self::check_foreign_lane`] either reads only the lane itself
+    /// (commitments, conservation — the accounts a lane reports on are
+    /// guaranteed disjoint from every *accepted* lane's by the conflict
+    /// sets) or reads the shared conflict sets, which this pass clones per
+    /// lane and discards on a negative verdict — so a rejected lane cannot
+    /// poison the checks of later lanes that would apply fine once the
+    /// rejected lane is dropped everywhere.
+    ///
+    /// Lanes are checked in the same deterministic order the applying path
+    /// uses (sorted by `tx_commitment`), and the sh5 batch pre-pass runs
+    /// over the whole input once, exactly as the applying path does — a
+    /// verdict produced here is the verdict the same lane would receive in
+    /// application.
+#[must_use]
+    pub fn verify_lane_verdicts(&self, lanes: &[LaneBlock], round_base: [u8; 32]) -> Vec<LaneVerdictReport> {
+        let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
+        ordered.sort_by_key(|l| l.attestation.tx_commitment);
+        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+
+        let mut reports = Vec::with_capacity(ordered.len());
+        let mut sets = RoundConflictSets {
+            objects: std::collections::HashSet::new(),
+            reads: std::collections::HashSet::new(),
+            accounts: std::collections::HashSet::new(),
+            stake_accounts: std::collections::HashSet::new(),
+            delegation_accounts: std::collections::HashSet::new(),
+            nonce_accounts: std::collections::HashSet::new(),
+            tx_sets: std::collections::HashSet::new(),
+        };
+        for lane in ordered {
+            let platform = lane
+                .attestation
+                .tee_evidence
+                .as_ref()
+                .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+            // Clone-per-lane: on a positive verdict the lane's identities
+            // become part of the shared sets (identical to the applying
+            // path); on a negative verdict the clone is discarded, leaving
+            // the shared sets exactly as the applying path would have them
+            // had this lane never been in the round.
+            let mut lane_sets = sets.clone();
+            let verdict = self
+                .check_foreign_lane(lane, round_base, batch_signatures_ok, &mut lane_sets)
+                .is_ok();
+            if verdict {
+                sets = lane_sets;
+            }
+            reports.push(LaneVerdictReport {
+                lane_id: lane.lane_id,
+                tx_commitment: lane.attestation.tx_commitment,
+                platform,
+                verdict,
+            });
+        }
+        reports
+    }
+
+    /// The assigned verifier's certificate production (sh1c decisions 1–3):
+    /// determine which foreign lanes this validator is ASSIGNED to verify
+    /// (the pa2 platform-aware draw), run [`Self::verify_lane_verdicts`]
+    /// over them, and sign ONE certificate per assigned lane — POSITIVE
+    /// verdicts so unassigned owners can apply, NEGATIVE verdicts so the
+    /// round's other validators withhold a lane this verifier found
+    /// invalid (decision 3: negatives travel; they are also the
+    /// slashing-evidence artifact). The certificates are bound to THIS
+    /// round's lane-set commitment, so none of them can be replayed into
+    /// another round.
+    ///
+    /// Returns the certificates to broadcast plus the verdict reports (the
+    /// caller needs the negatives to know which lanes to drop from its own
+    /// application — decision 4: drop-and-continue, never halt).
+    ///
+    /// # Errors
+    /// Propagated from lane-set commitment derivation (currently none).
+    pub fn certify_assigned_lanes(
+        &self,
+        own: &LaneBlock,
+        foreign: &[LaneBlock],
+        round_base: [u8; 32],
+        validator_index: usize,
+        validator_count: usize,
+        quorum_size: usize,
+    ) -> NodeResult<(Vec<crate::sharding::LaneVerificationCertificate>, Vec<LaneVerdictReport>)> {
+        let assigned: Vec<&LaneBlock> = foreign
+            .iter()
+            .filter(|l| {
+                let claimed_platform = l
+                    .attestation
+                    .tee_evidence
+                    .as_ref()
+                    .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
+                self.lane_assigned_to_self(
+                    &Hash256(l.attestation.tx_commitment),
+                    claimed_platform,
+                    validator_index,
+                    validator_count,
+                    quorum_size,
+                )
+            })
+            .collect();
+        let reports = self.verify_lane_verdicts(&assigned.iter().copied().cloned().collect::<Vec<_>>(), round_base);
+
+        // Bound to the FULL round's lane set — own included — exactly what
+        // every other validator and `apply_round_sharded` derive from the
+        // same gathered lanes. A certificate committed to a different view
+        // of the round would not validate anywhere.
+        let mut commitment_lanes: Vec<LaneBlock> = foreign.to_vec();
+        commitment_lanes.push(own.clone());
+        let lane_set_commitment = Self::lane_set_commitment(&commitment_lanes);
+        let mut certificates = Vec::with_capacity(reports.len());
+        for report in &reports {
+            let mut cert = crate::sharding::LaneVerificationCertificate {
+                lane_set_commitment,
+                lane_id: report.lane_id,
+                tx_commitment: report.tx_commitment,
+                platform: report.platform,
+                verdicts: Vec::new(),
+            };
+            // Signed with THIS validator's attestation key — the D-9
+            // identity the verdict is attributed to, and the key slashing
+            // evidence routes against for a false verdict.
+            cert.record_verdict(&self.attestation_key.clone(), report.verdict);
+            certificates.push(cert);
+        }
+        Ok((certificates, reports))
+    }
+
+    /// The sharded round's application, driven by the network router
+    /// ([`crate::network::run_round`] with `cfg.sharded` set): the
+    /// full-verification gate sequence a round must pass BEFORE sharded
+    /// application, then [`Self::apply_lane_round_sharded`].
+    ///
+    /// Sequence:
+    /// 1. **Hard gate** — [`Self::check_foreign_lanes_against_own`]: a
+    ///    genuine cross-lane state conflict (own vs foreign, foreign vs
+    ///    foreign) is consensus-fatal in every application path. It is NOT
+    ///    what drop-and-continue applies to; it errors the round.
+    /// 2. **My negatives drop** — lanes this validator was assigned,
+    ///    verified, and found INVALID are removed from its own application
+    ///    input here (its negative certificate, already broadcast, informs
+    ///    every other validator — decision 3+4). No re-verification: the
+    ///    caller's `my_negative_commitments` come from the verdict pass
+    ///    that produced the certificates, so the verdicts used to drop are
+    ///    the verdicts that were signed.
+    /// 3. **Sharded application** — assigned lanes verify in full;
+    ///    unassigned lanes apply only on a merged, valid, all-positive
+    ///    certificate from at least `quorum_size` DISTINCT verifiers
+    ///    ([`Self::merge_lane_certificates`] combines the one-verdict
+    ///    certificates each assigned verifier broadcasts into the quorum
+    ///    view the admission test expects); everything else is withheld
+    ///    (decision 1).
+    ///
+    /// # Errors
+    /// Conflicts (step 1) and application errors from the retained lanes.
+    #[allow(clippy::needless_pass_by_value)] // a round semantically consumes its lanes
+    pub fn apply_round_sharded(
+        &mut self,
+        own: &LaneBlock,
+        foreign: Vec<LaneBlock>,
+        round_base: [u8; 32],
+        validator_count: usize,
+        quorum_size: usize,
+        my_certificates: &[crate::sharding::LaneVerificationCertificate],
+        peer_certificates: &[crate::sharding::LaneVerificationCertificate],
+        my_negative_commitments: &[[u8; 32]],
+    ) -> NodeResult<LaneRoundOutcome> {
+        self.check_foreign_lanes_against_own(own, &foreign, round_base)?;
+
+        // The lane-set commitment over exactly what certify_assigned_lanes
+        // used — own plus ALL foreign — computed BEFORE `foreign` is
+        // consumed by the retention filter below.
+        let mut commitment_lanes = foreign.clone();
+        commitment_lanes.push(own.clone());
+        let lane_set_commitment = Self::lane_set_commitment(&commitment_lanes);
+
+        let mut retained: Vec<LaneBlock> = foreign
+            .into_iter()
+            .filter(|l| !my_negative_commitments.contains(&l.attestation.tx_commitment))
+            .collect();
+
+        let mut all_certificates: Vec<crate::sharding::LaneVerificationCertificate> = my_certificates.to_vec();
+        all_certificates.extend_from_slice(peer_certificates);
+        let merged = Self::merge_lane_certificates(&all_certificates);
+
+        let own_validator_index = self.own_validator_index;
+        self.apply_lane_round_sharded(
+            retained,
+            own_validator_index,
+            validator_count,
+            quorum_size,
+            &merged,
+            lane_set_commitment,
+        )
+    }
+
+    /// Merge per-verifier lane certificates into one certificate per lane
+    /// — the wire carries one single-verdict certificate per assigned
+    /// verifier per lane (each verifier signs its own verdict; nobody
+    /// signs on anyone else's behalf), and the admission test
+    /// ([`crate::sharding::LaneVerificationCertificate::is_valid_for`])
+    /// needs `threshold` DISTINCT verifiers in ONE certificate's verdict
+    /// list. Grouping is by (lane-set commitment, lane, platform); the
+    /// verdict union deduplicates by verifier, so the merged view contains
+    /// exactly one verdict per distinct verifying key — the same property
+    /// `record_verdict` maintains for a single verifier's re-verdicts.
+    #[must_use]
+    pub fn merge_lane_certificates(
+        certs: &[crate::sharding::LaneVerificationCertificate],
+    ) -> Vec<crate::sharding::LaneVerificationCertificate> {
+        let mut merged: std::collections::HashMap<([u8; 32], u32, [u8; 32], u16), crate::sharding::LaneVerificationCertificate> =
+            std::collections::HashMap::new();
+        for cert in certs {
+            let key = (cert.lane_set_commitment, cert.lane_id, cert.tx_commitment, cert.platform as u16);
+            let entry = merged.entry(key).or_insert_with(|| cert.clone());
+            for verdict in &cert.verdicts {
+                if !entry.verdicts.iter().any(|v| v.verifier == verdict.verifier) {
+                    entry.verdicts.push(verdict.clone());
+                }
+            }
+        }
+        merged.into_values().collect()
+    }
+
+    /// The applying path's own-vs-foreign conflict gate, factored out for
+    /// the sharded caller: [`Self::apply_foreign_lanes`] seeds its conflict
+    /// sets from `own` and therefore catches "a foreign lane conflicts with
+    /// MY already-applied lane" for free. The sharded path
+    /// ([`Self::apply_lane_round_sharded`]) receives only the foreign lanes
+    /// (own was applied by the producer path), so whoever routes a sharded
+    /// round must run THIS first — the same seeded check sequence, apply
+    /// nothing, hard-error on the first genuine conflict. A cross-lane
+    /// state conflict is consensus-fatal in every application path; it is
+    /// NOT what sh1c's drop-and-continue applies to (that is for lanes
+    /// that are merely uncertified or individually invalid).
+    ///
+    /// # Errors
+    /// The first foreign lane that conflicts with `own` or with an earlier
+    /// foreign lane, with a reason naming it.
+    pub fn check_foreign_lanes_against_own(
+        &self,
+        own: &LaneBlock,
+        foreign: &[LaneBlock],
+        round_base: [u8; 32],
+    ) -> NodeResult<()> {
+        let mut sets = RoundConflictSets {
+            objects: own.delta.objects.iter().map(|(o, ..)| *o).collect(),
+            reads: own.delta.reads.iter().copied().collect(),
+            accounts: own.delta.balances.iter().map(|(a, _)| *a).collect(),
+            stake_accounts: own.delta.stakes.iter().map(|(a, _)| *a).collect(),
+            delegation_accounts: own.delta.delegations.iter().map(|(a, _)| *a).collect(),
+            nonce_accounts: own.delta.nonces.iter().map(|(a, _)| *a).collect(),
+            tx_sets: std::iter::once(own.attestation.tx_commitment).collect(),
+        };
+        let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
+        ordered.sort_by_key(|l| l.attestation.tx_commitment);
+        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+        for lane in ordered {
+            self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
+        }
+        Ok(())
+    }
+
     pub fn apply_foreign_lanes(
         &mut self,
         round_base: [u8; 32],
         own: &LaneBlock,
         foreign: &[LaneBlock],
     ) -> NodeResult<LaneRoundOutcome> {
-        let mut objects: std::collections::HashSet<ObjectId> =
-            own.delta.objects.iter().map(|(o, ..)| *o).collect();
-        let mut reads: std::collections::HashSet<ObjectId> =
-            own.delta.reads.iter().copied().collect();
-        let mut accounts: std::collections::HashSet<Address> =
-            own.delta.balances.iter().map(|(a, _)| *a).collect();
-        let mut stake_accounts: std::collections::HashSet<Address> =
-            own.delta.stakes.iter().map(|(a, _)| *a).collect();
-        let mut delegation_accounts: std::collections::HashSet<Address> =
-            own.delta.delegations.iter().map(|(a, _)| *a).collect();
-        let mut nonce_accounts: std::collections::HashSet<Address> =
-            own.delta.nonces.iter().map(|(a, _)| *a).collect();
-        let mut tx_sets: std::collections::HashSet<[u8; 32]> =
-            std::iter::once(own.attestation.tx_commitment).collect();
+        let mut sets = RoundConflictSets {
+            objects: own.delta.objects.iter().map(|(o, ..)| *o).collect(),
+            reads: own.delta.reads.iter().copied().collect(),
+            accounts: own.delta.balances.iter().map(|(a, _)| *a).collect(),
+            stake_accounts: own.delta.stakes.iter().map(|(a, _)| *a).collect(),
+            delegation_accounts: own.delta.delegations.iter().map(|(a, _)| *a).collect(),
+            nonce_accounts: own.delta.nonces.iter().map(|(a, _)| *a).collect(),
+            tx_sets: std::iter::once(own.attestation.tx_commitment).collect(),
+        };
 
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
         ordered.sort_by_key(|l| l.attestation.tx_commitment);
@@ -5597,223 +6143,7 @@ impl NodeEngine {
 
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
-            // Admission-time platform check (ep5.7) — runs BEFORE
-            // verification, deliberately, and is load-bearing precisely
-            // because of that ordering. A lane claiming `Simulation` on a
-            // network that excludes it *would verify* — it is valid
-            // simulation evidence, the producer really does hold that key —
-            // so relying on verification failure is not a defense at all.
-            // The defense is membership, not cryptography. `None`
-            // (an attestation sealed before ep5.5's Simulation variant
-            // existed) is treated the same as `Simulation`, matching
-            // `ExecutionAttestation::verify`'s own back-compat handling.
-            let claimed_platform = lane
-                .attestation
-                .tee_evidence
-                .as_ref()
-                .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform);
-            if !self.platform_is_permitted(claimed_platform) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "tee_policy".to_string(),
-                    reason: format!(
-                        "foreign lane {} claims platform {} which is not in this network's permitted set",
-                        lane.lane_id,
-                        claimed_platform.name()
-                    ),
-                });
-            }
-            // sh5: same batch short-circuit as `apply_lane_round` — hardware
-            // evidence and batch failures always take the full per-lane path.
-            let hardware_evidence = matches!(
-                &lane.attestation.tee_evidence,
-                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
-            );
-            if (hardware_evidence || !batch_signatures_ok)
-                && !lane.attestation.verify(&self.trust_roots)
-            {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "attestation".to_string(),
-                    reason: format!("foreign lane {} attestation failed verification", lane.lane_id),
-                });
-            }
-            // C-36: code-identity enforcement is the SAME policy on every
-            // lane-application path — a foreign lane is exactly as much an
-            // untrusted-producer attestation as a full batch is, and
-            // apply_attested_batch already enforced this. No-op off-hardware
-            // and for Simulation (check_measurement early-returns true).
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            if !lane.attestation.check_measurement(
-                &self.code_registry,
-                &self.trust_roots,
-                now_ms,
-                aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
-            ) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "attestation".to_string(),
-                    reason: format!("foreign lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
-                });
-            }
-            if lane.producer != lane.attestation.producer {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!(
-                        "foreign lane {} claims a producer that is not the attested one",
-                        lane.lane_id
-                    ),
-                });
-            }
-            if lane.attestation.prior_root != round_base {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} did not fork from the round base", lane.lane_id),
-                });
-            }
-            if !tx_sets.insert(lane.attestation.tx_commitment) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: "two lanes claim the same transaction set".to_string(),
-                });
-            }
-            if StateDelta::balance_commitment(&lane.delta.balances)
-                != lane.attestation.balance_commitment
-            {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} balance delta does not match commitment", lane.lane_id),
-                });
-            }
-            if StateDelta::stake_commitment(&lane.delta.stakes) != lane.attestation.stake_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} stake delta does not match commitment", lane.lane_id),
-                });
-            }
-            if StateDelta::delegation_commitment(&lane.delta.delegations) != lane.attestation.delegation_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} delegation delta does not match commitment", lane.lane_id),
-                });
-            }
-            if StateDelta::nonce_commitment(&lane.delta.nonces) != lane.attestation.nonce_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} nonce delta does not match commitment", lane.lane_id),
-                });
-            }
-            if !self.nonces_are_genuinely_valid(&lane.delta.nonces) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} includes a replayed or non-increasing nonce", lane.lane_id),
-                });
-            }
-            if StateDelta::contract_code_commitment(&lane.delta.contract_code) != lane.attestation.contract_code_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} contract code delta does not match its contract code commitment", lane.lane_id),
-                });
-            }
-            if StateDelta::read_commitment(&lane.delta.reads) != lane.attestation.read_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} declared reads do not match its read commitment", lane.lane_id),
-                });
-            }
-            if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
-                });
-            }
-            // rc4: cryptographically-valid attestation over a non-conserving
-            // delta must still be rejected — commitments prove the delta is
-            // the attested one; this proves the attested one is *possible*.
-            // Neither implies the other. Checked against THIS validator's
-            // own current balance/stake for exactly the accounts this
-            // lane's delta touches — correct regardless of what order
-            // foreign lanes are processed in, because the write-write
-            // conflict checks below (and above, for accounts already
-            // claimed) guarantee two lanes never touch the same account,
-            // so an earlier lane's `apply_owned_delta` in this same loop
-            // cannot have already mutated the specific accounts THIS lane
-            // reports on.
-            let conservation = lane.delta.conservation_report(
-                |addr| self.balances.get(addr).map_or(0, |a| a.0),
-                |addr| self.stakes.get(addr).map_or(0, |a| a.0),
-                lane.attestation.settled_fees,
-                lane.attestation.issuance,
-            );
-            if !conservation.holds() {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "macro_dag".to_string(),
-                    reason: format!("foreign lane {} delta does not conserve value: {conservation}", lane.lane_id),
-                });
-            }
-            // rc10: cross-lane read-write conflict. Write-write conflicts
-            // are checked separately below (existing, unchanged); this
-            // catches the asymmetric case a write-only comparison cannot:
-            // this lane's writes landing on state an earlier lane (or
-            // `own`) *read*, or this lane *reading* state an earlier lane
-            // wrote — either way, the two lanes are not actually
-            // independent, even though neither wrote the same object twice.
-            for (object_id, ..) in &lane.delta.objects {
-                if reads.contains(object_id) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("lane {} writes an object an earlier lane read (cross-lane read-write conflict)", lane.lane_id),
-                    });
-                }
-            }
-            for object_id in &lane.delta.reads {
-                if objects.contains(object_id) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("lane {} reads an object an earlier lane wrote (cross-lane read-write conflict)", lane.lane_id),
-                    });
-                }
-            }
-            reads.extend(lane.delta.reads.iter().copied());
-            for (object_id, ..) in &lane.delta.objects {
-                if !objects.insert(*object_id) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("object written by two lanes (cross-lane double-spend) at lane {}", lane.lane_id),
-                    });
-                }
-            }
-            for (account, _) in &lane.delta.balances {
-                if !accounts.insert(*account) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("account settled by two lanes (cross-lane balance conflict) at lane {}", lane.lane_id),
-                    });
-                }
-            }
-            for (account, _) in &lane.delta.stakes {
-                if !stake_accounts.insert(*account) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("account's stake settled by two lanes (cross-lane stake conflict) at lane {}", lane.lane_id),
-                    });
-                }
-            }
-            for (delegator, _) in &lane.delta.delegations {
-                if !delegation_accounts.insert(*delegator) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("account's delegation settled by two lanes (cross-lane delegation conflict) at lane {}", lane.lane_id),
-                    });
-                }
-            }
-            for (account, _) in &lane.delta.nonces {
-                if !nonce_accounts.insert(*account) {
-                    return Err(NodeError::SubsystemCrash {
-                        subsystem: "macro_dag".to_string(),
-                        reason: format!("account's nonce advanced in two lanes (cross-lane nonce conflict) at lane {}", lane.lane_id),
-                    });
-                }
-            }
+            self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code, &lane.delta.unbondings);
         }
 
@@ -7183,6 +7513,155 @@ mod delegated_staking_tests {
                 "a lane whose platform has no capable verifier must be assigned to nobody (withheld everywhere), lane {i}"
             );
         }
+    }
+
+    // ===== §17.246 — sh1c verdict pass (verify_lane_verdicts): the
+    // assigned-verifier's per-lane verdicts must be the SAME verdicts the
+    // applying path would reach — one check sequence, two consumers
+    // (check_foreign_lane), proven here over a corpus of valid and
+    // corrupted single-lane rounds. Also pinned: the verdict pass does NOT
+    // see `own` (that is check_foreign_lanes_against_own's job in the
+    // sharded round router), so a lane conflicting with own verdicts
+    // positive and is caught by the separate gate. =====
+
+    /// A verifier engine + a no-op own lane produced from its current
+    /// state, so single-lane equivalence runs against the same seeded
+    /// conflict sets apply_foreign_lanes would use. `funding` MUST mirror
+    /// the producer engine's funding exactly — conservation is checked
+    /// against the verifier's own prior balances, so an unfunded verifier
+    /// rejects every lane on BOTH paths and the comparison goes vacuously
+    /// green (the mirror-fund lesson, applied to verdicts).
+    fn sh1c_verifier_with_own_lane(tag: &str, funding: &[(Address, u128)]) -> (NodeEngine, LaneBlock, [u8; 32]) {
+        let mut verifier = open(tag);
+        for (addr, nano) in funding {
+            verifier.fund(*addr, Amount::from_nano(*nano));
+        }
+        let round_base = verifier.state_root().0 .0;
+        let (_, attestation, delta) = verifier.produce_attested_batch(Vec::new()).unwrap();
+        let own = LaneBlock {
+            lane_id: 0,
+            producer: attestation.producer,
+            attestation,
+            delta,
+        };
+        (verifier, own, round_base)
+    }
+
+    #[test]
+    fn sh1c_verdicts_match_the_applying_path_over_valid_and_corrupt_lanes() {
+        let wallet = Ed25519KeyPair::from_seed([75u8; 32]);
+        let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let validator = Address::from_bytes([76u8; 32]);
+
+        let mut producer = open("sh1c-equiv-producer");
+        producer.fund(delegator, Amount::from_nano(1_000));
+        let tx = delegate_tx(&wallet, 100, validator, 0);
+        let (_, att, delta) = producer.produce_attested_batch(vec![tx]).unwrap();
+
+        let cases: Vec<(&str, LaneBlock)> = vec![
+            ("valid", LaneBlock { lane_id: 1, producer: att.producer, attestation: att.clone(), delta: delta.clone() }),
+            {
+                let mut l = LaneBlock { lane_id: 2, producer: att.producer, attestation: att.clone(), delta: delta.clone() };
+                l.attestation.signature[0] ^= 0xff;
+                ("tampered-signature", l)
+            },
+            {
+                let mut l = LaneBlock { lane_id: 3, producer: att.producer, attestation: att.clone(), delta: delta.clone() };
+                l.delta.stakes = vec![(delegator, 999u128)];
+                ("tampered-stake-delta", l)
+            },
+            {
+                let mut l = LaneBlock { lane_id: 4, producer: att.producer, attestation: att.clone(), delta: delta.clone() };
+                l.attestation.prior_root = [7u8; 32];
+                ("wrong-fork-point", l)
+            },
+            {
+                let mut l = LaneBlock { lane_id: 5, producer: att.producer, attestation: att.clone(), delta: delta.clone() };
+                l.producer = Hash256([9u8; 32]);
+                ("spoofed-producer", l)
+            },
+        ];
+
+        for (name, lane) in cases {
+            // Verdict path.
+            let (verifier_v, _own_v, base_v) = sh1c_verifier_with_own_lane("sh1c-equiv-verdict", &[(delegator, 1_000)]);
+            let reports = verifier_v.verify_lane_verdicts(std::slice::from_ref(&lane), base_v);
+            assert_eq!(reports.len(), 1, "{name}: one lane, one verdict");
+            // Applying path: a single-lane round from the same base.
+            let (mut verifier_a, own_a, base_a) = sh1c_verifier_with_own_lane("sh1c-equiv-apply", &[(delegator, 1_000)]);
+            let apply_ok = verifier_a
+                .apply_foreign_lanes(base_a, &own_a, std::slice::from_ref(&lane))
+                .is_ok();
+
+            assert_eq!(
+                reports[0].verdict, apply_ok,
+                "{name}: verdict ({}) must match the applying path ({})",
+                reports[0].verdict, apply_ok
+            );
+            assert_eq!(reports[0].tx_commitment, lane.attestation.tx_commitment, "{name}: the verdict must identify the lane it speaks for");
+            let _ = (verifier_v, _own_v, base_v);
+        }
+    }
+
+    #[test]
+    fn sh1c_verdict_pass_continues_past_a_negative_verdict() {
+        let wallet = Ed25519KeyPair::from_seed([77u8; 32]);
+        let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let validator = Address::from_bytes([78u8; 32]);
+
+        let mut producer = open("sh1c-continue-producer");
+        producer.fund(delegator, Amount::from_nano(2_000));
+        // Two DISJOINT valid lanes, then corrupt the first one's signature.
+        let tx1 = delegate_tx(&wallet, 100, validator, 0);
+        let tx2 = delegate_tx(&wallet, 200, validator, 1);
+        let (_, att1, delta1) = producer.produce_attested_batch(vec![tx1]).unwrap();
+        let (_, att2, delta2) = producer.produce_attested_batch(vec![tx2]).unwrap();
+        let mut bad = LaneBlock { lane_id: 1, producer: att1.producer, attestation: att1, delta: delta1 };
+        bad.attestation.signature[0] ^= 0xff;
+        let good = LaneBlock { lane_id: 2, producer: att2.producer, attestation: att2, delta: delta2 };
+
+        let (verifier, _own, base) = sh1c_verifier_with_own_lane("sh1c-continue-verifier", &[(delegator, 2_000)]);
+        let reports = verifier.verify_lane_verdicts(&[good, bad], base);
+        assert_eq!(reports.len(), 2);
+        let by_id: std::collections::HashMap<u32, bool> =
+            reports.iter().map(|r| (r.lane_id, r.verdict)).collect();
+        assert_eq!(by_id[&1], false, "the corrupted lane must receive a NEGATIVE verdict");
+        assert_eq!(by_id[&2], true, "the valid lane must still receive a positive verdict — decision 4: drop-and-continue, never halt");
+        let _ = (_own, base);
+    }
+
+    #[test]
+    fn sh1c_own_conflicts_are_the_router_gate_not_the_verdict_pass() {
+        let wallet = Ed25519KeyPair::from_seed([79u8; 32]);
+        let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let validator = Address::from_bytes([80u8; 32]);
+
+        // Own lane settles `delegator`; the foreign lane settles the SAME
+        // delegator — a genuine cross-lane conflict with own.
+        let mut own_producer = open("sh1c-ownconf-own");
+        own_producer.fund(delegator, Amount::from_nano(1_000));
+        let own_tx = delegate_tx(&wallet, 100, validator, 0);
+        let (_, own_att, own_delta) = own_producer.produce_attested_batch(vec![own_tx]).unwrap();
+        let own = LaneBlock { lane_id: 0, producer: own_att.producer, attestation: own_att, delta: own_delta };
+
+        let mut foreign_producer = open("sh1c-ownconf-foreign");
+        foreign_producer.fund(delegator, Amount::from_nano(1_000));
+        let foreign_tx = delegate_tx(&wallet, 300, validator, 0);
+        let (_, foreign_att, foreign_delta) = foreign_producer.produce_attested_batch(vec![foreign_tx]).unwrap();
+        let foreign = LaneBlock { lane_id: 1, producer: foreign_att.producer, attestation: foreign_att, delta: foreign_delta };
+
+        let base = foreign_producer.state_root().0 .0;
+        let (verifier, _own_v, _base_v) = sh1c_verifier_with_own_lane("sh1c-ownconf-verifier", &[(delegator, 1_000)]);
+        let reports = verifier.verify_lane_verdicts(std::slice::from_ref(&foreign), base);
+        assert!(
+            reports[0].verdict,
+            "the verdict pass is per-lane: it does NOT see own, so the lane is internally valid and verdicts positive"
+        );
+        let conflict = verifier.check_foreign_lanes_against_own(&own, std::slice::from_ref(&foreign), base);
+        assert!(
+            conflict.is_err(),
+            "the sharded round router MUST catch own-vs-foreign conflicts via check_foreign_lanes_against_own — the applying path caught this by seeding, the sharded path catches it here"
+        );
     }
 
     // ===== §17.172 — real nonce consensus (closes: nonce enforcement only
