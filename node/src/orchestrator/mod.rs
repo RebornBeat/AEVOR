@@ -293,6 +293,13 @@ impl NodeOrchestrator {
         } else {
             Vec::new()
         };
+        // Only transactions signed for this network are admitted.
+        engine.set_chain_id(aevor_core::primitives::ChainId::for_network(&self.config.network).ok_or_else(|| {
+            NodeError::InvalidConfiguration {
+                node_type: "network".to_string(),
+                reason: format!("no chain ID for network '{}'", self.config.network),
+            }
+        })?);
         if !self.config.peers.is_empty() {
             engine.set_networked();
         }

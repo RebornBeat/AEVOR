@@ -4,7 +4,7 @@ With your node running ([2](02-run-a-node.md)), open a second terminal and set t
 `<address>` is the one printed when you created your key. Amounts are in nano (1 AEVOR = 1,000,000,000).
 
 ```bash
-A=target/debug/aevor
+A="target/debug/aevor -n devnet"
 $A status balance <address>
 $A validator stake --amount 1000000000 --validator ~/aevor-test/key.json --network-wide
 $A validator list

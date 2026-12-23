@@ -526,6 +526,19 @@ impl ChainId {
     /// AEVOR devnet chain ID.
     pub const DEVNET: Self = Self(3);
 
+    /// The chain ID of a named network (`mainnet`, `testnet`, `devnet`,
+    /// `enterprise`) or of a subnet given as a number.
+    #[must_use]
+    pub fn for_network(name: &str) -> Option<Self> {
+        match name {
+            "mainnet" => Some(Self::MAINNET),
+            "testnet" => Some(Self::TESTNET),
+            "devnet" => Some(Self::DEVNET),
+            "enterprise" => Some(Self(4)),
+            other => other.parse().ok().map(Self),
+        }
+    }
+
     /// Create from raw value.
     pub const fn from_u64(v: u64) -> Self {
         Self(v)

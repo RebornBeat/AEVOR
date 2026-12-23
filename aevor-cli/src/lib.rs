@@ -264,3 +264,11 @@ mod tests {
         assert_eq!(CLI_NAME, "aevor");
     }
 }
+
+/// The chain ID transactions are signed for, from `--network`.
+pub(crate) fn chain_id(ctx: &context::CliContext) -> CliResult<aevor_core::primitives::ChainId> {
+    aevor_core::primitives::ChainId::for_network(&ctx.network.network).ok_or_else(|| CliError::InvalidArgument {
+        arg: "network".to_string(),
+        reason: format!("'{}' is not mainnet, testnet, devnet or a chain number", ctx.network.network),
+    })
+}

@@ -398,6 +398,7 @@ pub struct NodeEngine {
     /// Set when this node runs rounds with other validators; state may then
     /// change only through the rounds themselves.
     networked: bool,
+    chain_id: aevor_core::primitives::ChainId,
     /// How this validator's state is partitioned. `Monolithic` by default (full
     /// state, the proven mode); `Sharded` for extreme scale, where this validator
     /// stores and applies only the objects/accounts it owns.
@@ -2132,6 +2133,7 @@ impl NodeEngine {
             delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
             networked: false,
+            chain_id: aevor_core::primitives::ChainId::MAINNET,
             sharding: crate::sharding::ShardingMode::Monolithic,
             // D-9 invariant (see the fields' own docs): validator_id is
             // ALWAYS Hash256(attestation_key.public_key_bytes()). This
@@ -4026,7 +4028,8 @@ impl NodeEngine {
         if !self.sender_is_assigned_to_self(&tx.sender()) {
             return false;
         }
-        if !verify_transaction(&tx) {
+        // A transaction signed for another network must not be replayed here.
+        if tx.transaction.chain_id != self.chain_id || !verify_transaction(&tx) {
             return false;
         }
         let sender = tx.sender();
@@ -4038,6 +4041,11 @@ impl NodeEngine {
         }
         self.mempool.push(tx);
         true
+    }
+
+    /// Set the network this node accepts transactions for (default mainnet).
+    pub fn set_chain_id(&mut self, chain_id: aevor_core::primitives::ChainId) {
+        self.chain_id = chain_id;
     }
 
     /// Number of transactions currently pending in the mempool.
@@ -7797,6 +7805,17 @@ mod delegated_staking_tests {
         let fees = la.attestation.settled_fees + lb.attestation.settled_fees;
         let total: u128 = [who[0], who[1], third].iter().map(|x| a.balance_of(*x).0).sum();
         assert_eq!(total + fees, 2 * funds, "nothing is created or destroyed");
+    }
+
+    #[test]
+    fn a_transaction_for_another_network_is_not_admitted() {
+        let key = Ed25519KeyPair::from_seed([89; 32]);
+        let tx = transfer(&key, Address::from_bytes([90; 32]), 1, 1); // signed for mainnet
+        let mut node = open("chain-id");
+        node.set_chain_id(aevor_core::primitives::ChainId::DEVNET);
+        assert!(!node.submit(tx.clone()));
+        node.set_chain_id(aevor_core::primitives::ChainId::MAINNET);
+        assert!(node.submit(tx));
     }
 
     #[test]

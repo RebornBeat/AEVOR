@@ -27,7 +27,7 @@ struct TransferSubmitted {
     note: String,
 }
 
-fn build_transfer(wallet: &aevor_wallet::Wallet, to: [u8; 32], amount: u64, nonce: u64) -> SignedTransaction {
+fn build_transfer(chain: aevor_core::primitives::ChainId, wallet: &aevor_wallet::Wallet, to: [u8; 32], amount: u64, nonce: u64) -> SignedTransaction {
     let mut tx = Transaction::new_simple(
         wallet.public_key(),
         aevor_core::primitives::Nonce(nonce),
@@ -36,6 +36,7 @@ fn build_transfer(wallet: &aevor_wallet::Wallet, to: [u8; 32], amount: u64, nonc
         to.to_vec(),
     );
     tx.tx_type = TransactionType::Transfer;
+    tx.chain_id = chain;
     tx.value = aevor_core::primitives::Amount::from_nano(u128::from(amount));
     wallet.sign_prepared(tx)
 }
@@ -60,7 +61,7 @@ impl TransferArgs {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let response = node
-            .submit_transaction(&build_transfer(&wallet, to, self.amount, nonce))
+            .submit_transaction(&build_transfer(crate::chain_id(ctx)?, &wallet, to, self.amount, nonce))
             .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         if !response.admitted {
             return Err(CliError::ConnectionFailed {
