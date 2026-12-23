@@ -26,8 +26,8 @@ Everyone can take part. No TEE and no GPU are needed.
 
 ## Not available in this preview
 
-- `aevor node`, `network`, `governance`, `config`, `tee detect/attest/configure/status` and
-  `status node/network/validators/consensus`. They report "not implemented".
+- `aevor node`, `network`, `governance`, `config` and `tee attest/configure`. They are hidden from help
+  and report "not implemented".
 - Full, archive and light node modes, the REST/gRPC server, Windows and macOS: not covered by this test
   round and not verified for it.
 

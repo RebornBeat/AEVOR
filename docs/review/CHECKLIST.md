@@ -33,9 +33,8 @@ They have **not** been reproduced on two real machines yet.
   the same transaction set"); the TCP test passed vacuously. Fixed, with
   `idle_validators_complete_every_round`. Checked on one machine with two processes: 11/11 rounds and a
   stake applied on both.
-- ⚠ Observed for R-03: a validator started 20 s late leaves the first node 3 heights ahead for good.
 - ☑ **R-15 Ledger not covered by the state root.** Validators exchange a ledger digest every round and
-  stop on a mismatch. ☐ The digest is not in the state root and is not exposed to clients.
+  stop on a mismatch. `status node` shows it. ☐ It is not part of the state root.
 - ☑ **R-16 Staking transactions never report an inclusion height** (`record_tx_heights` only sees
   executed transactions), although they take effect.
 - Verified on one node: stake, restart (state persists), contract deploy and invoke (counter reads 1).
@@ -60,15 +59,18 @@ They have **not** been reproduced on two real machines yet.
   machine's detected platform for every validator, so mixed-hardware testers compute different quorums.
   Genesis needs to declare each validator's platform.
 - ☑ **R-08 CLI and faucet default endpoint** is now `http://127.0.0.1:26658`, the node's own default.
-- ☑ **R-09 CLI stubs** now fail with "not implemented". ☐ The commands themselves are still to build:
-  `node`, `network`, `governance`, `config`, `tee detect|attest|configure|status`,
-  `status node|network|validators|consensus`.
+- ☑ **R-09 CLI stubs.** `status node|network|validators|consensus` and `tee detect|status` work.
+  ☐ Still to build (hidden from help, report "not implemented"): `node`, `network`, `governance`,
+  `config`, `tee attest|configure`.
 - ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
 - ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. The faucet was a stub that served
   nothing; it now sends transfers (tested against a solo node).
 - ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
   absent and unused. GPU testers exercise the same CPU path as everyone else.
 - ☑ **R-13** closed with R-03.
+- ☑ **R-21 Lint gate.** `test_aevor.sh` requires zero clippy warnings for `node` and `aevor-tee`; met.
+  ☐ Other crates outside their dependency tree have not been linted.
+- ☐ **R-22 CI** (`.github/workflows/ci.yml`) is written but has never run: it needs a push.
 
 ### 0.3 Consensus and architecture still open
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
