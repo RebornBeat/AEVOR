@@ -951,6 +951,13 @@ pub struct LaneVerdictReport {
 }
 
 
+/// Transactions a node holds before refusing more.
+const MAX_MEMPOOL_TRANSACTIONS: usize = 5_000;
+/// Largest signed transaction a node admits (contract code included).
+const MAX_TRANSACTION_BYTES: u64 = 256 * 1024;
+/// Transaction bytes taken into one lane.
+const MAX_LANE_TRANSACTION_BYTES: u64 = 4 * 1024 * 1024;
+
 /// An attestation over a state transition produced by a validator's TEE.
 ///
 /// Binds the prior state root, the new state root, and a commitment to the
@@ -4039,6 +4046,12 @@ impl NodeEngine {
                 return false;
             }
         }
+        if self.mempool.len() >= MAX_MEMPOOL_TRANSACTIONS
+            || bincode::serialized_size(&tx).map_or(true, |n| n > MAX_TRANSACTION_BYTES)
+            || self.mempool.iter().any(|pending| pending.hash() == tx.hash())
+        {
+            return false;
+        }
         self.mempool.push(tx);
         true
     }
@@ -4095,7 +4108,18 @@ impl NodeEngine {
     /// [`Self::process_block`]'s own internal drain, just exposed publicly
     /// for a caller that isn't `process_block` itself.
     pub fn drain_mempool(&mut self) -> Vec<SignedTransaction> {
-        std::mem::take(&mut self.mempool)
+        // Oldest first, up to what fits comfortably in one lane message; the
+        // rest wait for the next round.
+        let mut bytes = 0u64;
+        let count = self
+            .mempool
+            .iter()
+            .take_while(|tx| {
+                bytes = bytes.saturating_add(bincode::serialized_size(tx).unwrap_or(u64::MAX));
+                bytes <= MAX_LANE_TRANSACTION_BYTES
+            })
+            .count();
+        self.mempool.drain(..count).collect()
     }
 
     /// Produce a block from all pending mempool transactions, executing them
@@ -7853,6 +7877,25 @@ mod delegated_staking_tests {
     }
 
     #[test]
+    fn oversized_and_repeated_transactions_are_not_admitted() {
+        let key = Ed25519KeyPair::from_seed([91; 32]);
+        let mut node = open("mempool-limits");
+        let tx = transfer(&key, Address::from_bytes([92; 32]), 1, 1);
+        assert!(node.submit(tx.clone()));
+        assert!(!node.submit(tx), "already pending");
+        let mut big = aevor_core::transaction::Transaction::new_simple(
+            key.public_key_multi(),
+            aevor_core::primitives::Nonce(2),
+            &[],
+            &[],
+            vec![0; 300 * 1024],
+        );
+        big.tx_type = aevor_core::transaction::TransactionType::Deploy;
+        assert!(!node.submit(aevor_crypto::agility::sign_transaction(big, &key)));
+        assert_eq!(node.drain_mempool().len(), 1);
+    }
+
+    #[test]
     fn overdrafts_and_tampered_credits_are_refused() {
         let key = Ed25519KeyPair::from_seed([86; 32]);
         let from = aevor_crypto::agility::derive_address(&key.public_key_multi());
@@ -9089,7 +9132,10 @@ mod transaction_nonce_tracking_tests {
         let mut node = open("replay-mempool-coexist");
         let wallet = Ed25519KeyPair::from_seed([208u8; 32]);
         let tx_a = transfer_tx(&wallet, 1);
-        let tx_b = transfer_tx(&wallet, 1);
+        let tx_b = sign_transaction(
+            aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], vec![1]),
+            &wallet,
+        );
         assert!(node.submit(tx_a), "nothing has been committed yet — this must be admitted");
         assert!(node.submit(tx_b), "and this genuinely different (but same-nonce) transaction must also be admitted");
         assert_eq!(node.pending_count(), 2, "the mempool may genuinely hold two same-nonce candidates until a batch decides between them");

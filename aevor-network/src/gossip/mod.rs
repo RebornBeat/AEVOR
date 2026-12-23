@@ -98,6 +98,13 @@ impl MessageTransport for LocalEndpoint {
     }
 }
 
+/// Largest message a peer may send.
+const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+/// Inbound connections handled at once.
+const MAX_INBOUND_CONNECTIONS: usize = 64;
+/// Messages held until the next drain; the oldest are dropped beyond this.
+const MAX_QUEUED_MESSAGES: usize = 1024;
+
 /// A real TCP-backed [`MessageTransport`].
 ///
 /// Each node binds a listener and knows its peers' addresses. `broadcast`
@@ -126,20 +133,35 @@ impl TcpTransport {
         let local_addr = listener.local_addr()?;
         let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
         let inbox_bg = Arc::clone(&inbox);
+        // With peers configured, only their addresses may send to us.
+        let allowed: std::collections::HashSet<std::net::IpAddr> =
+            peers.iter().map(|p| p.ip().to_canonical()).collect();
         std::thread::spawn(move || {
+            let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             for stream in listener.incoming() {
+                use std::sync::atomic::Ordering;
                 let Ok(mut stream) = stream else { continue };
-                // Frames are read one connection at a time, so a silent peer
-                // must not be able to hold the listener.
-                if stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).is_err() {
+                let admitted = allowed.is_empty()
+                    || stream.peer_addr().is_ok_and(|a| allowed.contains(&a.ip().to_canonical()));
+                if !admitted
+                    || active.load(Ordering::SeqCst) >= MAX_INBOUND_CONNECTIONS
+                    || stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).is_err()
+                {
                     continue;
                 }
-                if let Some(msg) = Self::read_message(&mut stream) {
-                    inbox_bg
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push_back(msg);
-                }
+                // One thread each, so a slow sender delays nobody else.
+                active.fetch_add(1, Ordering::SeqCst);
+                let (inbox, active) = (Arc::clone(&inbox_bg), Arc::clone(&active));
+                std::thread::spawn(move || {
+                    if let Some(msg) = Self::read_message(&mut stream) {
+                        let mut queue = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if queue.len() >= MAX_QUEUED_MESSAGES {
+                            queue.pop_front();
+                        }
+                        queue.push_back(msg);
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
         Ok(Self { peers, inbox, local_addr })
@@ -156,11 +178,15 @@ impl TcpTransport {
         let mut len_buf = [0u8; 4];
         stream.read_exact(&mut len_buf).ok()?;
         let len = u32::from_le_bytes(len_buf) as usize;
-        if len > 64 * 1024 * 1024 {
-            return None; // guard against absurd frames
+        if len > MAX_MESSAGE_BYTES {
+            return None;
         }
-        let mut buf = vec![0u8; len];
-        stream.read_exact(&mut buf).ok()?;
+        // Grows with what actually arrives, not with what the sender claims.
+        let mut buf = Vec::new();
+        stream.take(len as u64).read_to_end(&mut buf).ok()?;
+        if buf.len() != len {
+            return None;
+        }
         decode_message(&buf)
     }
 }
@@ -261,5 +287,29 @@ mod tests {
         );
         // Nothing looped back to the sender.
         assert!(a.drain_inbound().is_empty());
+    }
+
+    #[test]
+    fn a_stalled_sender_does_not_delay_others() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let b = TcpTransport::bind(SocketAddr::new(lo, 0), vec![]).unwrap();
+        let _stalled = std::net::TcpStream::connect(b.local_addr()).unwrap();
+        let a = TcpTransport::bind(SocketAddr::new(lo, 0), vec![b.local_addr()]).unwrap();
+        a.broadcast(NetworkMessage::Transaction(vec![7]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(b.drain_inbound(), vec![NetworkMessage::Transaction(vec![7])]);
+    }
+
+    #[test]
+    fn senders_outside_the_peer_list_are_refused() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let elsewhere = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 9);
+        let b = TcpTransport::bind(SocketAddr::new(lo, 0), vec![elsewhere]).unwrap();
+        let a = TcpTransport::bind(SocketAddr::new(lo, 0), vec![b.local_addr()]).unwrap();
+        a.broadcast(NetworkMessage::Transaction(vec![7]));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(b.drain_inbound().is_empty());
     }
 }

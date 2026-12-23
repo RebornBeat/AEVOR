@@ -284,8 +284,13 @@ pub fn verify_transaction(signed: &aevor_core::transaction::SignedTransaction) -
     if signed.transaction.sender != derive_address(&signed.transaction.sender_public_key) {
         return false;
     }
+    let bytes = signed.transaction.signing_bytes();
+    // The hash identifies the transaction everywhere, so it must be the real one.
+    if signed.transaction.hash.0 != *blake3::hash(&bytes).as_bytes() {
+        return false;
+    }
     verify_multi(
-        &signed.transaction.signing_bytes(),
+        &bytes,
         &signed.signature,
         &signed.transaction.sender_public_key,
     )
@@ -295,6 +300,22 @@ pub fn verify_transaction(signed: &aevor_core::transaction::SignedTransaction) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transaction_with_a_false_hash_does_not_verify() {
+        let key = keypair();
+        let tx = aevor_core::transaction::Transaction::new_simple(
+            key.public_key_multi(),
+            aevor_core::primitives::Nonce(1),
+            &[],
+            &[],
+            Vec::new(),
+        );
+        let mut signed = sign_transaction(tx, &key);
+        assert!(verify_transaction(&signed));
+        signed.transaction.hash = aevor_core::primitives::Hash256([9; 32]);
+        assert!(!verify_transaction(&signed));
+    }
 
     fn keypair() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed([7u8; 32])

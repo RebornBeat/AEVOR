@@ -323,8 +323,12 @@ pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
             "frame exceeds maximum size",
         ));
     }
-    let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf)?;
+    // Grows with what actually arrives, not with what the sender claims.
+    let mut buf = Vec::new();
+    std::io::Read::take(&mut *r, len as u64).read_to_end(&mut buf)?;
+    if buf.len() != len {
+        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(buf)
 }
 
