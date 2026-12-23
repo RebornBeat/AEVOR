@@ -52,7 +52,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-cli` | 14 | 2,346 | 899 | ☐ |  |
 | `aevor-client` | 10 | 1,902 | 604 | ☐ |  |
 | `aevor-config` | 10 | 1,517 | 613 | ☐ |  |
-| `aevor-consensus` | 13 | 1,846 | 1,719 | ☐ |  |
+| `aevor-consensus` | 13 | 1,846 | 1,719 | ☑ | R-74, R-75, R-76 |
 | `aevor-core` | 19 | 7,583 | 2,475 | ☐ |  |
 | `aevor-crypto` | 20 | 3,464 | 1,268 | ☐ |  |
 | `aevor-dag` | 11 | 1,520 | 1,391 | ☐ |  |
@@ -70,7 +70,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
-| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` whole, `orchestrator` 1–620, `server` 1–560, `network/mod.rs` |
+| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: all of `src` and `tests`, except `rounds.rs` from 1294 and `tests/benchmarks.rs` |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
@@ -270,6 +270,30 @@ Languages (L-1 to L-6) do not depend on these steps.
   `graduated_slashing_policy_tests` call one function twice. `process_block` event tests cover the path no networked node uses.
 - ☐ **R-68 A post-quantum genesis validator is accepted and can never take part.** The engine funds and registers `mldsa65:` and `hybrid:` keys and tests say so,
   but rounds need an ed25519 key and the orchestrator refuses to start with any other. Either give validators post-quantum keys or refuse them at genesis.
+- ☐ **R-69 Stopping a node with SIGTERM kills it on the spot.** `process::install_signal_handlers` listens for Ctrl-C only; its comment, `main.rs` and guide 5.04 all
+  promise SIGTERM, which is what a service manager sends. The servers are not closed and the running save can be cut in half (R-58, R-60). Handle SIGTERM and test it with a real process.
+- ☐ **R-70 The TLS private key is written with default file permissions** (`node/src/tls`, `aevor-wallet` keystore the same; nothing in the workspace sets a file mode),
+  so other accounts on the machine may read it. Write both owner-only.
+- ☐ **R-71 Parts of `node` that only look finished.** `ShutdownSequence::execute` has an empty loop and returns "state saved, checkpoint created"; `RoundPipeline` returns
+  "finality certificates" that nobody signed; `NodeInitializer::run_all` runs nothing; `LightNode`, `FullNode`, `ValidatorNode`, `ArchiveNode`, `HealthChecker`, `NodeMetrics`, `node::transport`
+  and `NodeTeeContext` have no user but tests. Delete them, or build the item each belongs to (light client L-items, G-14, health and metrics).
+- ☐ **R-72 Settings that do nothing.** `log_level` in the config file is ignored (only the flag counts). `SubnetDeploymentConfig` is read by tests only, so nobody can start a subnet; `fee_policy` in it is
+  ignored and a mistyped participant address is dropped without a message. `ComputeProfile` is used only by `FullNode`, and its GPU/TPU/NPU backends run on the CPU: nothing on the live path can use an accelerator.
+- ☐ **R-73 Nodes with different `[tee]` settings split without a warning.** The settings must be the same on every node, but nothing compares them when nodes connect.
+  Put them, with the genesis state, into the network's identity and refuse a peer whose identity differs (with `genesis_hash`, R-66).
+- ☐ **R-74 `aevor-consensus` is the wrong design, and almost none of it runs** (whole crate read). Only `slashing` is used by a running node. `engine`, `pou`, `finality`, `frontier`, `checkpoint` and
+  `attestation` decide by security level: "final" at 2% of the weight. That contradicts the owner's rule and `29` §1.5. They are also unsafe as written: `PouAttestationGate` never checks the
+  validator's signature and accepts one report for any number of validators; `CheckpointVerifier` accepts an empty proof; `FinalityGadget` trusts the level written in the proof;
+  `WeightedValidatorSelection::from_set` follows hash-map order, so two nodes can pick differently. Do not wire them (old rows w5–w12, z4 say to): delete with P-3 and build checkpoints from `29` §1.5.
+  The crate's opening comment describes the same wrong design.
+- ☐ **R-75 Jail time is counted in blocks.** A "14 epochs, about 2 weeks" jail ends 14 blocks later (`engine/mod.rs`, `release_epoch: self.height + jail_epochs`). Not reachable today, because the one
+  offence that jails without a permanent ban has no accepted proof. Fix it with the slashing rules in P-3.
+- ☐ **R-76 What the other `node` and `aevor-consensus` tests do not prove** (`end_to_end.rs`, both API suites, `orchestrator`, `server`, all small modules, `aevor-consensus`; each read). In `end_to_end.rs` no test
+  uses `run_continuous`: they use `process_block`, `apply_attested_batch`, `apply_lane_round`, the old `run_round` or the old sharded calls. Check nothing: `lane_cannot_be_attributed…` loops over an empty list;
+  `late_arriving_validator…` runs the same call twice, nobody is late; the token-price part of `fee_market_simulation…` compares x with 150x; `cross_shard_delta…` asserts a part is not larger than the whole.
+  `sharded_verification…` accepts certificates signed by unregistered keys (`is_valid_for` never asks who the verifier is). `corruption_detection…` expects a lane with a forged signature to be blamed on the
+  validator it names, which would let anyone frame a validator; the live path refuses such evidence, so delete function and test. `aevor-consensus`: `finalized_round_produces_real_finality_proof` builds its "real" proof from made-up signatures.
+  Good and worth keeping: contract deploy, call, upgrade and storage tests, the API and TLS suites, the slashing-report tests (move the first group to the live path).
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
