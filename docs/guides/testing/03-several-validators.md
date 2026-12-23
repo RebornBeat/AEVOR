@@ -12,12 +12,20 @@ test is for.
 gossip_addr = "<your private IP>:26800"
 peers = ["<other IP>:26800"]                 # every other validator
 genesis_validators = ["ed25519:<public_key 1>", "ed25519:<public_key 2>"]
+
+# Who holds tokens at the start. These blocks go at the END of the file.
+[[genesis_allocations]]
+address = "<64 hex characters>"
+amount_nano = 100000000000
 ```
 
-   Peers must be IP addresses, not host names. Open TCP 26800 between the machines.
-3. Delete your data folder, then everyone starts within a few seconds of each other.
-4. Watch the log. `round failed ... gathered 1 of 2` while others are still starting is expected. After
-   that, failures should stop. With `-l debug` you see `empty round converged ... lanes=2`.
+   Peers must be IP addresses, not host names. Open TCP 26800 between the machines. The validator and
+   allocation lists must be identical for everyone, every listed validator needs all the others as
+   peers, and your own key must be in the list. Validators start with no spendable tokens unless
+   allocated some.
+3. Delete your data folder, then start. The order and timing don't matter: nodes wait for each other.
+4. Watch the log. `round is waiting for validators` while others are not up is expected. With `-l debug`
+   you see `empty round converged lanes=2`. Report any `round failed`.
 
 ## What to check
 
@@ -27,9 +35,11 @@ genesis_validators = ["ed25519:<public_key 1>", "ed25519:<public_key 2>"]
 
 ## Known limits
 
-- Every validator must be online. If one stops, the others keep their own blocks and drift ahead, and
-  there is no resynchronisation. To recover: everyone stops, deletes data, restarts.
-- A validator that starts late leaves the others a few heights ahead permanently.
-- Transactions sent during a failed round are not retried.
-- Local two-process test: copy the config, give each node its own `data_dir`, `listen_addr`, `gossip_addr`
-  and key, and list each other in `peers`.
+- **Every validator must be online.** If one stops, the chain waits for it and resumes when it returns.
+  There is no way to remove a validator from a running network.
+- A round that contains a lane the others reject stays stuck. Report it; to recover, everyone stops,
+  deletes data and restarts.
+- Each account is handled by one validator. If a command answers that the node did not admit the
+  transaction, send it to another validator with `-e`.
+- Local two-process test: copy the config, give each node its own `data_dir`, `listen_addr`,
+  `gossip_addr` and key, and list each other in `peers`.

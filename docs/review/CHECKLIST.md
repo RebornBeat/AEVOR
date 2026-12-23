@@ -20,15 +20,12 @@ They have **not** been reproduced on two real machines yet.
   refused. Test: `a_running_node_does_not_sign_with_a_key_derived_from_its_public_address`.
   ☐ Remaining: `NodeEngine`'s constructor still starts from the derived placeholder key, so any other
   embedder must call `set_attestation_key`.
-- ☑ **R-02 Genesis balances differed per node.** Fixed: with configured genesis validators the initial
-  supply goes to the lowest validator address (**owner to confirm this allocation rule**); only a chain
-  with no configured validators credits the local owner. Test:
-  `nodes_with_different_owners_build_identical_genesis_balances`.
-  ☐ Remaining: all nodes must still be given the same validator list; nothing checks it at handshake.
-- ☐ **R-03 A failed round diverges the node.** `produce_attested_batch` applies the node's own lane
-  before quorum. Seen as the intermittent failure of
-  `two_validators_over_real_tcp_converge_via_run_continuous` (heights 21 vs 22). On timeout the drained transactions are lost and state is ahead of peers, with no
-  resync path.
+- ☑ **R-02 Genesis balances differed per node.** Balances now come only from the explicit
+  `genesis_allocations` list, identical on every node. ☐ Nothing checks at handshake that peers share it.
+- ☑ **R-03 A failed round diverged the node.** `RoundDriver` keeps offering one lane until every
+  validator has contributed, journals it across restarts, and never locks the engine while waiting (also
+  closes R-13). ☐ Consequences still open: one offline validator halts the chain (needs quorum rounds,
+  validator exclusion and catch-up sync); a lane the others reject leaves the round stuck.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
 
@@ -40,9 +37,17 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-15 The state root does not cover balances or stakes**, so equal roots are not proof of
   agreement. Expose an account-ledger digest for operators and tests.
 
-- ☐ **R-16 Staking transactions never report an inclusion height** (`record_tx_heights` only sees
+- ☑ **R-16 Staking transactions never report an inclusion height** (`record_tx_heights` only sees
   executed transactions), although they take effect.
 - Verified on one node: stake, restart (state persists), contract deploy and invoke (counter reads 1).
+
+- ☑ **R-17 Any key could contribute a lane** and move balances. Lanes are accepted only from genesis
+  validators. ⚠ Within Simulation mode a validator is still fully trusted: it can sign any conserving
+  delta. **Public use requires real TEE verification or re-execution.**
+- ☑ **R-18 Transaction signatures omitted type, amount and other fields.** Fixed; rules version 7.
+- ☐ **R-19 `chain_id` is never enforced** and the CLI always signs for chain 1, so a transaction signed
+  for one network is valid on another.
+- ☐ **R-20 Slash transactions can make two lanes touch one account** and stall a round.
 
 ### 0.2 High
 - ◐ **R-05 Gossip listener.** A 5 s read timeout is in place. ☐ Still: one connection at a time, 64 MiB
@@ -59,11 +64,11 @@ They have **not** been reproduced on two real machines yet.
   `node`, `network`, `governance`, `config`, `tee detect|attest|configure|status`,
   `status node|network|validators|consensus`.
 - ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
-- ☐ **R-11 No value transfer (G-18 / D-6 / T-E).** Testers cannot fund an account after genesis; the
-  faucet cannot dispense.
+- ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. ☐ Still: faucet
+  dispensing has not been wired to it or tested.
 - ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
   absent and unused. GPU testers exercise the same CPU path as everyone else.
-- ☐ **R-13 Round loop holds the engine write lock** while waiting for peers (RPC stalls up to 5 s).
+- ☑ **R-13** closed with R-03.
 
 ### 0.3 Consensus and architecture still open
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)

@@ -13,10 +13,18 @@ $A status balance <address>       # lower by the staked amount, after a few seco
 
 In `validator stake`, `--validator` takes **your key file**, not an address.
 
-On a solo devnet your own account holds the whole initial supply. With a configured validator set it goes
-to one of the validators, and the others hold only their stake, which is already locked.
+## Send tokens
 
-Known: `aevor status transaction <hash>` shows `included_at_height: null` for staking transactions even
-after they take effect. Check the balance instead.
+```bash
+$A transfer --to <recipient address> --amount 1000 --key-file ~/aevor-test/key.json
+$A status transaction <tx_hash_hex>     # included_at_height, once included
+$A status balance <recipient address>
+```
+
+The sender pays the amount plus a fee. The recipient can spend it from the following round. With several
+validators, only the node you sent it to reports the inclusion height; balances are the same everywhere.
+
+On a solo devnet your own account holds the whole initial supply. With a validator list, only the
+accounts in `genesis_allocations` hold tokens ([3](03-several-validators.md)).
 
 The command talks to `127.0.0.1:26658`. For another port add `-e 127.0.0.1:<port>`.

@@ -1,7 +1,8 @@
 # AEVOR developer-preview testing
 
 This is a **developer preview for private test networks**. It is not ready for real value or for the
-public internet. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
+public internet. **Without TEE hardware, every validator has to trust every other one completely**: a
+dishonest validator can sign false balances. Only run a network with people you trust. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
 
 ## Pick your path
 
@@ -25,7 +26,7 @@ Everyone can take part. No TEE and no GPU are needed.
 
 ## Not available in this preview
 
-- Sending tokens to another account, and therefore the faucet.
+- The faucet (send tokens with `aevor transfer` instead).
 - `aevor node`, `network`, `governance`, `config`, `tee detect/attest/configure/status` and
   `status node/network/validators/consensus`. They report "not implemented".
 - Full, archive and light node modes, the REST/gRPC server, Windows and macOS: not covered by this test
