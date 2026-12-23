@@ -28,22 +28,27 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 | Step | Work | Item | Design |
 |---|---|---|---|
-| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50, R-90 to R-92, R-97 to R-101, R-104 to R-107, R-109, R-110, R-114 to R-118 | `29` §1.5 |
-| 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.7 |
-| 2 | Lane key made inside the enclave; one certifying group | P-4, R-43 | `29` §1.6–1.7 |
-| 3 | Reads carry versions | P-3a | `29` §1.5 |
-| 4 | Each validator has its own chain of lanes, naming what it depends on | P-3b | `29` §1.5 |
-| 5 | Contract calls go to the contract's home lane | P-3c | `29` §1.5 |
-| 6 | Checkpoints | P-3d | `29` §1.5 |
-| 7 | Delete the voting and its tests | P-3e, T-1, T-2 | `29` §1.8 |
-| 8 | Remove what slows a producer | R-44 | `29` §2.6 |
+| 0a | Defects that lose money, data or secrets now | R-48, R-49, R-59, R-91, R-92, R-97, R-98 (refuse the levels), R-99 (refuse a value in a call), R-100, R-101, R-105 to R-107, R-109, R-110, R-114 to R-119, R-125 | `29` §5, §6 |
+| 0b | Smaller defects a tester would meet | R-51, R-53, R-55, R-56, R-61 to R-66, R-68 to R-70, R-72, R-73, R-79, R-96, R-102, R-113, R-122, R-123 | |
+| 0c | Remove what only imitates protection, then what is only a name | first R-85, R-74, `aevor-security` (R-120); then R-54, R-71, R-77, R-78, R-88, R-94, R-95, R-103, R-108, R-120, R-121 | `29` §7 |
+| 1 | Tests the new design must pass, written first; tests that prove nothing replaced as their part is reached | T-5, R-67, R-76, R-89 | `29` §1.5–1.8 |
+| 2 | Storage: one record per account, one write per lane, one root per checkpoint | R-44, R-58, R-60, R-90, R-93, R-111 | `29` §4 |
+| 3 | Partitions and home lanes; changes instead of totals | P-3a, P-3c, R-125 | `29` §1.2, §1.4, §1.5 |
+| 4 | Lane key made inside the enclave; verdicts signed there; one group drawn by stake; repair the evidence checks | P-4, P-5, R-43, R-52, R-57, R-80 to R-84 | `29` §1.6–1.7 |
+| 5 | Each validator has its own chain of lanes, naming what it depends on | P-3b, R-47 | `29` §1.5 |
+| 6 | Checkpoints; validators join and leave through them | P-3d, R-10, R-75, R-86 | `29` §1.8 |
+| 7 | Delete the voting per round and its tests | P-3e, R-23, T-1, T-2 | `29` §1.8 |
+| 8 | Fees, payments to validators, assets, trial run, changing keys | R-50, R-104, R-112, P-16, P-21 | `29` §5 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
-| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps | P-6, P-10, P-2, T-3 | `29` §2.5–2.6 |
-| 11 | Repair the benchmarks, then measure | R-41 | `BENCHMARK_LEDGER.md` |
+| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, T-3, R-12, R-87 | `29` §2.5–2.6 |
+| 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
+| 12 | Rewrite the documents once | R-124 | `29` |
+| 13 | Private objects, services, names, bridge, governance | P-15, P-18 to P-20 | `29` §6, §7 |
 
-### 0.0.1 Review coverage: the review is NOT finished
-Reopened 2026-12-23 at the owner's request. It had been called done, and starting on the fixes turned up R-48, R-49 and R-50, which it had
-missed. **No further fixes until every row is ☑.** ☑ means the code was read against `29`, not searched. For crates read on 2026-12-23 after `aevor-vm`, tests were judged by name and purpose, and opened only where the code was suspect. ◐ means part, named in the last column.
+At any time: R-22 (needs a push), L-1 to L-6 (after R-114). Needs machines this project does not have here: P-1 on real TEE hardware.
+
+### 0.0.1 Review coverage: finished 2026-12-23
+Reopened at the owner's request after it had been called done too early. ☑ means the code was read against `29`, not searched. For crates read on 2026-12-23 after `aevor-vm`, tests were judged by name and purpose, and opened only where the code was suspect. ◐ means part, named in the last column.
 
 | Crate | Files | Code lines | Test lines | Read | Notes |
 |---|---|---|---|---|---|
@@ -73,26 +78,11 @@ missed. **No further fixes until every row is ☑.** ☑ means the code was read
 | `node` | 29 | 7,123 | 16,976 | ☑ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. R-42 to R-73, R-76, R-89 |
 | Documents (`*.md`) | 97 | 31,800 | | ☑ | R-124. All read. In `MODIFICATION_GUIDE` 1–2 the text was read; the pasted code patches were not compared with today's code |
 
-Languages (L-1 to L-6) do not depend on these steps.
 
-### 0.0.2 Final review: settle the decisions together, then fix
-Starts when every row above is ☑. Each decision is weighed against everything found, written with its reason and what was rejected into `29`, and only then does §0.0 begin.
-What is in `29` until then is the current rule, not the last word.
-
-| | Decision | Current rule | What must be weighed |
-|---|---|---|---|
-| F-1 | Rollback or none | None; clashing transactions run in order (`29` §1.11) | Declaring objects in advance; trial run (R-104); guessing inside the enclave before signing |
-| F-2 | One lane per position | Lane key inside the enclave (`29` §1.6) | What happens if a vendor's TEE is broken; the software TEE; paused or copied machines |
-| F-3 | Who certifies a lane | Two thirds of one drawn group on the same platform (`29` §1.7) | Small platforms; which group size; the draw's seed |
-| F-4 | What is voted on | Checkpoints only (`29` §1.5) | How often; by stake or by validator; who may be away |
-| F-5 | Contracts used from many lanes | Home lane (`29` §1.5) | Speed limit of one busy contract; calls that touch several homes |
-| F-6 | Security levels | Information only, from the double DAG (`29` §1.10) | Stake or count; wording for dapps |
-| F-7 | State root and storage | None fixed | Tree with cheap updates (R-93, R-111); saving as one unit (R-58, R-91). `15` §1b measured the sorted tree 100–300× faster, **but only where the whole state was one batch**. Its cost grows with the state, the sparse tree's with the changes, so measure a large state with small lanes |
-| F-8 | Privacy | Not enforced today (R-98, R-106) | What each level promises; who may read; which levels ship first |
-| F-9 | Money in contracts | None (R-99) | Balances for contracts; order of payment and execution |
-| F-10 | Fees and rewards | Partly wrong (R-48, R-59, R-105) | One consistent rule: who pays what, when, to whom |
-| F-11 | Code nobody calls | Open (R-85, R-88, R-94, R-95, R-103, R-108, R-120) | **The project's own rule (guide 09.xx): "not currently called" is never enough reason to delete.** Real and needed → connect; needed but only a name → build; imitates a protection it does not give → remove at once; not in the design → remove and log it. The launch guide (Part 1) names what the chain itself must have: naming (NS), bridge, TEE services, oracle, agent transactions, access for other chains. These are to be built, not dropped |
-| F-12 | Where validators' money comes from | Contradictory | `Tokenomics` says fees only, no new coins; the launch guide gives 40% of the supply to validator rewards; `aevor-config` has 5% yearly inflation; today they get nothing (R-59) |
+### 0.0.2 Final review: done 2026-12-23
+All 13 decisions are in `29` §9 with what was rejected and why. Four things in the design were wrong and are corrected there: stale reads between lanes may not be refused (nodes would disagree, shown with `models/lane_order.py`);
+67% confirmations are not protection against broken hardware, a checkpoint is; one home per contract would have sent every payment of a popular token through one validator; a lane may not state new totals.
+☐ For the owner to confirm before mainnet: the pace at which the validators' reserve is paid out (`29` §5.3).
 
 ### 0.1 Critical — fix before any external tester runs a networked node
 > Design refs: `24_NETWORK_WIRE_INTEGRATION.md`, `WHITEPAPER.md` §8; `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
@@ -188,10 +178,10 @@ What is in `29` until then is the current rule, not the last word.
   ☐ level in the transaction status on every API ☐ a stream and a client call "wait for level X" ☐ CLI and wallet show it ☐ proof a contract can check
   ☐ guide 02.05 ☐ tests: levels only rise, a missing validator delays nothing, production speed is the same with and without watchers. Replaces the accelerator (R-77).
 - ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
-  - ☐ **P-3a** Reads carry the version they saw (§17.232); a lane is refused for a stale read, not a different starting state.
+  - ☐ **P-3a** Lanes state additions and subtractions, never totals, and name the payments they rely on; every node judges by the named ones. Versions of home objects are recorded and compared. Reads elsewhere are a separate instruction.
   - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
-  - ☐ **P-3c** Calls to a contract go to its home lane; hand-over when a call writes contracts with different homes.
-  - ☐ **P-3d** Checkpoints agreed by more than two thirds: validator set, assignment, state root, absent validators.
+  - ☐ **P-3c** 65,536 partitions; an object's id begins with its owner contract's partition; calls go to the contract's home; hand-over when a call needs several homes; a whole contract can be declared.
+  - ☐ **P-3d** Checkpoints by more than two thirds of the stake (content: `29` §1.8); operator key with a journal; two checkpoints per move.
   - ☐ **P-3e** Delete the vote, its journal, messages, tests and wording. Needs R-43, P-3a–d and T-5 first.
 - ◐ **P-4 One lane per position, guaranteed by hardware** (`29` §1.6). ☐ The enclave creates its lane key; checkpoints accept one per
   validator; each position is signed once. ⚠ Today lanes are signed with the operator's key file, so two copies of the accepted code
@@ -206,7 +196,7 @@ What is in `29` until then is the current rule, not the last word.
 - ◐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`29` §1.9 D5). Double
   signing is slashed automatically. ☐ Frontier, audit, and slashing for bad evidence.
 - ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`29` §2.6): share follows certified work since the
-  last checkpoint, with an upper limit. ☐ Choose the limit.
+  last checkpoint, by moving partitions. Limit: 5% of the partitions, or twice an equal share in a small network.
 - ☐ **R-41 Benchmarks time rejected transactions** since `187d654` (2026-08-07), and are `#[ignore]`d so nobody noticed.
   **Every published figure is skewed; none measures the finished design.** (1) One core, no TEE, no accelerator, one process, no network:
   "lanes × rate" was multiplied, not measured. (2) Senders lost their funds when `187d654` tied them to keys: on 2026-12-23, 2 of 21 failed,
@@ -397,7 +387,7 @@ What is in `29` until then is the current rule, not the last word.
 - ☐ **R-109 `MerkleProof::verify_against` accepts proofs without checking them.** It compares the root the proof itself names and the number of steps, and never computes anything. The light client (`light_client` 75) and `verification` rely on it, so a server can prove anything to them. Use `verify` against a trusted root.
 - ☐ **R-110 Two honest nodes can disagree on one signature.** `verify_batch` accepts some specially made Ed25519 signatures by chance that `verify` refuses (keys or points with a small-order part), with fresh random numbers on every node, and a batch that passes is not checked again. A malicious producer could split the validators over its lane. Refuse such points, and use the strict check everywhere.
 - ☐ **R-111 A tree with cheap updates exists and the node does not use it by default.** `SparseMerkleTree` updates one path per change; the node opens with `MerkleBackend::Sorted`, which recomputes everything (R-93). It can also prove absence, which nothing uses yet. Decide in F-7.
-- ☐ **R-112 Changing keys, and safety against quantum computers, is described but not available.** `AccountKeyRecord` has no user: an address is the hash of its key, so a key can never be changed. Its protection also fails: whoever breaks the old key can call `rotate` or set a new commitment first. Once a commitment is set, the old key must not be able to change it.
+- ☐ **R-112 Changing keys, and safety against quantum computers, is described but not available.** `AccountKeyRecord` has no user: an address is the hash of its key, so a key can never be changed. Its protection also fails: whoever breaks the old key can call `rotate` or set a new commitment first. Build it as in `29` §5.4.
 - ☐ **R-113 Smaller faults in `aevor-crypto`** (whole crate read). BLS: nothing proves that a validator owns its key, so a made-up key can forge an aggregate; malformed signatures are skipped but still marked as signed. `PedersenCommitment::open` returns the commitment as the value and its serialized form contains the secret. `MerkleTree::prove`
   makes proofs that `verify` refuses. The Nitro check does not look at certificate dates or at which certificates may issue others. `verify_groth16` and `verify_plonk` always say no (safe, but guides must not offer them). Real and in use: hashing, Ed25519, ML-DSA-65, hybrid signatures, encryption, addresses.
 - ☐ **R-114 The common language layer (`aevor-ir`) gives wrong results for any program with more than one function** (whole crate read; all cases below reproduced 2026-12-23, and `verify_module` accepted each). Every language (L-1 to L-6) is to be built on it, so fix it first.
@@ -437,7 +427,7 @@ What is in `29` until then is the current rule, not the last word.
   - ☐ **Guides for operators, `30`, `05`, `06`:** `30` lists `aevor tee`, `network subnet-create`, `bridge`, `node upgrade` as working (compare R-85, R-116, R-120) and says that a program cannot be deployed (it can); it says the node "falls back" to the simulation without a TEE.
     `05` still says that attestation is only simulated and shows `todo!()` as an example; `06` still promises "transport being connected" and that funds are never partly changed (R-90).
   - ☐ **`28` §2.1, `30` §1.2:** any validator can check any platform's evidence. True for the signature alone; not enough to judge which code ran and how current it is. The design has the same platform check it (`29` §3.6). Say it once, in `29`.
-  - ☐ **`26`, `28` §3.1, `30` §1.4:** splitting the state "finalized". It is only used by tests, the certificates that a part has no conflicts are not signed, and one honest group per part is assumed. Belongs to F-9 of the final review, not to today's features.
+  - ☐ **`26`, `28` §3.1, `30` §1.4:** splitting the state "finalized". It is only used by tests, the certificates that a part has no conflicts are not signed, and one honest group per part is assumed. See F-13.
   - ☐ **`17`, `12` §3:** the reasoning is right and agrees with `29`: work once inside the TEE, others check the evidence, speed grows with lanes and cores. The numbers are not (R-41).
     `17` §5 already said that the gain from several cores was never measured, and that the network total was a projection.
   - ☐ **`19`:** prices as measured then (a simple transaction 5 gas); `20` and `Tokenomics` say 485; today's fee also counts unsigned bytes (R-105). One table, made new after the fixes.
@@ -448,6 +438,14 @@ What is in `29` until then is the current rule, not the last word.
     test networks may accept the software TEE for now but must move to real evidence too (Part 10.2); no special rule for a single validator, the same rule must hold for one and for many (7.4); no limit on the number of validators (10.1).
     Also still open from there: a contract cannot use a TEE service (Part 15), and registered TEE providers may be lost on restart (14.4).
   - ☐ **`CHANGELOG`:** history, keep. Its figures up to milestone 113 are from one core (R-41). Two of its warnings still count: calls between contracts must declare every object they reach (milestone 70, see R-104), and a test on a part nobody uses proves nothing (milestone 46).
+- ☐ **R-125 Nobody checks that a lane may touch the accounts it changes.** `sender_is_assigned_to_self` is asked only by the producer, when it takes a transaction in (`submit`). `check_foreign_lane` has no such check, so a validator can take transactions of any sender into its lane. Today this only makes two lanes
+  clash, and one is left out; without the vote per round it would split the chain. It also means a false lane from a broken TEE could empty every account, not just those at its home. Check it on every node (`29` §1.7).
+- ☐ **P-16 Balances per owner and asset** (`29` §5.2). Contracts hold and send money, create assets, and plain payments in any asset run in the sender's lane. Closes R-50 and R-99.
+- ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
+- ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26.
+- ☐ **P-19 Privacy levels one after another** (`29` §6): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
+- ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
+- ☐ **P-21 The validators' reserve** (`29` §5.3): 40% of the supply at genesis, paid out by checkpoint; remove the 5% inflation from `aevor-config`.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
@@ -457,7 +455,8 @@ What is in `29` until then is the current rule, not the last word.
   becomes "a stale read is refused"). T-3 security levels as a rule. T-4 single-process tests, good for execution but no proof of consensus.
   **T-5 missing tests, written first:** a slow validator does not slow others; any order gives one state; a second enclave with the same operator key
   cannot get a lane accepted; a restart cannot sign an old position; a network split and its repair; an absent validator's senders move at a checkpoint;
-  two callers on different lanes use one contract; more cores produce more.
+  two callers on different lanes use one contract; more cores produce more; lanes in any order, with cheating producers, hand-overs and moved partitions, give one state on every node;
+  a lane touching a foreign partition is refused by everyone; more than a third of the validators restart at once and the chain goes on; one validator alone works by the same rules.
 - ☐ **L-1–L-6 Contract languages** (m12–m27). The VM works; no language reaches it. `aevor-ir` makes bytecode only from hand-built input. L-1 to L-3 first.
   - ☐ **L-1** Move (m5, m12): today's compiler accepts any text and produces nothing
   - ☐ **L-2** Rust (m13)

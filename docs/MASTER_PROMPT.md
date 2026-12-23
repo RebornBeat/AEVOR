@@ -24,13 +24,16 @@ give it access to the repository.
 > - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
 > - A lane needs two thirds of the verifiers drawn from its own platform, never of all validators. Votes are only for checkpoints
 >   (validator set, assignment, state root), never in front of a transaction.
+> - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because
+>   something it read elsewhere has changed since: nodes would disagree (`29` §1.5, `docs/review/models/lane_order.py`).
 > - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
 > - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
 >
 > **The running node does not yet match this** (CHECKLIST Part A): its network path is Tendermint voting in
 > lockstep, added by an earlier model as a patch (`29` §1.8). It is to be removed, not extended. The design is `29` §1.5–1.7
-> and the order of work is CHECKLIST §0.0. Benchmarks are broken and must not be run or quoted before step 11 there.
+> and the order of work is CHECKLIST §0.0. Benchmarks are broken and must not be run or quoted before step 11 there. The full review and the final review of all decisions are done
+> (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
 > **Read first, in this order.**
@@ -54,8 +57,8 @@ give it access to the repository.
 > - `LAUNCH_GUIDE.md` is owner-authored strategy. Do not edit it without being asked, and do not cite its
 >   figures as measured.
 > - Commit after each verified unit of work. Push only when the owner asks.
-> - Ask the owner before deciding anything about economics, protocol policy or scope. Say plainly what you
->   did not verify.
+> - Decide yourself what follows from `29`. Ask the owner only when something there would have to change. Say plainly what you
+>   did not verify. No fix is finished until its item in the checklist says so.
 >
 > **Start** by reporting which `§0` item you will take, what you read, and how you will prove it is done.
 

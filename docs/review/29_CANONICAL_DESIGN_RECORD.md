@@ -4,6 +4,9 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
+**Final review, 2026-12-23.** After every crate and document had been read, all open decisions (F-1 to F-13) were weighed together. The result is in this text;
+§9 lists each decision with what was rejected. Most of it is not built yet: `CHECKLIST.md` §0.0 has the order.
+
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
 ---
@@ -24,17 +27,13 @@ re-execution primitive was built, measured, found anti-scaling, and reverted. An
 *optional, sampled* re-execution quorum remains available as defence-in-depth
 against a compromised TEE — a tunable dial, not the mechanism.
 
-### 1.2 Balances settle off-Merkle, bound by commitment
-**Canonical.** Balance changes ship as explicit per-account deltas in `StateDelta`,
-committed by `balance_commitment` inside the attestation body. Verifiers apply them
-as hash-map writes and check the commitment.
+### 1.2 Balances: lanes state changes, checkpoints prove totals
+**Canonical (final review).** A lane says what it adds to and takes from each account, bound by a commitment in the signed body. It never states a new total,
+because payments from other lanes may arrive in between. (Today `StateDelta::balances` holds totals; that works only while all lanes move in step.)
 
-**Evidence.** Committing balances into the Merkle state root measured **+112–136%**
-on the verify path. The delta+commitment design gives identical consistency and
-enforcement at ~zero throughput cost.
-
-**Supersedes.** Any description of account balances as Merkle-tree state. Light
-client balance *proofs* remain an opt-in capability at that cost.
+No lane carries a state root. One root over **everything** (objects, balances, stakes, nonces, code, settings) is worked out per checkpoint, in the background (§4.1).
+So light clients get proofs for balances too, without slowing any lane. This replaces the earlier rule that balances stay outside the root: the cost measured then
+(+112–136%) came from doing it for every batch.
 
 ### 1.3 The attestation body binds the producer
 **Canonical.** The signed body binds the producer, the lane's position (network, height, ledger), the state change, and
@@ -49,48 +48,64 @@ regression-tested (`lane_cannot_be_attributed_to_a_victim_validator`).
 **Supersedes.** Any description of lane attribution as metadata alongside the
 attestation.
 
-### 1.4 Multi-lane settlement is sender-sharded
-**Canonical.** Each account's transactions route to one lane per round, and each
-lane credits only its own validator, so concurrent lanes touch disjoint accounts and
-per-lane absolute balance deltas apply without contention.
+### 1.4 Everything has one home
+**Canonical (final review).** Every account and object belongs to one of 65,536 **partitions**, given by the first two bytes of its address or id. Each partition is assigned
+to one validator, whose lane is its **home**. Only the home lane may change what is in it. What a contract stores gets ids in the contract's own partition, so a contract and its
+storage are always together. The table of assignments is part of each checkpoint.
 
-**Defended structurally.** The apply path rejects same-object and same-account
-writes across lanes, so a routing violation becomes a rejected round rather than a
-double-spend. Transfers work across lanes because the payer's lane debits and the payee is only credited, and
-credits add up in any order (R-11).
+**Every node checks this for every lane** (§1.7). Today only the producer itself looks at it, when it takes a transaction in (R-125).
 
 ---
 
 ### 1.5 Lanes are independent; agreement is only for checkpoints
-**Canonical (2026-12-23). Not built yet.**
+**Canonical. Not built yet.**
 
 | Question | Rule |
 |---|---|
 | Is the work correct? | The TEE evidence says so. No re-execution, no vote. |
 | Could the producer sign two versions of a lane? | Not without breaking its TEE (§1.6). |
-| Who checks the evidence? | Validators on the same TEE platform (§3.6). They also confirm they hold the lane's data (§1.7). |
+| Who checks the evidence? | Validators on the same TEE platform (§1.7, §3.6). |
 | Is 2/3 of all validators needed for a lane? | **No.** Only for a checkpoint. |
-| Who orders a sender's transactions? | The sender's one lane (§1.4). |
-| Who orders calls to a shared contract? | The contract's **home lane**. The sender's lane signs the call and reserves the fee; the home lane runs it. If a call writes contracts with different homes, it runs in the home of the lowest object id (the existing `CrossShard::coordinator` rule) after the others hand their objects over. |
 | When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
-| Why does every node reach the same state? | Each account and object has one writer lane at a time, reads carry versions, credits only add. Lanes that do not depend on each other apply in any order. |
-| What is voted on? | Checkpoints: how far each lane has got, the state root, the validator set, assignments, and each validator's lane key. |
+| What is voted on? | Checkpoints only (§1.8). |
 
-**Cost.** Certifying takes one small signature per verifier per lane, not per transaction, and a producer keeps working
-meanwhile. Total speed is the sum of the validators, not the pace of the slowest. One real limit: a single busy contract
-runs no faster than one validator, unless its storage is split over several objects.
+**Why every node reaches the same state, in whatever order lanes arrive.** Four rules, all needed:
 
-**If a validator goes away,** its senders and contracts wait until a checkpoint moves them; others carry on. If more than a
-third of all validators are away, lanes continue but nothing can be moved. A home lane can delay or reorder calls, as a
-sender's lane can; moving assignments at checkpoints limits it.
+1. Only the home lane writes a thing (§1.4), and a lane's positions are applied in order.
+2. Lanes state additions and subtractions, not totals. Additions can be applied in any order.
+3. A lane may spend a payment from another lane only if it names that lane. **Every node judges it by the payments it names, never by the balance the node happens to see.** Otherwise a lane
+   that spends too much is refused on one node and accepted on another.
+4. **A program reads and writes only what is at home.** To look at something elsewhere it uses a separate instruction, which gives the newest certified
+   version and may be out of date. The lane names that version.
 
-**What a call touches is known before it runs.** A transaction declares every object it reads or writes, including those of the contracts
-it calls, and anything undeclared is refused (`GatedObjectStore`). It cannot be worked out by reading the program, because a contract can
-choose at run time whom to call (archive §17.184). So the home lane is known without running anything. Conflicts are found in one pass
-over all transactions, never one pass per kind (archive §17.116).
+Rule 4 corrects this document. It used to say that a lane is refused if something it read has changed since. Two lanes that each read what the other
+writes would then be judged by arrival order: one node refuses the first, another node the second, and the chain splits. Versions are still recorded, for one purpose:
+an operator could feed its enclave old data from its own disk. For things at home there is only one order, so every node gives the same answer.
 
-**Within a lane, transactions that touch the same object run one after the other, in the lane's order.** They are not refused. Those that
-touch different objects run in parallel (built, R-46). Why this and not refusal: §1.11.
+**Checked with a model** (`models/lane_order.py`, 1,500 random networks of 5 lanes and 6 nodes, with cheating producers and random arrival): with these rules all nodes always ended up equal. When nodes judged by
+the balance they saw, they differed in 343 networks; with the old rule of refusing stale reads, in 1,158. The model does not cover objects handed over between homes, moved partitions or checkpoints.
+
+**A call to a contract.** The sender's lane checks the signature, uses the nonce and sets aside the fee limit and any payment. The contract's home lane runs the call, and returns what is left over.
+If both are the same lane it is one step, otherwise two. If the call needs contracts with different homes, it runs at the home with the lowest id, after the others hand their objects over
+in order of id, so two such calls cannot block each other. The objects go back when it is done.
+
+**What a user declares.** Objects, or **a whole contract**, which covers everything that contract stores. Anything else is refused at run time. The declaration tells where to
+send the call, what can run in parallel, and what the user allows to be changed. The user does not have to know it: a trial run fills it in (R-104). If a contract may
+pick a different object by the time it really runs, declare the contract.
+
+**Within a lane** the result must equal running the transactions one after another in the lane's order. How a producer gets there is its own affair: today it runs those with
+different objects in parallel (R-46).
+
+**If a validator goes away,** its partitions wait until a checkpoint moves them; others carry on. A home lane can delay calls, but the order in which it runs them is decided by the accepted code, not by the operator.
+
+**The limits, stated openly:**
+
+| What | Limited by | Way out |
+|---|---|---|
+| One object | One step at a time | Spread data over several objects |
+| One contract | One validator, all its cores | Faster hardware; several contracts |
+| Payments in AEVOR or any plain token | Nothing in common: each sender's own lane | §5.2 |
+| The whole network | What **one** node can receive and apply, since every node keeps all state | Send others only the changes (P-17): at 1 Gbit/s about 900,000 transfers a second instead of about 330,000 (calculated, 136 and 380 bytes each). Beyond that, §2.2 |
 
 ### 1.6 One lane per position: the enclave's lane key
 **Canonical (2026-12-23). Not built yet.** This is what makes the consensus hardware-based.
@@ -122,14 +137,18 @@ A draw cannot also guarantee uniqueness, because two lanes need only some of the
 column of odds is not acceptable and the second is. With uniqueness in the hardware, the draw only has to contain honest checkers, which
 it does. The number 64 or 65 is not special: it is a constant (`VERIFIERS_PER_LANE`) where one symptom became visible. The present code
 makes it worse by also accepting two thirds of the whole group, which can share no member with the draw. Very small
-groups are weak too: with three verifiers, one cheat is enough (§3.6).
+groups are weak too: with three verifiers, one cheat is enough. §1.7 closes that.
 
 **If a vendor's TEE is broken,** two signed lanes for one position are proof. The lane is frozen, the validator slashed, and the next
-checkpoint settles which one counts; nodes that applied the other rebuild. A dapp that must not trust any hardware waits until 67%
-of validators have confirmed. That is what the security levels are for: the dapp's choice, not a consensus rule.
+checkpoint settles which one counts: the one shown to have confirmations from more than two thirds of the stake, otherwise the one with the lower hash. Nodes that applied the other rebuild.
+**Someone who must not trust any hardware waits for the checkpoint,** some seconds later. (Corrected: this said 67% confirmations were enough. They make a reversal very unlikely, but a
+checkpoint might not have seen them.)
+
+What a broken TEE can take is also limited. Every node checks that a lane only touches its own partitions and creates no money (§1.7), so a false lane reaches the
+accounts at that home and no others.
 
 **The software TEE cannot give this guarantee,** because its operator controls the memory. It follows the same path and rules, and there
-double lanes are only detected and punished. That is why mainnet needs hardware.
+double lanes are only detected and punished. That is why mainnet needs hardware. Test networks accept the software TEE for now and are to require hardware later (owner's instruction).
 
 **What must run inside the TEE.** The lane key means nothing if the operator can reach the code or memory next to it. Inside: checking
 signatures, checking the versions of what is read, executing, computing the result, choosing the position and signing. Outside, and not trusted: the
@@ -142,18 +161,42 @@ network, the disk, the APIs. Old state fed in from outside gives stale versions,
 
 Today the node is one ordinary program, so on the second group it cannot give this guarantee at all.
 
+**Two keys, two jobs.** The lane key signs lanes and verdicts, inside the enclave. The operator's key signs checkpoint votes, outside, with a journal on disk. If votes needed the lane key,
+a power cut that restarted more than a third of the validators would stop the chain for good, since no new key could be accepted.
+
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
 
-### 1.7 What a certificate means
-Two thirds of the **one** drawn group say: the evidence is valid, and I hold this lane's data. The group is drawn from the producer's
-platform by a seed the producer cannot influence. If drawn validators are away, a further draw replaces them; that is safe once
-§1.6 is in place, and not before.
+### 1.7 What a certificate means, and what everyone checks
+**The group.** 64 places are drawn by stake among the validators of the producer's platform, all of them if there are fewer. Two thirds must say: the evidence is valid, the code is
+accepted, I hold this lane's data. If some are away, a further draw replaces them; that is safe once §1.6 is in place, and not before.
 
-### 1.8 Why the code has Tendermint voting
-A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
-offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a Tendermint vote on every
-round. That treats the symptom. The causes are that reads carry no versions, lanes do not name what they depend on, and nothing but
-the vote prevents double lanes. §1.5 and §1.6 remove the causes; then the vote goes. **It must not be extended.**
+**Verdicts are made and signed inside the checker's enclave.** Then a dishonest operator can only stay silent. A false certificate needs a broken TEE, not just a majority on a
+small platform. This closes the weakness of small groups, which stake alone cannot: someone could own most of a rarely used platform.
+
+**The draw** uses the last checkpoint, the producer and the position. Each checkpoint's random value comes from its proposer's enclave and the value before it, so nobody can choose it;
+a proposer can only give up its turn.
+
+**A platform takes part** when a checkpoint has admitted it: at least 4 validators on mainnet, so that one may be away; test networks set their own minimum, 1 included. One rule for
+every size: a single validator is a group of one. There is no upper limit on validators.
+
+**What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions; that old versions match;
+that no money is created; that the changes match the signed commitments; that price and fees are right.
+
+### 1.8 Checkpoints, and why the Tendermint voting goes
+**A checkpoint records:** how far each lane has got, the state root, validators with their stake and lane keys, the partition table, accepted code and settings, slashing, and the random value.
+
+**How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
+proven, and it is harmless here: **no transaction ever waits for it.** Starting value: about every 10 seconds. By stake, because votes per validator could be bought by splitting into many small
+ones; delegated stake counts once, for the validator it backs (R-57).
+
+**Moves take two checkpoints** (lane keys, partitions): the first closes the old, the second records its last certified position and opens the new.
+
+**If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
+would remove each other and two chains would remain. Such a loss is repaired by people, with a new genesis from the last checkpoint.
+
+**Why the present voting goes.** A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
+offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a vote on every
+round. That treats the symptom. §1.4 to §1.6 remove the causes; then the vote per round goes. **It must not be extended.**
 
 ### 1.9 The rules by number
 D1–D11 are quoted by checklist items.
@@ -162,13 +205,13 @@ D1–D11 are quoted by checklist items.
 |---|---|---|
 | D1 | Correctness comes from verifying the producer's TEE attestation and code measurement, not from re-execution. Sampled re-execution is an optional backstop. | §1.1; `22` §2–5, §8; guide 02.02 |
 | D2 | A validator's weight counts only if its attestation is for this block, not a repeat, fresh, with a real measurement, and binds the outcome. No verified weight, no finality. | guide 02.02c; `aevor-consensus::pou` |
-| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how many validators have confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
+| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how much of the stake has confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
 | D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
 | D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
-| D7 | Each sender belongs to one lane. Conflicts are settled before execution: ordered within a lane, prevented between lanes. | §1.4, §1.11; `22` §7 |
-| D8 | Verification is spread: verifiers drawn from the lane's own platform, two thirds of them certify, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
-| D9 | Pipelining; `prior_root` stops gating admission once reads carry versions. | §2.5; §17.232 |
+| D7 | Everything has one home lane. Conflicts are settled before execution: ordered within a lane, impossible between lanes. | §1.4, §1.11; `22` §7 |
+| D8 | Verification is spread: verifiers drawn by stake from the lane's own platform, two thirds of them certify from inside their enclaves, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
+| D9 | Pipelining; `prior_root` stops gating admission once everything has one home (§1.4). | §2.5; §17.232 |
 | D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
 | D11 | A network is as strong as the weakest platform it accepts. | §3.4 |
 
@@ -177,16 +220,17 @@ D1–D11 are quoted by checklist items.
 signing (it only proves it afterwards).
 
 ### 1.10 Security levels: for dapps, never a limit
-**Canonical (2026-12-23). Not built yet.** The Security Level Accelerator was meant to make confirmations fast and visible. It never was a brake. The separate accelerator code goes (CHECKLIST R-77); this replaces it.
+**Canonical (final review). Not built yet.** The Security Level Accelerator was meant to make confirmations fast and visible. It never was a brake. The separate accelerator code goes (CHECKLIST R-77); this replaces it.
 
 - **Confirmations cost no extra messages.** Every lane lists the newest lanes its validator has accepted since its last one. The lane is signed anyway, so this is a signed confirmation of those lanes and of all they list. A checkpoint vote counts too, for validators with nothing to send.
 - **Accepted is not the same as needed.** The list is separate from the lanes this one depends on (§1.5). Nothing ever waits for it, so a level cannot slow or stop a lane.
 - **A level is a share of stake:** 2%, 10%, 33%, 67%. By stake, because a count could be raised with many tiny validators. The API reports the number of validators as well.
 - **It is fast by itself.** Nearby validators receive a lane first and so confirm first. Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
+- **Full is not the same as a checkpoint** (§1.6). The API shows both.
 - **What a dapp can do:** read the level, get told when it rises, or wait for one before it goes on. A contract cannot read the level, because each node sees its own at a given moment. It can accept a proof (the signed confirmations) as input, which every node checks the same way.
 
 ### 1.11 What is never undone, and what is only dropped
-**Current rule (2026-12-23). Settled in the final review (CHECKLIST §0.0.2, F-1), not before.**
+**Canonical (final review, F-1): no rollback.**
 
 **What was decided, and why.** The first whitepapers (2025) ran transactions on a guess and rolled back on conflict. Commit `7e7c604` (March 2026) removed that.
 Its reasons, from its text: no work is wasted on transactions that cannot commit, there is never a half-correct state, and a sender gets a clear answer.
@@ -207,8 +251,8 @@ It gives no measurement.
 trial run that fills in the list, no rollback keeps its advantages and loses most of its disadvantage. What remains: the state may change between the trial and the real run,
 so a contract may then touch an object that was not listed.
 
-**One variant to weigh in F-1:** a producer may guess *inside* its enclave, before signing, and re-run what clashed. Nobody outside can see it and nothing signed is undone. It would
-lift the need to declare within one lane, but the home lane (§1.5) must still be known beforehand, so it does not remove declarations between lanes.
+**Guessing inside the enclave** is allowed and changes nothing for anyone: a producer may run transactions on a guess and repeat those that clashed, as long as it signs only the result
+of running them in order (§1.5). Whether that is faster than today's way is a question for the measurements, not for the design. Undoing anything *signed* stays ruled out.
 
 **The rule in each case.** The March text refused the second of two clashing transactions, but also said that dependent transactions are ordered. Ordering serves its reasons better:
 
@@ -218,7 +262,8 @@ lift the need to declare within one lane, but the home lane (§1.5) must still b
 | A program touches an object it did not declare | It fails | No. Its writes were only in its own buffer |
 | A program fails or runs out of gas | None of its writes are stored. **Its nonce is used and it pays for its gas** (R-48) | No |
 | A called contract fails | The whole transaction fails | No |
-| Two lanes touch the same object | Prevented by the home lane (§1.5). A lane that read an old version is refused | No. That lane was never applied |
+| Two lanes write the same object | Impossible: only the home lane may (§1.4). A lane that tries is refused by every node | No. That lane was never applied |
+| A call fails at the contract's home | The payment and the unused fee go back to the sender as an ordinary credit | No |
 | A producer goes on before its last lane is certified (§2.5) | If that lane is refused, the producer drops it and its own later lanes, and its transactions wait for a new lane | Only unpublished-as-final work in the producer's memory. No other node had applied it |
 | A node stops while saving | It finds the last complete height | No, once a height is saved as one unit (R-58) |
 | A lane is certified | It is final on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
@@ -249,92 +294,26 @@ is valid and are not needed to produce or apply a lane.
 three runs), so N validators on N cores give N × per-lane linearly. Sharded
 verification keeps each validator's slice bounded (2–5 lanes measured as N grows
 8 → 128). The ~1M tx/s ≈ 90 lanes and ~100M ≈ 9,000 lanes figures are projections
-from measured independence and measured slice-bounding, not arithmetic assertion.
+from one core and one process (R-41), and beyond what a single node can receive (§1.5). Do not quote them.
 
-### 2.2 What sharding does — and does not — do
-**Canonical.** State sharding does **not** multiply production. It removes the
-**state ceiling**: without it every validator holds all state, so sustained high
-throughput eventually exceeds any single node. Sharding makes the projection
-*sustainable* rather than a burst.
+### 2.2 Splitting the state: later, and prepared for now
+**Canonical (final review, F-13).** In the first release every validator keeps all state. Splitting it does not make lanes faster; it lifts the last limit in §1.5, what one node can
+receive and store. The partitions of §1.4 are the unit for it: a validator could later keep some of them, and the state root is already built as a tree over partitions (§4.1).
+What still has to be designed then: who checks and stores a partition, and how many copies there are.
 
-**Measured** (8 lanes / 16,000 objects, same round applied at increasing shard
-counts): per-validator objects stored fall 100% → 6.2% and apply time 23.00 ms →
-4.58 ms at 16 shards; per-node verify rises ~0.7M → ~3.5M tx/s.
+The present sharded mode goes (R-47): only tests use it, its certificates are unsigned, and they answer a question that no longer exists. With one home per object, two lanes cannot conflict.
 
-### 2.3 Which per-round costs shard
-| cost | scales with | shards? |
+### 2.3 Where a node's time goes
+Measured on one core with the old design, all state in memory:
+
+| Part of applying a lane | Share | In this design |
 |---|---|---|
-| storage + Merkle root | objects | **yes** — by shard ownership |
-| cross-lane conflict checks | objects | **yes** — perfectly, by object space |
-| attestation verification | lanes | yes — via quorum slice assignment |
-| deterministic ordering | lanes | **no**, and must not (determinism); 1 µs |
+| Storing changes and computing the state root | 89.4% | The root moves to the checkpoint and is computed for many changes at once, in parallel by partition |
+| Looking for conflicts between lanes | 7.8% | Gone; a check of the first two bytes instead |
+| Checking evidence | 2.8% | Only by the drawn group |
 
-**Conflict checks partition perfectly** because a conflict is defined on a *single
-object*: object X's conflicts are detectable only by whoever owns X, so each shard
-checking its own slice catches every conflict **exactly once**. Measured 1.660 ms →
-0.106 ms at 16 shards (**15.7×**).
-
-**Coverage is structural, never implicit.** A validator checking only its slice
-knows only *its* slice is clean. `certify_shard_conflicts` emits a
-`ShardConflictCertificate` bound to a commitment over the exact lane set, and
-`apply_lane_round_certified` **rejects** any round whose certificates do not cover
-every shard for that lane set. Applying on a partial check would silently downgrade
-the double-spend guarantee.
-
-**Residual model.** Each shard needs an honest quorum (a fully byzantine shard could
-falsely certify its slice) — the same assumption as sharded verification, so a
-tradeoff rather than a new class of risk.
-
-### 2.4 The monolithic ceiling is the Merkle tree
-**Canonical.** For a monolithic validator, apply is dominated by state insertion +
-Merkle root: **89.4%** (18.912 ms of 21.148 ms), versus conflict checks 7.8% and
-attestation verification 2.8%.
-
-**Consequence.** A Merkle root depends on all leaves and does not partition the way
-conflicts do. **Sharding is the architectural answer to monolithic's dominant cost** —
-each shard owns its own subtree. This is the measured justification for sharding
-existing at all.
-
-**Core-parallel conflict checking (built, gated).** Conflict checking is a live
-production cost: **every validator checks conflicts on every round it applies**, so
-speeding it up helps every node, monolithic included. It parallelises across cores
-for exactly the reason it shards across validators — bucketing by object hash keeps
-both writes to the same object in one bucket, so per-bucket duplicate detection is
-exactly as complete as one global pass.
-
-`detect_object_conflicts` implements this, gated two ways:
-
-- **available parallelism** — measured on a single core, the bucketed path cost
-  **~57% more** than a straight pass (2.604 ms vs 1.660 ms): extra allocation and
-  partitioning with no parallelism to recover it. It therefore runs sequentially
-  unless `rayon::current_num_threads() >= 2`. After gating, single-core cost
-  returned to 1.736 ms — baseline within variance.
-- **round size** — below 4,096 owned objects the hand-off costs more than it saves.
-
-The multi-core speedup is **not measurable in this environment** (`nproc` = 1); the
-partition argument and correctness are verified by
-`parallel_conflict_detection_matches_sequential_above_threshold` (5,200 objects:
-clean round certifies, planted cross-lane double-spend caught).
-
-The 7.8% figure bounds the *ceiling* of this gain on a monolithic node, since Merkle
-dominates at 89.4%. It is **not** a reason to exclude conflict sharding, and conflict
-sharding is **not** excluded from monolithic.
-
-### 2.4.1 Conflict certification is universal, not sharded-only
-
-`certify_shard_conflicts` is one code path used by both modes:
-
-- **Monolithic** owns everything, so `owns_object` / `owns_account` are always true
-  and the function checks the **whole round** — identical safety to the inline check,
-  no behavioural change.
-- Monolithic is shard 0 of 1, therefore **complete coverage by itself**:
-  `apply_lane_round_certified(lanes, &[])` succeeds with no peer certificates.
-- It produces the **same state root** as the default `apply_lane_round`, which is
-  unchanged and remains the default path.
-- It still rejects double-spends in monolithic mode.
-
-Verified by `conflict_certification_degenerates_correctly_for_monolithic`. Nothing
-about sharding degrades or bypasses the monolithic guarantee.
+### 2.4 One root per checkpoint
+See §4.1. It is what lets every node keep up with many lanes.
 
 ### 2.5 Cross-round pipelining applies to both modes
 **Canonical.** Pipelining is a round-*lifecycle* property, independent of state
@@ -366,8 +345,8 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Each validator checks only some lanes | Live by platform group |
 | Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 
-**Share of work (P-10):** a validator's share follows the work it had certified since the last checkpoint, up to a limit so that one
-machine cannot take over. The limit is still to be chosen.
+**Share of work (P-10):** partitions move at checkpoints towards validators that got more work certified, a little at a time. No validator holds more than 5% of the partitions, or twice an equal
+share in a small network. Partitions whose contracts call each other often are put together.
 
 ---
 
@@ -421,17 +400,137 @@ does because every platform runs the same canonical bytecode (guide 02.07).
 true of the mathematics. §17.242 decides who *is assigned* to: otherwise every validator would have to carry
 and update every vendor's roots, code lists and version rules.
 
-**The cost:** the certificate is only as strong as the platform's group, so a platform needs at least two
-validators (§17.245), and more are safer.
+**The cost:** the certificate is only as strong as the platform's hardware (§1.7), and a network as the weakest platform it admits (§3.4).
 
 The software TEE is one of these platforms, for machines without hardware. It takes exactly the same path.
 
 ---
 
-## 4. Engine modes
+## 4. Storage
+
+### 4.1 State root
+**Canonical (final review, F-7).** A tree over the 65,536 partitions, each with its own tree by key hash in which empty branches are skipped, so its depth follows the number of entries.
+Nodes of the tree are stored on disk. At a checkpoint all changes since the last one are put in together, partitions in parallel. The cost follows the number of changes, not the size of the state.
+
+Rejected: the sorted tree used today, which recomputes everything (R-93); the present sparse tree, always 256 steps deep and updated key by key, which is why it measured 100–300 times slower.
+
+### 4.2 Saving
+**Canonical.** Everything a lane changes is written as one unit, together with its position. Each account and object is its own record. After a crash the node finds the last complete
+position of each lane. An unreadable record stops the node; it is never read as empty. One process per data folder.
+
+Use a proven transactional store written in Rust behind the existing `StorageBackend` interface instead of repairing `LogBackend` (R-91): that one also keeps an entry in memory for every key, which a large
+chain cannot afford. First candidate: `redb`. Check its licence and crash behaviour before adopting it.
+
+---
+
+## 5. Money
+
+### 5.1 Fees
+**Canonical (final review, F-10).**
+
+| | Rule |
+|---|---|
+| What is paid for | Work done, bytes signed, bytes stored |
+| Price | Each lane has its own, which rises when that lane is full and falls when it is not. A busy contract gets dearer; nobody else does |
+| Limit | The gas limit and highest price the sender signed. That much is set aside before anything runs |
+| Failed | Pays for what it used |
+| Who pays | Every transaction, staking and slashing reports included. No free kind |
+| Who gets it | 90% the producer that did the work, 10% the checkers in the certificate, credited in the lane itself |
+
+With all fees going to the producer, nobody would have a reason to check. Order within a full lane: highest signed price first, then arrival.
+
+### 5.2 Contracts and tokens hold money
+**Canonical (final review, F-9).** A balance belongs to an owner **and an asset**. The owner is an account or a contract. AEVOR is the first asset; a contract can create others and is the only one that may issue or destroy them.
+Plain payments in any asset are carried out by the network itself in the sender's lane, like AEVOR today. Without this, every payment in a popular token would have to pass through the one home lane
+of its contract. Tokens with rules of their own (a tax, a blocklist) run as contracts, at home.
+
+A payment attached to a call reaches the contract before it runs, and goes back if the call fails. Contracts can send money. `TxValue` is what was really received; `SelfBalance` is the contract's own balance.
+
+### 5.3 Where validators' income comes from
+**Canonical (final review, F-12).** Fees, and a reserve set aside at genesis. **No new coins are ever made.** `Tokenomics` (no inflation) and the launch guide (40% of the supply for validators) agree once
+that 40% is a reserve inside the fixed supply of 1,000,000,000. It pays out by checkpoint, half of what is left every four years, shared by certified work. The 5% inflation in `aevor-config` goes.
+The four years are a starting value for the owner to confirm before mainnet.
+
+### 5.4 Changing an account's key
+**Canonical (final review).** An address is fixed when the account is made, from its first key. After that the account's own record says which key may sign, so a key can be replaced without moving anything. A new key
+is announced and becomes valid after a waiting time, during which the old one can cancel it. An owner may instead deposit the hash of a quantum-safe key in advance: from then on **only** that key can replace the current one, so breaking the
+old key gains nothing.
+
+Checkpoint votes and certificates use ordinary signatures and are not safe against a quantum computer. That is a stated limit; no scheme for combining many quantum-safe signatures is ready.
+
+---
+
+## 6. Privacy
+**Canonical (final review, F-8).** A level is offered only when it is enforced. Until then a transaction or object asking for it is **refused**, not published.
+
+| Level | What it promises | When |
+|---|---|---|
+| Public | Nothing hidden | Now |
+| Private | Contents encrypted everywhere outside an enclave. Read only by the owner, or by a contract acting on its own objects | First, after P-15 |
+| Protected | Private, plus proofs about it without showing it: amounts with the existing range proofs, or chosen people may read | Second |
+| Confidential | Private, and it is not visible who used it or when | Third; needs work on network traffic |
+| Secret-shared | No single enclave ever holds the whole | Last; the protocols do not exist |
+
+- **What is read stays private.** Everything a transaction writes takes the highest level it has read. Only the owner can release something to a lower one, explicitly.
+- **Keys.** Each private object has its own key, encrypted to its owner and to its home enclave. When a partition moves, the old enclave passes the keys on. For the case that it is gone, the key is also split among several
+  enclaves, on more than one platform where possible. Rejected: one shared key for the whole network, because then a single broken enclave opens everything.
+- **On networks with the software TEE** the levels can be tried out but protect nothing, and the API says so.
+
+---
+
+## 7. What the chain itself contains
+**Canonical (final review, F-11).** The rule of guide 09.xx applies: not being called is never a reason to delete. What is unique is moved over first, and each removal is logged.
+
+**One mechanism for everything outside a lane.** A contract cannot wait for a service in the middle of a call. It leaves a request; the answer comes back as a transaction to the contract, signed inside the provider's
+enclave. Checkers check that evidence and do not repeat the work, so an answer need not be repeatable. TEE services, the oracle and access for other chains are all this one mechanism (P-18).
+
+| Part | Decision |
+|---|---|
+| TEE services, oracle, access for other chains | Build on requests and answers, with payment |
+| Agent transactions | Build: a second key for an account, with limits on amount, contracts and time |
+| Names (`aevor-ns`) | Build: a name is an owned object. Keep the real DNS lookup |
+| Bridge | Build one chain at a time, each with real proofs, after an outside review |
+| Governance | Build: settings and accepted code change by a stake vote recorded in a checkpoint, after a waiting time (P-20) |
+| Languages | L-1 to L-6, after `aevor-ir` is repaired (R-114) |
+| `aevor-zk` | Keep range proofs and private sums, for §6 |
+| `aevor-metrics` | Build real node figures. Remove the added noise |
+| `aevor-consensus` | Keep the slashing rules, remove the rest (R-74) |
+| `aevor-dag` | Keep parallel execution within a lane; build the graph of lanes from §1.5; remove the rest (R-78) |
+| `aevor-tee` | Keep `evidence`, `registry`, `verify`; remove the imitations **at once** (R-85) |
+| `aevor-security` | Remove. Its real protections belong in the network and the waiting list (R-62, R-87) |
+| Empty types in `core`, `storage`, `execution`, `vm`, `network`, `client`, `node` | Remove, unless an item in the checklist builds them (R-71, R-88, R-94, R-95, R-103, R-108) |
+
+---
+
+## 8. Engine modes
 
 | axis | default | alternative |
 |---|---|---|
-| state | **Monolithic** (full state) | `Sharded { shard_id, assignment }` (library only) |
+| state | every validator keeps all of it | none yet (§2.2) |
 | transport | encrypted validator links over TCP | `LocalNetwork` (tests only) |
 | attestation | hardware evidence when a TEE is present | software TEE, refused on mainnet |
+
+---
+
+## 9. The decisions of the final review
+
+| | Decided | Rejected, and why |
+|---|---|---|
+| F-1 Rollback | None. Ordered within a lane; trial run; a whole contract can be declared (§1.5, §1.11) | Rollback between nodes: it would undo signed evidence and everything built on it. Refusing the second transaction: same work, worse for users |
+| F-2 One lane per position | Lane key in the enclave; operator key only for checkpoint votes (§1.6) | A vote per lane: slow, and a drawn group cannot guarantee it |
+| F-3 Who certifies | 64 places by stake on the same platform, verdicts signed inside the enclave (§1.7) | All validators: does not grow. Verdicts signed outside: someone could own a small platform |
+| F-4 Votes | Checkpoints, by stake, about every 10 seconds (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
+| F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
+| F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
+| F-7 Root and storage | One root per checkpoint, over everything; proven store (§4) | Root per lane: 89% of a node's time |
+| F-8 Privacy | Refuse what is not enforced; Private first (§6) | Offering levels in name only |
+| F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
+| F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
+| F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
+| F-12 Validators' income | Fees and a fixed reserve, no new coins (§5.3) | Inflation: against `Tokenomics` |
+| F-13 Splitting the state | Later, by partition (§2.2) | The present sharded mode |
+
+**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
+tested at step 11, not defended.
+
+**What this review could not test:** nothing here has been built. The rules in §1.5 passed a small model, which is not a proof; T-5 has to try the real code in many orders of arrival, including hand-overs and moves. An outside expert should read §1.5 to §1.8 before mainnet.
