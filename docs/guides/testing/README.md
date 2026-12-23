@@ -1,8 +1,9 @@
 # AEVOR developer-preview testing
 
 This is a **developer preview for private test networks**. It is not ready for real value or for the
-public internet. Validators execute each other's transactions and refuse results that do not match, so
-one of them cannot invent balances. It can still ignore its users' transactions, and more than a third
+public internet. Without TEE hardware, validators execute each other's transactions and refuse results that
+do not match, so one of them cannot invent balances. (A lane with hardware evidence is checked by that
+evidence instead; this has never run on real hardware.) It can still ignore its users' transactions, and more than a third
 acting together can stop the chain. Use at least four validators if you want the network to survive one
 being offline. Nobody independent has reviewed this: only run it with people you trust. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
 

@@ -14,14 +14,31 @@ give it access to the repository.
 > clearly labelled Simulation mode, instead of everyone re-executing); a macro-DAG of per-validator lanes
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
+> **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
+> protocol.** The finalized rules (sources in `docs/review/33_POU_CONSENSUS_ALIGNMENT.md` §1):
+> - Verify attestations and code measurements; do not re-execute (except where there is no hardware).
+> - Only verified attestation weight counts; finality level is per transaction (2/10/33/67%), raised
+>   automatically with value.
+> - Leaderless per-validator lanes; never make fast validators wait for slow ones.
+> - Per-lane quorum verification with certificates; drop and continue, never halt.
+> - Votes are for the validator set and checkpoints, never in front of each transaction.
+> - Any validator can check any TEE platform's evidence with public keys.
+> - Valid until proven corrupted: audit, attribute, slash.
+>
+> **The running node does not yet match this** (`33` §2): its network path is two-thirds voting in lockstep.
+> Check `33` before adding to it, and say so when something is built but not reachable from a started node.
+>
 > **Read first, in this order.**
-> 1. `docs/review/CHECKLIST.md` §0 — the current list of remaining work. The rest of that file is the dated
+> 1. `docs/review/33_POU_CONSENSUS_ALIGNMENT.md`, then `29_CANONICAL_DESIGN_RECORD.md`.
+> 2. `docs/review/CHECKLIST.md` §0 — the current list of remaining work. The rest of that file is the dated
 >    ledger: search it by identifier (`§17.x`, `WU-nn`, `R-nn`, `C-nn`); do not read it end to end.
-> 2. `README.md`, then the parts of `WHITEPAPER.md` that concern your task.
-> 3. `docs/review/CHANGELOG.md`, newest `MILESTONE` entries first.
-> 4. The reference documents listed below that match your task.
+> 3. Your item in `docs/review/34_ITEM_REGISTER.md` and the documents it names. Update its verdict in
+>    `tools/item_register.py` when you finish, and rebuild the file.
+> 4. `README.md`, then the parts of `WHITEPAPER.md` that concern your task.
+> 5. `docs/review/CHANGELOG.md`, newest `MILESTONE` entries first.
 >
 > **How to work.**
+> - "Built and tested" is not "live": a feature counts only when a started node reaches it.
 > - Check, never assume: read the function, struct fields and test body before stating anything about them.
 > - A work item is done only when code, tests (capability *and* security/negative) and docs are all done.
 > - Compare feature by feature before consolidating duplicates. "Not called" does not mean dead code.
@@ -56,12 +73,12 @@ crate and hides the rest. `target/` grows past 15 GB; run `cargo clean` when dis
 
 | Purpose | Files |
 |---|---|
-| Remaining work and history | `docs/review/CHECKLIST.md`, `CHECKLIST_REVIEW_ARCHIVE.md`, `CHANGELOG.md` |
+| Remaining work and history | `docs/review/CHECKLIST.md`, `34_ITEM_REGISTER.md` (status per item), `CHECKLIST_REVIEW_ARCHIVE.md`, `CHANGELOG.md` |
 | Working method | `docs/review/PROMPTS.md`, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md` |
-| Design record | `docs/review/29_CANONICAL_DESIGN_RECORD.md`, `WHITEPAPER.md`, `README.md` |
+| Design record | `docs/review/33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `WHITEPAPER.md`, `README.md` |
 | Document catalogue and coverage | `docs/mainnet/00_…INDEX.md`, `00b_…E2E_COVERAGE.md`, `00c_…ITEM_AUDIT.md` |
 | Invariants and threat model | `docs/guides/part09-security/09.00`, `09.07`, `09.xx` |
-| Consensus and DAGs | `docs/guides/part02-concepts/`, `part10-protocol/`, `docs/review/22`–`27` |
+| Consensus and DAGs | `docs/guides/part02-concepts/` (2.01–2.08 are the clearest statement of PoU), `part10-protocol/`, `docs/review/22`–`27` |
 | TEE | `docs/guides/part06-tee/`, `docs/review/25`, `27`, `05_TEE_DEVELOPER_GUIDE.md` |
 | Contracts and ABI | `docs/guides/part03-developers/`, `part10-protocol/10.30-abi-specification.md` |
 | Running nodes | `docs/guides/part05-operations/`, `docs/review/30_NODE_OPERATIONS_GUIDE.md` |

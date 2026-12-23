@@ -8,6 +8,9 @@ This replaces the previous sprawl of per-topic docs (see §3 for the consolidati
 
 ---
 
+> **Before working on any item:** read [`33_POU_CONSENSUS_ALIGNMENT.md`](33_POU_CONSENSUS_ALIGNMENT.md) and the
+> section's `Design refs`, and look the item up in [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md). Where an older entry disagrees with `29_CANONICAL_DESIGN_RECORD.md`, the record wins.
+
 ## §0. CURRENT REMAINING WORK (full review of 2026-12-22) — read this first
 
 This is the one current list. Sections below are the dated history and the detail; where an older
@@ -15,6 +18,7 @@ mark disagrees with this list, this list is newer. §0.1–§0.3 come from readi
 They have **not** been reproduced on two real machines yet.
 
 ### 0.1 Critical — fix before any external tester runs a networked node
+> Design refs: `24_NETWORK_WIRE_INTEGRATION.md`, `WHITEPAPER.md` §8; `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 - ☑ **R-01 Node signing key was derived from the public address.** Fixed: the orchestrator installs the
   operator keystore's Ed25519 key for attestations and round production; a non-Ed25519 operator key is
   refused. Test: `a_running_node_does_not_sign_with_a_key_derived_from_its_public_address`.
@@ -60,6 +64,7 @@ They have **not** been reproduced on two real machines yet.
   node rebuilds its state if that lane had changes.
 
 ### 0.2 High
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☑ **R-05 Transport hardening.** Validator links use Noise `XX` with each side's Noise key signed by its
   validator key (`aevor-network/src/gossip/secure.rs`); strangers, other networks and plaintext are
   dropped. Bounded connections, messages, queues and mempool. ☐ No per-client rate limit on the RPC
@@ -86,6 +91,22 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-22 CI** (`.github/workflows/ci.yml`) is written but has never run: it needs a push.
 
 ### 0.3 Consensus and architecture still open
+- ◐ **P-1 Hardware lanes are verified by attestation, without re-execution** (`29` §1.1). Simulation lanes
+  are executed again. ☐ Never run on real hardware.
+- ☐ **P-2 Security levels on the live path** instead of two thirds for every round (`33` §2 P2, §3).
+- ☐ **P-3 Independent validator lanes instead of lockstep rounds** (`33` §3 step 1; `29` §2.1; `15` §2).
+- ☐ **P-4 Enclave non-equivocation guard** (`33` §3 step 3); needed before low levels are safe.
+- ☐ **P-5 Quorum verification with certificates on the live path; never halt** (`29` §2.3; §17.230; R-06).
+- ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
+- ☐ **P-7 Confirm the platform restriction on verification quorums** (`33` §4.4; §17.242 governs today).
+- ☐ **P-8 PoU attestation gate and security-level escalation on the live path** (`33` §2 D2–D4).
+- ☐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5).
+- ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
+- ☑ **Per-item review.** Verdict, basis and documents for each itemised row: [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md).
+- ☐ **P-11 API authentication:** let an operator register keys, and decide whether keyless writes are
+  allowed (`33` §7).
+- ☐ **P-12 Congestion pricing on a networked node:** gas is not attested, so the base fee stays fixed.
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
 - ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption (decision)
 - ☑ `max_validators` is enforced at start for genesis and scheduled sets (devnet preset now 16) · ☐ rc9 graduated policy (decision)
@@ -95,6 +116,7 @@ They have **not** been reproduced on two real machines yet.
 - ☐ C-41 cross-platform TEE gateways (future work, after hardware testing)
 
 ### 0.4 Work units without a closure record (detail: §17.100 and each `### WU-nn` section)
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 - ◐ WU-01 defense layer (i3–i18, 3 docs) · ◐ WU-02 core adoptions · ◐ WU-03 only `u5` left
 - ◐ WU-04 interface layer (see §17.126; some items closed since)
 - ☐ WU-05 storage · WU-06 network · WU-07 multi-validator PoU · WU-09 metrics · WU-10 VM cleanup
@@ -105,6 +127,7 @@ They have **not** been reproduced on two real machines yet.
 - ☑ Closed: WU-08, WU-23, WU-24, WU-25, WU-26, WU-29
 
 ### 0.5 Release, testing and documentation
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 - ☑ Developer-preview guides per user type: `docs/guides/testing/`
 - ☑ Log collection and return instructions: `tools/collect_report.sh`, guide 6
 - ☑ Master onboarding prompt: `docs/MASTER_PROMPT.md`
@@ -117,6 +140,7 @@ They have **not** been reproduced on two real machines yet.
 ---
 
 ## 1. Bottom-up subjects (build order)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 Each subject completes with: implement → verify the whole external path e2e →
 reconcile README/whitepaper/tokenomics → one doc.
@@ -214,6 +238,7 @@ reconcile README/whitepaper/tokenomics → one doc.
 ---
 
 ## 3. Docs consolidation (merge the sprawl)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 The `docs/review/` set grew to ~35 files. Going forward this CHECKLIST + a small set
 of canonical docs are the source of truth; the rest are historical milestone capture.
@@ -241,6 +266,7 @@ of canonical docs are the source of truth; the rest are historical milestone cap
 ---
 
 ## 4. dApp suite (build plan — every object carries a privacy policy)
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`; `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 
 Object-level Mixed Privacy is uniform: transaction payloads **and** dApp state objects
 each carry Public/Protected/Private/Confidential, enforced by the VM. MPC and multi-TEE
@@ -403,6 +429,7 @@ wired · ⚠ gap.
   must add its own e2e gate here.
 
 ### 5.2 Per-crate library suites — FULL inventory (23 crates, ~1,692 tests) — ⚠ MAJOR GATE GAP
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 **Finding (biggest of the test review so far):** the gate (`test_aevor.sh` gate 3)
 runs only **11 crates (~987 tests)**. **12 crates (~705 tests) are NOT run by the
@@ -693,6 +720,7 @@ all present and consistent with the figures now in the docs.
 ---
 
 ## 6. Immediate next actions (in order — review-first, NO code modifications yet)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 1. ☑ Review + update `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md` (§2).
 2. ☐ **Review-and-merge `docs/review/00`–`28`** — cat each in full, verify each against
@@ -1018,6 +1046,7 @@ all present and consistent with the figures now in the docs.
 ---
 
 ## 7. Unified capability tracking — code / e2e / doc
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 Every capability is a **triple**: does the code exist and wire in? is there an e2e
 test on the finalized path? is there a doc? An item is done only when all three are ☑.
@@ -1037,11 +1066,11 @@ cross-reference between the codebase, the test suite, and the index docs.
 | Settlement & economics | ☑ | ☑ | ◐ (Tokenomics) |
 | Multi-lane / double-spend | ☑ | ☑ | ◐ |
 | State sharding | ☑ | ☑ | ◐ (26) |
-| Cross-round pipelining | ☑ | ☑ | ◐ (26) |
+| Cross-round pipelining | ◐ | ☑ | ◐ (26) ⚠ *audit 2026-12: `node/src/pipeline` is unused; rounds are sequential* |
 | Network wire / transport | ☑ aevor-network | ☑ | ◐ (24) |
 | TEE attestation (5 platforms) | ☑ aevor-tee | ☑ (144) | ☑ (25,27) |
 | Fee market / congestion | ☑ aevor-config | ☑ | ☑ (Tokenomics,20) |
-| Subnets (perm/fee/privacy) | ☑ | ☑ | ◐ (18,19) |
+| Subnets (perm/fee/privacy) | ◐ | ☑ | ◐ (18,19) ⚠ *audit 2026-12: `open_on_subnet` is never called; a node cannot be configured for a subnet* |
 | Range proofs / ZK (confidential amounts) | ◐ aevor-zk (built, ENTIRELY unwired; node 0 refs) | ☐ | ◐ (WP claims it) | to-be-wired w/ confidential DeFi |
 | MPC (multi-party) — TWO modes | ◐ dApp-level (aevor-zk `mpc`, thin) + native object-level (`SecretShared`, to-build) | ☐ | ☐ | **keep BOTH** (like bridge-native vs OpenAccord); build real protocol + wire + e2e each; TeeEnhancedMpc = MPC in TEE-aaS |
 | Proof-system scope | ⚠ 6 systems (bulletproofs/groth16/halo2/plonk/stark/recursive) | — | — | commit-or-prune decision (build) |
@@ -1075,7 +1104,7 @@ cross-reference between the codebase, the test suite, and the index docs.
 | Native Bridge | ◐ aevor-bridge (built, off-path; TEE/ZK claims scaffolded-unwired) | ☐ | ◐ | to-be-wired; wire TEE+ZK; chain-scope; keep both w/ OpenAccord |
 | Cross-chain interop path choice | native-bridge vs OpenAccord (both kept) | — | — | pros/cons split captured §5.3b |
 | Governance | ☑ aevor-governance (⚠ ungated) | verify proposal/vote/stake wiring |
-| Security Level Accelerator | ☑ (exec context) | verify all 4 levels wired to confirmation |
+| Security Level Accelerator | ◐ (exec context) | verify all 4 levels wired to confirmation ⚠ *audit 2026-12: built and tested; a started node never reaches it* |
 | TEE-as-a-Service service modules (Compute/Edge/Index/Deploy/Storage as *services*) | ⚠ only consensus compute backend found | service layer likely NOT built — confirm, then build |
 | Oracle Network | ✗ absent | build + e2e + doc |
 | Agentic Transaction Layer | ✗ absent | build + e2e + doc |
@@ -1148,6 +1177,7 @@ with docs 11.10–11.11.
 ---
 
 ## §9 BUILD PHASE (review closed) — code + e2e + doc created together
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 Review is **complete**: all 23 crates body-reviewed 1×1, node e2e + benchmarks reviewed, index 1×1 pass done
 (`00b` feature-area e2e map + `00c` per-item audit), WHITEPAPER.md + README.md rewritten. The docs/review/00–28
@@ -1453,6 +1483,7 @@ economics). Those are not blocked on anything. Running only Track A would leave 
 trailing the code. So both tracks run together, and they meet at each milestone.
 
 ### TRACK A — Capability (each item = code + its capability e2e + its security/negative e2e + its guide)
+> Design refs: `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §11 and 9.5
 
 **A1. §6.4z — finish the TEE interconnection map (in progress, 2/14 done).**
 - ☑ #1 execution → `aevor-tee::runtime` in-enclave → attestation (m41, `aevor-execution::enclave`, 18 tests)
@@ -1521,6 +1552,7 @@ master invariants (`00b` §13f / guide `09.00`) are asserted on every run throug
 ---
 
 ## §11 NEXT-STEPS QUEUE (batch 1 — extracted at the m48 full-cat point)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 Execute these in order over the coming milestones **without** a full four-file `cat`. Re-cat all four and
 extract a fresh batch when this queue is exhausted. Each item = code + capability e2e + security/negative e2e
@@ -1601,6 +1633,7 @@ family-exclusion and #4's root pin), **10.x node operations** (covers #1's attes
   within-run-ratio gate is the correctness guard while tuning.
 
 ### §6.4z map status (all 14 points, grep-verified)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 ☑ #1 execution→runtime · ☑ #2 attestation→consensus · ☑ #3 multi_tee · ☑ #4 node · ☑ #5 config ·
 ☐ #6 security↔tee (queue #6) · ☑ #7 vm dup removed · ☐ #8 bytecode-level TEE (gated on §6.4m compiler) ·
 ☐ #9 two MPC modes (gated on §6.4r/g/h — queue #9) · ☐ #10 bridge→tee (gated on §6.4n) · ☑ #11 crypto↔tee ·
@@ -1621,12 +1654,14 @@ parent §6.4 clause** it derives from. **Finding: every queue item satisfied onl
 clause.** Recorded honestly below; the unfinished parts are now explicit queue items rather than implied.
 
 ### Queue #1 (node→tee) — parent **§6.4aa**
+> Design refs: `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 ☑ wire the `aevor_tee` edge (m48). **☐ STILL OWED by §6.4aa:** wire the `aevor_network` edge (pluggable
 transport, per §6.4y) · wire **sharded mode** + benchmark cross-shard cost · tune
 `PARALLEL_CONFLICT_THRESHOLD` (§6.4x) · e2e: sharded-mode-cross-shard, light-node-checkpoint-sync,
 subnet-fee-models, multi-node-consensus · Index Part 10/11 node operations.
 
 ### Queue #2 (multi_tee) — parent **§6.4v**
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 ☑ `multi_tee` consolidated (m49). **☐ STILL OWED by §6.4v:** wire `privacy_boundaries`, `scheduler`,
 `pipeline`, `aggregation`, `lifecycle`, `cross_contract` · **rename `rollback`→`rejection`** ·
 **fold/delete the redundant `execution::speculative`** · **rename `aevor-dag::speculative`→`pre_execution`** ·
@@ -1637,6 +1672,7 @@ privacy-boundary-enforcement, cross-contract-call, resource-aware-scheduling, co
 ### Queue #3 (remove vm dup) — parent **§6.4z#7** ☑ complete as scoped (capability merged first, module deleted).
 
 ### Queue #4 (crypto↔tee) — parent **§6.4s**
+> Design refs: `09_CRYPTO_AGILITY_AND_PQC.md`
 ☑ attestation/TEE resolved (m51: layered-not-duplicate + Nitro pin aliased) · ☑ Merkle (already resolved as
 layered/selective in review) · ☑ **stale "200,000+ TPS" claim FIXED THIS MILESTONE** — and the grep found
 **two worse instances I had not seen: `node/src/main.rs` claimed "reference hardware has measured 200,000+
@@ -1648,11 +1684,13 @@ verify-vs-reexecute). **Workspace grep now returns 0 stale claims.**
 aevor-zk::commitments) · **proof systems** (core::crypto metadata vs crypto::proofs vs aevor-zk impl).
 
 ### Queue #5 (metrics←tee) — parent **§6.4z#12 + §6.4v's metrics dedupe**
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`
 ☑ `TeeMetricsCollector` built with the non-leakage guarantee (m52). **☐ STILL OWED:** `execution::metrics`
 still standalone (0 `aevor_metrics` refs) — execution must EMIT into aevor-metrics rather than keep its own
 `ExecutionMetrics`; and the redundant `execution::speculative` rejection-rate metric folds in here too.
 
 ### → §11 QUEUE, BATCH 1 EXTENDED (the unfinished parent-clause work, now explicit)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 11. ☑ **§6.4v renames + stub + metrics dedupe. DONE (m55).** — `rollback`→`rejection`, `aevor-dag::speculative`→
     `pre_execution`, fold/delete `execution::speculative`, build `context_factory`, execution::metrics →
     emit into aevor-metrics. *(Small, self-contained, removes the last "name contradicts behaviour" debt.)*
@@ -1748,6 +1786,7 @@ everything the checklist expected around it?** The §6.4z clause was read sub-re
 sub-requirement. **One MAJOR gap found and fixed.**
 
 ### §6.4z sub-requirement ledger
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 | # | Expectation (verbatim intent) | Delivered? |
 |---|---|---|
@@ -1794,6 +1833,7 @@ all genuinely valuable) while the specific guarantee the clause demanded was abs
   mattered): ratios 1.00 / 1.00 / 0.98 — FLAT, no degradation.**
 
 ### Lesson recorded
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 "Refs exist and tests pass" is not the same as "the clause's guarantee holds". §13's code-state check would
 never have caught this — only reading the expectation **line by line** did. Applied to the remaining queue
 items: each must be audited against its clause's *wording*, not its headline.
@@ -1801,6 +1841,8 @@ items: each must be audited against its clause's *wording*, not its headline.
 
 ---
 ---
+
+> **Status per item is in [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md); the marks in §15 and §16 are historical.**
 
 # §15 MASTER GRANULAR CHECKLIST (built m58) — every §6.4 / §6.5 item broken down, tied to §7 triples
 
@@ -1832,6 +1874,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 ## §15.1 §6.4 BUILD ITEMS — full granular breakdown
 
 ### (a) aevor-vm Execution DAG — decide wire vs remove
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4; `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | a1 | DECISION: wire `ExecutionDagTracer` into attestation (vs remove + correct whitepaper) — **decided: WIRE, move into aevor-dag (see u1)** | ☑ decided | — | ☐ |
@@ -1840,6 +1883,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | a4 | Whitepaper "Double-DAG" reconciled with implementation | — | — | ☐ |
 
 ### (b) Consolidate aevor-vm parallel into aevor-dag
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4; `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | b1 | Move/merge `ObjectDagAnalyzer` into `aevor-dag` (compare-superset first) | ☑ *(§17.194: `parallel` — which held `ObjectDagAnalyzer` — confirmed already removed entirely)* | ☑ | ☑ |
@@ -1847,6 +1891,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | b3 | Delete the aevor-vm duplicates once superset merged | ☐ | — | — |
 
 ### (c) aevor-vm module decisions (each kept module needs e2e)
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | c1 | `privacy` vs subnet policy — decide + consolidate | ☐ | ☐ | ☐ |
@@ -1861,6 +1906,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | c10 | `stdlib` — keep + e2e | ☐ | ☐ | ☐ |
 
 ### (d) Gas sweet-spot — TOTAL through the full node path
+> Design refs: `19_FEE_GAS_ANALYSIS_AND_SUBNET_UNIFICATION.md`, `20_FEE_MARKET_ALGORITHM_AND_TOKENOMICS.md`, `21_BALANCE_SETTLEMENT_AND_ECONOMIC_SWEET_SPOT.md`, `WHITEPAPER.md` §9, `Tokenomics.md`; `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | d1 | e2e asserting TOTAL sweet-spot gas (~485 / ~5,650 / 24,461) through the full node path | — | ☐ | — |
@@ -1868,12 +1914,14 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | d3 | Doc: which crate owns intrinsic gas (ties §6.5d) | — | — | ☐ |
 
 ### (e) REMOVE aevor-client::privacy (onion routing — unwanted scope)
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | e1 | Delete `aevor-client::privacy` (9 tests: onion routing / anonymous hops / traffic obfuscation) | ☐ | — | — |
 | e2 | Doc note: AEVOR does not offer onion routing; clients handle their own network anonymity | — | — | ☐ |
 
 ### (f) Proof-system scope decision (aevor-zk)
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | f1 | DECISION: commit to the proof-system set (Bulletproofs named in WP; decide groth16 / halo2 / plonk / stark / recursive) | ☐ | — | ☐ |
@@ -1881,6 +1929,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | f3 | Wire confidential amounts (Bulletproofs) into the confidential-DeFi tx path | ☐ | ☐ | ☐ |
 
 ### (g) MPC — BUILD + wire + e2e (dApp-level, Mode A)
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5; `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | g1 | Implement real `SecureAggregation` protocol (currently a marker struct) | ☐ | ☐ | ☐ |
@@ -1896,6 +1945,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | g11 | Index Part 11.23 (MPC patterns) — BOTH modes | — | — | ☐ |
 
 ### (h) 5th privacy level `SecretShared` — native object-level MPC (Mode B) — COMMITTED
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5; `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | h1 | Add `SecretShared` to `aevor_core::privacy::PrivacyLevel` (4 → 5 levels) | ☐ | ☐ | ☐ |
@@ -1912,6 +1962,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | h12 | Index Part 10.15 (privacy-object-model + SecretShared/MPC-object) | — | — | ◐ *(index corrected; guide owed)* |
 
 ### (i) Wire aevor-security defense layer + reconcile slashing
+> Design refs: `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §11 and 9.5
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | i1 | REMOVE `aevor-security::slashing` (duplicate) | ☑ m61 | ☑ m61 | — |
@@ -1934,6 +1985,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | i18 | e2e `cross-platform-5TEE-consistency` | — | ☐ | — |
 
 ### (j) Wire aevor-ns + decide DNS scope
+> Design refs: `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | j1 | Wire `registry` → node + aevor-api | ☐ | ☐ | ☐ |
@@ -1949,6 +2001,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | j11 | e2e `multi-network-domain` | — | ☐ | — |
 
 ### (k) Wire aevor-governance
+> Design refs: `WHITEPAPER.md` §9–10, `Tokenomics.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | k1 | Wire `proposals` → node + aevor-api | ☐ | ☐ | ☐ |
@@ -1971,6 +2024,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | k18 | Doc: keep infrastructure governance distinct from the AevorTreasury/DAO dApp (app-layer) | — | — | ☐ |
 
 ### (l) Wire aevor-bridge + make its TEE/ZK claims real
+> Design refs: `29_CANONICAL_DESIGN_RECORD.md`, `05_TEE_DEVELOPER_GUIDE.md`, `25_REAL_TEE_ATTESTATION.md`, `27_ALL_TEE_PLATFORMS.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §6; `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | l1 | Wire bridge → node/aevor-api (lock/mint records) | ☐ | ☐ | ☐ |
@@ -1987,6 +2041,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | l12 | Doc: distinguish from the Cross-Chain TEE Access Layer (separate capability) | — | — | ☐ |
 
 ### (m) EXECUTION-MODEL / LANGUAGE-TARGET + MULTI-FRONTEND
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | m1 | DECISION (resolved): bytecode is the canonical consensus ISA; languages are frontends | ☑ decided | — | ◐ *(whitepaper §7; guide owed)* |
@@ -2018,6 +2073,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | m27 | Index: **Languages & Compiler doc set (Part 3)** — IR, each frontend, shared bytecode target, object/privacy/TEE model expression (ties §6.5h) | — | — | ☐ |
 
 ### (n) Bridge chain coverage — COMMITTED chain set
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | n1 | **Solana** adapter (Sealevel accounts + ed25519 + state proofs) — today only a config string, no adapter | ☐ | ☐ | ☐ |
@@ -2032,6 +2088,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | n10 | OpenAccord (chain-agnostic) covers anything without a native adapter | ☐ | ☐ | ☐ |
 
 ### (o) Wire aevor-faucet to the node HTTP API (with Subject 2)
+> Design refs: `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10; `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | o1 | Faucet server funds addresses via the node HTTP submission interface (aevor-api/NodeServer) | 🔒 Subject 2 | ☐ | ☐ |
@@ -2045,6 +2102,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | o9 | e2e `rate-limit-over-threshold` | — | ☐ | — |
 
 ### (p) Wire aevor-metrics + REMOVE over-engineered privacy
+> Design refs: `11_TEE_PRIVACY_AND_SUI_COMPARISON.md`, `WHITEPAPER.md` §5, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | p1 | DELETE `differential_privacy` module (DP noise protects a non-problem, harms operability) | ☐ | — | — |
@@ -2064,6 +2122,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | p15 | Index: Metrics/Observability doc — drop the DP framing | — | — | ☐ |
 
 ### (q) SUBJECT 2 — wire aevor-api → aevor-client → node (headline interface work)
+> Design refs: `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`, `30_NODE_OPERATIONS_GUIDE.md`; `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | q1 | Wire the API surface (REST) to aevor-client `Client` (over `TcpNodeConnection`) → NodeServer/engine | ☐ | ☐ | ☐ |
@@ -2090,6 +2149,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | q22 | Brings the faucet online (faucet→api→node) — ties (o) | 🔒 q1 | ☐ | ☐ |
 
 ### (r) Consolidate the foundation (aevor-core abstractions) — ADOPT the superset
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | r1 | Adopt `aevor_core::error` workspace-wide (domain taxonomy + `is_transient()` + `is_security_violation()`) | ☐ | ☐ | ☐ |
@@ -2108,6 +2168,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | r14 | Preserve asymmetry: aevor-api `auth` vs aevor-client `auth` — diff, keep union (= i12/q6) | ☐ | — | ☐ |
 
 ### (s) aevor-crypto overlaps — compare-and-merge, fix stale doc
+> Design refs: `09_CRYPTO_AGILITY_AND_PQC.md`; `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | s1 | **Merkle** — RESOLVED: layered + SELECTIVE, not a dup. PRESERVE the selective sparse-Merkle scaling design | ☑ *(resolved in review)* | ☑ | ◐ |
@@ -2119,6 +2180,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | s7 | Keep `bls` (O(1) finality), `agility` (schemes), `account` quantum-safe migration as-is | ☑ | ☑ | ◐ |
 
 ### (t) Wire aevor-storage higher-level stores + PRESERVE the selective Merkle
+> Design refs: `26_STATE_SHARDING_AND_PIPELINING.md`, `29_CANONICAL_DESIGN_RECORD.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | t1 | Wire `versioned` (optimistic-lock, rejection-not-retry — matches the conflict architecture) | ☐ | ☐ | ☐ |
@@ -2142,6 +2204,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | t19 | Index Part 10 | — | — | ☐ |
 
 ### (u) aevor-dag — Execution-DAG in + rename + Parallelizable
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | u1 | Move `aevor-vm::parallel::ExecutionDagTracer` INTO aevor-dag (owns micro+macro+Execution DAGs) | ☑ *(§17.194: done, see a2)* | ☑ | ☑ |
@@ -2154,6 +2217,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | u8 | Index: the **Dual-DAG (→ Triple-DAG) headline doc** | — | — | ◐ *(02.03 written; Triple-DAG section owed after u1)* |
 
 ### (v) aevor-execution — wire the full framework + rename + build the stub
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | v1 | Wire `multi_tee` (distributed execution + cross-platform consistency) | ☑ **m49** *(consolidated to canonical)* | ☑ | ☑ *(06.08)* |
@@ -2165,6 +2229,7 @@ all three are ☑.** Sub-items below carry those three marks. A sub-item with co
 | v6 | Wire `lifecycle` (contract lifecycle + upgrades) — see the `v6.x` granular breakdown immediately below; this row is the summary, not the authoritative scope | ☑ *(§17.188: `v6.1`-`v6.5` all resolved — real `TransactionType::Upgrade` dispatch, real ownership enforcement, address stability, and state-vs-code separation by construction, all proven through the real node. `3.17` needs rewriting to match — it currently describes upgrading as unbuilt, which is now stale. `lifecycle`'s own types (`UpgradeRecord`, etc.) were a useful conceptual starting point per §17.185 but were not directly reused as Rust types — the real mechanism turned out simpler: overwrite the existing gated code-object in place, not a parallel record-tracking structure)* | ☑ | ☐ |
 
 ### (v6.x) Contract lifecycle & upgrades — granular breakdown (the three concrete gaps `3.17` itself
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 identified while being written, not assumed; per this checklist's own rule that a doc exposing real,
 unbuilt requirements gets those requirements captured as sub-items, not left as prose alone)
 | # | Sub-item | code | e2e | doc |
@@ -2190,6 +2255,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | v19 | Index Part 3/10 Execution Pipeline | — | — | ☐ |
 
 ### (v-S6) Subject 6 — program deployment & invocation (new; found while working WU-08; own unit WU-23)
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | s6.1 | Contract code as a gated object (`ObjectId = BLAKE3("aevor-contract-code" ‖ address)`), same `GatedObjectStore` every other object uses | ☑ | ☑ | ☐ |
@@ -2210,13 +2276,14 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 
 
 ### (w) aevor-consensus — wire multi-validator PoU + resolve overlaps
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | w1 | `engine` + `slashing` wired (single-node e2e) | ☑ | ☑ | ◐ |
 | w2 | `slashing` is CANONICAL → remove aevor-security::slashing (= i1) | ☐ | — | — |
 | w3 | Keep aevor-config `SlashingConfig` as params (= i3) | ☑ | ☐ | ☐ |
-| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + topology) | ☑ **m46 wired + enforced** | ☑ | ☑ *(02.05)* |
-| w5 | Wire multi-validator: attestation verification | ☑ **m42** *(single-node; multi-validator pending)* | ◐ | ☑ *(02.02c)* |
+| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + topology) | ◐ **m46 wired + enforced** | ☑ | ☑ *(02.05)* ⚠ *audit 2026-12: built and tested; a started node never reaches it (`33` §7)* |
+| w5 | Wire multi-validator: attestation verification | ◐ **m42** *(single-node; multi-validator pending)* | ◐ | ☑ *(02.02c)* ⚠ *audit 2026-12: `finalize_block` signs for the whole committee in one process* |
 | w6 | Wire multi-validator: finality gadget | ◐ | ☐ | ☐ |
 | w7 | Wire multi-validator: timing/clock | ☐ | ☐ | ☐ |
 | w8 | Wire multi-validator: checkpoint + long-range protection | ☐ | ☐ | ☐ |
@@ -2238,6 +2305,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | — | — | — |
 
 ### (x) Parallel-threshold benchmark tuning + e2e scaling verification
+> Design refs: `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | x1 | Benchmark the sequential→parallel crossover on real MULTI-CORE hardware | ☐ 🔒 *(nproc=1 here)* | — | ☐ |
@@ -2250,6 +2318,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | x8 | Note in §5.4 that all current benches run DEBUG at nproc=1 — real numbers need a multi-core release run | ☑ *(recorded)* | — | ☑ |
 
 ### (y) aevor-network — wire the full stack + resolve overlaps
+> Design refs: `24_NETWORK_WIRE_INTEGRATION.md`, `WHITEPAPER.md` §8
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | y1 | `transport` — make PLUGGABLE: light TCP (loopback/local/dev/fallback) + TLS/QUIC (production) + RDMA (where available); benchmark which wins per path | ☐ | ☐ | ☐ |
@@ -2272,12 +2341,13 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | y18 | Index Part 8 networking | — | — | ☐ |
 
 ### (z) ⭐ aevor-tee — wire the real TEE engine to the PoU (14-point map)
+> Design refs: `29_CANONICAL_DESIGN_RECORD.md`, `05_TEE_DEVELOPER_GUIDE.md`, `25_REAL_TEE_ATTESTATION.md`, `27_ALL_TEE_PLATFORMS.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §6
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
-| z1 | **execution executes VM bytecode INSIDE `aevor-tee::runtime`** (deterministic enclave) | ☑ **m57** *(`TeeRuntime::execute`; was NOT met by m41)* | ☑ | ☐ |
+| z1 | **execution executes VM bytecode INSIDE `aevor-tee::runtime`** (deterministic enclave) | ◐ **m57** *(`TeeRuntime::execute`; was NOT met by m41)* | ☑ | ☐ ⚠ *audit 2026-12: `TeeRuntime::execute` calls the closure in the normal process; hardware only if the node runs in a confidential VM* |
 | z2 | …and PRODUCES an execution attestation | ☑ **m41** | ☑ | ☑ *(02.02b)* |
 | z3 | → `aevor-tee::attestation` 5-platform verify | ☑ **m41/m42** | ☑ | ☑ |
-| z4 | → `aevor-consensus` verifies it → finality | ☑ **m42** | ☑ | ☑ *(02.02c)* |
+| z4 | → `aevor-consensus` verifies it → finality | ◐ **m42** | ☑ | ☑ *(02.02c)* ⚠ *audit 2026-12: built and tested; a started node never reaches it* |
 | z5 | config→tee (TeeConfig) | ☑ **m43** | ☑ | ☑ *(06.09)* |
 | z6 | security↔tee (integrity / cross-platform) | ☐ **queue #6 — NEXT** | ☐ | ☐ |
 | z7 | move→tee (`tee_extensions`) — as a BYTECODE-level primitive, not language-specific | ◐ *(§17.203: the bytecode-level part is real — `TeeEnter`/`TeeExit`/`TeeAttest` already existed as instructions and now also as `aevor-ir` node types with real privacy-level enforcement; still 🔒 m for any actual *language* to express them through, since m12-m16 remain unstarted. Does NOT cover z23 below — that is a separate, new gap this satisfies none of.)* | ☐ | ☐ |
@@ -2303,6 +2373,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | z27 | `TeeServiceAllocator`'s own restart-persistence (§17.209 → tracked and owned by `WU-24 p13`, cross-referenced here since it's this clause's own state) | 🔒 WU-24 p13 | ☐ | ☐ |
 
 ### (aa) node — wire the integration gaps + sharded mode
+> Design refs: `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 | # | Sub-item | code | e2e | doc |
 |---|---|---|---|---|
 | aa1 | Wire the `aevor_tee` edge at the integration point | ☑ **m48** | ☑ | ☐ |
@@ -2320,6 +2391,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 ---
 
 ## §15.2 §6.5 INDEX-DOC GAPS — granular
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc to create | Status |
 |---|---|---|
@@ -2339,6 +2411,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 **Rule restated: a capability is DONE only when code ☑ AND e2e ☑ AND doc ☑.**
 
 ### Core engine
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | capability | code | e2e | doc | change since original §7 |
 |---|---|---|---|---|
 | Consensus (PoU) | ☑ | ☑ | ◐ | + PoU gate (m42), escalation enforced (m46) |
@@ -2350,11 +2423,11 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | Settlement & economics | ☑ | ☑ | ◐ | — |
 | Multi-lane / double-spend | ☑ | ☑ | ◐ | — |
 | State sharding | ☑ *(monolithic mode)* | ☑ | ◐ | sharded mode still ☐ (aa3) |
-| Cross-round pipelining | ☑ | ☑ | ◐ | — |
+| Cross-round pipelining | ◐ | ☑ | ◐ | — ⚠ *audit 2026-12: `node/src/pipeline` is unused; rounds are sequential* |
 | Network wire / transport | ☑ | ☑ | ◐ | full stack still ☐ (y) |
 | TEE attestation (5 platforms) | ☑ | ☑ | ☑ | **now WIRED to PoU (m41/42/57)** |
 | Fee market / congestion | ☑ | ☑ | ☑ | — |
-| Subnets (perm/fee/privacy) | ☑ | ☑ | ◐ | — |
+| Subnets (perm/fee/privacy) | ◐ | ☑ | ◐ | — ⚠ *audit 2026-12: `open_on_subnet` is never called; a node cannot be configured for a subnet* |
 | Range proofs / ZK (confidential amounts) | ◐ unwired | ☐ | ◐ | unchanged (f3) |
 | **MPC — TWO modes** | ◐ both to build | ☐ | ☐ | unchanged (g + h) |
 | Proof-system scope | ⚠ 6 systems undecided | — | — | unchanged (f1) |
@@ -2364,6 +2437,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | Wallet & keys | ☑ | ☑ | ☑ | **DONE** |
 
 ### Interface & node ops (co-creation targets)
+> Design refs: `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`, `30_NODE_OPERATIONS_GUIDE.md`; `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 | capability | code | e2e | doc | subject |
 |---|---|---|---|---|
 | CLI keys | ☑ | ☑ | ☑ | **done** |
@@ -2381,13 +2455,14 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | Faucet | ☑ *(now gated)* | ☐ | ☐ | 1/7 (o) |
 
 ### Internal infrastructure
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | capability | status |
 |---|---|
 | Aevor-NS core DNS | ☑ code (gated) · scope decision + wiring ☐ (j) |
 | Native Bridge | ◐ built, off-path; TEE/ZK claims scaffolded-unwired (l) |
 | Cross-chain interop path choice | ☑ decided — BOTH native-bridge and OpenAccord kept |
 | Governance | ☑ code (gated) · wiring ☐ (k) |
-| Security Level Accelerator | ☑ **wired + enforced (m46)** · doc ☑ (02.05) |
+| Security Level Accelerator | ◐ **wired + enforced (m46)** · doc ☑ (02.05) ⚠ *audit 2026-12: built and tested; a started node never reaches it* |
 | **TEE-as-a-Service service modules** | ☑ **EXISTS** (`aevor-tee::service`, 24 tests) — correction to the original "likely NOT built"; wiring ☐ (z12) |
 | Oracle Network | ✗ **absent — build + e2e + doc** |
 | Agentic Transaction Layer | ✗ **absent — build + e2e + doc** |
@@ -2395,6 +2470,7 @@ unbuilt requirements gets those requirements captured as sub-items, not left as 
 | MPC | ◐ primitive only; both modes to build (g + h) |
 
 ### dApp suite (§4) + external protocols
+> Design refs: `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 All code ☐ / e2e ☐ / doc ☐ — entire build phase (Subjects 6–7+), each app co-created with its e2e and doc.
 External: OpenAccord ☐ / SparkPool ☐ — deployed, not core; co-created with docs 11.10–11.11.
 
@@ -2406,6 +2482,7 @@ External: OpenAccord ☐ / SparkPool ☐ — deployed, not core; co-created with
 Built the granular list **first**, then scored every milestone against it. Honest totals:
 
 ### Sub-item counts
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | §6.4 clause | sub-items | ☑ done | ◐ partial | ☐ / 🔒 open |
 |---|---|---|---|---|
 | (a) Execution DAG | 4 | 1 | 0 | 3 |
@@ -2439,6 +2516,7 @@ Built the granular list **first**, then scored every milestone against it. Hones
 | **§6.5 docs** | 8 | 0 | 4 | 4 |
 
 ### What this confirms
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 1. **§6.4z (the highest-priority item) is genuinely the furthest along — 15 of 22 sub-items done**, and the
    remaining 7 are each blocked on a *named* other clause (z6→queue #6, z7→m, z8→g3, z9→l2, z12→Subject 2,
    z22→doc). This matches the stated build priority. **The core PoU flow z1–z4 is complete** (with z1 only
@@ -2456,6 +2534,7 @@ Built the granular list **first**, then scored every milestone against it. Hones
    milestone with code + tests verified in-repo (m56/m57 checks).
 
 ### Revised §11 queue (rebuilt from the granular list, priority order)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 1. ☐ **queue #6 — z6 security↔tee** + clause (i) DDoS/sybil/eclipse wiring (18 sub-items)
 2. ☐ **z22 + w23 + the owed headline docs** (clears the largest systematic gap)
 3. ☐ **Subject 2 (q, 22 sub-items)** — unblocks z12, o1, 6.5e, Part 4's 28 docs
@@ -2467,6 +2546,7 @@ Built the granular list **first**, then scored every milestone against it. Hones
 
 
 ### §15.5 m58 benchmark — FOURTH methodology refinement (the gate was tighter than the noise)
+> Design refs: `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`
 
 **Zero code delta this milestone** (source hash `d3cd40ec…` unchanged from m57 — docs/checklist only), so any
 variance observed is *definitionally* noise, which made this an ideal noise-calibration run.
@@ -2515,6 +2595,7 @@ capability it documents is real and tested.**
 ---
 
 ## §16.1 Part 1 — Getting Started (14)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc | P | Status | Blocked on |
 |---|---|---|---|---|
@@ -2534,6 +2615,7 @@ capability it documents is real and tested.**
 | 1.14 | Troubleshooting common user errors | P2 | ☐ | — |
 
 ## §16.2 Part 2 — Core Concepts (18)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2561,6 +2643,7 @@ capability it documents is real and tested.**
 | 2.xx | **ADD-6** The Execution-DAG (third DAG) | P1 | ☑ written m64, updated m67/m70 — `part02-concepts/02.xx-the-execution-dag.md` |
 
 ## §16.3 Part 3 — Developer Guides (30)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc | P | Status | Blocked on |
 |---|---|---|---|---|
@@ -2597,6 +2680,7 @@ capability it documents is real and tested.**
 | 3.xx | **ADD-4** compiler pipeline: frontends → IR → bytecode | P1 | ☐ | 🔒 §6.4m6 |
 
 ## §16.4 Part 4 — RPC & API Reference (28) — **ALL 🔒 Subject 2 (§6.4q)**
+> Design refs: `31_REVIEW_METHOD_AND_INTERFACE_GAP.md`, `30_NODE_OPERATIONS_GUIDE.md`
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2624,6 +2708,7 @@ capability it documents is real and tested.**
 | 4.22–4.28 | Per-method deep dives / examples (7) | P2 | ☐ |
 
 ## §16.5 Part 5 — Running a Node (26)
+> Design refs: `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 
 | # | Doc | P | Status | Blocked on |
 |---|---|---|---|---|
@@ -2654,6 +2739,7 @@ capability it documents is real and tested.**
 | 5.xx | **ADD-9** Extending the CI gate to all 23 crates | P1 | ☐ | — *(capability ☑ m40; doc owed)* |
 
 ## §16.6 Part 6 — TEE & Attestation (22)
+> Design refs: `29_CANONICAL_DESIGN_RECORD.md`, `05_TEE_DEVELOPER_GUIDE.md`, `25_REAL_TEE_ATTESTATION.md`, `27_ALL_TEE_PLATFORMS.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §6
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2677,6 +2763,7 @@ capability it documents is real and tested.**
 | 6.22 | Security hardening checklist | P2 | ☐ |
 
 ## §16.7 Part 7 — Deployment Models & Subnets (18)
+> Design refs: `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `19_FEE_GAS_ANALYSIS_AND_SUBNET_UNIFICATION.md`, `WHITEPAPER.md` §12
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2698,6 +2785,7 @@ capability it documents is real and tested.**
 | 7.16–7.18 | Reference configs (public / feeless / hybrid) (3) | P2 | ☐ |
 
 ## §16.8 Part 8 — Economics & Governance (16)
+> Design refs: `19_FEE_GAS_ANALYSIS_AND_SUBNET_UNIFICATION.md`, `20_FEE_MARKET_ALGORITHM_AND_TOKENOMICS.md`, `21_BALANCE_SETTLEMENT_AND_ECONOMIC_SWEET_SPOT.md`, `WHITEPAPER.md` §9, `Tokenomics.md`
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2719,6 +2807,7 @@ capability it documents is real and tested.**
 | 8.16 | Economic parameters reference | P2 | ☐ |
 
 ## §16.9 Part 9 — Security & Operations (14)
+> Design refs: `30_NODE_OPERATIONS_GUIDE.md`, `06_USER_GUIDE.md`, `docs/guides/testing/`
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2739,6 +2828,7 @@ capability it documents is real and tested.**
 | 9.14 | Security FAQ | P2 | ☐ |
 
 ## §16.10 Part 10 — Protocol Reference (24)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc | P | Status |
 |---|---|---|---|
@@ -2774,6 +2864,7 @@ capability it documents is real and tested.**
 | 10.24 | Formal properties & invariants | P2 | ☑ *(9.00 is the canonical version)* |
 
 ## §16.11 Part 11 — Ecosystem, dApps & Cross-Chain (26)
+> Design refs: `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10
 
 | # | Doc | P | Status | Blocked on |
 |---|---|---|---|---|
@@ -2806,6 +2897,7 @@ capability it documents is real and tested.**
 | 11.26 | Launch & ecosystem master guide | P2 | ☐ | 🔒 |
 
 ## §16.12 §6.5 index-doc gaps (8) — cross-referenced
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 | # | Doc | Status |
 |---|---|---|
@@ -2821,6 +2913,7 @@ capability it documents is real and tested.**
 ---
 
 ## §16.13 ⭐ NEW DOC GAPS FOUND IN THIS PASS (7) — ADD-10 … ADD-16
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 Reviewing the full picture surfaced **seven capabilities/practices with real substance behind them and no
 doc anywhere in the index**. Added to the catalog (net: 239 → **246**).
@@ -2867,6 +2960,7 @@ That is the corrected methodology behaving as intended: more samples, a stabler 
 Zero code delta this milestone (checklist/docs only) — **no degradation.**
 
 ### §16.16 Prompt set finalized (m59)
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 Two standing prompts written to `AEVOR-PROMPTS.md`:
 - **PROMPT A (MASTER, batch start ~every 5 milestones)** — full `cat` of the four working files, then build a
   5–10 item queue into §11 drawn from §15 (open capability sub-items) and §16 (unwritten docs), ordered by
@@ -3457,6 +3551,7 @@ deferred, not-yet-built, non-critical-path feature instead.
 ---
 
 ### WU-24 · Engine-state restart persistence — height/genesis + economic state + slashing history (number reused; the original WU-24/G-22 BLS-duplicate-key framing directly above was retracted as out-of-scope and does not apply here — this is a fresh, unrelated unit)
+> Design refs: `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §11 and 9.5; `26_STATE_SHARDING_AND_PIPELINING.md`, `29_CANONICAL_DESIGN_RECORD.md`
 
 **Closed this pass — verified, not just applied.** Rust (1.98.0) and `protoc` were installed in this
 sandbox for the first time this session (neither was present before); `cargo check -p node --lib --tests`
@@ -3495,6 +3590,7 @@ Stake-type transaction) — all found and fixed by the test run itself, not assu
 ---
 
 ### WU-25 · Block production / round-trigger investigation (the original question behind WU-24's discovery — see §17.204)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4
 
 **Closed this pass — root cause found, fixed, and verified**, and it was simpler and more fundamental
 than the original working hypothesis. Traced precisely: `NodeOrchestrator::start()` only ever started the
@@ -3524,6 +3620,7 @@ satisfies `bp4`'s N=1/N>1 constraint by construction rather than by special-casi
 ---
 
 ### WU-26 · Smart-contract environment-accessor completeness — found via a direct readiness audit ahead of dApp work; all 14 sub-items closed and verified
+> Design refs: `LAUNCH_GUIDE.md`, `18_SUBNET_MODEL_AND_DAPP_DEPLOYMENT.md`, `WHITEPAPER.md` §10; `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 
 **Composition proofs, found missing on direct review and closed this pass — a real, separate gap from the
 per-instruction tests above.** Every `ea1`-`ea13` instruction had only ever been proven in isolation (raw
@@ -3970,6 +4067,7 @@ Both prompts in `PROMPTS.md` now drive off §17:
 ---
 
 ## §17.103 WU-01 MILESTONE 61 — 1×1 verification (expected → delivered → gap)
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 **Scope taken this milestone: the security↔TEE half of WU-01 (z6, i1, i8, i9, r13-adjacent) + i17/i18.**
 The DDoS/sybil/eclipse half is **honestly blocked** — `00b` FA10 states those e2e require the network stack
@@ -3980,8 +4078,8 @@ The DDoS/sybil/eclipse half is **honestly blocked** — `00b` FA10 states those 
 | **i1** | Remove `aevor-security::slashing` (duplicate) | ☑ **removed** — but compare-superset first found a real unique capability: `SlashingCoordinator`'s **per-validator history**, which the canonical `GraduatedSlashingPolicy` lacked (it is stateless). Merged into `aevor-consensus::slashing` as `SlashingHistory`/`SlashingRecord` + `total_slashed_for` + `is_repeat_offender` **before** deleting. security 59→54; consensus 139→144. | none |
 | **i2** | consensus `GraduatedSlashingPolicy` = the one canonical slasher | ☑ confirmed; the security prelude now **re-exports the canonical** rather than a duplicate | none |
 | **i3** | aevor-config `SlashingConfig` as its params | ☑ (unchanged, confirmed) | none |
-| **i8** | Wire `tee_integrity` ↔ aevor-tee | ☑ `EnclaveIntegrityProof::from_verified_attestation` + `TeeIntegrityMonitor::record_attested`. **The real finding: the monitor previously accepted a hand-built proof, so integrity monitoring ran on ASSERTED measurements — it could be told what to see by the party it monitors.** Now only verified attestations enter the record. | none |
-| **i9** | Wire `cross_platform` ↔ aevor-tee | ☑ `CrossPlatformVerifier::verify_attested` + `ConsistencyInputError`. **Design choice worth stating: an unverifiable report REFUSES the whole comparison rather than being dropped** — silently dropping it would let an attacker delete the evidence of its own divergence and leave the set looking unanimous. | none |
+| **i8** | Wire `tee_integrity` ↔ aevor-tee | ◐ `EnclaveIntegrityProof::from_verified_attestation` + `TeeIntegrityMonitor::record_attested`. **The real finding: the monitor previously accepted a hand-built proof, so integrity monitoring ran on ASSERTED measurements — it could be told what to see by the party it monitors.** Now only verified attestations enter the record. | none ⚠ *audit 2026-12: `aevor-security` is used by no binary* |
+| **i9** | Wire `cross_platform` ↔ aevor-tee | ◐ `CrossPlatformVerifier::verify_attested` + `ConsistencyInputError`. **Design choice worth stating: an unverifiable report REFUSES the whole comparison rather than being dropped** — silently dropping it would let an attacker delete the evidence of its own divergence and leave the set looking unanimous. | none ⚠ *audit 2026-12: `aevor-security` is used by no binary* |
 | **z6** | security↔tee interconnection | ☑ **`aevor-security` now genuinely references `aevor_tee` (was 0 refs)** — the last open §6.4z interconnection that was not blocked on another clause | none |
 | **i17** | e2e `TEE-integrity-inconsistency` | ☑ `tee_integrity_inconsistency_is_detected_across_attested_platforms` + 4 negatives (forged / unsealed / stale / degenerate cannot enter the record) | none |
 | **i18** | e2e `cross-platform-5TEE-consistency` | ☑ `all_five_attested_platforms_agreeing_is_consistent`, `a_divergent_attested_platform_is_reported` + 4 negatives incl. **`a_forged_divergent_report_cannot_hide_by_being_unverifiable`** | none |
@@ -4005,6 +4103,7 @@ when all three rows are ☑, WU-01 stays open** and its remainder is folded into
 ---
 
 ## §17.104 WU-02 MILESTONE 62 — 1×1 verification (expected → delivered → gap)
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 **Scope taken: the §6.4h half of WU-02 (the 5th privacy level).** The §6.4r core-abstraction adoptions
 (r1–r6, r9, r14) are a separate cluster and were **not** attempted — reported as a gap, not rounded up.
@@ -4012,7 +4111,7 @@ when all three rows are ☑, WU-01 stays open** and its remainder is folded into
 | Sub-item | Expected (clause wording) | Delivered | Gap |
 |---|---|---|---|
 | **h1** | Add `SecretShared` to `aevor_core::privacy::PrivacyLevel` (→ 5 levels) | ☑ added as `= 4`, **above `Confidential`** so it satisfies any lower subnet baseline. Extended **every** method, not just the enum: `requires_tee`, `requires_anti_snooping`, new `requires_secret_sharing`, `gas_multiplier` (16×), `Display`, and a new `all()`. **Full workspace lib build clean — all 189 `PrivacyLevel::` match sites handle the new variant.** | none |
-| **h2** | Extend object ownership for N-of-M multi-party objects | ☑ `SecretSharedOwnership` (parties + threshold) with `is_authorized`, `any_single_party_suffices`, `is_party`. **Fails closed at construction:** zero threshold, unreachable threshold, <2 parties (a 1-of-1 "secret share" is a mislabelled Confidential object), and duplicate parties (which would let one holder count twice and silently weaken the threshold) are all refused. | none |
+| **h2** | Extend object ownership for N-of-M multi-party objects | ◐ `SecretSharedOwnership` (parties + threshold) with `is_authorized`, `any_single_party_suffices`, `is_party`. **Fails closed at construction:** zero threshold, unreachable threshold, <2 parties (a 1-of-1 "secret share" is a mislabelled Confidential object), and duplicate parties (which would let one holder count twice and silently weaken the threshold) are all refused. | none ⚠ *audit 2026-12: `SecretSharedOwnership` has no caller* |
 | **h3** | Make `aevor-zk::mpc` operate on `ObjectId` (not abstract bytes) | ☐ **NOT DONE** | ⚠ **GAP — belongs with §6.4g (WU-11)**, which builds the actual MPC protocols; wiring the interface before the protocols exist would be a stub |
 | **h4–h7** | Enable joint treasuries / sealed-bid auctions / threshold objects / confidential tally | ◐ **the object-model half is done** (share set + threshold authorisation make all four expressible); the *computation over shares* needs §6.4g | ⚠ partial, honestly marked |
 | **h8** | e2e `secret-shared-object-updates-via-mpc` | ☐ | ⚠ **GAP — requires the MPC protocols (§6.4g)**; cannot be written against a share model alone |
@@ -4041,6 +4140,7 @@ failure, not a code error); `cargo clean` reclaimed 10 GB and the build was re-v
 ---
 
 ## §17.105 WU-02 second half — MILESTONE 63 — 1×1 verification (expected → delivered → gap)
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 **Scope: the §6.4r core-abstraction adoptions.**
 
@@ -4078,6 +4178,7 @@ e2e 42/42, clippy 0. **Benchmark (N=5): 1.03 / 0.99 / 1.00 / 1.01 / 0.99 — med
 ---
 
 ## §17.106 WU-03 — MILESTONE 64 — 1×1 verification (expected → delivered → gap)
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 
 | Sub-item | Expected (clause wording) | Delivered | Gap |
 |---|---|---|---|
@@ -4227,6 +4328,7 @@ Requested explicitly: everything left to fully wire and scale `aevor-vm`, gather
 list so nothing has to be re-derived later.
 
 ### A. Connect what was just built (highest priority — the tracer exists but nothing calls it)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 
 **⚠ SUPERSEDED — see `§17.212`/`§17.218`.** A1–A5 below were accurate when written (dated ~MILESTONE 66–67). `WU-23` (`§17.177`–`§17.179`) wired all five: `process_program_batch_and_trace` is called from both `EnclaveExecutor::execute_attested` and `NodeEngine`'s own batch-production path (`node/src/engine/mod.rs:3229`), merges per-lane tracers, and carries `tracer.commitment()` into the sealed attestation — confirmed by direct grep, not assumed, in `§17.212`. Marks below are left as originally written, not retroactively edited, so this file's own history of what was known when stays intact; the correction lives in the later section, per this file's established pattern (e.g. `§17.114`, `§17.118`).
 
@@ -4239,6 +4341,7 @@ list so nothing has to be re-derived later.
 | A5 | e2e proving the carried commitment matches independent replay | ☐ open |
 
 ### B. VM module decisions still open (§6.4c, unchanged by this milestone)
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Item | Status |
 |---|---|---|
 | B1 (c1) | `privacy` vs subnet policy — decide + consolidate | ☐ |
@@ -4251,6 +4354,7 @@ list so nothing has to be re-derived later.
 | B8 (c10) | `stdlib` — e2e | ☐ |
 
 ### C. Gas / scaling (§6.4d, unchanged)
+> Design refs: `19_FEE_GAS_ANALYSIS_AND_SUBNET_UNIFICATION.md`, `20_FEE_MARKET_ALGORITHM_AND_TOKENOMICS.md`, `21_BALANCE_SETTLEMENT_AND_ECONOMIC_SWEET_SPOT.md`, `WHITEPAPER.md` §9, `Tokenomics.md`; `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`
 | # | Item | Status |
 |---|---|---|
 | C1 (d1) | TOTAL sweet-spot gas e2e through the FULL node path (~485/~5,650/24,461) | ☐ |
@@ -4258,6 +4362,7 @@ list so nothing has to be re-derived later.
 | C3 (d3) | Gas/tokenomics correlation doc (6.5d) + fix stale `composed/mod.rs:17` comment | ☐ |
 
 ### D. Execution-DAG completeness (this milestone's neighbors, still open)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4
 | # | Item | Status |
 |---|---|---|
 | D1 (u5) | Tidy internal conflict representation across dependency/conflict/micro_dag | ☐ |
@@ -4265,6 +4370,7 @@ list so nothing has to be re-derived later.
 | D3 (u8) | Merged Dual→Triple-DAG headline doc | ◐ (02.03 + ADD-6 cover the parts; no single headline yet) |
 
 ### E. Multi-frontend / bytecode target (§6.4m — the VM's long-term scaling story, unchanged)
+> Design refs: `10_BENCHMARKS.md`, `12_PERFORMANCE_AND_POU_SCALING.md`, `23_SCALING_FACTORS.md`, `26_STATE_SHARDING_AND_PIPELINING.md`, `BENCHMARK_LEDGER.md`; `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | # | Item | Status |
 |---|---|---|
 | E1 (m3) | Design the 18-instruction e2e-minimal ISA into a real contract ISA | ☐ |
@@ -4274,6 +4380,7 @@ list so nothing has to be re-derived later.
 | E5 (m19) | Cross-language conformance suite | ☐ |
 
 ### F. Benchmark-driven tuning (§6.4x — needs real multi-core hardware, not this container)
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | Item | Status |
 |---|---|---|
 | F1 (x1) | Benchmark the parallel/sequential crossover on real multi-core hardware | 🔒 hardware |
@@ -4319,6 +4426,7 @@ substituted flow**. **3 of these now named in gate 5b** (34 named PoU tests, up 
 **aevor-execution 103 → 108.**
 
 ### Docs — the full WU-03 DOCS row now closed
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`; `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 - `6.5c` — covered by 2.xx (conceptual) + 10.02b (spec) together
 - `2.xx/ADD-6` — **updated** with the new "the flow is now attested, not merely computed" section
 - `10.02b` — **written** (was ☐ in the master list despite being marked ☑ elsewhere — the same kind of
@@ -4329,6 +4437,7 @@ substituted flow**. **3 of these now named in gate 5b** (34 named PoU tests, up 
   or overclaiming it
 
 ### 1×1 — expected → delivered → gap, final pass on WU-03
+> Design refs: `WHITEPAPER.md` §7, `MODIFICATION_GUIDE.md`
 | Sub-item | Expected | Delivered | Gap |
 |---|---|---|---|
 | a1,a2/u1,b1,b2,b3/u2,r8,u3,u4/r4 | (from m64/m65/m66) | ☑ all done, self-corrected twice | none |
@@ -4342,6 +4451,7 @@ representation tidy-up with no external contract) and is carried forward as a st
 than gating the unit.
 
 ### Your question: are we capturing all docs we need to?
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 **Answered by what this milestone found, not by assertion:** two separate doc-tracking failures surfaced
 across m64–m67 — `10.02b` marked ☑ in one place and ☐ in the master list (this milestone), and
 `ExecutionLaneManager`'s capability silently dropped without its owed test/doc trail (m66). Both were caught
@@ -4471,6 +4581,7 @@ calls to record, not by being routed around it.
 ---
 
 ## §17.113 WU-04 q1 — MILESTONE 69 close-out — 1×1 verification (expected → delivered → gap)
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 **Scope this milestone: q1 only (REST submit/query → the real node), of WU-04's 22 sub-items.**
 
@@ -4735,7 +4846,7 @@ at the conflict-detection or scheduling layer.**
 ### v20 (buildable slice, ahead of the object-access wiring)
 | Sub-item | Expected (from §17.116's refinement) | Delivered | Gap |
 |---|---|---|---|
-| v20 (classifier half) | A cheap, static mechanism to decide fast-path vs slow-path before any transitive-closure work runs | ☑ **`aevor_vm::path_classifier::PathClassifier`** — `Call`-instruction detection, `ConstructionPath::{Fast,Slow}`, fails toward `Slow` (never `Fast`) on undecodable bytecode. **A real bug found and fixed while reviewing WU-23 against this module (§17.181): built before `Instruction::CallContract` existed, `classify()` checked only for `Call`, meaning a program using *only* `CallContract` (a genuine cross-contract call) was misclassified `Fast` — exactly the direction this module's own doc says must never happen. Fixed to check both instructions; zero live impact today, since `PathClassifier` itself has zero callers anywhere outside its own module — the same "built, tested, unwired" pattern as the Execution DAG tracer and hardware acceleration before it, confirmed directly, not assumed.** | none remaining |
+| v20 (classifier half) | A cheap, static mechanism to decide fast-path vs slow-path before any transitive-closure work runs | ◐ **`aevor_vm::path_classifier::PathClassifier`** — `Call`-instruction detection, `ConstructionPath::{Fast,Slow}`, fails toward `Slow` (never `Fast`) on undecodable bytecode. **A real bug found and fixed while reviewing WU-23 against this module (§17.181): built before `Instruction::CallContract` existed, `classify()` checked only for `Call`, meaning a program using *only* `CallContract` (a genuine cross-contract call) was misclassified `Fast` — exactly the direction this module's own doc says must never happen. Fixed to check both instructions; zero live impact today, since `PathClassifier` itself has zero callers anywhere outside its own module — the same "built, tested, unwired" pattern as the Execution DAG tracer and hardware acceleration before it, confirmed directly, not assumed.** | none remaining ⚠ *audit 2026-12: `PathClassifier` has no caller* |
 | v20 (transitive-closure half) | Compute the full set of objects nested calls will touch | ☑ **CLOSED — superseded by `WU-23`'s manual-declaration model, not left pending (§17.184: the design decision finalized).** Reasoned through properly, not decided by preference: automatic computation is not merely undone, it is **provably unachievable in the general case**. Confirmed directly against the real code: `Instruction::CallContract` pops its target address from the *stack* (`self.pop()?`, four times), not from a static bytecode operand — the callee is a runtime value, potentially depending on prior computation, object reads, or arguments. Computing "everything a call chain will touch" therefore requires knowing which contract gets called, which in general requires *running* the program, not merely analyzing it — the same fundamental limit every system with dynamic dispatch has (points-to analysis is undecidable in general; this is not an AEVOR-specific gap more engineering would close). `WU-23`'s manual-declaration model is not a lesser stand-in for this — it is the correct, sound response to that limit: `GatedObjectStore` fails toward rejection on anything undeclared, never silent unsafe access, exactly the same "fail toward safe, never toward permissive" principle `PathClassifier`'s own doc already states for `v20`'s classifier half. `v21`'s security requirement (never un-gated) is fully met; `v20`'s original *convenience* goal is retired as unachievable in full generality, not abandoned for lack of effort. | ⚠ a genuinely separate, narrower, non-blocking idea identified while finalizing this: a *developer-tooling* helper (not a consensus-critical runtime mechanism) that statically detects the common, literal-target case (a fixed address immediately preceding `CallContract`, exactly the shape every test in this codebase already uses) and suggests the corresponding declaration to a contract's author at build time — real ergonomic value for the common case, correctly out of scope for consensus, not tracked as its own item since it doesn't yet have a home; a future WU can pick this up if warranted |
 | e2e | classification correctness + fails-safe | ☑ 10 tests, incl. `undecodable_bytecode_classifies_slow_never_fast`, a single call among 999 non-calls still forces `Slow` | none |
 | doc | explain the split and why it's buildable now | ☑ written | none |
@@ -4829,6 +4940,7 @@ same kind, which is exactly the evidence the doc was overdue. Written this miles
 ---
 
 ## §17.119 §16 DOC-TRACKING SWEEP — MILESTONE 72 continued: 5 stale marks found and closed
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 
 **Directly answering "ensure we have all docs we need and reflecting properly."** Audited every guide file
 that actually exists on disk (22 total) against §16's master table marks.
@@ -4986,6 +5098,7 @@ this milestone's scope does not allow alongside the other work requested. Claimi
 doing that would repeat the exact mistake this section exists to correct.
 
 ### What IS done: the corpus is now inventoried and flagged, not silently invisible
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | File | §16-tracked before this session? |
 |---|---|---|
 | 00 | CODEBASE_OVERVIEW | ☐ no |
@@ -5086,10 +5199,11 @@ dependency was accurate when written but incomplete — q1 was necessary but not
 ## §17.124 WU-04 q5/q6/q9 — MILESTONE 75 — 1×1 verification
 
 ### 1×1 — expected → delivered → gap
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 | Sub-item | Expected | Delivered | Gap |
 |---|---|---|---|
 | q5 | Wire middleware + rate limiting | ☑ **Real 60s sliding-window `RateLimiter`** (was a stub that always returned `Allowed`, discarding its own `key` parameter — found and fixed, not just wired) + **actually applied** to the router (the accepted-but-discarded `_middleware` parameter from m71/q8 is now used) | none |
-| q6 | Wire auth | ☑ **Real `ApiKeyRegistry`** (`BLAKE3(key)→scopes`, constant-time comparison, fails closed on invalid or unregistered-registry cases — was `!key.is_empty()`, found and fixed) + wired into the router as `authenticate_and_rate_limit` | none |
+| q6 | Wire auth | ◐ **Real `ApiKeyRegistry`** (`BLAKE3(key)→scopes`, constant-time comparison, fails closed on invalid or unregistered-registry cases — was `!key.is_empty()`, found and fixed) + wired into the router as `authenticate_and_rate_limit` | none ⚠ *audit 2026-12: the API binary registers no keys, and a request with no key passes the write-scope check* |
 | q9 | Add tests to untested `auth` | ☑ 10 tests | none |
 | — (found via `00b`, not originally itemized) | *"an API key cannot exceed its scope"* (`00b` Auth, **neg**) | ☑ **caught mid-milestone**: initial wiring validated keys but never checked per-route scope; restructured to a router-wide auth+rate-limit layer plus a **per-route** `require_scope` layer (`/tx`→Write, `/object/:id`→Read); 4 new tests including the exact positive/negative pair `00b` calls for | none — closed before marking q6 done, not left as a rounding-up gap |
 | q13 | Verify `privacy_responses` vs node-level (don't double-enforce) | ☐ still open | ⚠ **`privacy_responses` is still an empty-stub module (confirmed this session)** — nothing to verify against yet; not attempted, not claimed done |
@@ -5149,6 +5263,7 @@ still-blocked double-enforcement check), q14–q21 (named e2e + the Part-4 doc s
 Requested explicitly: a single, honest account of what is left in each unit worked so far, before moving on.
 
 ### WU-01 — Security ↔ TEE + the defense layer: ◐ PARTIAL, more open than done
+> Design refs: `29_CANONICAL_DESIGN_RECORD.md`, `05_TEE_DEVELOPER_GUIDE.md`, `25_REAL_TEE_ATTESTATION.md`, `27_ALL_TEE_PLATFORMS.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §6; `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `28_REVIEW_TEE_SECURITY_AND_ROADMAP.md`, `WHITEPAPER.md` §11 and 9.5
 | Sub-item | Status |
 |---|---|
 | i1 REMOVE `aevor-security::slashing` | ☑ m61 — **granular table mark was stale until this session; corrected** |
@@ -5379,6 +5494,7 @@ already does for a verifying validator) is only needed where both (a) and (b) ar
 ## §17.128 WU-04 q3 — MILESTONE 78 — 1×1 verification
 
 ### 1×1 — expected → delivered → gap
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 | Sub-item | Expected | Delivered | Gap |
 |---|---|---|---|
 | q3 | Wire gRPC surface | ☑ Real `.proto` (`SubmitTransaction`, `QueryObject`), compiled via `tonic-build`, implemented by `AevorGrpcService<C: NodeConnection>` delegating to the same `RestBridge` REST/GraphQL use | none |
@@ -5429,6 +5545,7 @@ declared `ReadWriteSet` from the first commit.
 ## §17.130 WU-10 c6 — MILESTONE 79 — 1×1 verification
 
 ### 1×1 — expected → delivered → gap
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 | Sub-item | Expected | Delivered | Gap |
 |---|---|---|---|
 | c6 | `objects` — keep + e2e | ☑ **`GatedObjectStore`** — real bridge to `aevor_storage::objects::ObjectStore` (not a new storage layer), gated by the declared `ReadWriteSet` per §17.127 Finding 4 | ◐ **honest, stated gap**: the interpreter's own instructions don't yet call through this gate during execution — this closes the storage-bridge-and-gate half, not the full VM-instruction wiring |
@@ -5567,6 +5684,7 @@ Wired: `record.metadata.privacy_level.requires_tee()` checked against `self.stat
 object access, refusing with the existing `VmError::PrivacyViolation` (no redundant new variant needed).
 
 ### 1×1 — expected → delivered → gap
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 | Item | Expected | Delivered | Gap |
 |---|---|---|---|
 | Privacy-level enforcement on object access | Connect `PrivacyLevel::requires_tee()` to `ObjRead`/`ObjWrite` | ☑ both instructions gated; a re-write inside TEE preserves privacy level (no silent downgrade) | none |
@@ -5575,6 +5693,7 @@ object access, refusing with the existing `VmError::PrivacyViolation` (no redund
 | Doc | Updated in place | ☑ | none |
 
 ### ⚠ NEW FINDING — a doc-vs-code mismatch, same class as the old auth stub, flagged not fixed here
+> Design refs: `docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`, `29_CANONICAL_DESIGN_RECORD.md` (wins over older documents)
 `SelectiveDisclosureVm::is_authorized`'s doc comment: *"Full implementation: verify viewer against the
 object's disclosure policy."* The actual code: `level == PrivacyLevel::Public` — unconditionally, regardless
 of `viewer` or any disclosure grant. This is the same class of issue as m75's `ApiAuth::validate_key`
@@ -5692,6 +5811,7 @@ the single most important open architectural question surfaced this build phase,
 before any fix is attempted.
 
 ### New capability gap
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 | # | Item | Status |
 |---|---|---|
 | G-20 | Two independently-built attestation mechanisms (`node::engine::ExecutionAttestation` — real, used, hardware-evidence-capable; `aevor-execution::enclave::EnclaveExecutor` — real, tested, flow-commitment-capable, but unreachable from the node) need either a determined reconciliation (they're complementary, for different deployment models) or a unification (one subsumes the other) — **not yet determined which** | ☐ NOT STARTED — flagged with the two live hypotheses, not resolved |
@@ -6204,6 +6324,7 @@ that finding rather than describing aspirational capability.
 | aevor-api | 118/118 |
 
 ### Subject 3 and Subject 4 status, updated to reflect reality
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 Both moved from ☐ to ◐. Subject 3: genesis constructor, node-start binding, and real
 shutdown are all closed; peer-to-peer sync and light-mode behavioral distinction remain
 the honest, named gaps (both depend on `aevor-network`'s real wiring, WU-06, not yet
@@ -8484,6 +8605,7 @@ Searched directly for any registration step binding a BLS public key to an attes
 
 
 ## §17.219 Verification session — D-9 through C-21/27/28, honest CODE/E2E status per item, nothing marked done without a real check behind it
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 Everything below is CODE: ☑ compile-verified (`cargo check -p node --tests`, clean, confirmed directly this session) — E2E: ☐ not yet run — DOCS: ☐ not yet written, unless stated otherwise. Per this file's own rule: a work unit is done only when all three rows are ☑; nothing here claims that.
 
@@ -8531,6 +8653,7 @@ Everything below is CODE: ☑ compile-verified (`cargo check -p node --tests`, c
 
 
 ## §17.220 Semantic items #2-4: a real p14 regression found and fixed, three locations
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 Confirmed by direct read, not assumed: `events_for_transaction`, `block_hash_at_height` (both `node/src/engine/mod.rs`), and `Instruction::BlockHashAt` (`aevor-vm/src/interpreter/mod.rs`) all called `prove_object`/`objects.read(&id)` — the OBJECT domain, which `prove` and the gated object-store's `read` both check against the Merkle tree (`self.state`). But p14's write side (`persist_block_hash`/`persist_emitted_events`, via `write_metadata_by_id`) moved this data into `META_DOMAIN` — a deliberately separate keyspace, outside the tree entirely. None of these three readers were ever updated when the write path moved. Post-p14, all three would have silently returned "not found" forever, regardless of what was actually persisted — the exact failure mode semantic item #2 (key-form identity) was written to catch, confirmed as real rather than hypothetical.
 
@@ -8549,6 +8672,7 @@ Not yet checked this session: the third entry point (`apply_lane_round_sharded`)
 
 
 ## §17.222 CRITICAL: apply_lane_round — the real sharded-round entry point — was missing every check added this session
+> Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `15_COMBINED_THROUGHPUT_AND_DUAL_DAG_SCALING.md`, `22_TEE_CORRUPTION_DETECTION_AND_SCALING.md`, `WHITEPAPER.md` §3–4
 
 Checking semantic item #5's "third entry point" question (does `apply_lane_round_sharded` have its own admission path?) traced into the most serious finding of this verification session. `apply_lane_round_sharded` delegates to `apply_lane_round` — but `apply_lane_round` is a **third, wholly independent verification path**, structurally parallel to (not calling) `apply_foreign_lanes`. It has its own attestation-verify/producer-match/prior_root-match loop, its own cross-lane conflict checks (tx_commitment/objects/balances/stakes/delegations/nonces), and its own commitment-binding checks (balance/stake/delegation/nonce/contract_code) — but confirmed by direct, complete read of the function body: **it had none of ep5.7's platform admission check, none of rc10's `read_commitment` binding or cross-lane read-write conflict check, none of C-21's `unbonding_commitment` binding, and none of rc4's conservation check at all.**
 
@@ -8562,6 +8686,7 @@ CODE ☑ (`cargo check -p node --tests`, clean, confirmed directly — a 4m26s f
 
 
 ## §17.223 This pass: sh1/C-21 interaction gap, rc1a/sh2 for deploy/upgrade checked clean, sh4 checked clean, Category 3's first real cause found and fixed
+> Design refs: record of earlier work; `§0` and `33_POU_CONSENSUS_ALIGNMENT.md` say what is current
 
 **sh1/C-21 interaction gap, found and fixed.** `lane_touches_owned_state` (sh1's ownership-union filter) checked objects/balances/stakes/nonces/delegations for shard ownership, but not `unbondings` — added this session. Without it, a sharded validator could silently skip (never apply, per sh1's own design) a lane whose only owned-state effect was creating an unbonding entry for one of its accounts. CODE ☑.
 
