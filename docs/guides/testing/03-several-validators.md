@@ -35,6 +35,9 @@ amount_nano = 100000000000
 
 ## Known limits
 
+- `the ledger of validator ... differs`: the nodes do not share the same history. Check that the
+  validator and allocation lists are identical, then everyone deletes data and restarts.
+
 - **Every validator must be online.** If one stops, the chain waits for it and resumes when it returns.
   There is no way to remove a validator from a running network.
 - A round that contains a lane the others reject stays stuck. Report it; to recover, everyone stops,

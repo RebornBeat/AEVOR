@@ -21,7 +21,7 @@ They have **not** been reproduced on two real machines yet.
   ☐ Remaining: `NodeEngine`'s constructor still starts from the derived placeholder key, so any other
   embedder must call `set_attestation_key`.
 - ☑ **R-02 Genesis balances differed per node.** Balances now come only from the explicit
-  `genesis_allocations` list, identical on every node. ☐ Nothing checks at handshake that peers share it.
+  `genesis_allocations` list, identical on every node. Differing ledgers are detected before the first round is applied.
 - ☑ **R-03 A failed round diverged the node.** `RoundDriver` keeps offering one lane until every
   validator has contributed, journals it across restarts, and never locks the engine while waiting (also
   closes R-13). ☐ Consequences still open: one offline validator halts the chain (needs quorum rounds,
@@ -34,9 +34,8 @@ They have **not** been reproduced on two real machines yet.
   `idle_validators_complete_every_round`. Checked on one machine with two processes: 11/11 rounds and a
   stake applied on both.
 - ⚠ Observed for R-03: a validator started 20 s late leaves the first node 3 heights ahead for good.
-- ☐ **R-15 The state root does not cover balances or stakes**, so equal roots are not proof of
-  agreement. Expose an account-ledger digest for operators and tests.
-
+- ☑ **R-15 Ledger not covered by the state root.** Validators exchange a ledger digest every round and
+  stop on a mismatch. ☐ The digest is not in the state root and is not exposed to clients.
 - ☑ **R-16 Staking transactions never report an inclusion height** (`record_tx_heights` only sees
   executed transactions), although they take effect.
 - Verified on one node: stake, restart (state persists), contract deploy and invoke (counter reads 1).
@@ -45,8 +44,8 @@ They have **not** been reproduced on two real machines yet.
   validators. ⚠ Within Simulation mode a validator is still fully trusted: it can sign any conserving
   delta. **Public use requires real TEE verification or re-execution.**
 - ☑ **R-18 Transaction signatures omitted type, amount and other fields.** Fixed; rules version 7.
-- ☐ **R-19 `chain_id` is never enforced** and the CLI always signs for chain 1, so a transaction signed
-  for one network is valid on another.
+- ☑ **R-19 `chain_id` was never enforced.** Nodes admit only their network's chain ID; the CLI signs for
+  `--network`.
 - ☐ **R-20 Slash transactions can make two lanes touch one account** and stall a round.
 
 ### 0.2 High

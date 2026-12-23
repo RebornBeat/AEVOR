@@ -148,6 +148,8 @@ struct LaneEnvelope {
     round: u64,
     /// Set when answering a peer that is behind. Replies are never answered.
     reply: bool,
+    /// The producer's ledger digest before it built the lane.
+    ledger: [u8; 32],
     lane: LaneBlock,
 }
 
@@ -155,6 +157,7 @@ struct LaneEnvelope {
 struct Produced {
     round: u64,
     base: [u8; 32],
+    ledger: [u8; 32],
     lane: LaneBlock,
 }
 
@@ -189,7 +192,7 @@ pub struct RoundDriver<T: MessageTransport> {
     journal: RoundJournal,
     journal_path: Option<std::path::PathBuf>,
     /// Peer lanes by round, then producer.
-    inbox: std::collections::BTreeMap<u64, std::collections::HashMap<[u8; 32], LaneBlock>>,
+    inbox: std::collections::BTreeMap<u64, std::collections::HashMap<[u8; 32], (LaneBlock, [u8; 32])>>,
     ticks: u32,
 }
 
@@ -225,7 +228,7 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn send(&self, produced: &Produced, reply: bool) {
-        let envelope = LaneEnvelope { round: produced.round, reply, lane: produced.lane.clone() };
+        let envelope = LaneEnvelope { round: produced.round, reply, ledger: produced.ledger, lane: produced.lane.clone() };
         match bincode::serialize(&envelope) {
             Ok(bytes) => self.transport.broadcast(NetworkMessage::Block(bytes)),
             Err(error) => tracing::error!(%error, "could not encode own lane"),
@@ -259,7 +262,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                 // The signature is checked before the lane takes the slot, so a
                 // forgery cannot crowd out the validator's real lane.
                 if envelope.lane.attestation.verify(roots) {
-                    self.inbox.entry(envelope.round).or_default().insert(producer, envelope.lane);
+                    self.inbox.entry(envelope.round).or_default().insert(producer, (envelope.lane, envelope.ledger));
                 }
             }
         }
@@ -289,11 +292,12 @@ impl<T: MessageTransport> RoundDriver<T> {
             let mut e = lock();
             let round = e.height();
             let base = e.state_root().0 .0;
+            let ledger = e.ledger_digest();
             e.set_attestation_key(self.cfg.producer.clone());
             let txs = e.drain_mempool();
             let (_, attestation, delta) = e.produce_attested_batch(txs)?;
             let lane = LaneBlock { lane_id: self.cfg.lane_id, producer: attestation.producer, attestation, delta };
-            self.journal.history.push_back(Produced { round, base, lane });
+            self.journal.history.push_back(Produced { round, base, ledger, lane });
             while self.journal.history.len() > LANE_HISTORY {
                 self.journal.history.pop_front();
             }
@@ -315,7 +319,19 @@ impl<T: MessageTransport> RoundDriver<T> {
             return Ok(RoundProgress::Waiting(self.peers.len() - have));
         }
 
-        let foreign: Vec<LaneBlock> = self.inbox.remove(&own.round).unwrap_or_default().into_values().collect();
+        let received = self.inbox.remove(&own.round).unwrap_or_default();
+        if let Some((lane, _)) = received.values().find(|(_, ledger)| *ledger != own.ledger) {
+            // Applying anything on top of different ledgers would spread the
+            // divergence, so the round stops here.
+            return Err(crate::NodeError::SubsystemCrash {
+                subsystem: "network".to_string(),
+                reason: format!(
+                    "the ledger of validator {} differs from this node's: check that every node has the same genesis_validators and genesis_allocations",
+                    hex::encode(lane.attestation.producer.0)
+                ),
+            });
+        }
+        let foreign: Vec<LaneBlock> = received.into_values().map(|(lane, _)| lane).collect();
         let mut e = lock();
         // Check the whole round before applying any of it.
         e.check_foreign_lanes_against_own(&own.lane, &foreign, own.base)?;
@@ -615,6 +631,23 @@ mod tests {
         }
         assert!(matches!(da.tick(&a).unwrap(), RoundProgress::Completed(_)));
         assert_eq!(a.read().unwrap().height(), b.read().unwrap().height());
+    }
+
+    #[test]
+    fn validators_with_different_ledgers_refuse_to_apply_each_other() {
+        let net = aevor_network::gossip::LocalNetwork::new();
+        let (ea, eb) = (net.connect(), net.connect());
+        let a = std::sync::RwLock::new(temp_engine("led-a"));
+        let b = std::sync::RwLock::new(temp_engine("led-b"));
+        a.write().unwrap().fund(
+            aevor_core::primitives::Address::from_bytes([3; 32]),
+            aevor_core::primitives::Amount::from_nano(5),
+        );
+        let mut da = RoundDriver::new(ea, driver_config(1), [key(1), key(2)], None);
+        let mut db = RoundDriver::new(eb, driver_config(2), [key(1), key(2)], None);
+        da.tick(&a).unwrap();
+        let error = db.tick(&b).unwrap_err();
+        assert!(error.to_string().contains("differs"), "{error}");
     }
 
     #[test]

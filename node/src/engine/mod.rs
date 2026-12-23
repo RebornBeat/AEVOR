@@ -4048,6 +4048,40 @@ impl NodeEngine {
         self.chain_id = chain_id;
     }
 
+    /// Digest of the account ledger (balances, stakes, delegations, nonces and
+    /// unbonding), which the state root does not cover. Validators that agree
+    /// on history report the same value.
+    #[must_use]
+    pub fn ledger_digest(&self) -> [u8; 32] {
+        fn section(h: &mut Blake3Hasher, mut rows: Vec<Vec<u8>>) {
+            rows.sort_unstable();
+            h.update(&(rows.len() as u64).to_le_bytes());
+            for row in rows {
+                h.update(&row);
+            }
+        }
+        fn amounts(map: &std::collections::HashMap<Address, Amount>) -> Vec<Vec<u8>> {
+            // An emptied account and an absent one are the same account.
+            map.iter()
+                .filter(|(_, v)| v.0 > 0)
+                .map(|(a, v)| [&a.0[..], &v.0.to_le_bytes()].concat())
+                .collect()
+        }
+        let mut h = Blake3Hasher::new();
+        section(&mut h, amounts(&self.balances));
+        section(&mut h, amounts(&self.stakes));
+        section(&mut h, self.delegations.iter().map(|(d, v)| [d.0, v.0].concat()).collect());
+        section(&mut h, self.tx_nonces.iter().map(|(a, n)| [&a.0[..], &n.to_le_bytes()].concat()).collect());
+        section(
+            &mut h,
+            self.unbonding
+                .iter()
+                .map(|(a, v, at)| [&a.0[..], &v.0.to_le_bytes(), &at.to_le_bytes()].concat())
+                .collect(),
+        );
+        h.finalize().0 .0
+    }
+
     /// Number of transactions currently pending in the mempool.
     #[must_use]
     pub fn pending_count(&self) -> usize {
