@@ -1212,6 +1212,24 @@ mod tests {
     }
 
     #[test]
+    fn the_producer_is_credited_the_fees_of_its_own_lane() {
+        let (_net, mut nodes) = network("rewards", 4, 4);
+        let sender = funded().1;
+        let at = nodes
+            .iter()
+            .position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender))
+            .unwrap_or(0);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(9, 4, 1)));
+        run(&mut nodes, 3);
+        let e = read_lock(&nodes[0].engine);
+        let fee = 1_000_000_000 - 4 - e.balance_of(sender).as_nano();
+        drop(e);
+        assert!(fee > 0, "the default policy charges for a transfer");
+        let rewards: Vec<u128> = nodes.iter().map(|n| read_lock(&n.engine).validator_reward().as_nano()).collect();
+        assert_eq!(rewards.iter().sum::<u128>(), fee, "{rewards:?}");
+    }
+
+    #[test]
     fn object_writes_and_staking_execute_identically_everywhere() {
         use aevor_core::primitives::{Hash256, ObjectId};
         use aevor_core::transaction::{Transaction, TransactionType};
@@ -1250,6 +1268,23 @@ mod tests {
             assert_eq!(e.ledger_digest(), first.ledger_digest());
             assert_eq!(e.state_root(), first.state_root());
         }
+    }
+
+    #[test]
+    fn a_lane_claiming_hardware_must_carry_evidence_that_verifies() {
+        let producer = engine("claims-hardware");
+        let checker = engine("checks-hardware");
+        let built = {
+            let mut e = write_lock(&producer);
+            e.set_attestation_key(keys(1));
+            e.set_in_rounds();
+            e.build_lane(1, vec![transfer(9, 4, 1)]).unwrap()
+        };
+        let mut lane = built.lane.clone();
+        lane.attestation.tee_evidence =
+            Some(aevor_tee::evidence::AttestationEvidence::Keystone { report: vec![7; 1352] });
+        let error = write_lock(&checker).verify_lane(&lane, built.txs).unwrap_err();
+        assert!(error.to_string().contains("evidence"), "{error}");
     }
 
     #[test]
