@@ -85,6 +85,8 @@ pub struct Interpreter {
     /// path needs. Defaults to `false`, so every existing caller is
     /// genuinely unaffected.
     read_only: bool,
+    /// Read-only because the caller is: this program cannot lift it.
+    read_only_inherited: bool,
     /// Argument words of the current call.
     call_data: Vec<u64>,
     /// What the last call left on its stack.
@@ -110,6 +112,7 @@ impl Interpreter {
             // Backstop against jump loops that never exhaust gas in tests.
             max_steps: 1_000_000,
             read_only: false,
+            read_only_inherited: false,
             call_data: Vec::new(),
             returned: Vec::new(),
         }
@@ -122,6 +125,7 @@ impl Interpreter {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self.read_only_inherited = read_only;
         self
     }
 
@@ -362,7 +366,8 @@ impl Interpreter {
                 Instruction::Ret => {
                     self.state.call_depth = self.state.call_depth.saturating_sub(1);
                     if let Some(return_pc) = self.return_stack.pop() {
-                        pc = Self::to_index(return_pc, program.len())?;
+                        // A call by the last instruction returns past the end, which ends the program.
+                        pc = usize::try_from(return_pc).unwrap_or(program.len());
                         continue;
                     }
                 }
@@ -423,7 +428,7 @@ impl Interpreter {
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
                 Instruction::EnterStatic => self.read_only = true,
-                Instruction::ExitStatic => self.read_only = false,
+                Instruction::ExitStatic => self.read_only = self.read_only_inherited,
                 Instruction::TeeAttest => {
                     if !self.state.tee_active {
                         return Err(VmError::TeeUnavailable {
@@ -761,7 +766,8 @@ impl Interpreter {
                 Instruction::Ret => {
                     self.state.call_depth = self.state.call_depth.saturating_sub(1);
                     if let Some(return_pc) = self.return_stack.pop() {
-                        pc = Self::to_index(return_pc, program.len())?;
+                        // A call by the last instruction returns past the end, which ends the program.
+                        pc = usize::try_from(return_pc).unwrap_or(program.len());
                         continue;
                     }
                 }
@@ -1225,7 +1231,7 @@ impl Interpreter {
                 Instruction::TeeEnter => self.state.tee_active = true,
                 Instruction::TeeExit => self.state.tee_active = false,
                 Instruction::EnterStatic => self.read_only = true,
-                Instruction::ExitStatic => self.read_only = false,
+                Instruction::ExitStatic => self.read_only = self.read_only_inherited,
                 Instruction::TeeAttest => {
                     if !self.state.tee_active {
                         return Err(VmError::TeeUnavailable {
@@ -1343,6 +1349,22 @@ mod tests {
 
     fn run(program: &[Instruction], gas: u64) -> VmResult<ExecutionOutcome> {
         Interpreter::new(GasAmount(gas), 16).execute(program)
+    }
+
+    /// A program called read-only must not be able to lift that itself.
+    #[test]
+    fn a_called_program_cannot_leave_its_callers_static_mode() {
+        let mut called = Interpreter::new(GasAmount(1_000), 16).with_read_only(true);
+        let result = called.execute(&[Instruction::ExitStatic, Instruction::Ld(1), Instruction::Ld(2), Instruction::Emit]);
+        assert!(matches!(result, Err(VmError::ReadOnlyViolation)), "{result:?}");
+    }
+
+    /// Function at 3 returns 7; the call to it is the last instruction.
+    #[test]
+    fn a_program_may_end_with_a_call() {
+        use Instruction::{Call, Jmp, Ld, Ret};
+        let out = Interpreter::new(GasAmount(10_000), 16).execute(&[Ld(4), Jmp, Ld(7), Ret, Ld(2), Call]).unwrap();
+        assert_eq!(out.return_value, 7);
     }
 
     #[test]
