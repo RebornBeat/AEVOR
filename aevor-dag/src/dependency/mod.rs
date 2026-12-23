@@ -1,17 +1,13 @@
 //! Object dependency graph for parallel execution planning.
 //!
-//! The `ConflictDetector` and `DependencyAnalyzer` implement AEVOR's core
-//! pre-execution conflict resolution model:
+//! 1. Every transaction declares the objects it reads and writes.
+//! 2. `ConflictDetector` says whether two of them touch the same object, one
+//!    writing it.
+//! 3. `DependencyAnalyzer` puts them into waves. Transactions of a wave share
+//!    nothing and run at the same time; one that depends on another runs in a
+//!    later wave, so both take effect in the order they were submitted.
 //!
-//! 1. **Before any transaction executes**, its read/write set is submitted.
-//! 2. `ConflictDetector` identifies all conflict types (WAW, RAW, WAR).
-//! 3. `DependencyAnalyzer` builds the dependency graph.
-//! 4. The scheduler **rejects** conflicting transactions — they never execute.
-//! 5. No state is ever unwound; finalized state is immutable.
-//!
-//! Transactions that conflict are returned to their senders, who may resubmit
-//! after the dependency resolves. This is a sender-side decision, not an
-//! automatic infrastructure retry.
+//! All of it happens before anything runs, so no state is ever unwound.
 
 use serde::{Deserialize, Serialize};
 use aevor_core::primitives::{ObjectId, TransactionHash};
@@ -109,7 +105,7 @@ impl DependencyAnalyzer {
         // the later transaction j depends on the earlier transaction i. Edges
         // point only forward in submission order, so the graph is acyclic —
         // matching AEVOR's rule that conflicts are resolved by submission order
-        // (the earlier transaction wins; the later one waits or is rejected).
+        // (the earlier transaction runs first).
         for i in 0..read_write_sets.len() {
             for j in (i + 1)..read_write_sets.len() {
                 if ConflictDetector::conflict_type(&read_write_sets[i], &read_write_sets[j]).is_some() {
@@ -151,6 +147,38 @@ impl DependencyAnalyzer {
             }
         }
         order
+    }
+
+    /// The waves in which to run transactions, by their index: the same as
+    /// [`Self::parallel_execution_levels`] of [`Self::analyze`], without
+    /// comparing every pair.
+    #[must_use]
+    pub fn execution_waves<'a>(sets: impl IntoIterator<Item = &'a ReadWriteSet>) -> Vec<Vec<usize>> {
+        // Per object: the first wave a reader may run in, and a writer.
+        let mut next: std::collections::HashMap<ObjectId, (usize, usize)> = std::collections::HashMap::new();
+        let mut waves: Vec<Vec<usize>> = Vec::new();
+        for (index, set) in sets.into_iter().enumerate() {
+            let after = |id: &ObjectId| next.get(id).copied().unwrap_or_default();
+            let wave = set
+                .reads
+                .iter()
+                .map(|id| after(id).0)
+                .chain(set.writes.iter().map(|id| after(id).1))
+                .max()
+                .unwrap_or(0);
+            for id in &set.reads {
+                let entry = next.entry(*id).or_default();
+                entry.1 = entry.1.max(wave + 1);
+            }
+            for id in &set.writes {
+                next.insert(*id, (wave + 1, wave + 1));
+            }
+            if waves.len() <= wave {
+                waves.push(Vec::new());
+            }
+            waves[wave].push(index);
+        }
+        waves
     }
 
     /// Compute parallel execution levels ("waves").
@@ -365,16 +393,12 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_transaction_is_rejected_not_executed() {
-        // ARCHITECTURE INVARIANT: ConflictDetector identifies conflicts BEFORE execution.
-        // If conflict_type returns Some(_), the losing transaction is rejected by the scheduler.
-        // No execution occurs for the rejected transaction.
+    fn conflicts_are_known_before_anything_runs() {
         let writer = rw(1, &[], &[42]); // writes obj 42
         let also_writer = rw(2, &[], &[42]); // also writes obj 42 — conflict!
         let conflict = ConflictDetector::conflict_type(&writer, &also_writer);
         assert_eq!(conflict, Some(DependencyType::WriteAfterWrite));
-        // Detection happened pre-execution. `also_writer` would be rejected.
-        // No state changed. Sender of tx 2 may resubmit after tx 1 finalizes.
+        assert_eq!(DependencyAnalyzer::execution_waves(&[writer, also_writer]), vec![vec![0], vec![1]]);
     }
 
     #[test]
@@ -427,6 +451,26 @@ mod tests {
         let levels = DependencyAnalyzer::parallel_execution_levels(&graph);
         assert_eq!(levels.len(), 1);
         assert_eq!(levels[0], vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn waves_equal_the_levels_of_the_full_graph() {
+        // A fixed pseudo-random mix of reads and writes over few objects.
+        let mut state = 7u32;
+        let mut next = |below: u32| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            u8::try_from((state >> 16) % below).unwrap()
+        };
+        for size in 0..60u8 {
+            let sets: Vec<ReadWriteSet> = (0..size)
+                .map(|n| {
+                    let (reads, writes) = ([next(12), next(12)], [next(12)]);
+                    rw(n, &reads[..usize::from(next(3))], &writes[..usize::from(next(2))])
+                })
+                .collect();
+            let levels = DependencyAnalyzer::parallel_execution_levels(&DependencyAnalyzer::analyze(&sets));
+            assert_eq!(DependencyAnalyzer::execution_waves(&sets), levels);
+        }
     }
 
     #[test]

@@ -3,25 +3,23 @@
 //! Unlike the rest of `aevor-execution` (which operates on `aevor-core` types in
 //! isolation), this module actually *calls into* the subsystem crates:
 //!
-//! - **`aevor-dag`** — real pre-execution conflict detection (`ConflictDetector`)
-//!   producing accept/reject decisions (`PreExecutionBatch`). Conflicting
-//!   transactions are **rejected before execution**; no state is speculatively
-//!   applied and rolled back.
+//! - **`aevor-dag`** — orders the transactions of a batch before any runs.
+//!   Those that share no object run at the same time; those that touch the same
+//!   object run one after another, in the order they were submitted.
 //! - **`aevor-crypto`** — real BLAKE3 content hashing of persisted object data.
 //! - **`aevor-storage`** — real (in-memory) object persistence via `ObjectStore`
 //!   backed by `MemoryBackend`.
 //!
 //! - **`aevor-vm`** — runs each accepted transaction's bytecode.
 //!
-//! This composes the write path: `transactions → DAG conflict rejection → execute
-//! → persist accepted writes → record rejections`, over any storage backend.
+//! This composes the write path: `transactions → waves → execute → persist writes
+//! → record failures`, over any storage backend.
 
 use aevor_core::primitives::{Address, ObjectId};
 use aevor_core::privacy::PrivacyLevel;
 use aevor_core::storage::MerkleRoot;
 use aevor_crypto::hash::Blake3Hasher;
-use aevor_dag::dependency::{ConflictDetector, ReadWriteSet};
-use aevor_dag::pre_execution::{PreExecutionBatch, PreExecutionDecision};
+use aevor_dag::dependency::{DependencyAnalyzer, ReadWriteSet};
 use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
 use aevor_vm::context::{BlockContext, TransactionContext};
@@ -33,23 +31,12 @@ use aevor_core::primitives::GasAmount;
 
 use crate::rejection::{RejectionLog, RejectionReason, RejectionRecord};
 
-/// Summary of processing one batch of transactions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BatchOutcome {
-    /// Transactions accepted (no pre-execution conflict) and executed.
-    pub accepted: usize,
-    /// Transactions rejected before execution due to a detected conflict.
-    pub rejected: usize,
-    /// Total objects written to storage across all accepted transactions.
-    pub objects_written: usize,
-}
-
 /// Summary of processing a batch where accepted transactions execute bytecode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramOutcome {
-    /// Transactions accepted (no conflict, program executed successfully).
+    /// Transactions whose program ran successfully.
     pub accepted: usize,
-    /// Transactions rejected (pre-execution conflict or failed execution).
+    /// Transactions whose execution failed.
     pub rejected: usize,
     /// Total objects written to storage across all accepted transactions.
     pub objects_written: usize,
@@ -57,7 +44,8 @@ pub struct ProgramOutcome {
     pub total_gas_used: u64,
     /// Number of non-empty programs executed on the VM.
     pub programs_executed: usize,
-    /// Object ids written by accepted transactions (for state-tree commitment).
+    /// Object ids written by accepted transactions, each once (for state-tree
+    /// commitment).
     pub written_object_ids: Vec<ObjectId>,
     /// Per-accepted-transaction execution gas, keyed by transaction hash. Lets
     /// the caller settle fees against each sender individually rather than only
@@ -71,6 +59,22 @@ pub struct ProgramOutcome {
     /// transaction that produced it, not just an unattributed pool.
     pub emitted_events: Vec<(aevor_core::primitives::Hash256, u64, u64)>,
 }
+
+/// What running one transaction produced. Nothing is stored yet.
+struct Ran {
+    ok: bool,
+    /// Whether there was a program to run.
+    executed: bool,
+    gas_used: u64,
+    tracer: aevor_vm::cross_contract::CrossContractTracer,
+    written: Vec<ObjectId>,
+    events: Vec<(u64, u64)>,
+    buffered: Vec<ObjectRecord>,
+}
+
+/// A transaction to execute: its declared objects, program, sender, value and
+/// the sender's balance.
+type Program = (ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount);
 
 /// A composed executor wiring DAG conflict detection, BLAKE3 hashing, and
 /// object storage into a single write path.
@@ -86,8 +90,8 @@ pub struct ComposedExecutor {
     /// on an nproc=1 container, where a mutex is nearly free.
     ///
     /// The lock is gone rather than made finer, because the contention it
-    /// guarded never existed: the conflict-rejection pass has already
-    /// proven the executing set pairwise disjoint. Reads go through shared
+    /// guarded never existed: the transactions of one wave are pairwise
+    /// disjoint. Reads go through shared
     /// `&ObjectStore` (its backend is `StorageBackend: Send + Sync`);
     /// writes buffer per-transaction in `GatedObjectStore` and are applied
     /// by the existing sequential final pass, which already applies writes
@@ -134,54 +138,6 @@ impl ComposedExecutor {
             privacy,
             tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
         }
-    }
-
-    /// Process a batch of transactions described by their read/write sets.
-    ///
-    /// Each transaction is checked against all previously-accepted transactions
-    /// in the batch. If it conflicts with any of them (via
-    /// `ConflictDetector::conflict_type`), it is **rejected before execution**
-    /// and recorded in the rejection log — its writes are never applied.
-    /// Otherwise it is accepted and each of its written objects is persisted.
-    ///
-    /// # Errors
-    /// Returns an error if a storage read or write fails.
-    pub fn process_batch(&mut self, txs: &[ReadWriteSet]) -> crate::ExecutionResult<BatchOutcome> {
-        let mut batch = PreExecutionBatch::default();
-        let mut accepted: Vec<&ReadWriteSet> = Vec::new();
-        let mut objects_written = 0usize;
-
-        for tx in txs {
-            let conflicts = accepted
-                .iter()
-                .any(|prior| ConflictDetector::conflict_type(prior, tx).is_some());
-
-            if conflicts {
-                batch.push(PreExecutionDecision::reject(
-                    tx.transaction,
-                    "pre-execution conflict detected",
-                ));
-                // Rejected transactions do not execute; the state root is unchanged.
-                self.rejections.record(RejectionRecord::new(
-                    tx.transaction,
-                    RejectionReason::PreExecutionConflict,
-                    MerkleRoot::EMPTY,
-                ));
-            } else {
-                batch.push(PreExecutionDecision::accept(tx.transaction));
-                accepted.push(tx);
-                for object_id in &tx.writes {
-                    self.write_object(*object_id, tx.transaction, self.owner)?;
-                    objects_written += 1;
-                }
-            }
-        }
-
-        Ok(BatchOutcome {
-            accepted: batch.accepted_count(),
-            rejected: batch.rejected_count(),
-            objects_written,
-        })
     }
 
     /// Persist (create or update) a single object written by `tx`.
@@ -549,7 +505,7 @@ impl ComposedExecutor {
     /// returned as errors.)
     pub fn process_program_batch(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
+        txs: &[Program],
         gas_limit_per_tx: GasAmount,
         block_context: &BlockContext,
         seed: [u8; 32],
@@ -581,170 +537,35 @@ impl ComposedExecutor {
     ///
     /// # Errors
     /// Same as [`Self::process_program_batch`].
-    #[allow(clippy::too_many_lines)]
     pub fn process_program_batch_and_trace(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
+        txs: &[Program],
         gas_limit_per_tx: GasAmount,
         block_context: &BlockContext,
         seed: [u8; 32],
     ) -> crate::ExecutionResult<(ProgramOutcome, aevor_vm::cross_contract::CrossContractTracer)> {
-        // PASS 1 (sequential, deterministic): pre-execution conflict rejection.
-        // A transaction conflicts with the accepted set iff any of its writes
-        // touches an accepted write or read, or any of its reads touches an
-        // accepted write (the exact `ConflictDetector` relation, aggregated).
-        // Two `HashSet`s make this O(total set size) instead of the previous
-        // O(n²) pairwise scan — the source of the superlinear slowdown on large
-        // batches. Order is preserved, so conflict *winners* are unchanged.
         use rayon::prelude::*;
-        use std::collections::HashSet;
 
-        let mut accepted_writes: HashSet<ObjectId> = HashSet::new();
-        let mut accepted_reads: HashSet<ObjectId> = HashSet::new();
-        let mut accepted: Vec<&(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)> = Vec::new();
-        let mut conflict_rejected = 0usize;
-
-        for item in txs {
-            let rw = &item.0;
-            let conflicts = rw
-                .writes
-                .iter()
-                .any(|w| accepted_writes.contains(w) || accepted_reads.contains(w))
-                || rw.reads.iter().any(|r| accepted_writes.contains(r));
-            if conflicts {
-                conflict_rejected += 1;
-                self.rejections.record(RejectionRecord::new(
-                    rw.transaction,
-                    RejectionReason::PreExecutionConflict,
-                    MerkleRoot::EMPTY,
-                ));
-            } else {
-                for w in &rw.writes {
-                    accepted_writes.insert(*w);
-                }
-                for r in &rw.reads {
-                    accepted_reads.insert(*r);
-                }
-                accepted.push(item);
+        // The order is fixed before anything runs, from the declared objects
+        // alone, so every node that runs this batch gets the same result.
+        let waves = DependencyAnalyzer::execution_waves(txs.iter().map(|tx| &tx.0));
+        let mut results: Vec<Option<(Ran, Vec<ObjectId>)>> = std::iter::repeat_with(|| None).take(txs.len()).collect();
+        for wave in waves {
+            // Nothing in a wave touches what another of the wave writes.
+            let ran: Vec<Ran> = wave
+                .par_iter()
+                .map(|&at| self.run_program(&txs[at], gas_limit_per_tx, block_context, seed))
+                .collect();
+            // Stored before the next wave starts, which may read it.
+            for (at, mut ran) in wave.into_iter().zip(ran) {
+                let written = self.store_writes(&txs[at], &mut ran)?;
+                results[at] = Some((ran, written));
             }
         }
 
-        // PASS 2a (sequential): decode each accepted program's bytecode. Empty
-        // bytecode = pure state-write (no program). A decode error fails the
-        // batch (as before).
-        let programs: Vec<Option<_>> = accepted
-            .iter()
-            .map(|(_, bytecode, _, _, _)| {
-                if bytecode.is_empty() {
-                    Ok(None)
-                } else {
-                    aevor_vm::abi::program_of(bytecode)
-                        .map(Some)
-                        .map_err(|e| crate::ExecutionError::VmFailed(format!("bytecode decode: {e}")))
-                }
-            })
-            .collect::<crate::ExecutionResult<Vec<_>>>()?;
-
-        // PASS 2b (PARALLEL): execute the accepted programs. They have disjoint
-        // read/write sets by construction, so execution is order-independent and
-        // the result is deterministic; each task uses its own interpreter. This
-        // is the micro-DAG's independent set actually running in parallel.
-        //
-        // Each transaction now executes THROUGH `execute_with_objects` (§6.4c6–
-        // c8/block) — not the plain `execute` — so bytecode genuinely reads and
-        // writes real persisted objects, gated by its own declared read/write
-        // set, with the real transaction sender for ownership, a real memory
-        // capacity, and the real current block height. This closes the gap
-        // where that whole capability existed, tested, and was completely
-        // unreachable from any real transaction.
-        //
-        // `value` and a real, deterministic per-batch entropy seed are now
-        // genuinely threaded this far (§17.214/WU-26 `ea5`/`ea9`) — `nonce`
-        // alone remains not yet threaded up the call chain (no instruction
-        // consumes it), set to an honest zero default rather than
-        // fabricated, and not claimed as wired.
-        let gas = gas_limit_per_tx;
-        let vm_config = VmConfig::default();
-        let store = &self.store;
-        let tee_slots = &self.tee_slots;
-        #[allow(clippy::type_complexity)] // one row per program, unpacked just below
-        let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>, Vec<(u64, u64)>, Vec<aevor_storage::objects::ObjectRecord>)> = programs
-            .par_iter()
-            .zip(accepted.par_iter())
-            .map(|(prog, (rw, _bytecode, sender, value, sender_balance))| match prog {
-                None => (true, false, 0u64, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new(), Vec::new()),
-                Some(program) => {
-                    // Real hardware-resource limiting (WU-08 v3b, §17.190):
-                    // held for the whole execution, not just the exact
-                    // TeeEnter/TeeExit span — conservative, but correct,
-                    // since knowing precisely when a program exits TEE
-                    // context would need instrumenting the interpreter
-                    // itself, a larger change than this unit's real,
-                    // narrow scope. A program with no TEE instruction at
-                    // all never touches this — acquire only runs for
-                    // programs that genuinely need it.
-                    let _tee_guard = program
-                        .iter()
-                        .any(aevor_vm::instructions::Instruction::requires_tee)
-                        .then(|| tee_slots.acquire());
-                    let heap = PrivateHeap::new(vm_config.max_memory_bytes);
-                    // Real value, a real deterministic per-batch entropy
-                    // seed, and the real sender balance (§17.214/WU-26
-                    // `ea5`/`ea9`/`ea4`) — `nonce` alone remains not yet
-                    // threaded this far up the call chain (no instruction
-                    // consumes it), set to an honest zero default rather
-                    // than fabricated, and not claimed as wired.
-                    let tx_context = TransactionContext {
-                        sender: *sender,
-                        nonce: aevor_core::primitives::Nonce(0),
-                        gas_limit: gas,
-                        value: *value,
-                        entropy_seed: seed,
-                        sender_balance: *sender_balance,
-                    };
-                    // No lock (ep1) — `store` is a shared `&ObjectStore`;
-                    // the gate buffers this transaction's writes and PASS 3
-                    // (below, already sequential) applies them.
-                    let mut gate = GatedObjectStore::new(store, rw);
-                    // A fresh tracer + depth guard per transaction — lazy
-                    // registration means a transaction that never calls
-                    // another contract contributes nothing, so this is
-                    // free for the overwhelming majority of transactions
-                    // that don't use CallContract at all. Merged into one
-                    // batch-level tracer after this parallel pass
-                    // completes (Subject 6 / WU-23, s6.6).
-                    let mut tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-                    tracer.begin_transaction(rw.transaction);
-                    let mut depth_guard = aevor_vm::cross_contract::CallDepthGuard::new(vm_config.max_call_depth);
-                    let mut next_call_index = 0u64;
-                    let cross_call = aevor_vm::cross_contract::CrossCallState {
-                        caller: None,
-                        current_contract: None,
-                        depth_guard: &mut depth_guard,
-                        parent: rw.transaction,
-                        next_call_index: &mut next_call_index,
-                        tracer: Some(&mut tracer),
-                    };
-                    match aevor_vm::interpreter::Interpreter::new(gas, vm_config.max_call_depth)
-                        .execute_with_objects_and_tracing(program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
-                    {
-                        // A failed transaction's writes are discarded, never
-                        // applied — strictly better than the prior direct-write
-                        // behavior (a partial write from a failing transaction
-                        // could reach the store); this is a genuine, narrow
-                        // semantic change, not merely a mechanical one.
-                        Ok(e) => (true, true, e.gas_used.0, tracer, e.written_objects, e.events, gate.into_writes()),
-                        Err(_) => (false, false, 0, aevor_vm::cross_contract::CrossContractTracer::new(), Vec::new(), Vec::new(), Vec::new()),
-                    }
-                }
-            })
-            .collect();
-
-        // PASS 3 (sequential, in accepted order): apply results deterministically
-        // — persist writes for successes; record execution failures as rejections.
         let mut outcome = ProgramOutcome {
             accepted: 0,
-            rejected: conflict_rejected,
+            rejected: 0,
             objects_written: 0,
             total_gas_used: 0,
             programs_executed: 0,
@@ -752,64 +573,133 @@ impl ComposedExecutor {
             accepted_tx_gas: Vec::new(),
             emitted_events: Vec::new(),
         };
-
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, sender, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec) {
-            batch_tracer.merge(&tracer);
-            if ok {
-                // Apply this transaction's buffered writes (ep1) — the gate
-                // no longer persists on `write()`, it buffers; this is the
-                // one place those writes actually reach `self.store`, in
-                // this pass's existing deterministic order. A node-local
-                // disk fault here is a fault this validator can recover
-                // from on restart reconstruction; making it reject a block
-                // every other validator accepted would be strictly worse,
-                // so failures are swallowed the same way this pass already
-                // treats `write_contract_code_by_id`'s own writes below.
-                for record in buffered {
-                    let _ = self.store.put(&record);
-                }
-                outcome.accepted += 1;
-                outcome.total_gas_used += gas_used;
-                outcome.accepted_tx_gas.push((rw.transaction, gas_used));
-                for (topic, data) in &events {
-                    outcome.emitted_events.push((rw.transaction, *topic, *data));
-                }
-                if executed {
-                    outcome.programs_executed += 1;
-                }
-                for object_id in &rw.writes {
-                    // A declared object the program did not write stays as it
-                    // is. Without a program, declaring the write is the write:
-                    // it stores the transaction's hash, in the sender's own
-                    // object or a new one.
-                    if !vm_written.contains(object_id) {
-                        if executed {
-                            continue;
-                        }
-                        let previous = self
-                            .store
-                            .get(object_id)
-                            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-                        if previous.is_some_and(|record| record.metadata.owner != *sender) {
-                            continue;
-                        }
-                        self.write_object(*object_id, rw.transaction, *sender)?;
-                    }
-                    outcome.objects_written += 1;
-                    outcome.written_object_ids.push(*object_id);
-                }
-            } else {
+        let mut listed = std::collections::HashSet::new();
+        // Reported in the order submitted, whatever the waves were.
+        for ((rw, ..), (ran, written)) in txs.iter().zip(results.into_iter().flatten()) {
+            batch_tracer.merge(&ran.tracer);
+            if !ran.ok {
                 outcome.rejected += 1;
                 self.rejections.record(RejectionRecord::new(
                     rw.transaction,
                     RejectionReason::ExecutionFailed,
                     MerkleRoot::EMPTY,
                 ));
+                continue;
             }
+            outcome.accepted += 1;
+            outcome.programs_executed += usize::from(ran.executed);
+            outcome.total_gas_used = outcome.total_gas_used.saturating_add(ran.gas_used);
+            outcome.accepted_tx_gas.push((rw.transaction, ran.gas_used));
+            outcome.emitted_events.extend(ran.events.iter().map(|(topic, data)| (rw.transaction, *topic, *data)));
+            outcome.objects_written += written.len();
+            outcome.written_object_ids.extend(written.into_iter().filter(|id| listed.insert(*id)));
         }
-
         Ok((outcome, batch_tracer))
+    }
+
+    /// Run one transaction against the stored objects. Its writes are kept
+    /// aside, so a failure leaves nothing behind.
+    fn run_program(
+        &self,
+        (rw, bytecode, sender, value, sender_balance): &Program,
+        gas_limit: GasAmount,
+        block_context: &BlockContext,
+        seed: [u8; 32],
+    ) -> Ran {
+        let nothing = |ok| Ran {
+            ok,
+            executed: false,
+            gas_used: 0,
+            tracer: aevor_vm::cross_contract::CrossContractTracer::new(),
+            written: Vec::new(),
+            events: Vec::new(),
+            buffered: Vec::new(),
+        };
+        if bytecode.is_empty() {
+            return nothing(true);
+        }
+        let Ok(program) = aevor_vm::abi::program_of(bytecode) else {
+            return nothing(false);
+        };
+        let vm_config = VmConfig::default();
+        // Held for the whole run: when a program leaves the TEE is not known
+        // from outside. Programs without TEE instructions never wait here.
+        let _tee_guard = program
+            .iter()
+            .any(aevor_vm::instructions::Instruction::requires_tee)
+            .then(|| self.tee_slots.acquire());
+        let heap = PrivateHeap::new(vm_config.max_memory_bytes);
+        let tx_context = TransactionContext {
+            sender: *sender,
+            // No instruction reads the nonce.
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit,
+            value: *value,
+            entropy_seed: seed,
+            sender_balance: *sender_balance,
+        };
+        let mut gate = GatedObjectStore::new(&self.store, rw);
+        let mut tracer = aevor_vm::cross_contract::CrossContractTracer::new();
+        tracer.begin_transaction(rw.transaction);
+        let mut depth_guard = aevor_vm::cross_contract::CallDepthGuard::new(vm_config.max_call_depth);
+        let mut next_call_index = 0u64;
+        let cross_call = aevor_vm::cross_contract::CrossCallState {
+            caller: None,
+            current_contract: None,
+            depth_guard: &mut depth_guard,
+            parent: rw.transaction,
+            next_call_index: &mut next_call_index,
+            tracer: Some(&mut tracer),
+        };
+        match aevor_vm::interpreter::Interpreter::new(gas_limit, vm_config.max_call_depth)
+            .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
+        {
+            Ok(done) => Ran {
+                ok: true,
+                executed: true,
+                gas_used: done.gas_used.0,
+                tracer,
+                written: done.written_objects,
+                events: done.events,
+                buffered: gate.into_writes(),
+            },
+            Err(_) => nothing(false),
+        }
+    }
+
+    /// Store what a successful transaction wrote and return the objects
+    /// changed.
+    fn store_writes(&mut self, (rw, _, sender, _, _): &Program, ran: &mut Ran) -> crate::ExecutionResult<Vec<ObjectId>> {
+        let mut changed = Vec::new();
+        if !ran.ok {
+            return Ok(changed);
+        }
+        // A disk fault here is this node's own and is repaired when it
+        // restarts; refusing a block the others accept would be worse.
+        for record in ran.buffered.drain(..) {
+            let _ = self.store.put(&record);
+        }
+        for object_id in &rw.writes {
+            // A declared object the program did not write stays as it is.
+            // Without a program, declaring the write is the write: it stores
+            // the transaction's hash, in the sender's own object or a new one.
+            if !ran.written.contains(object_id) {
+                if ran.executed {
+                    continue;
+                }
+                let previous = self
+                    .store
+                    .get(object_id)
+                    .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
+                if previous.is_some_and(|record| record.metadata.owner != *sender) {
+                    continue;
+                }
+                self.write_object(*object_id, rw.transaction, *sender)?;
+            }
+            changed.push(*object_id);
+        }
+        Ok(changed)
     }
 }
 
@@ -846,6 +736,13 @@ mod tests {
         ComposedExecutor::new(Address::from_bytes([1u8; 32]), PrivacyLevel::Public)
     }
 
+    /// Run transactions that only declare writes, all from one sender.
+    fn run_sets(exec: &mut ComposedExecutor, sets: Vec<ReadWriteSet>) -> ProgramOutcome {
+        let zero = aevor_core::primitives::Amount::ZERO;
+        let batch: Vec<Program> = sets.into_iter().map(|set| (set, vec![], Address([0xD1; 32]), zero, zero)).collect();
+        exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap()
+    }
+
     #[test]
     fn disjoint_transactions_all_accepted_and_persisted() {
         let mut exec = executor();
@@ -855,7 +752,7 @@ mod tests {
             rw(2, &[], &[20]),
             rw(3, &[], &[30]),
         ];
-        let outcome = exec.process_batch(&batch).unwrap();
+        let outcome = run_sets(&mut exec, batch);
         assert_eq!(outcome.accepted, 3);
         assert_eq!(outcome.rejected, 0);
         assert_eq!(outcome.objects_written, 3);
@@ -865,26 +762,45 @@ mod tests {
         assert!(exec.object(&obj(30)).unwrap().is_some());
     }
 
+    /// Two transactions that write one object both take effect, in the order
+    /// they were submitted.
     #[test]
-    fn write_write_conflict_rejects_second_transaction() {
+    fn writers_of_one_object_run_in_order() {
         let mut exec = executor();
-        // Both write object 10 → the second conflicts and is rejected.
-        let batch = vec![rw(1, &[], &[10]), rw(2, &[], &[10])];
-        let outcome = exec.process_batch(&batch).unwrap();
-        assert_eq!(outcome.accepted, 1);
-        assert_eq!(outcome.rejected, 1);
-        assert_eq!(outcome.objects_written, 1);
-        assert_eq!(exec.rejection_count(), 1);
+        let outcome = run_sets(&mut exec, vec![rw(1, &[], &[10]), rw(2, &[], &[10, 11]), rw(3, &[10], &[12])]);
+        assert_eq!((outcome.accepted, outcome.rejected, outcome.objects_written), (3, 0, 4));
+        assert_eq!(exec.rejection_count(), 0);
+        let record = exec.object(&obj(10)).unwrap().unwrap();
+        assert_eq!((record.data, record.metadata.version), (vec![2; 32], 1));
+        // Shipped once, however often it was written.
+        assert_eq!(outcome.written_object_ids, vec![obj(10), obj(11), obj(12)]);
+        let order: Vec<_> = outcome.accepted_tx_gas.iter().map(|(hash, _)| *hash).collect();
+        assert_eq!(order, vec![tx(1), tx(2), tx(3)]);
     }
 
+    /// Each run sees what the one before it stored, and a failed one leaves
+    /// nothing behind for the next.
     #[test]
-    fn read_write_conflict_is_detected() {
+    fn calls_on_one_object_see_each_others_writes() {
+        use aevor_vm::bytecode::BytecodeCodec;
+        use aevor_vm::instructions::Instruction::{Add, Div, Ld, ObjRead, ObjWrite};
         let mut exec = executor();
-        // tx1 writes obj 5; tx2 reads obj 5 → read-after-write conflict → tx2 rejected.
-        let batch = vec![rw(1, &[], &[5]), rw(2, &[5], &[])];
-        let outcome = exec.process_batch(&batch).unwrap();
-        assert_eq!(outcome.accepted, 1);
-        assert_eq!(outcome.rejected, 1);
+        let word = |n: u8| Ld(u64::from_be_bytes([n; 8]));
+        let id = [word(10), word(10), word(10), word(10)];
+        let store = |value: u64| BytecodeCodec::encode(&[&[Ld(value)][..], &id, &[ObjWrite]].concat());
+        let increment = BytecodeCodec::encode(&[&id[..], &[ObjRead, Ld(1), Add], &id, &[ObjWrite]].concat());
+        let fails = BytecodeCodec::encode(&[&[Ld(99)][..], &id, &[ObjWrite, Ld(1), Ld(0), Div]].concat());
+        let zero = aevor_core::primitives::Amount::ZERO;
+        let owner = Address([0xD4; 32]);
+        let batch: Vec<Program> = [store(5), increment.clone(), fails, increment.clone(), vec![0xFF], increment]
+            .into_iter()
+            .zip(1u8..)
+            .map(|(code, n)| (rw(n, &[], &[10]), code, owner, zero, zero))
+            .collect();
+        let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
+        assert_eq!((out.accepted, out.rejected), (4, 2));
+        assert_eq!(exec.object(&obj(10)).unwrap().unwrap().data, 8u64.to_be_bytes());
+        assert_eq!(out.written_object_ids, vec![obj(10)]);
     }
 
     #[test]
@@ -892,7 +808,7 @@ mod tests {
         let mut exec = executor();
         // Many transactions reading the same object — read-read sharing is safe.
         let batch = vec![rw(1, &[7], &[]), rw(2, &[7], &[]), rw(3, &[7], &[])];
-        let outcome = exec.process_batch(&batch).unwrap();
+        let outcome = run_sets(&mut exec, batch);
         assert_eq!(outcome.accepted, 3);
         assert_eq!(outcome.rejected, 0);
         assert_eq!(outcome.objects_written, 0);
@@ -901,9 +817,9 @@ mod tests {
     #[test]
     fn updating_same_object_across_batches_increments_version() {
         let mut exec = executor();
-        exec.process_batch(&[rw(1, &[], &[42])]).unwrap();
+        run_sets(&mut exec, vec![rw(1, &[], &[42])]);
         let v0 = exec.object(&obj(42)).unwrap().unwrap().metadata.version;
-        exec.process_batch(&[rw(2, &[], &[42])]).unwrap();
+        run_sets(&mut exec, vec![rw(2, &[], &[42])]);
         let v1 = exec.object(&obj(42)).unwrap().unwrap().metadata.version;
         assert_eq!(v0, 0);
         assert_eq!(v1, 1);
@@ -912,7 +828,7 @@ mod tests {
     #[test]
     fn content_hash_is_real_blake3_of_data() {
         let mut exec = executor();
-        exec.process_batch(&[rw(9, &[], &[99])]).unwrap();
+        run_sets(&mut exec, vec![rw(9, &[], &[99])]);
         let record = exec.object(&obj(99)).unwrap().unwrap();
         // Recompute the expected BLAKE3 hash of the stored data.
         let mut hasher = Blake3Hasher::new();
@@ -1000,23 +916,6 @@ mod tests {
         assert_eq!(out.objects_written, 0);
         // No state committed for the failed transaction.
         assert!(exec.object(&obj(10)).unwrap().is_none());
-    }
-
-    #[test]
-    fn program_batch_rejects_conflicts_before_execution() {
-        use aevor_vm::bytecode::BytecodeCodec;
-        use aevor_vm::instructions::Instruction::{Add, Ld};
-        let mut exec = executor();
-        let prog = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
-        // Both write object 10 → second conflicts, rejected before executing.
-        let batch = vec![
-            (rw(1, &[], &[10]), prog.clone(), Address([0xD4; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-            (rw(2, &[], &[10]), prog.clone(), Address([0xD5; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-        ];
-        let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
-        assert_eq!(out.accepted, 1);
-        assert_eq!(out.rejected, 1);
-        assert_eq!(out.programs_executed, 1); // only the accepted one ran
     }
 
     #[test]

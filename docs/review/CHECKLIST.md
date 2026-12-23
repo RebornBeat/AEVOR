@@ -28,7 +28,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 | Step | Work | Item | Design |
 |---|---|---|---|
-| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42 | `29` §1.5 |
+| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50 | `29` §1.5 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.7 |
 | 2 | Lane key made inside the enclave; one certifying group | P-4, R-43 | `29` §1.6–1.7 |
 | 3 | Reads carry versions | P-3a | `29` §1.5 |
@@ -40,6 +40,38 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
 | 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps | P-6, P-10, P-2, T-3 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure | R-41 | `BENCHMARK_LEDGER.md` |
+
+### 0.0.1 Review coverage: the review is NOT finished
+Reopened 2026-12-23 at the owner's request. It had been called done, and starting on the fixes turned up R-48, R-49 and R-50, which it had
+missed. **No further fixes until every row is ☑.** ☑ means every line was read against `29`, not searched. ◐ means part, named in the last column.
+
+| Crate | Files | Code lines | Test lines | Read | Notes |
+|---|---|---|---|---|---|
+| `aevor-api` | 14 | 3,105 | 2,812 | ☐ |  |
+| `aevor-bridge` | 11 | 422 | 411 | ☐ |  |
+| `aevor-cli` | 14 | 2,346 | 899 | ☐ |  |
+| `aevor-client` | 10 | 1,902 | 604 | ☐ |  |
+| `aevor-config` | 10 | 1,517 | 613 | ☐ |  |
+| `aevor-consensus` | 13 | 1,846 | 1,719 | ☐ |  |
+| `aevor-core` | 19 | 7,583 | 2,475 | ☐ |  |
+| `aevor-crypto` | 20 | 3,464 | 1,268 | ☐ |  |
+| `aevor-dag` | 11 | 1,520 | 1,391 | ☐ |  |
+| `aevor-execution` | 13 | 1,933 | 1,570 | ☐ |  |
+| `aevor-faucet` | 10 | 1,093 | 390 | ☐ |  |
+| `aevor-governance` | 11 | 488 | 535 | ☐ |  |
+| `aevor-ir` | 5 | 1,162 | 679 | ☐ |  |
+| `aevor-metrics` | 12 | 753 | 519 | ☐ |  |
+| `aevor-move` | 11 | 472 | 365 | ☐ |  |
+| `aevor-network` | 15 | 1,755 | 975 | ☐ |  |
+| `aevor-ns` | 11 | 810 | 477 | ☐ |  |
+| `aevor-security` | 11 | 777 | 802 | ☐ |  |
+| `aevor-storage` | 13 | 2,020 | 1,048 | ☐ |  |
+| `aevor-tee` | 21 | 3,892 | 2,184 | ☐ |  |
+| `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
+| `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
+| `aevor-zk` | 3 | 308 | 93 | ☐ |  |
+| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–1660, `network/mod.rs` |
+| Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
 
@@ -161,7 +193,7 @@ Languages (L-1 to L-6) do not depend on these steps.
   3,600 transactions a second on one thread and no more on four (2-core laptop, 3 noisy runs), which is R-42, not a limit of PoU.
   Fund the real senders, require that every transaction ran, add a small check to the normal tests. A trial repair is in a git stash.
   **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23).
-- ☐ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
+- ☑ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
   do not speed up production. Check once, in parallel, keeping the order. Transfers, staking and deployments also check one at a time.
 - ☐ **R-43 Certificates are asked to prevent double lanes, which a draw of verifiers cannot do** (`29` §1.6). If 30% of a platform's
   validators cheat, one draw of 64 can approve two lanes 15–25% of the time. `Verifiers::are_enough` also accepts two different groups that may share
@@ -169,12 +201,32 @@ Languages (L-1 to L-6) do not depend on these steps.
   checkpoint (`29` §1.7). **Before P-3e.**
 - ☐ **R-44 Each round copies, hashes and saves whole account tables** (`on_trial`, `ledger_digest`, `persist_state_blob`), so cost
   grows with the number of accounts, not the number of transactions. Work on changed accounts only.
-- ☐ **R-45 A cheating validator can get its slashed stake back.** The whole penalty is paid to whoever reports it, so a validator that
+- ☑ **R-45 A cheating validator can get its slashed stake back.** The whole penalty is paid to whoever reports it, so a validator that
   reports itself from another account loses nothing. Stake being withdrawn is not slashed either (`apply_slashing_evidence` reads only
   `stakes`), so it can ask to withdraw first. Pay the reporter a small part, destroy the rest, and slash stake that is still unbonding.
-- ☐ **R-46 A contract serves one call per lane.** Two transactions in a lane that touch the same object, one writing: the second is dropped as
+- ☑ **R-46 A contract serves one call per lane.** Two transactions in a lane that touch the same object, one writing: the second is dropped as
   failed and its nonce is spent (`process_program_batch_and_trace`, PASS 1). Users of a busy contract see random failures. Run them one after
   the other in the lane's order, and keep running unrelated ones in parallel.
+- ☐ **R-48 Programs can run without being paid for.** Found 2026-12-23 while fixing R-46. A program that fails pays
+  nothing; a sender who can cover only the base cost runs a full program and pays nothing, because `settle_and_advance`
+  skips a debit that fails; the gas limit the sender signed is ignored (every program gets 1,000,000). Fix: a program gets
+  the smallest of the signed limit, the node's limit and what the sender can pay; that much is reserved; failed runs
+  pay for the gas they used.
+- ☐ **R-49 Failed programs look confirmed.** `BatchApplied::tx_hashes` lists every valid transaction, so a call that
+  failed is attested and reported as included. Fix: only successful ones; the others go to `failed`.
+- ☐ **R-50 A contract can read `TxValue` but the money is never moved to it.** To check: whether anything debits it; a contract that
+  trusts it can be cheated.
+- ☐ **R-51 A forged message can keep validators from producing.** `RoundDriver::handle` trusts a proposal for a later height by the name
+  in it, without checking its signature (`Message::Proposal(p) => set.contains(&p.proposer)`). It sets `behind`, and a node that is behind does
+  not produce. Votes, lanes and verdicts are checked. `bind_secure` admits only holders of known keys, so the attacker has to be one of them, not a stranger.
+  Found by reading `rounds.rs` 1–1294.
+- ☐ **R-52 One validator can stop all certificates.** The verdict table has room for 4 lanes per validator, first come first served. A
+  validator that signs verdicts on invented lanes fills it, and verdicts on real lanes are dropped. Limit it per verifier. The checkpoint design (P-3)
+  must not inherit this or R-51.
+- ☐ **R-53 Two weak checks on a lane's changes.** `contract_code_commitment` hashes code of any length without its length, so different lists can
+  give the same hash; `conservation_holds` uses the rounded `total` instead of the exact `holds()`.
+- ☐ **R-54 The engine still carries a security level and a finality committee** (`security_level`, `ConsensusEngine`, `CommitteeMember`, `finalize_block`),
+  from `6d0eb1d`. Levels are information only (D3). Remove with P-9 and T-3.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
 - ☐ **T-1–T-5 Tests that enforce the old design** (Part D). T-1 votes. T-2 one shared starting state (`lane_not_forking_from_round_base_is_rejected`
@@ -1051,7 +1103,7 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | Test | Decision |
 |---|---|
 | `full_pipeline_wallet_to_finality` | Its last part finalizes by security level with BLS; cut that part |
-| `conflicting_transactions_are_rejected`, and `write_write_conflict_rejects_second_transaction`, `read_write_conflict_is_detected`, `program_batch_rejects_conflicts_before_execution` in `aevor-execution` | **Enforce the fault in R-46.** Become: both run, in order |
+| ☑ Done with R-46: `conflicting_transactions_are_rejected`, and `write_write_conflict_rejects_second_transaction`, `read_write_conflict_is_detected`, `program_batch_rejects_conflicts_before_execution` in `aevor-execution` | **Enforce the fault in R-46.** Become: both run, in order |
 | `two_independent_nodes_converge_to_identical_state`, `independent_nodes_settle_identically_same_rules_same_result` | Keep: the same input gives the same result |
 
 ### D.1 By file

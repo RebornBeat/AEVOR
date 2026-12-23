@@ -1,5 +1,10 @@
 # AEVOR — Remediation Changelog
 
+- **MILESTONE 128 — three live defects fixed; the review reopened (2026-12-23).** R-46: transactions that touch the same object run one after another
+  instead of being refused (`DependencyAnalyzer::execution_waves`; the `pre_execution` module that refused them is gone). R-45: slashing reaches stake being
+  withdrawn, the reporter gets a tenth, the rest goes to an address nobody holds (`PROTOCOL_RULES_VERSION` 13). R-42: signatures are checked once, in parallel. Also: one account can
+  stake several times in one lane, and contracts see the real chain id instead of mainnet's. The review had been called finished and was not: see CHECKLIST §0.0.1 for what has
+  been read, and R-48 to R-54 for what it has found so far.
 - **MILESTONE 127 — review finished (2026-12-23), documents only.** The whole checklist history and the 183 tests that touch consensus were read; each has a verdict in `CHECKLIST.md` Part D. New: R-45 (a cheat can get its slashed stake back), R-46 (a contract serves one call per lane), R-47 (three unused copies of lane checking), P-15 (which part of the node must run inside the TEE), G-24–G-31. `29` §1.5–1.6 now say what a call must declare and what belongs inside the TEE.
 - **MILESTONE 126 — one design document, one checklist, no code changed (2026-12-23).** `33` is folded into `29`, `34` and its generator into `CHECKLIST.md`, which now also lists every test by module with its items and design section; the checklist's history moved to `CHECKLIST_REVIEW_ARCHIVE.md`. `29` no longer says the code is the design. New finding (P-4, R-43): lanes are signed with a key kept outside the TEE, so two copies of the accepted code could each produce a genuine lane for one position, and a certificate from a random draw of verifiers cannot rule that out. The design is a lane key that exists only inside the enclave (`29` §1.6). References to `33` and `34` in older entries mean those sections.
 

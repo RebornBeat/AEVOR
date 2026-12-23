@@ -662,10 +662,9 @@ mod tests {
     }
 
     #[test]
-    fn conflict_rejection_still_applies_inside_the_enclave() {
+    fn transactions_on_one_object_all_run_inside_the_enclave() {
         let mut ex = executor();
-        // Both transactions write object 1 — the second must be rejected
-        // before execution, exactly as on the non-attested path.
+        // Both name object 1, so the second runs after the first.
         let txs = vec![
             (rw(&[1]), Vec::new(), Address([0xB1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
             (rw(&[1]), Vec::new(), Address([0xB2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
@@ -673,8 +672,7 @@ mod tests {
         let out = ex
             .execute_attested(&txs, gas(), [9u8; 32], &block_context())
             .expect("attested execution");
-        assert_eq!(out.outcome.accepted, 1);
-        assert_eq!(out.outcome.rejected, 1);
+        assert_eq!((out.outcome.accepted, out.outcome.rejected), (2, 0));
     }
 
     #[test]

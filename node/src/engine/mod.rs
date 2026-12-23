@@ -665,6 +665,10 @@ pub struct StateDelta {
     /// [`Self::unbonding_commitment`], the same pattern as every other
     /// field here.
     pub unbondings: Vec<(Address, u128, u64)>,
+    /// Stake already being withdrawn that a slash took, as
+    /// `(address, amount, release_height)`.
+    #[serde(default)]
+    pub unbonding_cuts: Vec<(Address, u128, u64)>,
 }
 
 impl StateDelta {
@@ -694,15 +698,18 @@ impl StateDelta {
         h.finalize().0 .0
     }
 
-    /// BLAKE3 commitment over unbonding entries (C-21) — same pattern as
-    /// every other commitment here.
+    /// BLAKE3 commitment over new withdrawals and what slashing took from
+    /// existing ones.
     #[must_use]
-    pub fn unbonding_commitment(unbondings: &[(Address, u128, u64)]) -> [u8; 32] {
+    pub fn unbonding_commitment(unbondings: &[(Address, u128, u64)], cuts: &[(Address, u128, u64)]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        for (addr, amount, release_height) in unbondings {
-            h.update(&addr.0);
-            h.update(&amount.to_le_bytes());
-            h.update(&release_height.to_le_bytes());
+        for rows in [unbondings, cuts] {
+            h.update(&(rows.len() as u64).to_le_bytes());
+            for (addr, amount, release_height) in rows {
+                h.update(&addr.0);
+                h.update(&amount.to_le_bytes());
+                h.update(&release_height.to_le_bytes());
+            }
         }
         h.finalize().0 .0
     }
@@ -785,11 +792,9 @@ impl StateDelta {
         // `stakes` (reflected as a negative `stake_delta` above); adding it
         // here is what cancels that decrease, the same cancellation
         // relationship `settled_fees` has to a fee-driven balance decrease.
-        let unbonding_delta: i128 = self
-            .unbondings
-            .iter()
-            .map(|(_, amount, _)| i128::try_from(*amount).unwrap_or(i128::MAX))
-            .sum();
+        let sum = |rows: &[(Address, u128, u64)]| rows.iter().fold(0u128, |t, (_, amount, _)| t.saturating_add(*amount));
+        let (escrowed, cut) = (sum(&self.unbondings), sum(&self.unbonding_cuts));
+        let unbonding_delta = i128::try_from(escrowed).unwrap_or(i128::MAX) - i128::try_from(cut).unwrap_or(i128::MAX);
         // A fee payment shows up as a NEGATIVE Δbalance for the sender (value
         // leaving the tracked balance/stake space into validator_reward,
         // which this function never sees) — so the fee-collected term must
@@ -805,7 +810,7 @@ impl StateDelta {
         // issuance are outflows. The unbonding entries are newly-escrowed
         // value (outflow from stake, already counted above) — inflow here.
         account(settled_fees, issuance, &mut acc);
-        account(u128::try_from(unbonding_delta).unwrap_or(0), 0, &mut acc);
+        account(escrowed, cut, &mut acc);
         let (inflow, outflow) = (acc.0, acc.1);
         let saturated = acc.2
             || inflow.checked_add(outflow).is_none();
@@ -1080,7 +1085,14 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 12; // 12: a lane commits to deployments and failures; code pays a fee
+pub const PROTOCOL_RULES_VERSION: u32 = 13; // 13: slashing reaches stake being withdrawn and destroys most of it
+
+/// Where slashed stake goes. No key can produce this address, so what it holds
+/// is out of circulation, and anyone can see how much that is.
+pub const BURN_ADDRESS: Address = Address([0; 32]);
+
+/// The reporter of an offence earns one part in this many of the penalty.
+const REPORTER_SHARE: u128 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -2128,7 +2140,6 @@ mod code_registry_wiring_tests {
 struct BatchApplied {
     accepted: usize,
     rejected: usize,
-    bad_signature: usize,
     written_object_ids: Vec<ObjectId>,
     tx_hashes: Vec<Hash256>,
     /// `(tx_hash, sender)` pairs, parallel to `tx_hashes` (same source, same
@@ -2161,13 +2172,22 @@ struct BatchApplied {
 enum StakingTxResult {
     Accepted {
         addr: Address,
-        resulting_stake: u128,
         /// The validator this stake now delegates its weight to (§17.164),
         /// or `None` for a plain self-stake.
         delegated_to: Option<Address>,
     },
-    BadSignature,
     Rejected,
+}
+
+/// The transactions whose signature, sender and hash are genuine, in their
+/// order, and how many were not. Checking signatures is most of the work of
+/// building a lane, so it is done once, on every core.
+fn correctly_signed(txs: Vec<SignedTransaction>) -> (Vec<SignedTransaction>, usize) {
+    use rayon::prelude::*;
+    let submitted = txs.len();
+    let genuine: Vec<SignedTransaction> = txs.into_par_iter().filter(verify_transaction).collect();
+    let bad = submitted - genuine.len();
+    (genuine, bad)
 }
 
 /// Real, per-transaction result of a Deploy transaction (Subject 6 / WU-23,
@@ -2178,7 +2198,6 @@ enum StakingTxResult {
 #[derive(Debug)]
 enum DeployTxResult {
     Accepted { address: Address },
-    BadSignature,
     Rejected,
 }
 
@@ -2189,7 +2208,6 @@ enum DeployTxResult {
 #[derive(Debug)]
 enum UpgradeTxResult {
     Accepted { address: Address },
-    BadSignature,
     Rejected,
 }
 
@@ -3497,22 +3515,22 @@ impl NodeEngine {
             // `derive_address` for Ed25519, the only scheme a producer
             // signs with today).
             let offender_addr = aevor_core::primitives::PublicKey(e.offender.0).to_address();
-            let current_stake = self.stake_of(offender_addr);
-            let mut penalty = policy.compute(e.evidence_type, current_stake);
+            let mut penalty = policy.compute(e.evidence_type, self.stake_of(offender_addr));
             penalty.offender = e.offender; // compute() leaves a zero placeholder; the real id is in the evidence
-            // Actually remove the slashed amount from the offender's real
-            // stake — capped at what they actually have (a slash can never
-            // take more than exists, the same principle Self::unstake
-            // already enforces for withdrawals).
             if penalty.slash_amount > Amount::ZERO {
-                let actual_slash = Amount(penalty.slash_amount.0.min(current_stake.0));
-                let remaining = Amount(current_stake.0.saturating_sub(actual_slash.0));
+                let remaining = self.stake_of(offender_addr).saturating_sub(penalty.slash_amount);
                 if remaining == Amount::ZERO {
                     self.stakes.remove(&offender_addr);
                 } else {
                     self.stakes.insert(offender_addr, remaining);
                 }
-                penalty.slash_amount = actual_slash; // report what was genuinely removed, not the uncapped theoretical figure
+            }
+            // Stake that is being withdrawn is still at risk, or an offender
+            // could escape by asking for it back first.
+            for (_, held, _) in self.unbonding.iter_mut().filter(|(a, ..)| *a == offender_addr) {
+                let cut = policy.compute(e.evidence_type, *held).slash_amount;
+                *held = held.saturating_sub(cut);
+                penalty.slash_amount = penalty.slash_amount.saturating_add(cut);
             }
             let severity = SeverityClassifier::classify(e.evidence_type);
             self.slashing_history.record(SlashingRecord {
@@ -3534,6 +3552,7 @@ impl NodeEngine {
         }
         if !evidence.is_empty() {
             Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+            Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
             Self::persist_state_blob(&mut self.executor, b"slashing_history", &self.slashing_history);
         }
         penalties
@@ -3713,7 +3732,6 @@ impl NodeEngine {
         delegations: &[(Address, Address)],
         nonces: &[(Address, u64)],
         contract_code: &[(ObjectId, Vec<u8>, Address)],
-        unbondings: &[(Address, u128, u64)],
     ) -> usize {
         let mut stored = 0usize;
         for (object_id, data, owner, privacy_level, version) in objects {
@@ -3762,21 +3780,6 @@ impl NodeEngine {
                 self.tx_nonces.insert(*account, *new_nonce);
             }
         }
-        // C-21: without this, a verifier's own `self.unbonding` never
-        // learns of another producer's unstake at all — its commitment was
-        // being checked (bound to the attestation) but never actually
-        // applied, which is the exact gap this addition closes. Pushed,
-        // not merged/deduped, matching how these are genuinely new escrow
-        // entries this batch created (the same reasoning
-        // `StateDelta::conservation_report`'s own unbonding handling
-        // already uses) — this function's callers are trusted not to
-        // re-apply the same lane twice, the same trust every other field
-        // here already extends to its own callers.
-        for (account, amount, release_height) in unbondings {
-            if self.sharding.owns_account(account) {
-                self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
-            }
-        }
         // Deliberately NOT gated by sharding (§17.182) — this is the fix,
         // not an oversight. Confirmed real bug this closes: without it, a
         // validator that did not itself process a `Deploy` transaction
@@ -3817,6 +3820,46 @@ impl NodeEngine {
             Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
         }
         stored
+    }
+
+    /// Record another lane's new withdrawals and what slashing took from
+    /// existing ones.
+    fn apply_unbondings(&mut self, new: &[(Address, u128, u64)], cuts: &[(Address, u128, u64)]) {
+        if new.is_empty() && cuts.is_empty() {
+            return;
+        }
+        for (account, amount, release_height) in cuts {
+            let mut left = *amount;
+            for (_, held, _) in self.unbonding.iter_mut().filter(|(a, _, at)| a == account && at == release_height) {
+                let taken = left.min(held.0);
+                held.0 -= taken;
+                left -= taken;
+            }
+        }
+        for (account, amount, release_height) in new {
+            if self.sharding.owns_account(account) {
+                self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
+            }
+        }
+        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
+    }
+
+    /// Whether the withdrawals named really hold what `cuts` takes from them.
+    fn cuts_are_covered(&self, cuts: &[(Address, u128, u64)]) -> bool {
+        let mut wanted: std::collections::HashMap<(Address, u64), u128> = std::collections::HashMap::new();
+        for (account, amount, release_height) in cuts {
+            let total = wanted.entry((*account, *release_height)).or_default();
+            *total = total.saturating_add(*amount);
+        }
+        wanted.iter().all(|((account, release_height), amount)| {
+            !self.sharding.owns_account(account)
+                || self
+                    .unbonding
+                    .iter()
+                    .filter(|(a, _, at)| a == account && at == release_height)
+                    .fold(0u128, |t, (_, held, _)| t.saturating_add(held.0))
+                    >= *amount
+        })
     }
 
     /// The fee market of a subnet, at the base fee this node last `stored` or
@@ -4003,7 +4046,7 @@ impl NodeEngine {
             }
             let amount = tx.transaction.value;
             let Ok(recipient) = <[u8; 32]>::try_from(tx.transaction.payload.as_slice()) else { continue };
-            if amount == Amount::ZERO || self.costs_too_much(&tx) || !verify_transaction(&tx) {
+            if amount == Amount::ZERO || self.costs_too_much(&tx) {
                 continue;
             }
             let fee = u128::from(Self::tx_intrinsic_gas(&tx)).saturating_mul(u128::from(base_fee));
@@ -4617,6 +4660,7 @@ impl NodeEngine {
     ///
     /// [`finalize_block`]: NodeEngine::finalize_block
     pub fn process_block(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BlockOutcome> {
+        let (txs, bad_signature) = correctly_signed(txs);
         // Abuse guard: drop transactions whose senders cannot cover their fee.
         // Shard-aware execution: a sharded validator executes only the
         // transactions it coordinates (monolithic executes all).
@@ -4624,7 +4668,6 @@ impl NodeEngine {
         let (affordable, meta, insufficient_funds) = self.affordability_filter(txs);
 
         let applied = self.verify_execute_commit(affordable)?;
-        let bad_signature = applied.bad_signature;
         let accepted = applied.accepted;
         let rejected = applied.rejected;
         let accepted_tx_hashes = applied.tx_hashes;
@@ -4741,18 +4784,15 @@ impl NodeEngine {
     fn apply_staking_transactions(
         &mut self,
         txs: Vec<SignedTransaction>,
-    ) -> (Vec<SignedTransaction>, Vec<(Hash256, StakingTxResult)>) {
+    ) -> (Vec<SignedTransaction>, Vec<(Hash256, StakingTxResult)>, Amount) {
         let mut passthrough = Vec::with_capacity(txs.len());
         let mut staking_results = Vec::new();
+        let mut burned = Amount::ZERO;
         for tx in txs {
             match tx.transaction.tx_type {
                 aevor_core::transaction::TransactionType::Stake
                 | aevor_core::transaction::TransactionType::Unstake => {
                     let hash = tx.transaction.hash;
-                    if !verify_transaction(&tx) {
-                        staking_results.push((hash, StakingTxResult::BadSignature));
-                        continue;
-                    }
                     let sender = tx.transaction.sender;
                     let amount = tx.transaction.value;
                     // §17.164: a Stake transaction's payload selects
@@ -4788,17 +4828,13 @@ impl NodeEngine {
                     match result {
                         Ok(()) => staking_results.push((
                             hash,
-                            StakingTxResult::Accepted { addr: sender, resulting_stake: self.stake_of(sender).0, delegated_to },
+                            StakingTxResult::Accepted { addr: sender, delegated_to },
                         )),
                         Err(_) => staking_results.push((hash, StakingTxResult::Rejected)),
                     }
                 }
                 aevor_core::transaction::TransactionType::Slash => {
                     let hash = tx.transaction.hash;
-                    if !verify_transaction(&tx) {
-                        staking_results.push((hash, StakingTxResult::BadSignature));
-                        continue;
-                    }
                     // The signature proves who is REPORTING — never who the
                     // offender is. That identity is independently bound
                     // into each attestation's own signed body (see
@@ -4811,50 +4847,31 @@ impl NodeEngine {
                     };
                     match self.submit_verified_slashing_evidence(evidence) {
                         Ok(penalties) => {
-                            // C-35 (option a — reporter credit, decided under
-                            // the owner's continue-with-all against the staged
-                            // recommendation): the slashed amount must land
-                            // SOMEWHERE consensus-visible, or the delta ships
-                            // a stake decrease with no compensating inflow
-                            // and every verifier's conservation check
-                            // correctly rejects it — the removed value would
-                            // have vanished (a silent burn the formula cannot
-                            // see; confirmed live: conservation total=-500 on
-                            // a 500-nano slash). The slash REWARD goes to the
-                            // reporter: −penalty stake / +penalty balance
-                            // cancels exactly, with no new attested-body term
-                            // and no new conservation-formula term. Credited
-                            // HERE, inside the interception, so Fix 2's
-                            // balance merge ships the reporter's new absolute
-                            // balance in this same batch's delta — and on the
-                            // verifier, applying the delta reproduces both
-                            // sides of the cancellation identically.
+                            // The reporter earns a small share and the rest is
+                            // destroyed, so an offender that reports itself
+                            // still loses nearly all of it.
                             let reporter_addr = aevor_crypto::agility::derive_address(&tx.transaction.sender_public_key);
-                            let mut reward = Amount::ZERO;
+                            let mut taken = Amount::ZERO;
                             for penalty in &penalties {
-                                reward = Amount(reward.0.saturating_add(penalty.slash_amount.0));
+                                taken = taken.saturating_add(penalty.slash_amount);
                                 let offender_addr = aevor_core::primitives::PublicKey(penalty.offender.0).to_address();
                                 staking_results.push((
                                     hash,
                                     StakingTxResult::Accepted {
                                         addr: offender_addr,
-                                        resulting_stake: self.stake_of(offender_addr).0,
                                         delegated_to: None,
                                     },
                                 ));
                             }
-                            if reward != Amount::ZERO {
+                            if taken != Amount::ZERO {
+                                let reward = Amount(taken.0 / REPORTER_SHARE);
+                                burned = burned.saturating_add(taken.saturating_sub(reward));
                                 let entry = self.balances.entry(reporter_addr).or_insert(Amount::ZERO);
-                                // u128::MAX nano ≈ 3.4e29 AVR — unreachable in
-                                // practice; if it ever saturates, the producer's
-                                // own seal-time conservation self-check screams
-                                // pre-broadcast (fail-loud backstop, not silent).
-                                *entry = Amount(entry.0.saturating_add(reward.0));
+                                *entry = entry.saturating_add(reward);
                                 staking_results.push((
                                     hash,
                                     StakingTxResult::Accepted {
                                         addr: reporter_addr,
-                                        resulting_stake: self.stake_of(reporter_addr).0,
                                         delegated_to: None,
                                     },
                                 ));
@@ -4866,7 +4883,7 @@ impl NodeEngine {
                 _ => passthrough.push(tx),
             }
         }
-        (passthrough, staking_results)
+        (passthrough, staking_results, burned)
     }
 
     /// Intercept `TransactionType::Deploy` before the general bytecode-
@@ -4897,10 +4914,6 @@ impl NodeEngine {
                 continue;
             }
             let hash = tx.transaction.hash;
-            if !verify_transaction(&tx) {
-                deploy_results.push((hash, DeployTxResult::BadSignature));
-                continue;
-            }
             let sender = tx.transaction.sender;
             // Empty payload or bytecode that doesn't even decode is
             // rejected here, at admission — the same principle
@@ -4960,10 +4973,6 @@ impl NodeEngine {
                 continue;
             }
             let hash = tx.transaction.hash;
-            if !verify_transaction(&tx) {
-                upgrade_results.push((hash, UpgradeTxResult::BadSignature));
-                continue;
-            }
             let sender = tx.transaction.sender;
             // Payload must be at least the 32-byte target address, plus
             // bytecode that genuinely decodes — same admission-time
@@ -4995,72 +5004,27 @@ impl NodeEngine {
         (passthrough, upgrade_results)
     }
 
-    /// Shared core: signature gate → DAG conflict rejection → VM execution →
+    /// Shared core for transactions already checked by [`correctly_signed`]:
+    /// order those that touch the same object → VM execution →
     /// commit written objects into the state tree. Used by both the full path
     /// (`process_block`) and the producing side of the attested path
     /// (`produce_attested_batch`) so there is a single execution codepath.
     fn verify_execute_commit(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BatchApplied> {
-        // Signature verification is the producer's bottleneck and is embarrassingly
-        // parallel (each transaction is independent). Verify across all cores via
-        // the global work-stealing pool (sized to the host by `compute`), while
-        // PRESERVING ORDER so the downstream conflict-rejection winners are
-        // identical to the sequential path. On one core this is equivalent; on
-        // many cores it scales the bottleneck with the hardware.
-        use rayon::prelude::*;
-        // Carries the real sender (§6.4c6/c7) alongside the read/write set and
-        // bytecode — previously discarded here, which is exactly why every
-        // transaction that reached `process_program_batch` lost its real
-        // ownership information and the VM's object-access wiring (m79–m84)
-        // was unreachable from any real transaction despite being fully built
-        // and tested inside `aevor-vm` itself.
-        //
-        // `balances` is captured by shared reference into this parallel
-        // closure for `ea4` (§17.214/WU-26) — safe as a read-only snapshot
-        // taken once before any transaction in this batch executes, per
-        // the exact reasoning in `TransactionContext::sender_balance`'s
-        // own doc (no transaction mutates another address's balance as a
-        // side effect in this codebase's current design).
-        let balances = &self.balances;
-        #[allow(clippy::type_complexity)] // one row per transaction, used only below
-        let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount, Amount)>> = txs
-            .into_par_iter()
+        // A program sees its sender's balance as it was before the batch.
+        let valid: Vec<(ReadWriteSet, Vec<u8>, Address, Amount, Amount)> = txs
+            .into_iter()
             .map(|tx| {
-                if verify_transaction(&tx) {
-                    Some((
-                        read_write_set_of(&tx.transaction),
-                        tx.transaction.payload,
-                        tx.transaction.sender,
-                        // Real value, not a placeholder (§17.214/WU-26 `ea5` —
-                        // this exact hardcoded-zero gap was found and closed
-                        // this pass): `TxValue` would otherwise silently read
-                        // 0 for every real transaction regardless of what it
-                        // actually declared.
-                        tx.transaction.value,
-                        // Real sender balance (§17.214/WU-26 `ea4`), not a
-                        // placeholder either.
-                        balances.get(&tx.transaction.sender).copied().unwrap_or(Amount::ZERO),
-                    ))
-                } else {
-                    None
-                }
+                let sender = tx.transaction.sender;
+                (read_write_set_of(&tx.transaction), tx.transaction.payload, sender, tx.transaction.value, self.balance_of(sender))
             })
             .collect();
-        let mut valid: Vec<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount, Amount)> =
-            Vec::with_capacity(checked.len());
-        let mut bad_signature = 0usize;
-        for c in checked {
-            match c {
-                Some(v) => valid.push(v),
-                None => bad_signature += 1,
-            }
-        }
 
         // The real current block context (§6.4c-block) — `self.height` already
         // exists and is tracked; it was simply never handed to execution.
         let block_context = BlockContext {
             height: aevor_core::primitives::BlockHeight(self.height),
             timestamp: ConsensusTimestamp { round: self.height, sequence: 0, block_height: self.height },
-            chain_id: aevor_core::primitives::ChainId::MAINNET,
+            chain_id: self.chain_id,
         };
 
         // Execute THROUGH the runtime, not merely alongside it (§17.137's
@@ -5144,7 +5108,6 @@ impl NodeEngine {
         Ok(BatchApplied {
             accepted: outcome.accepted,
             rejected: outcome.rejected,
-            bad_signature,
             written_object_ids: outcome.written_object_ids.clone(),
             tx_hashes,
             tx_senders,
@@ -5171,14 +5134,8 @@ impl NodeEngine {
     /// transactions and the real delta of `(sender, new highest nonce)`
     /// pairs for `StateDelta.nonces`/`ExecutionAttestation::nonce_commitment`.
     ///
-    /// Signature is verified *first*, matching [`Self::submit`]'s exact
-    /// ordering — an unverified `(sender, nonce)` claim must never be
-    /// allowed to consume or "burn" the real sender's nonce sequence.
-    /// Transactions that fail signature verification are passed through
-    /// untouched rather than dropped here, so the downstream pipeline's own
-    /// `bad_signature` accounting still sees and counts them correctly;
-    /// only a genuinely-signed-but-replayed transaction is actually removed
-    /// from the batch.
+    /// Takes only transactions [`correctly_signed`] let through: a forged one
+    /// must not use up the real sender's nonce.
     ///
     /// This duplicates (rather than shares) `Self::submit`'s check
     /// deliberately: this is the authoritative, attested-and-verified
@@ -5198,10 +5155,6 @@ impl NodeEngine {
         let mut attempted = Vec::with_capacity(txs.len());
         let mut deltas: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
         for tx in txs {
-            if !verify_transaction(&tx) {
-                survivors.push(tx);
-                continue;
-            }
             let sender = tx.sender();
             let nonce = tx.transaction.nonce.0;
             let baseline = deltas.get(&sender).copied().or_else(|| self.tx_nonces.get(&sender).copied());
@@ -5269,7 +5222,7 @@ impl NodeEngine {
         // later, after the delta is built — so a length-based diff against
         // this snapshot correctly isolates only the entries this batch
         // creates.
-        let pre_batch_unbonding_len = self.unbonding.len();
+        let pre_batch_unbonding = self.unbonding.clone();
         // Real nonce enforcement (§17.172) — before ANY type-specific
         // dispatch, since a sender's nonce sequence is shared across every
         // transaction type (staking and otherwise). Closes a real gap:
@@ -5278,15 +5231,19 @@ impl NodeEngine {
         // transactions — bypassing its own mempool entirely — had no
         // nonce enforcement here at all, and neither did a verifying
         // validator, since nonces were never part of the attested state.
+        let (txs, bad_signature) = correctly_signed(txs);
         let (txs, nonces, attempted) = self.check_and_apply_nonces(txs);
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must
         // not touch the normal balance-settlement machinery.
-        let (txs, staking_results) = self.apply_staking_transactions(txs);
+        let (txs, staking_results, burned) = self.apply_staking_transactions(txs);
         // Value transfers: handled here like staking, after it so a sender
         // cannot spend what it has just staked.
         let (txs, mut direct) = self.apply_transfer_transactions(txs);
+        if burned > Amount::ZERO {
+            direct.credits.push((BURN_ADDRESS, burned.0));
+        }
         // Real program deployment as a transaction type (Subject 6 / WU-23,
         // s6.4) — the same "handled before, not inside" shape staking
         // already has, for the same reason: a deploy transaction is data to
@@ -5416,9 +5373,15 @@ impl NodeEngine {
         let settled = block_fee.0.saturating_add(direct.fees);
         // C-21: entries created this batch only (see the snapshot's own doc
         // at function entry for why a length-based diff is safe here).
-        let unbondings: Vec<(Address, u128, u64)> = self.unbonding[pre_batch_unbonding_len..]
+        let unbondings: Vec<(Address, u128, u64)> = self.unbonding[pre_batch_unbonding.len()..]
             .iter()
             .map(|(addr, amount, release_height)| (*addr, amount.0, *release_height))
+            .collect();
+        let unbonding_cuts: Vec<(Address, u128, u64)> = pre_batch_unbonding
+            .iter()
+            .zip(&self.unbonding)
+            .filter(|(before, after)| before.1 > after.1)
+            .map(|(before, after)| (before.0, before.1 .0 - after.1 .0, before.2))
             .collect();
         self.persist_emitted_events(&applied.emitted_events);
 
@@ -5457,25 +5420,29 @@ impl NodeEngine {
         // results only; bad-signature/rejected staking transactions have no
         // stake effect, matching how a VM-rejected transaction has no
         // balance effect).
-        let stakes: Vec<(Address, u128)> = staking_results
+        // One final value per account, however many of its transactions
+        // changed it.
+        let stakes: std::collections::BTreeMap<Address, u128> = staking_results
             .iter()
             .filter_map(|(_, result)| match result {
-                StakingTxResult::Accepted { addr, resulting_stake, .. } => Some((*addr, *resulting_stake)),
-                StakingTxResult::BadSignature | StakingTxResult::Rejected => None,
+                StakingTxResult::Accepted { addr, .. } => Some((*addr, self.stake_of(*addr).0)),
+                StakingTxResult::Rejected => None,
             })
             .collect();
+        let stakes: Vec<(Address, u128)> = stakes.into_iter().collect();
         // §17.164: real delegation dispatch — only the subset of accepted
         // staking results that were genuinely a delegation (a self-stake's
         // `delegated_to` is `None` and contributes nothing here).
-        let delegations: Vec<(Address, Address)> = staking_results
+        let delegations: std::collections::BTreeMap<Address, Address> = staking_results
             .iter()
             .filter_map(|(_, result)| match result {
                 StakingTxResult::Accepted { addr, delegated_to: Some(validator), .. } => Some((*addr, *validator)),
                 _ => None,
             })
             .collect();
+        let delegations: Vec<(Address, Address)> = delegations.into_iter().collect();
         let stake_commitment = StateDelta::stake_commitment(&stakes);
-        let unbonding_commitment = StateDelta::unbonding_commitment(&unbondings);
+        let unbonding_commitment = StateDelta::unbonding_commitment(&unbondings, &unbonding_cuts);
         let delegation_commitment = StateDelta::delegation_commitment(&delegations);
         // Producer-local conservation self-check (rc4 completion condition
         // #5) — run before sealing, against the pre-batch snapshot taken at
@@ -5499,6 +5466,7 @@ impl NodeEngine {
                 contract_code: Vec::new(),
                 reads: Vec::new(),
                 unbondings: unbondings.clone(),
+                unbonding_cuts: unbonding_cuts.clone(),
             }
             .conservation_report(
                 |addr| pre_batch_balances.get(addr).map_or(0, |a| a.0),
@@ -5570,14 +5538,14 @@ impl NodeEngine {
             block_hash,
             accepted: applied.accepted,
             rejected: applied.rejected,
-            bad_signature: applied.bad_signature,
+            bad_signature,
             state_root,
             gas_used,
             fee_charged: block_fee,
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings }))
+        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -5738,7 +5706,8 @@ impl NodeEngine {
         }
         // C-21 completion: without this, unbondings would repeat exactly
         // the advisory-field gap just closed for reads.
-        if StateDelta::unbonding_commitment(&delta.unbondings) != attestation.unbonding_commitment {
+        if StateDelta::unbonding_commitment(&delta.unbondings, &delta.unbonding_cuts) != attestation.unbonding_commitment
+            || !self.cuts_are_covered(&delta.unbonding_cuts) {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "unbonding delta does not match attested unbonding commitment".to_string(),
@@ -5802,15 +5771,7 @@ impl NodeEngine {
         for (account, new_nonce) in &delta.nonces {
             self.tx_nonces.insert(*account, *new_nonce);
         }
-        // C-21: same gap this closes in apply_owned_delta — without it,
-        // this path (apply_attested_batch, a genuinely separate code path
-        // from apply_owned_delta's) would verify the unbonding commitment
-        // but never actually apply the entries, leaving this validator's
-        // own `self.unbonding` never informed of another producer's
-        // unstake.
-        for (account, amount, release_height) in &delta.unbondings {
-            self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
-        }
+        self.apply_unbondings(&delta.unbondings, &delta.unbonding_cuts);
         // §17.207: same gated persistence as apply_owned_delta's own
         // equivalent step — this function is a genuinely separate code
         // path (a verifying validator applying another producer's
@@ -6241,7 +6202,8 @@ impl NodeEngine {
                     reason: format!("lane {} declared reads do not match its read commitment", lane.lane_id),
                 });
             }
-            if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
+            if StateDelta::unbonding_commitment(&lane.delta.unbondings, &lane.delta.unbonding_cuts) != lane.attestation.unbonding_commitment
+                || !self.cuts_are_covered(&lane.delta.unbonding_cuts) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "macro_dag".to_string(),
                     reason: format!("lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
@@ -6296,7 +6258,8 @@ impl NodeEngine {
             }
             reads_seen.extend(lane.delta.reads.iter().copied());
             writes_seen.extend(lane.delta.objects.iter().map(|(o, ..)| *o));
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code, &lane.delta.unbondings);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
             ordered_lanes.push(lane.lane_id);
         }
         for lane in &lanes {
@@ -6445,7 +6408,8 @@ impl NodeEngine {
                 reason: format!("foreign lane {} declared reads do not match its read commitment", lane.lane_id),
             });
         }
-        if StateDelta::unbonding_commitment(&lane.delta.unbondings) != lane.attestation.unbonding_commitment {
+        if StateDelta::unbonding_commitment(&lane.delta.unbondings, &lane.delta.unbonding_cuts) != lane.attestation.unbonding_commitment
+                || !self.cuts_are_covered(&lane.delta.unbonding_cuts) {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
                 reason: format!("foreign lane {} unbonding delta does not match its unbonding commitment", lane.lane_id),
@@ -6858,7 +6822,8 @@ impl NodeEngine {
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
             self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code, &lane.delta.unbondings);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
         }
         // The round is complete: every absolute balance is in, so the
         // additions of this node's lane and the others can be made.
@@ -8789,6 +8754,69 @@ mod slashing_transaction_tests {
         let result = node.produce_attested_batch(vec![tx]);
         assert!(result.is_ok(), "a genuine slash transaction must be accepted: {result:?}");
         assert!(node.stake_of(offender_addr) < Amount::from_nano(10_000), "the offender's real stake must have been genuinely reduced");
+    }
+
+    /// An offender with stake at work and stake on its way out.
+    fn offender_leaving(node: &mut NodeEngine, address: Address) {
+        node.fund(address, Amount::from_nano(20_000));
+        node.stake(address, Amount::from_nano(20_000)).unwrap();
+        node.unstake(address, Amount::from_nano(12_000), 100).unwrap();
+    }
+
+    #[test]
+    fn reporting_yourself_or_withdrawing_first_does_not_save_the_stake() {
+        let offender = Hash256([120u8; 32]);
+        let address = offender_address(offender);
+        // The offender's own second account.
+        let reporter = Ed25519KeyPair::from_seed([121u8; 32]);
+        let reporter_address = aevor_crypto::agility::derive_address(&reporter.public_key_multi());
+        let mut node = open("self-report");
+        offender_leaving(&mut node, address);
+        let tx = slash_tx(&reporter, &genuine_equivocation_evidence(offender), 0);
+        let (_, attestation, delta) = node.produce_attested_batch(vec![tx]).unwrap();
+        assert_eq!(node.stake_of(address), Amount::from_nano(7_600));
+        assert_eq!(node.unbonding[0].1, Amount::from_nano(11_400));
+        assert_eq!(node.balance_of(reporter_address), Amount::from_nano(100));
+        assert_eq!(delta.credits, vec![(BURN_ADDRESS, 900)]);
+
+        // Another node reaches the same result, and keeps it over a restart.
+        let dir = std::env::temp_dir().join(format!("aevor-slash-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let start = || NodeEngine::open(dir.clone(), Address::from_bytes([1; 32]), PrivacyLevel::Public, SecurityLevel::Minimal).unwrap();
+        let mut other = start();
+        offender_leaving(&mut other, address);
+        let mut greedy = delta.clone();
+        greedy.unbonding_cuts[0].1 = 12_001;
+        assert!(!other.cuts_are_covered(&greedy.unbonding_cuts));
+        assert!(other.apply_attested_batch(&attestation, &greedy).is_err());
+        other.apply_attested_batch(&attestation, &delta).unwrap();
+        assert_eq!(other.balance_of(BURN_ADDRESS), Amount::from_nano(900));
+        drop(other);
+        let other = start();
+        assert_eq!((&other.unbonding, other.stake_of(address)), (&node.unbonding, node.stake_of(address)));
+    }
+
+    #[test]
+    fn several_staking_transactions_of_one_account_fit_in_one_lane() {
+        use aevor_core::transaction::TransactionType::{Stake, Unstake};
+        let wallet = Ed25519KeyPair::from_seed([122u8; 32]);
+        let address = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+        let tx = |nonce: u64, kind, amount: u128| {
+            let mut tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(nonce), &[], &[], Vec::new());
+            tx.tx_type = kind;
+            tx.value = Amount::from_nano(amount);
+            sign_transaction(tx, &wallet)
+        };
+        let (mut producer, mut verifier) = (open("many-stakes-p"), open("many-stakes-v"));
+        for node in [&mut producer, &mut verifier] {
+            node.fund(address, Amount::from_nano(1_000));
+        }
+        let built = producer.build_lane(0, vec![tx(1, Stake, 300), tx(2, Stake, 200), tx(3, Unstake, 100)]).unwrap();
+        let checked = verifier.verify_lane(&built.lane, built.txs.clone()).unwrap();
+        verifier.commit_round(vec![checked]).unwrap();
+        producer.commit_round(vec![built]).unwrap();
+        assert_eq!(verifier.stake_of(address), Amount::from_nano(400));
+        assert_eq!(verifier.ledger_digest(), producer.ledger_digest());
     }
 
     #[test]

@@ -92,10 +92,6 @@ pub mod storage;
 /// Conflict resolution: detecting and resolving write-write and read-write conflicts.
 pub mod conflict;
 
-/// Pre-execution conflict resolution: accept/reject decisions made before any execution begins.
-/// No speculative state execution occurs — conflicts are resolved at the scheduler.
-pub mod pre_execution;
-
 /// DAG metrics: frontier advancement rate, parallelism factor, throughput measurement.
 pub mod metrics;
 
@@ -136,9 +132,6 @@ pub mod prelude {
     pub use crate::conflict::{
         ConflictType, ConflictResolution, WriteWriteConflict,
         ReadWriteConflict, ConflictResolver,
-    };
-    pub use crate::pre_execution::{
-        PreExecutionDecision, ConflictFreeSet, PreExecutionBatch,
     };
     pub use crate::metrics::{
         DagMetrics, FrontierRate, ParallelismMetrics, ThroughputMeasurement,

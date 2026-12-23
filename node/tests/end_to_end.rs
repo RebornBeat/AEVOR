@@ -191,20 +191,19 @@ fn bad_signature_is_dropped_before_execution() {
 }
 
 #[test]
-fn conflicting_transactions_are_rejected() {
+fn transactions_on_one_object_all_run() {
     let dir = temp_dir("conflict");
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
     let prog = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
 
-    // Both write object 10 → the second conflicts and is rejected pre-execution.
+    // Both name object 10, so the second runs after the first.
     let block = vec![
         signed_tx(&wallet, 1, &[], &[10], prog.clone()),
         signed_tx(&wallet, 2, &[], &[10], prog.clone()),
     ];
     let out = node.process_block(block).unwrap();
-    assert_eq!(out.accepted, 1);
-    assert_eq!(out.rejected, 1);
+    assert_eq!((out.accepted, out.rejected), (2, 0));
 
     let _ = std::fs::remove_file(dir.join("state.log"));
 }

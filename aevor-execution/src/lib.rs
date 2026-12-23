@@ -68,8 +68,7 @@ pub mod aggregation;
 // `aevor-metrics`. Its one real capability — the pre-execution rejection rate —
 // was merged first into
 // `aevor_metrics::performance::ExecutionOutcomeCollector::rejection_rate`, so no
-// capability was dropped. The accept/reject DECISION lives in
-// `aevor_dag::pre_execution` (which `ComposedExecutor` does use).
+// capability was dropped.
 
 /// Execution metrics: throughput, latency, parallelism factor measurement.
 pub mod metrics;
