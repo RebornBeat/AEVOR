@@ -28,7 +28,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 | Step | Work | Item | Design |
 |---|---|---|---|
-| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50 | `29` §1.5 |
+| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50, R-90 to R-92, R-97 to R-101 | `29` §1.5 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.7 |
 | 2 | Lane key made inside the enclave; one certifying group | P-4, R-43 | `29` §1.6–1.7 |
 | 3 | Reads carry versions | P-3a | `29` §1.5 |
@@ -56,7 +56,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-core` | 19 | 7,583 | 2,475 | ☐ |  |
 | `aevor-crypto` | 20 | 3,464 | 1,268 | ☐ |  |
 | `aevor-dag` | 11 | 1,520 | 1,391 | ☑ | R-78, R-79, R-89 |
-| `aevor-execution` | 13 | 1,933 | 1,570 | ☐ |  |
+| `aevor-execution` | 13 | 1,933 | 1,570 | ☑ | R-95, R-96 |
 | `aevor-faucet` | 10 | 1,093 | 390 | ☐ |  |
 | `aevor-governance` | 11 | 488 | 535 | ☐ |  |
 | `aevor-ir` | 5 | 1,162 | 679 | ☐ |  |
@@ -65,9 +65,9 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-network` | 15 | 1,755 | 975 | ☑ | R-86 to R-89 |
 | `aevor-ns` | 11 | 810 | 477 | ☐ |  |
 | `aevor-security` | 11 | 777 | 802 | ☐ |  |
-| `aevor-storage` | 13 | 2,020 | 1,048 | ☐ |  |
+| `aevor-storage` | 13 | 2,020 | 1,048 | ☑ | R-91 to R-94 |
 | `aevor-tee` | 21 | 3,892 | 2,184 | ☑ | R-80 to R-85, R-89 |
-| `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
+| `aevor-vm` | 16 | 3,775 | 3,625 | ☑ | R-97 to R-103 |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
 | `node` | 29 | 7,123 | 16,976 | ☑ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. R-42 to R-73, R-76, R-89 |
@@ -333,6 +333,40 @@ Languages (L-1 to L-6) do not depend on these steps.
 - ☐ **R-89 What the `rounds.rs`, `aevor-dag`, `aevor-tee`, `aevor-network` and benchmark code does not prove.** The `rounds.rs` tests use the live path and are sound, but they require the voting (two of four away stops the chain); rewrite with P-3. `every_kind_of_transaction…` requires
   failed transactions to be free, against R-48. Many crate tests set a flag and read it back. **Benchmarks, all 21 read:** none uses the live path (R-47); "network" figures are one process's rate multiplied by the number of lanes, up to 10,000; all lanes use one funded sender and three instructions;
   the text calls finality "O(1) ~1.3 ms" without measuring it there; "sharded" speed divides the whole round's transactions by the time for a part of it. Replace them, do not just repair them (R-41).
+- ☐ **R-90 Rollback: the design is right, several texts and one code path are not** (checked 2026-12-23 at the owner's request; rule in `29` §1.11). No code executes on a guess and undoes it.
+  - ☐ **A round can be applied halfway.** `apply_lane_round` checks and saves lane by lane in one loop, so a fault in the second lane leaves the first one saved. Before a vote `check_round` looks at everything first; `rounds.rs` `apply` does not, so a node that
+    accepts a decided round (when catching up, for example) can stop with half of it stored and must rebuild. Check all lanes first, then save them as one unit (with R-58, R-47).
+  - ☐ **Old rule still in the texts** (the losing transaction is refused): `WHITEPAPER` §4.2 and its summary, `README`, guides 02.03, 02.02b, 09.00, `06_USER_GUIDE`, `00_CODEBASE_OVERVIEW`, `18`, `mainnet/00b` (which names a test that no longer exists). Guide 02.03 states both rules.
+  - ☐ **"Leaves exactly zero state" (guide 09.00, invariant 3)** is not true for a failed transaction: its nonce is used and, with R-48, it pays gas. Say so.
+  - ☐ **"Never reverted" (guides 02.04, 09.00)** must name the one exception and say what a checkpoint adds.
+  - ☐ **Wording in code:** `TransactionStatus::Failed` "state changes rolled back" (`aevor-core`).
+  - ☐ **`on_trial` copies the engine by a hand-written list of fields** and puts it back afterwards. A new field that is forgotten would leak from a trial into the real state, and a panic inside leaves the trial switched on. Build a lane as a list of changes instead (R-44).
+  - ☐ Tests: a fault in the last lane of a round leaves nothing stored; a refused lane takes the producer's later lanes with it and their transactions run once; a failed transaction changes only nonce and fee.
+- ☐ **R-91 `LogBackend` can lose data.** One damaged byte in the middle makes the next start delete everything after it (`open` cuts at the first bad record; only an incomplete last record may be cut). After a write that fails part way (disk full), later records
+  get wrong positions, are read wrongly, and are lost at the next start. Reads ignore a short read and check no checksum. `compact` renames without syncing the directory. `commit_batch`, the all-or-nothing write that R-58 needs, exists and is called only by a test.
+  Opening and compacting hold the whole file in memory, `scan_prefix` reads everything, and the checksum works bit by bit.
+- ☐ **R-92 Two nodes can open the same data folder.** Nothing locks it, so two processes write into one log and can sign as the same validator. Take a lock file at start.
+- ☐ **R-93 The state root is worked out from scratch.** `MerkleProver` keeps every value in memory and recomputes over all objects for each root and proof, so a block costs more as the state grows. Update only changed branches. Its "not included" answer carries
+  no evidence (check with `MerkleProof::verify`). `all_records` skips records it cannot read, so two nodes could differ without noticing; `content_hash` is never checked; `MAX_OBJECT_SIZE_BYTES` is not enforced.
+- ☐ **R-94 Most of `aevor-storage` is names without function** (whole crate read). Real: `objects`, `merkle`, `backend`. `EncryptedObjectStore` encrypts nothing and commits with XOR; `receipt_root` is a marked XOR placeholder; `SnapshotCreator` stores a height; `Pruner` answers a question;
+  `HotObjectCache` silently ignores new entries when full; `versioned` and its tests refuse conflicts, against R-46. `versioned`, `encrypted`, `transactions`, `blocks`, `validators`, `indexing`, `cache`, `snapshots`, `pruning` have no users. Versioned reads are needed (P-3a): build there, remove the rest. Correct s-items marked done.
+- ☐ **R-95 Most of `aevor-execution` has no users** (whole crate read). Live: `composed`. No users: `pipeline`, `scheduler` except `TeeSlotLimiter`, `multi_tee`, `privacy_boundaries`, `lifecycle`, `context_factory`, `aggregation` (state root always zero), `cross_contract`, `metrics`. `enclave` serves only
+  the unused `pou` and reports the configured *minimum* version as its own; `outcome_digest` says it covers every field but leaves out events and written contents.
+- ☐ **R-96 Faults in the live executor (`composed`).** Every failure is stored as "execution failed", so a user cannot tell out-of-gas from a contract's own refusal. `rejections` grows in memory forever. `store_writes` ignores storage errors for program writes.
+  `TeeSlotLimiter` is fixed at 4 whatever the machine, which caps speed. A producer can influence `Entropy` by choosing transactions. `deploy_contract_code` overwrites without asking who owns it; check every caller.
+- ☐ **R-97 A static call can be switched off by the contract it calls.** The called contract starts read-only but may run `ExitStatic`, which clears it, and then write. Guide 3.06 promises the restriction reaches everything called. Let `ExitStatic` undo only an `EnterStatic` of the same frame. No test covers it.
+- ☐ **R-98 Private objects are readable by anyone.** `TeeEnter` only sets a flag, on any machine. After it, any program that declares a private object can read it, whoever owns it, and write the value to a public object or an event. `TeeAttest` also only sets a flag.
+  Only the owner, or a contract acting for itself, may read; and what is read must not reach a less private place. Until that exists, do not call these objects private. Test: `a_confidential_object_is_readable…` never tries another reader.
+- ☐ **R-99 A contract is told about payments that never happen.** `TxValue` gives a program the amount the sender wrote in the transaction; for a program call that amount is neither checked nor moved, and a contract has no balance. A shop contract would hand over goods for nothing. Contracts cannot hold or send
+  AVR at all. Move the value to the contract before it runs, give contracts a balance and a transfer instruction, and refuse a call that cannot pay. `SelfBalance` is the signer's balance, not the contract's, despite its name.
+- ☐ **R-100 Some work in the VM is nearly free.** `Nop` costs 0. Storing at index 1,000,000 costs 3 gas and fills 8 MB, passes the heap limit that `Alloc` obeys, and works again in every nested call (up to 64 deep, about 512 MB). A call costs 800 whatever the size of the code, which is read and decoded again each time; the step
+  limit counts per frame, not per transaction. One transaction can so occupy a producer for long. Charge by size, limit memory and steps per transaction, keep decoded code. `MAX_MODULE_SIZE_BYTES` is not enforced.
+- ☐ **R-101 Contracts deployed by a contract belong to the signer.** `DeployFromMemory` takes address and owner from the transaction's signer, not from the deploying contract. A factory cannot know its own contracts' addresses, a hostile contract can take an address its caller wanted, and the signer can upgrade
+  code the factory's users rely on. Use the running contract.
+- ☐ **R-102 Smaller VM faults.** A function called by the last instruction of a program aborts on return (`Ret` to the end is "out of bounds"). `Shl` promises 0 for shifts of 64 or more; it shifts by the remainder, as its test requires. `PathClassifier` misses `CallWithArgs`. `BytecodeVerifier` checks only that code is not empty.
+  An object holds one 8-byte number, so larger data cannot be used by contracts. The execution loop exists twice.
+- ☐ **R-103 Names without function in `aevor-vm`** (whole crate read). No users: `jit` (compiles nothing), `move_runtime`, `path_classifier`, `privacy`, `stdlib` (a price list; contracts cannot hash or check a signature), most of `memory`, `GasSchedule`, `GasEstimator`. The crate comment gives "measured" speeds and a 2–4× JIT gain; none exists.
+  `VmConfig::default_security_level`, `enable_jit`, `enable_tee` are read by nothing. A real standard library and JIT are needed (L-items).
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older

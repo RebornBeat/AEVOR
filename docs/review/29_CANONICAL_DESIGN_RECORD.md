@@ -90,7 +90,7 @@ choose at run time whom to call (archive §17.184). So the home lane is known wi
 over all transactions, never one pass per kind (archive §17.116).
 
 **Within a lane, transactions that touch the same object run one after the other, in the lane's order.** They are not refused. Those that
-touch different objects run in parallel. (Today the second one is dropped as failed: R-46.)
+touch different objects run in parallel (built, R-46). Why this and not refusal: §1.11.
 
 ### 1.6 One lane per position: the enclave's lane key
 **Canonical (2026-12-23). Not built yet.** This is what makes the consensus hardware-based.
@@ -164,9 +164,9 @@ D1–D11 are quoted by checklist items.
 | D2 | A validator's weight counts only if its attestation is for this block, not a repeat, fresh, with a real measurement, and binds the outcome. No verified weight, no finality. | guide 02.02c; `aevor-consensus::pou` |
 | D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how many validators have confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
 | D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
-| D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted. | guides 02.04, 02.08 |
+| D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
-| D7 | Each sender belongs to one lane; conflicts are rejected before execution. | §1.4; `22` §7 |
+| D7 | Each sender belongs to one lane. Conflicts are settled before execution: ordered within a lane, prevented between lanes. | §1.4, §1.11; `22` §7 |
 | D8 | Verification is spread: verifiers drawn from the lane's own platform, two thirds of them certify, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
 | D9 | Pipelining; `prior_root` stops gating admission once reads carry versions. | §2.5; §17.232 |
 | D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
@@ -184,6 +184,28 @@ signing (it only proves it afterwards).
 - **A level is a share of stake:** 2%, 10%, 33%, 67%. By stake, because a count could be raised with many tiny validators. The API reports the number of validators as well.
 - **It is fast by itself.** Nearby validators receive a lane first and so confirm first. Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
 - **What a dapp can do:** read the level, get told when it rises, or wait for one before it goes on. A contract cannot read the level, because each node sees its own at a given moment. It can accept a proof (the signed confirmations) as input, which every node checks the same way.
+
+### 1.11 What is never undone, and what is only dropped
+**Canonical (2026-12-23), checked against the history, the docs and the code.** The first whitepapers (2025) ran transactions on a guess and rolled back on conflict. Commit `7e7c604`
+(March 2026) removed that: conflicts are found before execution and no state is unwound. That stands. The March text gave one means, refusing the second
+transaction, but also said that dependent transactions are ordered. Ordering serves the goal better, so it is the rule:
+
+| Situation | What happens | Is anything undone? |
+|---|---|---|
+| Two transactions in one lane touch the same object | They run in the lane's order. The order is fixed before either runs (§1.5) | No. Nothing is guessed |
+| A program touches an object it did not declare | It fails | No. Its writes were only in its own buffer |
+| A program fails or runs out of gas | None of its writes are stored. **Its nonce is used and it pays for its gas** (R-48) | No |
+| A called contract fails | The whole transaction fails | No |
+| Two lanes touch the same object | Prevented by the home lane (§1.5). A lane that read an old version is refused | No. That lane was never applied |
+| A producer goes on before its last lane is certified (§2.5) | If that lane is refused, the producer drops it and its own later lanes, and its transactions wait for a new lane | Only unpublished-as-final work in the producer's memory. No other node had applied it |
+| A node stops while saving | It finds the last complete height | No, once a height is saved as one unit (R-58) |
+| A lane is certified | It is final on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
+| A checkpoint is certified | Final without exception | Never |
+
+**Why not refuse the second transaction?** It uses no less work in total, since the sender must send it again, and a popular contract would serve one call per
+lane while its other users see failures that are not their fault. The cost of ordering is that calls to one object do not run in parallel, which is true either way.
+
+**Three words, used strictly.** *Refused*: never ran, costs nothing. *Failed*: ran, stored nothing, pays gas. *Final*: is not undone. "Rolled back" is not used for transactions.
 
 ---
 
@@ -297,6 +319,9 @@ about sharding degrades or bypasses the monolithic guarantee.
 partitioning: a round's authenticated root is known at apply, before its finality
 certificate aggregates, so the next round produces while earlier finality settles.
 Applied state advances at production rate; finality trails by the pipeline depth.
+
+**Corrected 2026-12-23.** Only the producer goes ahead, in memory, on its own lanes. Every other node applies a lane when it is certified (§1.5),
+so no node ever has to undo another's lane. "Applied before final" above holds for the producer alone (§1.11).
 
 ---
 
