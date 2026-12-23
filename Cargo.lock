@@ -385,6 +385,8 @@ dependencies = [
  "hex",
  "p256",
  "p384",
+ "rcgen",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

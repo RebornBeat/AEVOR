@@ -9,8 +9,8 @@ DECIDED · DONE (removal, rename, test) · DOC / DOC-PART / DOC-NONE.
 re-demonstrated · M as marked in the original table, not re-checked. **Rule:** the PoU rule in `33` §1 it bears on.
 **Read first:** numbers are `docs/review/NN_*`; WP is the whitepaper; index is `docs/mainnet/00b`.
 
-**Capability rows: 366** — NONE 139 · BUILT 74 · LIVE 68 · DONE 39 · DECIDED 15 · DOC-NONE 14 · PART 12 · DOC-PART 3 · DOC 2.
-Basis: C 109 · R 125 · M 132.
+**Capability rows: 366** — NONE 113 · BUILT 93 · LIVE 69 · DONE 40 · PART 17 · DECIDED 16 · DOC-NONE 13 · DOC-PART 3 · DOC 2.
+Basis: C 242 · R 124 · M 0.
 **Document rows: 243** — DOC-NONE 200 · DOC 31 · DOC-PART 12.
 
 ## Capabilities
@@ -36,35 +36,35 @@ Basis: C 109 · R 125 · M 132.
 | c10 | `stdlib` — keep + e2e | BUILT | C | module exists; no started program calls it | WP 7; guide c6, 3.06 |  |
 | d1 | e2e asserting TOTAL sweet-spot gas (~485 / ~5,650 / 24,461) through the full n | NONE | C | no test asserts the full-path totals | 21 §3-4; 19 §3; WP 9.2 |  |
 | d2 | Reconcile/remove aevor-vm generic `GasEstimator` (21k) — production intrinsic  | NONE | C | `GasEstimator` still exported by aevor-vm | 21 §3-4; 19 §3; WP 9.2 |  |
-| d3 | Doc: which crate owns intrinsic gas (ties §6.5d) | DOC-NONE | M |  | 21 §3-4; 19 §3; WP 9.2 |  |
+| d3 | Doc: which crate owns intrinsic gas (ties §6.5d) | DOC-NONE | C |  | 21 §3-4; 19 §3; WP 9.2 |  |
 | e1 | Delete `aevor-client::privacy` (9 tests: onion routing / anonymous hops / traf | NONE | C | module still present; removal or decision owed | guide 09.xx |  |
-| e2 | Doc note: AEVOR does not offer onion routing; clients handle their own network | DOC-NONE | M |  | guide 09.xx |  |
+| e2 | Doc note: AEVOR does not offer onion routing; clients handle their own network | DOC-NONE | C |  | guide 09.xx |  |
 | f1 | DECISION: commit to the proof-system set (Bulletproofs named in WP; decide gro | DECIDED | C | Bulletproofs only; groth16, halo2, plonk, stark and recursive verifiers always refuse | 16 F-B1; 01 B1; WP 5 |  |
 | f2 | Wire the committed set; prune the rest | DECIDED | C | Bulletproofs only; groth16, halo2, plonk, stark and recursive verifiers always refuse | 16 F-B1; 01 B1; WP 5 |  |
-| f3 | Wire confidential amounts (Bulletproofs) into the confidential-DeFi tx path | NONE | M |  | 16 F-B1; 01 B1; WP 5 |  |
+| f3 | Wire confidential amounts (Bulletproofs) into the confidential-DeFi tx path | NONE | C | `aevor-zk` range proofs have no caller in the transaction path | 16 F-B1; 01 B1; WP 5 |  |
 | g1 | Implement real `SecureAggregation` protocol (currently a marker struct) | NONE | C | `mpc` protocols are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
 | g2 | Implement real `PrivacyPreservingMpc` | NONE | C | `mpc` protocols are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
 | g3 | Implement real `TeeEnhancedMpc` + wire into the TEE-as-a-Service fabric | NONE | C | `mpc` protocols are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
-| g4 | Connect to confidential voting (governance/DAO tally without revealing ballots | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g5 | Connect to collaborative analytics (AevorData Market) | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g6 | Connect to DeSci combined datasets (AevorResearch) | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g7 | Connect to cross-org aggregation | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g8 | e2e `mpc-secure-aggregation-without-revealing-inputs` | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g9 | e2e `tee-enhanced-mpc-in-fabric` | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g10 | e2e `confidential-voting-tally` | NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
-| g11 | Index Part 11.23 (MPC patterns) — BOTH modes | DOC-NONE | M |  | 11 §3; WP 5.3; guide 02.06b |  |
+| g4 | Connect to confidential voting (governance/DAO tally without revealing ballots | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g5 | Connect to collaborative analytics (AevorData Market) | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g6 | Connect to DeSci combined datasets (AevorResearch) | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g7 | Connect to cross-org aggregation | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g8 | e2e `mpc-secure-aggregation-without-revealing-inputs` | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g9 | e2e `tee-enhanced-mpc-in-fabric` | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g10 | e2e `confidential-voting-tally` | NONE | C | needs the MPC protocols, which are empty structs | 11 §3; WP 5.3; guide 02.06b |  |
+| g11 | Index Part 11.23 (MPC patterns) — BOTH modes | DOC-NONE | C |  | 11 §3; WP 5.3; guide 02.06b |  |
 | h1 | Add `SecretShared` to `aevor_core::privacy::PrivacyLevel` (4 → 5 levels) | BUILT | R | level added and enforced for TEE access; no multi-party enforcement | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | h2 | Extend object ownership for N-of-M multi-party objects | BUILT | C | `SecretSharedOwnership` is tested and has no caller | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h3 | Make `aevor-zk::mpc` operate on `ObjectId` (not abstract bytes) | NONE | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h4 | Enable: joint treasuries (balance no co-owner can see) | NONE | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h5 | Enable: sealed-bid auctions (bids secret-shared until reveal) | NONE | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h3 | Make `aevor-zk::mpc` operate on `ObjectId` (not abstract bytes) | NONE | C | needs the MPC protocols, which are empty structs | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h4 | Enable: joint treasuries (balance no co-owner can see) | NONE | C | needs the MPC protocols, which are empty structs | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h5 | Enable: sealed-bid auctions (bids secret-shared until reveal) | NONE | C | needs the MPC protocols, which are empty structs | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | h6 | Enable: threshold-controlled objects (N-of-M joint authorize/compute) | BUILT | C | `SecretSharedOwnership` is tested and has no caller | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h7 | Enable: confidential-voting tally objects (`SecureAggregation` on a shared obj | NONE | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h8 | e2e `secret-shared-object-updates-via-mpc` | NONE | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h7 | Enable: confidential-voting tally objects (`SecureAggregation` on a shared obj | NONE | C | needs the MPC protocols, which are empty structs | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h8 | e2e `secret-shared-object-updates-via-mpc` | NONE | C | needs the MPC protocols, which are empty structs | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | h9 | e2e `no-single-party-reads-value` | BUILT | C | `SecretSharedOwnership` is tested and has no caller | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | h10 | e2e `threshold-object-authorize` | BUILT | C | `SecretSharedOwnership` is tested and has no caller | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | h11 | Index Part 2.06 (4→5 levels) | DOC | C | guides 02.06 and 02.06b exist | guides 02.06, 02.06b; WP 5.2-5.3 |  |
-| h12 | Index Part 10.15 (privacy-object-model + SecretShared/MPC-object) | DOC-PART | M |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
+| h12 | Index Part 10.15 (privacy-object-model + SecretShared/MPC-object) | DOC-PART | C |  | guides 02.06, 02.06b; WP 5.2-5.3 |  |
 | i1 | REMOVE `aevor-security::slashing` (duplicate) | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i2 | Confirm `aevor-consensus::GraduatedSlashingPolicy` is the one canonical slashe | LIVE | R | canonical slasher used by the node | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i3 | `aevor-config::SlashingConfig` kept as its params | LIVE | R | canonical slasher used by the node | 22 §10; 28 §2; guide 09.07; WP 11 |  |
@@ -76,54 +76,54 @@ Basis: C 109 · R 125 · M 132.
 | i9 | Wire `cross_platform` ↔ aevor-tee | BUILT | C | `aevor-security` is used by no other crate | 22 §10; 28 §2; guide 09.07; WP 11 | D10 |
 | i10 | Wire `audit` → node | BUILT | C | `aevor-security` is used by no other crate | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i11 | Wire `validation` → node | BUILT | C | `aevor-security` is used by no other crate | 22 §10; 28 §2; guide 09.07; WP 11 |  |
-| i12 | Verify `aevor-security::auth` vs `aevor-client::auth` boundary | NONE | M |  | 22 §10; 28 §2; guide 09.07; WP 11 |  |
-| i13 | e2e `DDoS-rate-limit` | NONE | M |  | 22 §10; 28 §2; guide 09.07; WP 11 |  |
+| i12 | Verify `aevor-security::auth` vs `aevor-client::auth` boundary | NONE | C | `aevor-security` has no live caller, so there is one live authentication surface (`aevor-api`) | 22 §10; 28 §2; guide 09.07; WP 11 |  |
+| i13 | e2e `DDoS-rate-limit` | BUILT | C | unit tests in `aevor-security` only; validator links and RPC have their own limits | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i14 | e2e `sybil-resistance` | DONE | R | tests exist | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i15 | e2e `eclipse-prevention` | DONE | R | tests exist | 22 §10; 28 §2; guide 09.07; WP 11 |  |
-| i16 | e2e `byzantine-coordinated-attack` | NONE | M |  | 22 §10; 28 §2; guide 09.07; WP 11 |  |
+| i16 | e2e `byzantine-coordinated-attack` | BUILT | C | unit tests in `aevor-security` only; validator links and RPC have their own limits | 22 §10; 28 §2; guide 09.07; WP 11 |  |
 | i17 | e2e `TEE-integrity-inconsistency` | BUILT | C | `aevor-security` is used by no other crate | 22 §10; 28 §2; guide 09.07; WP 11 | D5 |
 | i18 | e2e `cross-platform-5TEE-consistency` | BUILT | C | `aevor-security` is used by no other crate | 22 §10; 28 §2; guide 09.07; WP 11 | D10 |
 | j1 | Wire `registry` → node + aevor-api | BUILT | C | crate tested; used by no other crate | 01 B9; index FA13b |  |
 | j2 | Wire `resolver` → node + aevor-api (name-resolution RPC) | BUILT | C | crate tested; used by no other crate | 01 B9; index FA13b |  |
 | j3 | Wire `tee_discovery` → node | BUILT | C | crate tested; used by no other crate | 01 B9; index FA13b |  |
-| j4 | Tie registry to the object model (domain = owned object) | NONE | M |  | 01 B9; index FA13b |  |
-| j5 | SCOPE DECISION: full DNS-compatible layer (records/zones/resolver/cache/DNSSEC | NONE | M |  | 01 B9; index FA13b |  |
-| j6 | Add tests to untested `multi_network` | NONE | M |  | 01 B9; index FA13b |  |
-| j7 | Add tests to untested `privacy` | NONE | M |  | 01 B9; index FA13b |  |
-| j8 | e2e `register-and-resolve` | NONE | M |  | 01 B9; index FA13b |  |
-| j9 | e2e `dnssec-verify-and-reject-tampered` | NONE | M |  | 01 B9; index FA13b |  |
-| j10 | e2e `tee-service-discovery` | NONE | M |  | 01 B9; index FA13b |  |
-| j11 | e2e `multi-network-domain` | NONE | M |  | 01 B9; index FA13b |  |
+| j4 | Tie registry to the object model (domain = owned object) | NONE | C | registry is a name map, not owned objects | 01 B9; index FA13b |  |
+| j5 | SCOPE DECISION: full DNS-compatible layer (records/zones/resolver/cache/DNSSEC | NONE | C | owner decision | 01 B9; index FA13b |  |
+| j6 | Add tests to untested `multi_network` | NONE | C | no tests; the module holds types only | 01 B9; index FA13b |  |
+| j7 | Add tests to untested `privacy` | NONE | C | no tests; the module holds types only | 01 B9; index FA13b |  |
+| j8 | e2e `register-and-resolve` | BUILT | C | unit tests in `aevor-ns`; no node serves names | 01 B9; index FA13b |  |
+| j9 | e2e `dnssec-verify-and-reject-tampered` | BUILT | C | unit tests in `aevor-ns`; no node serves names | 01 B9; index FA13b |  |
+| j10 | e2e `tee-service-discovery` | BUILT | C | unit tests in `aevor-ns`; no node serves names | 01 B9; index FA13b |  |
+| j11 | e2e `multi-network-domain` | NONE | C | no test and no multi-network registry | 01 B9; index FA13b |  |
 | k1 | Wire `proposals` → node + aevor-api | BUILT | C | crate tested; used by no other crate | WP 9; Tokenomics; index FA9 |  |
 | k2 | Wire `voting` → node + aevor-api | BUILT | C | crate tested; used by no other crate | WP 9; Tokenomics; index FA9 |  |
 | k3 | Wire `treasury` → node + aevor-api | BUILT | C | crate tested; used by no other crate | WP 9; Tokenomics; index FA9 |  |
 | k4 | Wire `quorum` | BUILT | C | crate tested; used by no other crate | WP 9; Tokenomics; index FA9 |  |
 | k5 | Wire `delegation` | BUILT | C | crate tested; used by no other crate | WP 9; Tokenomics; index FA9 |  |
-| k6 | Wire on-chain execution of passed proposals | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k7 | Wire `parameters` changes → `aevor-config` (gas schedule, consensus thresholds | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k8 | Wire confidential voting to BOTH MPC modes (native SecretShared tally vs dApp- | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k9 | Add tests to untested `timing` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k10 | Add tests to untested `upgrades` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k11 | Add tests to untested `validator_governance` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k12 | e2e `propose-vote-execute` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k13 | e2e `quorum-met` / `quorum-not-met` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k14 | e2e `treasury-spend-reserve` / `treasury-reject` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k15 | e2e `private-vote-via-mpc` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k16 | e2e `parameter-change-applies-to-config` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k17 | e2e `protocol-upgrade` | NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| k18 | Doc: keep infrastructure governance distinct from the AevorTreasury/DAO dApp ( | DOC-NONE | M |  | WP 9; Tokenomics; index FA9 |  |
-| l1 | Wire bridge → node/aevor-api (lock/mint records) | NONE | M |  | WP 10; index FA11 |  |
-| l2 | Wire TEE-secured ops → aevor-tee | NONE | M |  | WP 10; index FA11 |  |
-| l3 | Wire `ZkCrossChainProof` → aevor-zk | NONE | M |  | WP 10; index FA11 |  |
-| l4 | CHAIN-SCOPE DECISION: commit to the mainnet chain set (EVM, Bitcoin/UTXO, Move | NONE | M |  | WP 10; index FA11 |  |
+| k6 | Wire on-chain execution of passed proposals | NONE | C | nothing executes a passed proposal | WP 9; Tokenomics; index FA9 |  |
+| k7 | Wire `parameters` changes → `aevor-config` (gas schedule, consensus thresholds | NONE | C | nothing executes a passed proposal | WP 9; Tokenomics; index FA9 |  |
+| k8 | Wire confidential voting to BOTH MPC modes (native SecretShared tally vs dApp- | NONE | C | needs the MPC protocols, which are empty structs | WP 9; Tokenomics; index FA9 |  |
+| k9 | Add tests to untested `timing` | NONE | C | one or two functions, no tests | WP 9; Tokenomics; index FA9 |  |
+| k10 | Add tests to untested `upgrades` | NONE | C | no tests; the module holds types only | WP 9; Tokenomics; index FA9 |  |
+| k11 | Add tests to untested `validator_governance` | NONE | C | no tests; the module holds types only | WP 9; Tokenomics; index FA9 |  |
+| k12 | e2e `propose-vote-execute` | BUILT | C | unit tests in `aevor-governance`; no chain integration | WP 9; Tokenomics; index FA9 |  |
+| k13 | e2e `quorum-met` / `quorum-not-met` | BUILT | C | unit tests in `aevor-governance`; no chain integration | WP 9; Tokenomics; index FA9 |  |
+| k14 | e2e `treasury-spend-reserve` / `treasury-reject` | BUILT | C | unit tests in `aevor-governance`; no chain integration | WP 9; Tokenomics; index FA9 |  |
+| k15 | e2e `private-vote-via-mpc` | NONE | C | needs the MPC protocols, which are empty structs | WP 9; Tokenomics; index FA9 |  |
+| k16 | e2e `parameter-change-applies-to-config` | NONE | C | nothing executes a passed proposal | WP 9; Tokenomics; index FA9 |  |
+| k17 | e2e `protocol-upgrade` | NONE | C | nothing executes a passed proposal | WP 9; Tokenomics; index FA9 |  |
+| k18 | Doc: keep infrastructure governance distinct from the AevorTreasury/DAO dApp ( | DOC-NONE | C |  | WP 9; Tokenomics; index FA9 |  |
+| l1 | Wire bridge → node/aevor-api (lock/mint records) | NONE | C | bridge is used by no other crate | WP 10; index FA11 |  |
+| l2 | Wire TEE-secured ops → aevor-tee | NONE | C | bridge is used by no other crate | WP 10; index FA11 |  |
+| l3 | Wire `ZkCrossChainProof` → aevor-zk | NONE | C | bridge is used by no other crate | WP 10; index FA11 |  |
+| l4 | CHAIN-SCOPE DECISION: commit to the mainnet chain set (EVM, Bitcoin/UTXO, Move | NONE | C | owner decision | WP 10; index FA11 |  |
 | l5 | Keep BOTH native-bridge and OpenAccord (pros/cons split captured §5.3b) | BUILT | C | crate tested; used by no other crate | WP 10; index FA11 |  |
-| l6 | e2e `lock-and-mint-wrapped` | NONE | M |  | WP 10; index FA11 |  |
-| l7 | e2e `burn-and-unlock` | NONE | M |  | WP 10; index FA11 |  |
-| l8 | e2e `cross-chain-state-verify` (EVM / Bitcoin / Move) | NONE | M |  | WP 10; index FA11 |  |
-| l9 | e2e `relayer-consensus` | NONE | M |  | WP 10; index FA11 |  |
-| l10 | e2e `ZK-cross-chain-proof` | NONE | M |  | WP 10; index FA11 |  |
-| l11 | e2e `TEE-secured-transfer` | NONE | M |  | WP 10; index FA11 |  |
-| l12 | Doc: distinguish from the Cross-Chain TEE Access Layer (separate capability) | DOC-NONE | M |  | WP 10; index FA11 |  |
+| l6 | e2e `lock-and-mint-wrapped` | BUILT | C | unit tests in `aevor-bridge`; no chain connection | WP 10; index FA11 |  |
+| l7 | e2e `burn-and-unlock` | BUILT | C | unit tests in `aevor-bridge`; no chain connection | WP 10; index FA11 |  |
+| l8 | e2e `cross-chain-state-verify` (EVM / Bitcoin / Move) | BUILT | C | unit tests in `aevor-bridge`; no chain connection | WP 10; index FA11 |  |
+| l9 | e2e `relayer-consensus` | BUILT | C | unit tests in `aevor-bridge`; no chain connection | WP 10; index FA11 |  |
+| l10 | e2e `ZK-cross-chain-proof` | NONE | C | bridge is used by no other crate | WP 10; index FA11 |  |
+| l11 | e2e `TEE-secured-transfer` | NONE | C | bridge is used by no other crate | WP 10; index FA11 |  |
+| l12 | Doc: distinguish from the Cross-Chain TEE Access Layer (separate capability) | DOC-NONE | C |  | WP 10; index FA11 |  |
 | m1 | DECISION (resolved): bytecode is the canonical consensus ISA; languages are fr | DECIDED | R | recorded decision | WP 7; guides 3.06, 10.30 |  |
 | m2 | Sub-decision: custom bytecode (smaller TCB) vs WASM as canonical — lean custom | DECIDED | R | recorded decision | WP 7; guides 3.06, 10.30 |  |
 | m3 | Design the 18-instruction e2e-minimal ISA into a real contract ISA | PART | R | instruction set grew to a usable contract set (WU-26); not declared final | WP 7; guides 3.06, 10.30 |  |
@@ -131,40 +131,40 @@ Basis: C 109 · R 125 · M 132.
 | m5 | Make `aevor-move`'s compiler target aevor-vm's canonical codec (Option A) | NONE | R | Move compiler accepts anything and emits nothing (§17.202) | WP 7; guides 3.06, 10.30 |  |
 | m6 | Build the shared AEVOR IR (LLVM-style: frontends → IR → bytecode) | BUILT | C | `aevor-ir` lowers and runs reference contracts; no language produces it | WP 7; guides 3.06, 10.30 |  |
 | m7 | IR/bytecode enforce: object model | BUILT | C | `aevor-ir` lowers and runs reference contracts; no language produces it | WP 7; guides 3.06, 10.30 |  |
-| m8 | IR/bytecode enforce: the 5 privacy levels (incl. SecretShared) | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
+| m8 | IR/bytecode enforce: the 5 privacy levels (incl. SecretShared) | PART | C | levels and TEE use are enforced at run time; the fifth level has no share protocol | WP 7; guides 3.06, 10.30 |  |
 | m9 | IR/bytecode enforce: TEE primitives (`TeeEnter`/`TeeAttest`) | BUILT | C | `aevor-ir` lowers and runs reference contracts; no language produces it | WP 7; guides 3.06, 10.30 |  |
 | m10 | IR/bytecode enforce: gas metering | LIVE | R | gas charged per instruction | WP 7; guides 3.06, 10.30 |  |
-| m11 | IR/bytecode enforce: determinism + cross-TEE-platform portability | PART | M |  | WP 7; guides 3.06, 10.30 | D1 |
+| m11 | IR/bytecode enforce: determinism + cross-TEE-platform portability | PART | C | the interpreter is deterministic and tested; never run on two TEE platforms | WP 7; guides 3.06, 10.30 | D1 |
 | m12 | Frontend 1: Move (aevor-move — resource model, Aptos/Sui ecosystem) | NONE | R | Move compiler accepts anything and emits nothing (§17.202) | WP 7; guides 3.06, 10.30 |  |
-| m13 | Frontend 2: Rust eDSL (ink!/anchor-style) | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m14 | Frontend 3: WASM path — deterministic-WASM → bytecode transpiler (opens Rust/C | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m15 | Frontend 4: Solidity/EVM — Solidity→IR→bytecode or EVM-bytecode compat layer ( | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m16 | Frontend 5 (optional): AEVOR-native high-level language (declare SecretShared  | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m17 | Per-frontend requirement: deterministic lowering | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m18 | Per-frontend requirement: express objects + 5 privacy levels + TEE calls + met | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m19 | Conformance: equivalent programs in any language → equivalent bytecode behavio | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
+| m13 | Frontend 2: Rust eDSL (ink!/anchor-style) | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m14 | Frontend 3: WASM path — deterministic-WASM → bytecode transpiler (opens Rust/C | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m15 | Frontend 4: Solidity/EVM — Solidity→IR→bytecode or EVM-bytecode compat layer ( | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m16 | Frontend 5 (optional): AEVOR-native high-level language (declare SecretShared  | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m17 | Per-frontend requirement: deterministic lowering | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m18 | Per-frontend requirement: express objects + 5 privacy levels + TEE calls + met | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m19 | Conformance: equivalent programs in any language → equivalent bytecode behavio | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
 | m20 | PRIORITY (testnet-first): Move + Rust eDSL + WASM core three first; Solidity/E | DECIDED | R | recorded decision | WP 7; guides 3.06, 10.30 |  |
-| m21 | e2e `compile-move-and-execute-on-vm` | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m22 | e2e `compile-rust-edsl-and-execute` | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m23 | e2e `compile-wasm-and-execute` | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m24 | e2e `compile-solidity-and-execute` | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m25 | e2e `move-privacy-annotation-enforced` (incl. 5th SecretShared) | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m26 | e2e cross-language conformance suite (identical results for equivalent program | NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| m27 | Index: Languages & Compiler doc set (Part 3) — IR, each frontend, shared bytec | DOC-NONE | M |  | WP 7; guides 3.06, 10.30 |  |
-| n1 | Solana adapter (Sealevel accounts + ed25519 + state proofs) — today only a con | NONE | M |  | WP 10; index FA11 |  |
-| n2 | Cosmos/IBC adapter (Tendermint light client + IBC) | NONE | M |  | WP 10; index FA11 |  |
-| n3 | Polkadot/Substrate adapter (GRANDPA/parachain proofs) | NONE | M |  | WP 10; index FA11 |  |
-| n4 | NEAR adapter (light client) | NONE | M |  | WP 10; index FA11 |  |
+| m21 | e2e `compile-move-and-execute-on-vm` | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m22 | e2e `compile-rust-edsl-and-execute` | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m23 | e2e `compile-wasm-and-execute` | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m24 | e2e `compile-solidity-and-execute` | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m25 | e2e `move-privacy-annotation-enforced` (incl. 5th SecretShared) | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m26 | e2e cross-language conformance suite (identical results for equivalent program | NONE | C | no such front end exists | WP 7; guides 3.06, 10.30 |  |
+| m27 | Index: Languages & Compiler doc set (Part 3) — IR, each frontend, shared bytec | DOC-NONE | C |  | WP 7; guides 3.06, 10.30 |  |
+| n1 | Solana adapter (Sealevel accounts + ed25519 + state proofs) — today only a con | NONE | C | no adapter in `aevor-bridge` (one mention of Solana in a test) | WP 10; index FA11 |  |
+| n2 | Cosmos/IBC adapter (Tendermint light client + IBC) | NONE | C | no adapter in `aevor-bridge` (one mention of Solana in a test) | WP 10; index FA11 |  |
+| n3 | Polkadot/Substrate adapter (GRANDPA/parachain proofs) | NONE | C | no adapter in `aevor-bridge` (one mention of Solana in a test) | WP 10; index FA11 |  |
+| n4 | NEAR adapter (light client) | NONE | C | no adapter in `aevor-bridge` (one mention of Solana in a test) | WP 10; index FA11 |  |
 | n5 | Keep existing EVM adapter | BUILT | C | crate tested; used by no other crate | WP 10; index FA11 |  |
 | n6 | Keep existing Bitcoin/UTXO adapter | BUILT | C | crate tested; used by no other crate | WP 10; index FA11 |  |
 | n7 | Keep existing Move/Aptos-Sui adapter | BUILT | C | crate tested; used by no other crate | WP 10; index FA11 |  |
-| n8 | Each chain = own verification module + light-client/proof logic | NONE | M |  | WP 10; index FA11 |  |
-| n9 | e2e `cross-chain-state-verify-{solana,cosmos,polkadot,near,evm,bitcoin,move}`  | NONE | M |  | WP 10; index FA11 |  |
-| n10 | OpenAccord (chain-agnostic) covers anything without a native adapter | NONE | M |  | WP 10; index FA11 |  |
+| n8 | Each chain = own verification module + light-client/proof logic | PART | C | EVM, UTXO and Move modules only | WP 10; index FA11 |  |
+| n9 | e2e `cross-chain-state-verify-{solana,cosmos,polkadot,near,evm,bitcoin,move}`  | NONE | C | no adapter in `aevor-bridge` (one mention of Solana in a test) | WP 10; index FA11 |  |
+| n10 | OpenAccord (chain-agnostic) covers anything without a native adapter | NONE | C | external project | WP 10; index FA11 |  |
 | o1 | Faucet server funds addresses via the node HTTP submission interface (aevor-ap | LIVE | C | faucet sends signed transfers (R-11); run against a live node | guide testing/04; §0 R-11 |  |
 | o2 | Confirm mainnet-gating (testnet/devnet only) | DONE | R | tests exist | guide testing/04; §0 R-11 |  |
-| o3 | Add tests to untested `metrics` | NONE | M |  | guide testing/04; §0 R-11 |  |
-| o4 | Add tests to untested `validator_coordination` | NONE | M |  | guide testing/04; §0 R-11 |  |
+| o3 | Add tests to untested `metrics` | NONE | C | no tests; the module holds types only | guide testing/04; §0 R-11 |  |
+| o4 | Add tests to untested `validator_coordination` | NONE | C | one or two functions, no tests | guide testing/04; §0 R-11 |  |
 | o5 | e2e `faucet-dispenses-on-testnet` | LIVE | C | faucet sends signed transfers (R-11); run against a live node | guide testing/04; §0 R-11 |  |
 | o6 | e2e `faucet-rejects-mainnet` | DONE | R | tests exist | guide testing/04; §0 R-11 |  |
 | o7 | e2e `pow-challenge-verify` | DONE | R | tests exist | guide testing/04; §0 R-11 |  |
@@ -174,17 +174,17 @@ Basis: C 109 · R 125 · M 132.
 | p2 | DELETE `privacy` (DP) module | NONE | C | module still present; removal or decision owed | ADD10; index FA13g |  |
 | p3 | Doc: metrics-privacy guarantee is a collection-scope constraint (never collect | BUILT | R | collectors exist; no started program feeds them | ADD10; index FA13g |  |
 | p4 | Wire collector into node | BUILT | C | crate tested; used by no other crate | ADD10; index FA13g |  |
-| p5 | Wire metrics endpoint into aevor-api | NONE | M |  | ADD10; index FA13g |  |
+| p5 | Wire metrics endpoint into aevor-api | NONE | C | the node exposes no metrics | ADD10; index FA13g |  |
 | p6 | `performance` module = observability for the e2e-established scaling (TPS/para | BUILT | R | collectors exist; no started program feeds them | ADD10; index FA13g |  |
 | p7 | Add tests to kept untested `performance` | DONE | R | tests exist | ADD10; index FA13g |  |
-| p8 | Add tests to kept untested `consensus` | NONE | M |  | ADD10; index FA13g |  |
-| p9 | Add tests to kept untested `network` | NONE | M |  | ADD10; index FA13g |  |
+| p8 | Add tests to kept untested `consensus` | NONE | C | no tests; the module holds types only | ADD10; index FA13g |  |
+| p9 | Add tests to kept untested `network` | NONE | C | no tests; the module holds types only | ADD10; index FA13g |  |
 | p10 | Add tests to kept untested `tee` | DONE | R | tests exist | ADD10; index FA13g |  |
-| p11 | Clarify `anomaly` vs aevor-security `threat_detection` boundary | NONE | M |  | ADD10; index FA13g |  |
-| p12 | e2e `metrics-collected-from-node` | NONE | M |  | ADD10; index FA13g |  |
-| p13 | e2e `performance-tps-correlates-with-bench` | NONE | M |  | ADD10; index FA13g |  |
-| p14 | e2e `anomaly-detected` | NONE | M |  | ADD10; index FA13g |  |
-| p15 | Index: Metrics/Observability doc — drop the DP framing | DOC-NONE | M |  | ADD10; index FA13g |  |
+| p11 | Clarify `anomaly` vs aevor-security `threat_detection` boundary | NONE | C | neither side is live, so no overlap to settle yet | ADD10; index FA13g |  |
+| p12 | e2e `metrics-collected-from-node` | NONE | C | the node exposes no metrics | ADD10; index FA13g |  |
+| p13 | e2e `performance-tps-correlates-with-bench` | NONE | C | the node exposes no metrics | ADD10; index FA13g |  |
+| p14 | e2e `anomaly-detected` | BUILT | C | tested in `aevor-metrics`, fed by nothing | ADD10; index FA13g |  |
+| p15 | Index: Metrics/Observability doc — drop the DP framing | DOC-NONE | C |  | ADD10; index FA13g |  |
 | q1 | Wire the API surface (REST) to aevor-client `Client` (over `TcpNodeConnection` | LIVE | R | served by `aevor-api` over REST, GraphQL, gRPC and WebSocket | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q2 | Wire GraphQL surface | LIVE | R | served by `aevor-api` over REST, GraphQL, gRPC and WebSocket | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q3 | Wire gRPC surface | LIVE | R | served by `aevor-api` over REST, GraphQL, gRPC and WebSocket | 31 §3; guides 4.13, 4.19, q2-q5 |  |
@@ -195,7 +195,7 @@ Basis: C 109 · R 125 · M 132.
 | q8 | aevor-api standalone binary = the RPC/API server | LIVE | R | served by `aevor-api` over REST, GraphQL, gRPC and WebSocket | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q9 | Add tests to untested `auth` | DONE | R | tests exist | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q10 | Add tests to untested `graphql` | DONE | R | tests exist | 31 §3; guides 4.13, 4.19, q2-q5 |  |
-| q11 | Add tests to untested `versioning` | NONE | M |  | 31 §3; guides 4.13, 4.19, q2-q5 |  |
+| q11 | Add tests to untested `versioning` | NONE | C | no tests; the module holds types only | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q12 | Add tests to untested `privacy_responses` | NONE | R | module is an empty stub | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q13 | Verify `privacy_responses` vs node-level privacy (don't double-enforce) | NONE | R | module is an empty stub | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q14 | e2e `api-submit-transaction` | DONE | R | tests exist | 31 §3; guides 4.13, 4.19, q2-q5 |  |
@@ -205,25 +205,25 @@ Basis: C 109 · R 125 · M 132.
 | q18 | e2e `api-auth` | DONE | R | tests exist | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q19 | e2e `api-multi-network-routing` | DONE | R | tests exist | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q20 | e2e `api-privacy-response-respects-object-level` | NONE | R | module is an empty stub | 31 §3; guides 4.13, 4.19, q2-q5 |  |
-| q21 | This crate IS the Part 4 (RPC/API) index doc set — 28 docs, co-created with th | DOC-NONE | M |  | 31 §3; guides 4.13, 4.19, q2-q5 |  |
+| q21 | This crate IS the Part 4 (RPC/API) index doc set — 28 docs, co-created with th | DOC-NONE | C |  | 31 §3; guides 4.13, 4.19, q2-q5 |  |
 | q22 | Brings the faucet online (faucet→api→node) — ties (o) | LIVE | C | faucet sends signed transfers (R-11); run against a live node | 31 §3; guides 4.13, 4.19, q2-q5 |  |
-| r1 | Adopt `aevor_core::error` workspace-wide (domain taxonomy + `is_transient()` + | NONE | M |  | guide 6.5b; 08 §5 |  |
-| r2 | Keep any per-crate error variant not covered by core | NONE | M |  | guide 6.5b; 08 §5 |  |
+| r1 | Adopt `aevor_core::error` workspace-wide (domain taxonomy + `is_transient()` + | NONE | C | no crate outside `aevor-core` uses its error type | guide 6.5b; 08 §5 |  |
+| r2 | Keep any per-crate error variant not covered by core | NONE | C | no crate outside `aevor-core` uses its error type | guide 6.5b; 08 §5 |  |
 | r3 | Adopt `traits` — make impls implement the 14 traits (Verifiable, TeeCompatible | PART | R | 1 of 14 traits implemented | guide 6.5b; 08 §5 |  |
 | r4 | Implement `core::traits::Parallelizable` on aevor-dag `ReadWriteSet` | DONE | R | implemented with equivalence tests (m63) | guide 6.5b; 08 §5 |  |
 | r5 | Make aevor-consensus USE `core::validator::ValidatorInfo` (rich model) | DONE | R | implemented with equivalence tests (m63) | guide 6.5b; 08 §5 |  |
 | r6 | Keep aevor-consensus `validator_set` set-ops (Rotation / SetUpdate / WeightedS | DONE | R | implemented with equivalence tests (m63) | guide 6.5b; 08 §5 |  |
 | r7 | Confirm aevor-dag `dependency` is the canonical conflict/parallel engine | DONE | R | implemented with equivalence tests (m63) | guide 6.5b; 08 §5 |  |
 | r8 | Move aevor-vm `parallel`'s Execution-DAG into the canonical engine BEFORE dele | LIVE | R | flow commitment bound into every sealed lane | guide 6.5b; 08 §5 |  |
-| r9 | Reconcile core `block::MicroDagEntry` / `execution::ParallelPlan` / `coordinat | NONE | M |  | guide 6.5b; 08 §5 |  |
+| r9 | Reconcile core `block::MicroDagEntry` / `execution::ParallelPlan` / `coordinat | NONE | C | core types unused by the engine | guide 6.5b; 08 §5 |  |
 | r10 | Confirm `core::privacy::MixedPrivacy` canonical (aevor-vm dup removed) | NONE | C | module still present; removal or decision owed | guide 6.5b; 08 §5 |  |
 | r11 | Add the 5th `SecretShared` PrivacyLevel here (= h1) | BUILT | R | level added and enforced for TEE access; no multi-party enforcement | guide 6.5b; 08 §5 |  |
 | r12 | METHOD (applies to every consolidation): compare feature-by-feature, merge the | DECIDED | R | recorded decision | guide 6.5b; 08 §5 |  |
-| r13 | Preserve asymmetry: aevor-metrics `anomaly` vs aevor-security `threat_detectio | NONE | M |  | guide 6.5b; 08 §5 |  |
-| r14 | Preserve asymmetry: aevor-api `auth` vs aevor-client `auth` — diff, keep union | NONE | M |  | guide 6.5b; 08 §5 |  |
+| r13 | Preserve asymmetry: aevor-metrics `anomaly` vs aevor-security `threat_detectio | NONE | C | neither side is live, so no overlap to settle yet | guide 6.5b; 08 §5 |  |
+| r14 | Preserve asymmetry: aevor-api `auth` vs aevor-client `auth` — diff, keep union | NONE | C | `aevor-security` has no live caller, so there is one live authentication surface (`aevor-api`) | guide 6.5b; 08 §5 |  |
 | s1 | Merkle — RESOLVED: layered + SELECTIVE, not a dup. PRESERVE the selective spar | DECIDED | R | recorded decision | 09; 15 §1b; 01 B1-B2 |  |
-| s2 | Merkle cleanup: storage re-exports crypto cleanly (no capability drop) | NONE | M |  | 09; 15 §1b; 01 B1-B2 |  |
-| s3 | Pedersen union — crypto::commitment vs crypto::proofs::pedersen vs aevor-zk::c | NONE | M |  | 09; 15 §1b; 01 B1-B2 |  |
+| s2 | Merkle cleanup: storage re-exports crypto cleanly (no capability drop) | NONE | C | tidy-up; no behaviour depends on it | 09; 15 §1b; 01 B1-B2 |  |
+| s3 | Pedersen union — crypto::commitment vs crypto::proofs::pedersen vs aevor-zk::c | NONE | C | tidy-up; no behaviour depends on it | 09; 15 §1b; 01 B1-B2 |  |
 | s4 | Proof systems — core::crypto metadata vs crypto::proofs verify vs aevor-zk imp | DECIDED | C | Bulletproofs only; groth16, halo2, plonk, stark and recursive verifiers always refuse | 09; 15 §1b; 01 B1-B2 |  |
 | s5 | Attestation/TEE — crypto::attestation + tee/nitro vs aevor-tee | LIVE | R | in use | 09; 15 §1b; 01 B1-B2 |  |
 | s6 | Fix lib.rs "200,000+ TPS" stale claim | DONE | R | rename or removal done (m55) | 09; 15 §1b; 01 B1-B2 |  |
@@ -240,21 +240,21 @@ Basis: C 109 · R 125 · M 132.
 | t10 | Wire `cache` (reads) | BUILT | C | store exists and is tested; the node keeps its own state | 26; 15 §1b; 01 B5 |  |
 | t11 | KEEP the selective `Sorted`(default)-vs-`Sparse` Merkle dispatch — do NOT coll | DECIDED | R | recorded decision | 26; 15 §1b; 01 B5 |  |
 | t12 | e2e `object-store-persistence` | LIVE | C | the executor stores every object through it; survives restart | 26; 15 §1b; 01 B5 |  |
-| t13 | e2e `versioned-conflict-rejection` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t14 | e2e `sparse-vs-sorted-merkle-selective` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t15 | e2e `snapshot-fast-sync` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t16 | e2e `pruning-state-growth` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t17 | e2e `indexing-query` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t18 | e2e `encrypted-store-for-confidential` | NONE | M |  | 26; 15 §1b; 01 B5 |  |
-| t19 | Index Part 10 | DOC-NONE | M |  | 26; 15 §1b; 01 B5 |  |
+| t13 | e2e `versioned-conflict-rejection` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  |
+| t14 | e2e `sparse-vs-sorted-merkle-selective` | DONE | C | `sparse_merkle_backend_reproduces_state_and_proves_in_engine` | 26; 15 §1b; 01 B5 |  |
+| t15 | e2e `snapshot-fast-sync` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  |
+| t16 | e2e `pruning-state-growth` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  |
+| t17 | e2e `indexing-query` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  |
+| t18 | e2e `encrypted-store-for-confidential` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  |
+| t19 | Index Part 10 | DOC-NONE | C |  | 26; 15 §1b; 01 B5 |  |
 | u1 | Move `aevor-vm::parallel::ExecutionDagTracer` INTO aevor-dag (owns micro+macro | LIVE | R | flow commitment bound into every sealed lane | guides 02.03, 02.xx; 29 §2.4 |  |
 | u2 | Delete the aevor-vm duplicate half after the move | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | guides 02.03, 02.xx; 29 §2.4 |  |
 | u3 | Rename `speculative` → `pre_execution` | DONE | R | rename or removal done (m55) | guides 02.03, 02.xx; 29 §2.4 |  |
 | u4 | Implement `core::traits::Parallelizable` on `ReadWriteSet` (= r4) | DONE | R | implemented with equivalence tests (m63) | guides 02.03, 02.xx; 29 §2.4 |  |
-| u5 | Tidy internal conflict representation (dependency/conflict/micro_dag use one c | NONE | M |  | guides 02.03, 02.xx; 29 §2.4 |  |
+| u5 | Tidy internal conflict representation (dependency/conflict/micro_dag use one c | NONE | C | tidy-up; no behaviour depends on it | guides 02.03, 02.xx; 29 §2.4 |  |
 | u6 | e2e `execution-dag-attestation` | LIVE | R | flow commitment bound into every sealed lane | guides 02.03, 02.xx; 29 §2.4 |  |
 | u7 | e2e `fork-resolution-determinism` | LIVE | R | in use | guides 02.03, 02.xx; 29 §2.4 | D6 |
-| u8 | Index: the Dual-DAG (→ Triple-DAG) headline doc | DOC-PART | M |  | guides 02.03, 02.xx; 29 §2.4 |  |
+| u8 | Index: the Dual-DAG (→ Triple-DAG) headline doc | DOC-PART | C |  | guides 02.03, 02.xx; 29 §2.4 |  |
 | v1 | Wire `multi_tee` (distributed execution + cross-platform consistency) | BUILT | R | library only; `multi_tee` has no live caller | guide 6.5a; 05; §17.185-190 | D10 |
 | v2 | Wire `privacy_boundaries` (mixed-privacy execution across the 5 levels) | BUILT | C | module exists, not called | guide 6.5a; 05; §17.185-190 |  |
 | v3 | Wire `scheduler` (resource-aware lane scheduling + priority — further scaling) | DECIDED | R | superseded or re-scoped, not needed (§17.185) | guide 6.5a; 05; §17.185-190 |  |
@@ -275,11 +275,11 @@ Basis: C 109 · R 125 · M 132.
 | v12 | Dedupe `metrics` vs aevor-metrics (execution EMITS → aevor-metrics COLLECTS) | DONE | R | rename or removal done (m55) | guide 6.5a; 05; §17.185-190 |  |
 | v13 | DECISION: evolve ComposedExecutor into/with the full pipeline vs keep composed | DECIDED | R | recorded decision | guide 6.5a; 05; §17.185-190 |  |
 | v14 | e2e `multi-tee-distributed-consistency` | BUILT | R | library only; `multi_tee` has no live caller | guide 6.5a; 05; §17.185-190 |  |
-| v15 | e2e `privacy-boundary-enforcement` | NONE | M |  | guide 6.5a; 05; §17.185-190 |  |
+| v15 | e2e `privacy-boundary-enforcement` | PART | C | the interpreter refuses confidential objects outside TEE mode, tested; `privacy_boundaries` unused | guide 6.5a; 05; §17.185-190 |  |
 | v16 | e2e `cross-contract-call` | LIVE | R | flow commitment bound into every sealed lane | guide 6.5a; 05; §17.185-190 |  |
-| v17 | e2e `resource-aware-scheduling` | NONE | M |  | guide 6.5a; 05; §17.185-190 |  |
+| v17 | e2e `resource-aware-scheduling` | DONE | C | TEE slot limiter has a concurrency test | guide 6.5a; 05; §17.185-190 |  |
 | v18 | e2e `contract-upgrade` | LIVE | R | wired into the executor or node (§17.188-190) | guide 6.5a; 05; §17.185-190 |  |
-| v19 | Index Part 3/10 Execution Pipeline | DOC-NONE | M |  | guide 6.5a; 05; §17.185-190 |  |
+| v19 | Index Part 3/10 Execution Pipeline | DOC-NONE | C |  | guide 6.5a; 05; §17.185-190 |  |
 | s6.1 | Contract code as a gated object (`ObjectId = BLAKE3("aevor-contract-code" ‖ ad | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  |
 | s6.2 | `Instruction::CallContract` — additive (does not alter `Call`/`Ret`'s existing | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  |
 | s6.3 | Nested interpreter dispatch on `CallContract`, gated by the same declared `Rea | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  |
@@ -307,25 +307,25 @@ Basis: C 109 · R 125 · M 132.
 | w10 | Wire multi-validator: validator rotation/selection | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 33; 29 §1-2; guides 02.02c-02.08 | D8 |
 | w11 | Wire multi-validator: consensus economics | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w12 | Overlap: frontier 3-way (core::state=type / dag=advancement / consensus=proof) | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
-| w13 | Overlap: attestation (crypto/tee/consensus layered — no re-impl) | DONE | M |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w14 | Overlap: byzantine (consensus-participation vs aevor-security pattern — comple | NONE | M |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w13 | Overlap: attestation (crypto/tee/consensus layered — no re-impl) | LIVE | C | layered and shared | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w14 | Overlap: byzantine (consensus-participation vs aevor-security pattern — comple | NONE | C | neither side is live, so no overlap to settle yet | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w15 | Overlap: validator_set (use core::validator rich model + these set ops) (= r5/ | DONE | R | implemented with equivalence tests (m63) | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w16 | Overlap: economics (config/core/consensus layered) | NONE | M |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w16 | Overlap: economics (config/core/consensus layered) | NONE | C | tidy-up; no behaviour depends on it | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w17 | e2e `multi-validator-attestation-finality` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D2,D3 |
 | w18 | e2e `security-level-escalation` | BUILT | C | gate and escalation tested; the network path never consults them | 33; 29 §1-2; guides 02.02c-02.08 | D4 |
 | w19 | e2e `validator-rotation` | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w20 | e2e `byzantine-isolation` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
 | w21 | e2e `checkpoint-long-range` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w22 | e2e `BLS-finality-aggregation` | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 33; 29 §1-2; guides 02.02c-02.08 | D3 |
-| w23 | Index: Part 2 PoU consensus headline doc | DOC-PART | M |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | DOC-NONE | M |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| x1 | Benchmark the sequential→parallel crossover on real MULTI-CORE hardware | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER | D6 |
-| x2 | Tune `PARALLEL_CONFLICT_THRESHOLD` (currently hardcoded ~4096) or make it adap | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER | D6 |
-| x3 | Add a benchmark showing the parallel pass actually BEATS sequential above the  | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER |  |
+| w23 | Index: Part 2 PoU consensus headline doc | DOC-PART | C |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | DECIDED | C | a note, not work | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| x1 | Benchmark the sequential→parallel crossover on real MULTI-CORE hardware | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER | D6 |
+| x2 | Tune `PARALLEL_CONFLICT_THRESHOLD` (currently hardcoded ~4096) or make it adap | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER | D6 |
+| x3 | Add a benchmark showing the parallel pass actually BEATS sequential above the  | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER |  |
 | x4 | KEEP the equivalence e2e (`parallel_conflict_detection_matches_sequential_abov | LIVE | R | in use | 23; 12; 17; BENCHMARK_LEDGER |  |
-| x5 | Revisit other hardcoded scaling constants as benchmark-tunable: lane counts | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER | D6 |
-| x6 | …batch sizes | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER |  |
-| x7 | …cache sizes | NONE | M |  | 23; 12; 17; BENCHMARK_LEDGER |  |
+| x5 | Revisit other hardcoded scaling constants as benchmark-tunable: lane counts | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER | D6 |
+| x6 | …batch sizes | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER |  |
+| x7 | …cache sizes | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER |  |
 | x8 | Note in §5.4 that all current benches run DEBUG at nproc=1 — real numbers need | LIVE | R | in use | 23; 12; 17; BENCHMARK_LEDGER |  |
 | y1 | `transport` — make PLUGGABLE: light TCP (loopback/local/dev/fallback) + TLS/QU | PART | C | Noise-encrypted validator links and TLS for RPC; no QUIC or RDMA | 24; WP 8; §17.201 | D6 |
 | y2 | `routing` — topology-aware (90–95% bandwidth) | BUILT | C | module exists; the live path does not use it | 24; WP 8; §17.201 | D6 |
@@ -338,51 +338,51 @@ Basis: C 109 · R 125 · M 132.
 | y9 | `topology` — peer scoring | BUILT | C | module exists; the live path does not use it | 24; WP 8; §17.201 |  |
 | y10 | Resolve DDoS/sybil/eclipse overlap: network::bandwidth (rate-limit primitive)  | BUILT | C | `aevor-security` is used by no other crate | 24; WP 8; §17.201 |  |
 | y11 | Decide `privacy` scope (network-metadata obfuscation / timing jitter — need vs | BUILT | C | module exists; the live path does not use it | 24; WP 8; §17.201 |  |
-| y12 | Dedupe `metrics` vs aevor-metrics::network | NONE | M |  | 24; WP 8; §17.201 |  |
-| y13 | Test `protocol` (untested) | NONE | M |  | 24; WP 8; §17.201 |  |
+| y12 | Dedupe `metrics` vs aevor-metrics::network | NONE | C | neither side is live, so no overlap to settle yet | 24; WP 8; §17.201 |  |
+| y13 | Test `protocol` (untested) | NONE | C | no tests; the module holds types only | 24; WP 8; §17.201 |  |
 | y14 | e2e `rdma-zero-copy` | BUILT | C | module exists; the live path does not use it | 24; WP 8; §17.201 |  |
-| y15 | e2e `topology/geographic-routing` | NONE | M |  | 24; WP 8; §17.201 |  |
+| y15 | e2e `topology/geographic-routing` | BUILT | C | unit tests in `aevor-network`; peers come from the config file | 24; WP 8; §17.201 |  |
 | y16 | e2e `erasure-coded-availability-recovery` | BUILT | C | module exists; the live path does not use it | 24; WP 8; §17.201 |  |
-| y17 | e2e `peer-discovery` | NONE | M |  | 24; WP 8; §17.201 |  |
-| y18 | Index Part 8 networking | DOC-NONE | M |  | 24; WP 8; §17.201 |  |
+| y17 | e2e `peer-discovery` | BUILT | C | unit tests in `aevor-network`; peers come from the config file | 24; WP 8; §17.201 |  |
+| y18 | Index Part 8 networking | DOC-NONE | C |  | 24; WP 8; §17.201 |  |
 | z1 | execution executes VM bytecode INSIDE `aevor-tee::runtime` (deterministic encl | PART | C | runs in the ordinary process; inside hardware only if the whole node runs in a confidential VM | 25; 27; 28 §2; 05; guide 02.02b | D1 |
-| z2 | …and PRODUCES an execution attestation | LIVE | C | lanes are sealed with hardware evidence when present, simulation otherwise; never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
-| z3 | → `aevor-tee::attestation` 5-platform verify | LIVE | C | evidence verified in software for all five platforms; never run on real evidence | 25; 27; 28 §2; 05; guide 02.02b | D1 |
+| z2 | …and PRODUCES an execution attestation | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
+| z3 | → `aevor-tee::attestation` 5-platform verify | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
 | z4 | → `aevor-consensus` verifies it → finality | BUILT | C | gate and escalation tested; the network path never consults them | 25; 27; 28 §2; 05; guide 02.02b | D2 |
-| z5 | config→tee (TeeConfig) | BUILT | R | policy types tested; not used on the network path | 25; 27; 28 §2; 05; guide 02.02b | D2,D11 |
+| z5 | config→tee (TeeConfig) | PART | C | accepted code, platforms and trust roots are set by the `[tee]` config; the consensus gate's own policy is unused | 25; 27; 28 §2; 05; guide 02.02b | D2,D11 |
 | z6 | security↔tee (integrity / cross-platform) | BUILT | C | `aevor-security` is used by no other crate | 25; 27; 28 §2; 05; guide 02.02b | D5,D10 |
 | z7 | move→tee (`tee_extensions`) — as a BYTECODE-level primitive, not language-spec | PART | R | bytecode instructions exist; no language reaches them | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z8 | zk→tee (`TeeEnhancedMpc`) — bytecode/host surface | NONE | C | `mpc` protocols are empty structs | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z9 | bridge→tee | NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z9 | bridge→tee | NONE | C | bridge is used by no other crate | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z10 | crypto↔tee (attestation/acceleration, keep superset) | LIVE | R | shared crypto layering and pinned root | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z11 | metrics→tee | BUILT | C | crate tested; used by no other crate | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z12 | TEE-aaS `service` → node/api | LIVE | R | registration and allocation only (§17.209) | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z13 | remove `aevor-vm::tee_integration` (dup) | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z14 | node ← tee (runtime / isolation / anti_snooping / registry / evidence) | LIVE | C | lanes are sealed with hardware evidence when present, simulation otherwise; never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
+| z14 | node ← tee (runtime / isolation / anti_snooping / registry / evidence) | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
 | z15 | e2e `in-enclave-execution-produces-attestation` | PART | C | runs in the ordinary process; inside hardware only if the whole node runs in a confidential VM | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z16 | e2e `consensus-verifies-real-tee-attestation-per-platform` (all 5) | LIVE | C | evidence verified in software for all five platforms; never run on real evidence | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z16 | e2e `consensus-verifies-real-tee-attestation-per-platform` (all 5) | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z17 | e2e `multi-tee-consistency-majority` | BUILT | R | library only; `multi_tee` has no live caller | 25; 27; 28 §2; 05; guide 02.02b | D10 |
 | z18 | e2e `tee-service-allocation-QoS-failover` | LIVE | R | registration and allocation only (§17.209) | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z19 | e2e `tee-runtime-deterministic-execution` | LIVE | R | slot limiter and deterministic context on the execution path | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z20 | e2e `anti-snooping` | BUILT | R | library tests only | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z21 | e2e `registry-fails-closed` | LIVE | C | evidence verified in software for all five platforms; never run on real evidence | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z22 | Index: Part 3/9 TEE headline doc (the PoU foundation) | DOC-NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z23 | Contract-level `CallTeeService` — bridge a contract's own bytecode to an alloc | NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z24 | `z12` usage/dispatch — an allocated handle does not yet let anyone actually ru | NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z25 | `z12` billing/settlement — `price_per_request_nano` is populated but nothing e | NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
-| z26 | `ServiceMeshCoordinator` — the broader multi-provider mesh type in `aevor-tee: | NONE | M |  | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z21 | e2e `registry-fails-closed` | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z22 | Index: Part 3/9 TEE headline doc (the PoU foundation) | DOC-NONE | C |  | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z23 | Contract-level `CallTeeService` — bridge a contract's own bytecode to an alloc | NONE | C | allocation only; nothing runs, bills or meshes a service | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z24 | `z12` usage/dispatch — an allocated handle does not yet let anyone actually ru | NONE | C | allocation only; nothing runs, bills or meshes a service | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z25 | `z12` billing/settlement — `price_per_request_nano` is populated but nothing e | NONE | C | allocation only; nothing runs, bills or meshes a service | 25; 27; 28 §2; 05; guide 02.02b |  |
+| z26 | `ServiceMeshCoordinator` — the broader multi-provider mesh type in `aevor-tee: | NONE | C | allocation only; nothing runs, bills or meshes a service | 25; 27; 28 §2; 05; guide 02.02b |  |
 | z27 | `TeeServiceAllocator`'s own restart-persistence (§17.209 → tracked and owned b | LIVE | R | registration and allocation only (§17.209) | 25; 27; 28 §2; 05; guide 02.02b |  |
-| aa1 | Wire the `aevor_tee` edge at the integration point | LIVE | C | lanes are sealed with hardware evidence when present, simulation otherwise; never run on hardware | 26; 30; 24; 33 |  |
+| aa1 | Wire the `aevor_tee` edge at the integration point | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 26; 30; 24; 33 |  |
 | aa2 | Wire the `aevor_network` edge (pluggable transport per §6.4y) | LIVE | C | rounds run over `aevor-network`'s secure transport | 26; 30; 24; 33 | D6 |
 | aa3 | Wire sharded mode (`sharding` is monolithic today — deterministic object→shard | BUILT | C | sharded rounds, certificates and platform quorum tested; not on the live path (R-06) | 26; 30; 24; 33 | D8 |
-| aa4 | Benchmark cross-shard cost | NONE | M |  | 26; 30; 24; 33 |  |
+| aa4 | Benchmark cross-shard cost | NONE | C | needs multi-core hardware | 26; 30; 24; 33 |  |
 | aa5 | Keep the selective MerkleBackend | DECIDED | R | recorded decision | 26; 30; 24; 33 |  |
-| aa6 | Tune `PARALLEL_CONFLICT_THRESHOLD` (= x2) | NONE | M |  | 26; 30; 24; 33 |  |
+| aa6 | Tune `PARALLEL_CONFLICT_THRESHOLD` (= x2) | NONE | C | needs multi-core hardware | 26; 30; 24; 33 |  |
 | aa7 | e2e `sharded-mode-cross-shard` | BUILT | C | sharded rounds, certificates and platform quorum tested; not on the live path (R-06) | 26; 30; 24; 33 | D8 |
-| aa8 | e2e `light-node-checkpoint-sync` | NONE | M |  | 26; 30; 24; 33 |  |
+| aa8 | e2e `light-node-checkpoint-sync` | PART | C | a light node checks a proof against a trusted root; no sync | 26; 30; 24; 33 |  |
 | aa9 | e2e `subnet-fee-models` | BUILT | C | `open_on_subnet` tested; a started node cannot select a subnet | 26; 30; 24; 33 |  |
 | aa10 | e2e `multi-node-consensus` | PART | C | four processes on one machine agree, lose one and recover; not multi-machine | 26; 30; 24; 33 | D3,D6 |
-| aa11 | Index Part 10/11 node operations | DOC-NONE | M |  | 26; 30; 24; 33 |  |
+| aa11 | Index Part 10/11 node operations | DOC-NONE | C |  | 26; 30; 24; 33 |  |
 
 ## Gaps found earlier
 

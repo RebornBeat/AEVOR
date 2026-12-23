@@ -1,13 +1,13 @@
-# 33 — Proof of Uncorruption alignment review (2026-12-24)
+# 33 — Proof of Uncorruption alignment review (2026-12-23)
 
 Read this before changing consensus, networking or lane code. It compares the finalized design with what the
 running node does. Where they differ, the design wins and the difference is a task.
 
-**Method and limits.** Read in full: `docs/review/00`–`32`, the README, the documentation index and its test map,
-the core concept guides, the whitepaper except its opening, and `CHECKLIST.md` to line 7,310. Of its last 1,500
-lines (§17.171–§17.224) only headings, flagged findings and excerpts were read. Not read in full:
-`CHECKLIST_REVIEW_ARCHIVE.md`, `Tokenomics.md`, `LAUNCH_GUIDE.md`, the modification guides, `00c`, and the
-developer, interface, operations and protocol guides. Every itemised row has a verdict and its basis in
+**Method and limits.** Read in full: `docs/review/00`–`32`, `CHECKLIST.md` and its archive, the README, the
+documentation index with its map and audit, `Tokenomics.md`, `MODIFICATION_GUIDE.md` and `ISSUE_TRACKER.md` (which
+describes old builds). The whitepaper and the guides were read across several sittings, not re-read together. Read in part:
+`LAUNCH_GUIDE.md` (first half; the rest, on naming and service modules, was searched) and
+`MODIFICATION_GUIDE_PART2.md` (findings and plans; its code listings were not re-read). Every itemised row has a verdict and its basis in
 [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md). "Live" means reachable from a started program.
 
 ## 1. The finalized design
@@ -30,7 +30,7 @@ developer, interface, operations and protocol guides. Every itemised row has a v
 
 | # | Status | Detail |
 |---|---|---|
-| D1 | **Aligned** (since this review) | Lanes with real TEE evidence are accepted on evidence and measurement. Simulation lanes are re-executed, having no hardware proof; so are lanes with staking or slashing. Never run on real hardware. |
+| D1 | **Aligned** (since this review) | One path for every platform, the software TEE included: evidence, accepted code, declared platform, attested transactions. Lanes with staking or slashing are also executed, because the attestation does not carry the registries they change. `[tee] execute_again` adds execution everywhere. Never run on real hardware. |
 | D2 | **Built, not live** | `PouAttestationGate` is wrapped in `node/src/tee.rs` and called only by tests. It works on `aevor-tee` reports, while lanes carry `node::engine::ExecutionAttestation` (two mechanisms, G-20), so wiring needs an adapter. |
 | D3 | **Not aligned** | `network/rounds.rs` is Tendermint voting: every round needs more than two thirds, so every transaction pays Full. |
 | D4 | **Built, not live** | `SecurityLevelPolicy` escalation has no caller on the node's paths. |
@@ -40,7 +40,7 @@ developer, interface, operations and protocol guides. Every itemised row has a v
 | D8 | **Built, not live** | `apply_lane_round_sharded`, certificates and `lane_assigned_to_self` have no live caller (R-06). Every validator verifies every lane, and the chain halts below two thirds. |
 | D9 | Not built | One round at a time. |
 | D10 | Built, not live | `MultiTeeCoordinator` has no caller. |
-| D11 | Partly | Platforms declared at genesis, `permitted_platforms` enforced; declarations are not checked against evidence. |
+| D11 | Partly | Platforms declared at genesis, `permitted_platforms` enforced; a lane must carry evidence from its producer's declared platform. Validators on mainnet need a hardware TEE; the software TEE is refused there. Testnet and devnet accept it for now, and are to require hardware later (`MODIFICATION_GUIDE_PART2.md` §10.2). |
 
 **Overall:** 2 of 11 aligned (D1, D7), 1 partly (D11), the rest built but unused, contrary, or absent. The
 building blocks for most of D2–D5 and D8 exist with tests; the live network path was written without them.
@@ -63,12 +63,31 @@ building blocks for most of D2–D5 and D8 exist with tests; the live network pa
    guard with rollback protection. Without it Minimal and Basic are not safe against a dishonest producer.
 3. **Network splits.** Below 67%, two separated groups can each confirm. D7 prevents conflicts only while the
    sender-to-lane assignment and validator set are agreed; how they are agreed (and changed) needs a rule.
-4. **Grouping validators by TEE type.** Six documents agree a validator can check any platform's evidence with
-   public keys, even without a TEE of its own (`12` §4, `25`, `27`, `28` §2.1, `29` §3.2, `30` §1.2), and the
-   code does exactly that. Only §17.235 and §17.242 restrict a lane's verifying quorum to validators on the
-   same platform. That restriction shrinks each quorum and is not needed for the check itself. **Recommended:
-   do not group for verification;** keep platform diversity as a requirement for the higher levels (`06.08`).
-   The owner decides, because §17.242 records the opposite.
+4. **Grouping validators by TEE type: decided in the documents, not a gap.** An earlier version of this file
+   recommended against grouping and asked the owner to choose. That was wrong; the design already answers it.
+
+### How one TEE type accepts another's work
+
+A validator never has to understand a different vendor's TEE.
+
+1. **Same platform checks same platform.** A lane is checked only by validators declared on the lane's own
+   platform (§17.242), against that vendor's root keys and that platform's accepted code.
+2. **They sign the verdict.** Enough matching signatures from that group form a certificate: ⌈2f+1⌉ of those
+   assigned (§17.230).
+3. **Everyone else checks the certificate.** It is ordinary signatures, the same for every platform. This is the
+   bridge between platforms (§17.235).
+
+**Versions need not align.** Measurements of different platforms are never compared. Each platform has its own
+list of accepted code, which may hold several versions during an upgrade (§17.138 part 4), and a minimum
+security version shuts out vulnerable ones (guide 06.09). What must match everywhere is the *result*, and it
+does because every platform runs the same canonical bytecode (guide 02.07).
+
+`12`, `27`, `28` §2.1 and `29` §3.2 say anyone *can* check any platform's evidence with public keys. That is
+true of the mathematics. §17.242 decides who *is assigned* to: otherwise every validator would have to carry
+and update every vendor's roots, code lists and version rules.
+
+**The cost:** the certificate is only as strong as the platform's group, so a platform needs at least two
+validators (§17.245), and more are safer.
 
 ### Where agreement by vote belongs
 
@@ -87,7 +106,7 @@ verifying a lane by evidence measured about 90 times cheaper than executing it (
 |---|---|
 | Many lanes at once | Lost to lockstep rounds: every validator waits for the slowest, once a second at most |
 | More cores per validator | Live: independent transactions and signature checks run in parallel |
-| Checking evidence instead of executing | Live for hardware lanes; simulation networks execute everything again |
+| Checking evidence instead of executing | Live on every platform, except lanes with staking or slashing |
 | Lanes of about 2,000–10,000 transactions | Not tuned; a lane is limited by size (4 MiB) |
 | Each validator checks only some lanes (needed past about 95) | Built, not live |
 | Next round starts before the last is final | Built (`node/src/pipeline`), not live |
@@ -100,7 +119,7 @@ The large projected figures in `15` and `21` are models from single-core measure
 
 1. Per-validator lane chains, produced without waiting (D6).
 2. Verified-weight confirmations through `PouAttestationGate`, with levels and escalation (D2–D4).
-3. Enclave sequence guard and equivocation slashing (§4.2); simulation networks keep two thirds.
+3. Enclave sequence guard and equivocation slashing (§4.2). The software TEE cannot provide the guard, so there it rests on the validator's own key and slashing.
 4. Frontier and corruption audit on the live path (D5).
 5. Platform quorum and certificates on the live path, never halting (D8).
 6. Checkpoint agreement for validator set, assignment and state root; then pipelining and rc1′ (D9).
@@ -133,8 +152,31 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
 - API authentication: `aevor-api` configures no key registry, so any presented key is rejected, while a
   request with no key passes `require_scope` and can submit transactions (they must still be signed).
 - `z1` in-enclave execution is a compliance check followed by an ordinary function call.
-- A regression from re-execution (2026-12-24): a producer was no longer credited its own fees. Fixed, tested.
+- Hardware attestation (found and fixed in this review): (1) no started node could be given accepted code or
+  trust roots, so any hardware lane would have been refused; `[tee]` now sets them. (2) SGX, SEV-SNP and
+  TrustZone evidence could never match, because the whole attested body was compared with a 64-byte field;
+  every platform now binds a 64-byte digest. (3) The SGX check never verified that Intel's certificate had
+  signed the quote's Quoting Enclave report, so a copied public certificate chain would have made a made-up
+  quote pass. (4) Genuine SGX and SEV-SNP evidence was packaged wrongly, and AMD's RSA-PSS certificates could
+  not be checked at all. (5) Debug enclaves were accepted. The tests had only covered refusals. What remains
+  open: certificate expiry, revocation and firmware versions are not checked, and the TrustZone and Keystone
+  device calls are unconfirmed guesses at interfaces that vary by machine.
+- A regression from re-execution: a producer was no longer credited its own fees. Fixed, tested.
 - Congestion pricing: the base fee does not adjust on a networked node.
+
+- Contract events and block hashes were lost on networked nodes: they were written while building a lane and
+  discarded with it. Fixed: a lane carries its events under the attested commitment, and every node records
+  the same block hash for a round.
+- `require_production` (mainnet) was read by nothing a started node runs, so mainnet would have accepted the
+  software TEE. Now enforced for every node that takes part in rounds.
+- `Tokenomics.md` lists the congestion controller, graduated slashing and four subnet fee modes as implemented.
+  They are library features: a networked node keeps a fixed base fee, slashes only on a submitted report, and
+  cannot select a subnet. Its Part VI says Confidential objects rest on zero-knowledge proofs; the code and
+  guide 2.06 say TEE. Owner's document, not edited.
+- Guide 10.30 said `Caller` returns the immediate caller and that the node lowers structured calls. The code
+  returns the transaction's signer, and no lowering exists. Guide corrected; P-13, P-14.
+- Guides 3.02, 3.06, 5.04, 5.08, 4.13, 10.02b, 10.11c, 10.21 and 02.xx described finished features as missing
+  (networking, upgrades, call tracing) or old rules. Corrected.
 
 **Stale the other way:** `§7`/`§15.3` still call the CLI, faucet, transport and multi-node consensus
 unwired; `§0` is current. Many `doc` columns show ☐ for guides written since.

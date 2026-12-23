@@ -23,7 +23,7 @@ Everyone can take part. No TEE and no GPU are needed.
 
 | Hardware | What happens | What we need from you |
 |---|---|---|
-| No TEE | The node runs in Simulation mode: attestations are signed by your validator key, with no hardware guarantee. Startup prints `tee_platforms=[]`. | All the steps. This is the path that has been run. |
+| No TEE | The node uses AEVOR's software TEE. It works and is checked exactly like a hardware TEE, except that nothing proves the node runs the code it reports. Startup prints `tee_platforms=[]`. | All the steps. This is the path that has been run. |
 | GPU | **The GPU is not used.** No accelerator backend exists yet. | The same steps. Your report records the GPU model for later. |
 | TEE (SGX, SEV-SNP, Nitro, TrustZone, Keystone) | Startup should list your platform in `tee_platforms`. **AEVOR has never been run on real TEE hardware.** | Run a single node first and send the report, even if it fails. Don't join a mixed network until we reply. |
 

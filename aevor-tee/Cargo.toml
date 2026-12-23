@@ -21,9 +21,12 @@ ed25519-dalek = { workspace = true }
 ecdsa        = { workspace = true }
 x509-parser  = { workspace = true }
 sha2         = { workspace = true }
+# AMD's certificates are signed with RSA-PSS (already in the tree via x509-parser):
+ring         = { workspace = true }
 # Producer side: the real NSM device interface (compiles anywhere, runs on Nitro):
 aws-nitro-enclaves-nsm-api = { workspace = true }
 
 [dev-dependencies]
+rcgen        = { workspace = true }
 bincode      = { workspace = true }
 serde_json = { workspace = true }

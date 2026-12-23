@@ -11,6 +11,90 @@ pub struct ValidatorChange {
     pub validators: Vec<String>,
 }
 
+/// Which TEE evidence this network accepts, `[tee]` in the config file. Every
+/// node of a network must be given the same values. The defaults accept the
+/// software TEE of the same release and no hardware.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TeePolicy {
+    /// Accepted enclave builds, `"<platform>:<measurement hex>[,<hex>]"`.
+    pub accepted_code: Vec<String>,
+    /// Platforms allowed to produce lanes; empty allows every one.
+    pub permitted_platforms: Vec<String>,
+    /// SHA-256 of the Intel SGX root certificate, hex.
+    pub sgx_root_fingerprint: Option<String>,
+    /// AMD's signing certificates (ASK), DER in hex, one per processor line.
+    pub amd_certificates: Vec<String>,
+    /// RISC-V Keystone device public keys, hex, one per machine.
+    pub keystone_device_keys: Vec<String>,
+    /// ARM initial attestation keys (SEC1 P-256), hex, one per machine.
+    pub trustzone_keys: Vec<String>,
+    /// Execute every validator's lanes again as an extra check.
+    pub execute_again: bool,
+}
+
+impl TeePolicy {
+    /// Leave out the software TEE, on a network that requires production
+    /// attestation. An operator may list it for their own network, but not
+    /// for mainnet.
+    ///
+    /// # Errors
+    /// `simulation` is listed for mainnet.
+    pub fn require_hardware(&mut self, network: &str) -> crate::NodeResult<()> {
+        if self.permitted_platforms.is_empty() {
+            self.permitted_platforms =
+                ["intel-sgx", "amd-sev", "arm-trustzone", "risc-v-keystone", "aws-nitro"].map(String::from).to_vec();
+        } else if network == "mainnet" && self.permitted_platforms.iter().any(|p| p == "simulation") {
+            return Err(crate::NodeError::InvalidConfiguration {
+                node_type: "[tee]".to_string(),
+                reason: "mainnet does not accept the software TEE".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Apply this policy to an engine.
+    ///
+    /// # Errors
+    /// An unknown platform or a value that is not valid hex.
+    pub fn apply(&self, engine: &mut crate::engine::NodeEngine) -> crate::NodeResult<()> {
+        let invalid = |what: &str| crate::NodeError::InvalidConfiguration {
+            node_type: "[tee]".to_string(),
+            reason: what.to_string(),
+        };
+        let platform = |name: &str| {
+            crate::engine::NodeEngine::platform_by_name(name).ok_or_else(|| invalid(&format!("unknown platform '{name}'")))
+        };
+        let bytes = |v: &str| hex::decode(v.trim()).map_err(|_| invalid(&format!("'{v}' is not hex")));
+        let key = |v: &String| -> crate::NodeResult<[u8; 32]> {
+            bytes(v)?.try_into().map_err(|_| invalid(&format!("'{v}' is not 32 bytes")))
+        };
+        let mut accepted = Vec::with_capacity(self.accepted_code.len());
+        for entry in &self.accepted_code {
+            let (name, listed) = entry
+                .split_once(':')
+                .ok_or_else(|| invalid(&format!("'{entry}' must be '<platform>:<measurement hex>'")))?;
+            let measurements = listed.split(',').map(bytes).collect::<crate::NodeResult<Vec<_>>>()?;
+            if measurements.iter().any(Vec::is_empty) {
+                return Err(invalid(&format!("'{entry}' has an empty measurement")));
+            }
+            accepted.push(aevor_tee::registry::CodeIdentity::new(platform(name)?, measurements));
+        }
+        engine.set_accepted_code(accepted);
+        engine.set_permitted_platforms(
+            self.permitted_platforms.iter().map(|p| platform(p)).collect::<crate::NodeResult<_>>()?,
+        );
+        engine.set_trust_roots(aevor_tee::evidence::TeeTrustRoots {
+            sgx_root_fingerprint: self.sgx_root_fingerprint.as_ref().map(key).transpose()?,
+            amd_issuers_der: self.amd_certificates.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
+            keystone_device_keys: self.keystone_device_keys.iter().map(key).collect::<crate::NodeResult<_>>()?,
+            trustzone_iaks: self.trustzone_keys.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
+        });
+        engine.set_execute_again(self.execute_again);
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeConfig {
     pub data_dir: std::path::PathBuf,
@@ -67,6 +151,9 @@ pub struct NodeConfig {
     /// and replay every round but have no vote.
     #[serde(default)]
     pub followers: Vec<String>,
+    /// See [`TeePolicy`].
+    #[serde(default)]
+    pub tee: TeePolicy,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -88,6 +175,7 @@ impl Default for NodeConfig {
             genesis_allocations: Vec::new(),
             validator_changes: Vec::new(),
             followers: Vec::new(),
+            tee: TeePolicy::default(),
         }
     }
 }
@@ -119,6 +207,50 @@ pub struct LightNodeConfig { pub checkpoint: Option<String> }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine(tag: &str) -> crate::engine::NodeEngine {
+        let dir = std::env::temp_dir().join(format!("aevor-tee-policy-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::engine::NodeEngine::open(
+            dir,
+            aevor_core::primitives::Address::from_bytes([1; 32]),
+            aevor_core::privacy::PrivacyLevel::Public,
+            aevor_core::consensus::SecurityLevel::Minimal,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_tee_policy_from_a_config_file_reaches_the_engine() {
+        use aevor_core::tee::TeePlatform;
+        let policy: TeePolicy = toml::from_str(
+            r#"
+            accepted_code = ["amd-sev:0a0b"]
+            permitted_platforms = ["amd-sev"]
+            sgx_root_fingerprint = "0707070707070707070707070707070707070707070707070707070707070707"
+            "#,
+        )
+        .unwrap();
+        let mut engine = engine("applies");
+        policy.apply(&mut engine).unwrap();
+        assert!(engine.platform_is_permitted(TeePlatform::AmdSev));
+        assert!(!engine.platform_is_permitted(TeePlatform::Simulation));
+        assert_eq!(engine.trust_roots().sgx_root_fingerprint, Some([7; 32]));
+    }
+
+    #[test]
+    fn a_mistaken_tee_policy_is_refused() {
+        let mut engine = engine("mistakes");
+        for (accepted, permitted) in [("abacus:00", "amd-sev"), ("amd-sev", "amd-sev"), ("amd-sev:zz", "amd-sev"), ("amd-sev:", "amd-sev"), ("amd-sev:00", "abacus")] {
+            let policy = TeePolicy {
+                accepted_code: vec![accepted.to_string()],
+                permitted_platforms: vec![permitted.to_string()],
+                ..TeePolicy::default()
+            };
+            assert!(policy.apply(&mut engine).is_err(), "{accepted} {permitted}");
+        }
+        assert!(toml::from_str::<TeePolicy>("accepted_cod = []").is_err(), "a misspelt setting must not pass silently");
+    }
 
     #[test]
     fn node_config_default_network_is_mainnet() {

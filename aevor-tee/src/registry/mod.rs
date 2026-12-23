@@ -89,6 +89,12 @@ impl CodeRegistry {
 
     /// Number of permitted builds.
     #[must_use]
+    pub fn lists(&self, platform: TeePlatform) -> bool {
+        self.accepted.iter().any(|id| id.platform == platform)
+    }
+
+    /// Number of accepted identities.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.accepted.len()
     }

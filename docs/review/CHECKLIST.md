@@ -54,10 +54,10 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-18 Transaction signatures omitted type, amount and other fields.** Fixed; rules version 7.
 - ☑ **R-19 `chain_id` was never enforced.** Nodes admit only their network's chain ID; the CLI signs for
   `--network`.
-- ☑ **R-24 Validators re-execute each other's lanes.** Rounds carry the signed transactions; a lane is
-  accepted only if executing them on the same state gives exactly the claimed result, so a false balance
-  is refused even without TEE hardware. ☐ Costs one execution per validator per lane plus a copy of the
-  in-memory state per execution; not measured. ☐ The pre-voting `apply_attested_batch` path still trusts
+- ☑ **R-24 Lanes are checked the same way on every platform.** Evidence, accepted code, declared platform and
+  the attested transactions; the software TEE gets no special treatment. `[tee] execute_again = true` also
+  executes every lane. ⚠ The software TEE's measurement is self-reported: a dishonest validator on a network
+  that accepts it can sign a false result, which only `execute_again` catches. ☐ The pre-voting `apply_attested_batch` path still trusts
   attestations (the node does not use it). ☐ A dishonest validator can still censor its senders.
 - ☑ **R-25 One undecodable program aborted the whole batch.** It is now dropped on its own.
 - ☑ **R-20 Slash transactions could stall a round.** The proposer now leaves a conflicting lane out; its
@@ -74,7 +74,12 @@ They have **not** been reproduced on two real machines yet.
   engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
   comment names `cfg.sharded`.
 - ☑ **R-07 Validator platforms are declared at genesis** (`ed25519:<key>@amd-sev`; simulation when
-  omitted), so every node holds the same registry. Declarations are not checked against evidence.
+  omitted), so every node holds the same registry. A lane without evidence from its validator's declared platform is refused.
+- ☑ **R-26 Mainnet requires hardware TEEs.** A validator without one is told to use testnet or devnet, and
+  mainnet cannot be configured to accept the software TEE. An `enterprise` network may list `simulation`
+  itself. ☐ Testnet and devnet are to require hardware later (owner's instruction).
+- ☑ **R-27 Contract events and block hashes on every node.** They were lost in networked rounds; lanes now carry
+  events under the attested commitment and all nodes record the same block hash.
 - ☑ **R-08 CLI and faucet default endpoint** is now `http://127.0.0.1:26658`, the node's own default.
 - ☑ **R-09 CLI stubs.** `config`, `node start|status`, `network status`, `status *`, `tee
   detect|status|attest` work. ☐ Unimplemented and hidden: `governance` (no on-chain governance exists),
@@ -91,20 +96,26 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-22 CI** (`.github/workflows/ci.yml`) is written but has never run: it needs a push.
 
 ### 0.3 Consensus and architecture still open
-- ◐ **P-1 Hardware lanes are verified by attestation, without re-execution** (`29` §1.1). Simulation lanes
-  are executed again. ☐ Never run on real hardware.
+- ◐ **P-1 Lanes are verified by attestation, without re-execution, on every platform** (`29` §1.1). Five
+  defects in the hardware checks were found and fixed (`33` §7). ☐ Never run on real hardware. ☐ TrustZone
+  and Keystone device calls need confirming on a machine. ☐ No certificate expiry, revocation or firmware
+  version checks. ☐ Staking and slashing lanes still execute everywhere.
 - ☐ **P-2 Security levels on the live path** instead of two thirds for every round (`33` §2 P2, §3).
 - ☐ **P-3 Independent validator lanes instead of lockstep rounds** (`33` §3 step 1; `29` §2.1; `15` §2).
 - ☐ **P-4 Enclave non-equivocation guard** (`33` §3 step 3); needed before low levels are safe.
 - ☐ **P-5 Quorum verification with certificates on the live path; never halt** (`29` §2.3; §17.230; R-06).
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
-- ☐ **P-7 Confirm the platform restriction on verification quorums** (`33` §4.4; §17.242 governs today).
+- ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
+  documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `33` §4).
 - ☐ **P-8 PoU attestation gate and security-level escalation on the live path** (`33` §2 D2–D4).
 - ☐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5).
 - ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
 - ☑ **Per-item review.** Verdict, basis and documents for each itemised row: [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md).
-- ☐ **P-11 API authentication:** let an operator register keys, and decide whether keyless writes are
+- ☐ **P-11 API authentication** (gRPC has none at all)**:** let an operator register keys, and decide whether keyless writes are
   allowed (`33` §7).
+- ☐ **P-13 Contracts cannot see which contract called them.** `Caller` is always the transaction's signer, while
+  guide 10.30 promised the immediate caller. Add an immediate-caller instruction before contracts hold value.
+- ☐ **P-14 Structured contract calls** (guide 10.30: selectors, payload, lowering) are specified, not built.
 - ☐ **P-12 Congestion pricing on a networked node:** gas is not attested, so the base fee stays fixed.
 > Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)

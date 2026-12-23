@@ -442,7 +442,7 @@ Transfers between accounts work on developer networks. The sender is debited the
 
 ### 13.2c Proof of Uncorruption on the network path
 
-A running multi-validator network does not yet reach finality the way Section 3 describes. Validators check each other's lanes by hardware evidence where it exists, and by re-execution where it does not, but they agree on rounds by two-thirds voting and move in step. The attestation gate, the security levels with automatic escalation, the frontier audit and per-lane verification quorums are built and tested, and are not yet used by a running node. Bringing them onto that path is the top engineering priority.
+A running multi-validator network does not yet reach finality the way Section 3 describes. Validators check each other's lanes the same way on every platform, by evidence and code measurement; machines without TEE hardware use AEVOR's software TEE, whose measurement is reported by the node itself and not proven. They still agree on rounds by two-thirds voting and move in step. The attestation gate, the security levels with automatic escalation, the frontier audit and per-lane verification quorums are built and tested, and are not yet used by a running node. Bringing them onto that path is the top engineering priority.
 
 ### 13.3 The path to mainnet
 

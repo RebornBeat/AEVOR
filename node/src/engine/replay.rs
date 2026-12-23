@@ -3,13 +3,12 @@
 //!
 //! Proof of Uncorruption detects corruption by verifying the producer's TEE
 //! attestation and code measurement, not by executing again
-//! (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.1). A lane with genuine
-//! hardware evidence is checked that way. A simulation lane has no hardware
-//! proof, only its producer's word, so it is executed again here.
+//! (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.1). Every platform takes
+//! that path, the software TEE included. Executing again is an optional extra
+//! check ([`NodeEngine::set_execute_again`]).
 
 use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
-use aevor_core::tee::TeePlatform;
 use aevor_core::transaction::{SignedTransaction, TransactionType};
 
 use super::{LaneBlock, LaneRoundOutcome, NodeEngine, StateDelta};
@@ -25,13 +24,25 @@ pub struct LaneEffects {
     reward: u128,
 }
 
+/// The transactions behind a lane, and which of them it accepted, in the order
+/// its attestation commits to.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct LaneTxs {
+    /// Everything the producer ran.
+    pub all: Vec<SignedTransaction>,
+    /// Hashes of the accepted ones.
+    pub included: Vec<Hash256>,
+    /// Contract events they emitted: transaction, topic, data.
+    pub events: Vec<(Hash256, u64, u64)>,
+}
+
 /// A lane this node has checked.
 #[derive(Clone, Debug)]
 pub struct VerifiedLane {
     /// The lane as its producer signed it.
     pub lane: LaneBlock,
     /// The transactions that produce it.
-    pub txs: Vec<SignedTransaction>,
+    pub txs: LaneTxs,
     effects: LaneEffects,
 }
 
@@ -105,26 +116,31 @@ impl NodeEngine {
                 reward: engine.validator_reward.0.saturating_sub(rewarded),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
-            Ok(VerifiedLane { lane, txs: kept, effects })
+            let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), events: std::mem::take(&mut engine.last_events) };
+            Ok(VerifiedLane { lane, txs, effects })
         })
     }
 
-    /// Accept a lane on its hardware attestation where that is enough, and
-    /// otherwise only if executing its transactions here gives exactly what
-    /// its producer signed.
+    /// Accept a lane on its attestation: genuine evidence, accepted code, the
+    /// declared platform, and the transactions it commits to. Lanes with
+    /// staking or slashing also change registries the attestation does not
+    /// carry, so they are executed as well.
     ///
     /// # Errors
-    /// A transaction for another network, evidence that does not verify or
-    /// whose code measurement the network does not accept, or, for a lane that
-    /// is executed again, any difference from the claimed result.
-    pub fn verify_lane(&mut self, lane: &LaneBlock, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
-        if txs.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
+    /// A transaction for another network, an attestation that does not check
+    /// out, or, where the lane is executed again, any different result.
+    pub fn verify_lane(&mut self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
+        if txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
             return Err(mismatch("the lane carries another network's transaction"));
         }
-        if attested_by_hardware(lane, &txs) {
-            return self.accept_attested(lane, txs);
+        let changes_registries = txs.all.iter().any(|tx| {
+            matches!(tx.transaction.tx_type, TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash)
+        });
+        let attested = self.accept_attested(lane, txs)?;
+        if !self.execute_again && !changes_registries {
+            return Ok(attested);
         }
-        let ours = self.build_lane(lane.lane_id, txs)?;
+        let ours = self.build_lane(lane.lane_id, attested.txs.all)?;
         let (a, b) = (&ours.lane.attestation, &lane.attestation);
         let same = a.prior_root == b.prior_root
             && a.new_root == b.new_root
@@ -148,22 +164,42 @@ impl NodeEngine {
         Ok(VerifiedLane { lane: lane.clone(), ..ours })
     }
 
-    /// Proof of Uncorruption proper: the evidence and the measured code, at
-    /// a cost that does not grow with the work the lane did.
-    fn accept_attested(&self, lane: &LaneBlock, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
+    /// Proof of Uncorruption proper. No bytecode runs and no transaction
+    /// signature is checked: the attested code did both.
+    fn accept_attested(&self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
         let a = &lane.attestation;
-        // Freshness is judged when the round is applied.
-        if !a.verify(&self.trust_roots) || !a.check_measurement(&self.code_registry, &self.trust_roots, 0, u64::MAX) {
-            return Err(mismatch("the lane's hardware evidence or code measurement is not accepted"));
+        if !self.platform_is_permitted(a.platform()) {
+            return Err(mismatch("this network does not accept the lane's TEE platform"));
         }
-        let included = txs
+        if !self.declared_platform_is_proven(a) {
+            return Err(mismatch("the lane has no evidence from the platform its validator declared"));
+        }
+        // An old lane cannot be replayed: it names the state it builds on. Its age
+        // is not judged, so a node that was away can still check it.
+        if !a.verify(&self.trust_roots) || !a.check_measurement(&self.code_registry, &self.trust_roots, 0, u64::MAX) {
+            return Err(mismatch("the lane's evidence or code measurement is not accepted"));
+        }
+        let mut committed = aevor_crypto::hash::Blake3Hasher::new();
+        for hash in &txs.included {
+            committed.update(&hash.0);
+        }
+        if let Some(digest) = super::events_digest(&txs.events) {
+            committed.update(&digest);
+        }
+        let senders: std::collections::HashMap<Hash256, Address> = txs
+            .all
             .iter()
             .filter(|tx| {
-                lane.delta.nonces.iter().any(|(sender, last)| *sender == tx.sender() && tx.transaction.nonce.0 <= *last)
-                    && aevor_crypto::agility::verify_transaction(tx)
+                let mut h = aevor_crypto::hash::Blake3Hasher::new();
+                h.update(&tx.transaction.signing_bytes());
+                h.finalize().0 == tx.transaction.hash
             })
             .map(|tx| (tx.transaction.hash, tx.sender()))
             .collect();
+        let included: Option<Vec<_>> = txs.included.iter().map(|h| senders.get(h).map(|s| (*h, *s))).collect();
+        let (Some(included), true) = (included, committed.finalize().0 .0 == a.tx_commitment) else {
+            return Err(mismatch("the lane's transactions are not the ones it attests"));
+        };
         let effects = LaneEffects { included, reward: a.settled_fees, ..LaneEffects::default() };
         Ok(VerifiedLane { lane: lane.clone(), txs, effects })
     }
@@ -175,6 +211,18 @@ impl NodeEngine {
     pub fn commit_round(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
         let outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
         let me = self.attestation_key.public_key_bytes();
+        let mut ordered: Vec<_> = lanes.iter().collect();
+        ordered.sort_by_key(|v| v.lane.lane_id);
+        let mut block = aevor_crypto::hash::Blake3Hasher::new();
+        block.update(&self.height.to_le_bytes());
+        block.update(&outcome.state_root.0 .0);
+        for lane in ordered {
+            for hash in &lane.txs.included {
+                block.update(&hash.0);
+            }
+            self.persist_emitted_events(&lane.txs.events);
+        }
+        self.persist_block_hash(self.height, block.finalize().0);
         for (producer, effects) in lanes.into_iter().map(|v| (v.lane.producer, v.effects)) {
             if producer.0 == me && effects.reward > 0 {
                 self.validator_reward = self.validator_reward.saturating_add(Amount::from_nano(effects.reward));
@@ -195,17 +243,6 @@ impl NodeEngine {
         }
         Ok(outcome)
     }
-}
-
-/// Whether the lane's own evidence settles it. Staking and slashing change
-/// registries outside the delta, so those few lanes are executed either way.
-fn attested_by_hardware(lane: &LaneBlock, txs: &[SignedTransaction]) -> bool {
-    let hardware =
-        lane.attestation.tee_evidence.as_ref().is_some_and(|e| e.platform() != TeePlatform::Simulation);
-    hardware
-        && txs.iter().all(|tx| {
-            !matches!(tx.transaction.tx_type, TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash)
-        })
 }
 
 fn same_delta(a: &StateDelta, b: &StateDelta) -> bool {

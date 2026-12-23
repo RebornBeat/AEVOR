@@ -45,6 +45,8 @@ pub struct OrchestratorConfig {
     pub validator_changes: Vec<crate::config::ValidatorChange>,
     /// See `NodeConfig::followers`.
     pub followers: Vec<String>,
+    /// See `NodeConfig::tee`.
+    pub tee: crate::config::TeePolicy,
 }
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
@@ -80,6 +82,7 @@ impl OrchestratorConfig {
             genesis_allocations: cfg.genesis_allocations,
             validator_changes: cfg.validator_changes,
             followers: cfg.followers,
+            tee: cfg.tee,
         })
     }
 }
@@ -220,7 +223,7 @@ impl NodeOrchestrator {
     /// listener cannot bind (e.g. the port is already in use).
     #[allow(clippy::too_many_lines)] // one linear start-up sequence
     pub fn start(mut self) -> NodeResult<NodeHandle> {
-        let (mut genesis, consensus) = network_defaults(&self.config.network)?;
+        let (mut genesis, consensus, production_tee) = network_defaults(&self.config.network)?;
         // Real, previously-missing configuration surface: every network
         // preset's own `genesis_validators` default is empty, so without
         // this override a solo run has no genuinely staked validator set
@@ -268,6 +271,21 @@ impl NodeOrchestrator {
         // which is public. Install the operator's real key before the node
         // can sign anything.
         engine.set_attestation_key(signing_key.clone());
+        let mut tee = self.config.tee.clone();
+        if production_tee && self.config.gossip_addr.is_some() {
+            tee.require_hardware(&self.config.network)?;
+        }
+        tee.apply(&mut engine)?;
+        match aevor_tee::evidence::detect_platform() {
+            Some(platform) if engine.attests_with_hardware() => {
+                tracing::info!(platform = platform.name(), "lanes are attested by this machine's TEE");
+            }
+            Some(platform) => tracing::warn!(
+                platform = platform.name(),
+                "this network's config lists no accepted code for this machine's TEE; the software TEE attests instead"
+            ),
+            None => tracing::info!("no TEE hardware; the software TEE attests"),
+        }
 
         // Who may contribute lanes. With gossip and a validator list, this
         // node must be on it and be given every other member as a peer:
@@ -334,6 +352,17 @@ impl NodeOrchestrator {
         })?);
         if is_follower {
             engine.set_follower();
+        } else if self.config.gossip_addr.is_some()
+            && !engine.attests_with_hardware()
+            && !engine.platform_is_permitted(aevor_core::tee::TeePlatform::Simulation)
+        {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: format!(
+                    "validators on '{}' need a hardware TEE listed in [tee] accepted_code; without one, use devnet or testnet",
+                    self.config.network
+                ),
+            });
         }
         if !self.config.peers.is_empty() {
             engine.set_networked();
@@ -521,7 +550,7 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
 /// of the recognized names.
 fn network_defaults(
     network: &str,
-) -> NodeResult<(aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig)> {
+) -> NodeResult<(aevor_config::network::GenesisConfig, aevor_config::consensus::ConsensusConfig, bool)> {
     let cfg = match network {
         "mainnet" => aevor_config::defaults::mainnet_defaults(),
         "testnet" => aevor_config::defaults::testnet_defaults(),
@@ -534,7 +563,7 @@ fn network_defaults(
             })
         }
     };
-    Ok((cfg.network.genesis, cfg.consensus))
+    Ok((cfg.network.genesis, cfg.consensus, cfg.tee.attestation.require_production))
 }
 
 /// Load (or, if absent, generate and persist) the operator's identity
@@ -603,7 +632,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -637,7 +666,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -683,7 +712,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -693,6 +722,21 @@ mod tests {
         let addr = handle.bound_addr().expect("a genuine start() must report a real bound address");
         assert_eq!(addr.ip().to_string(), "127.0.0.1");
         assert_ne!(addr.port(), 0, "port 0 in the config means 'let the OS choose' — the REPORTED address must have the OS's real chosen port, not the literal 0");
+    }
+
+    #[test]
+    fn a_mainnet_validator_needs_a_hardware_tee_and_a_devnet_one_does_not() {
+        let start = |network: &str, permitted: &[&str]| {
+            let mut cfg = unique_config(network, &format!("tee-rule-{network}-{}", permitted.len()));
+            cfg.gossip_addr = Some("127.0.0.1:0".to_string());
+            cfg.tee.permitted_platforms = permitted.iter().map(ToString::to_string).collect();
+            NodeOrchestrator::new(cfg).unwrap().start()
+        };
+        assert!(start("mainnet", &[]).is_err(), "no accepted hardware here");
+        assert!(start("mainnet", &["simulation"]).is_err(), "mainnet never accepts the software TEE");
+        for (network, permitted) in [("devnet", vec![]), ("testnet", vec![]), ("enterprise", vec!["simulation"])] {
+            start(network, &permitted).unwrap().shutdown().unwrap();
+        }
     }
 
     #[test]
@@ -825,7 +869,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

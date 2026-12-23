@@ -16,13 +16,13 @@ give it access to the repository.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
 > protocol.** The finalized rules (sources in `docs/review/33_POU_CONSENSUS_ALIGNMENT.md` §1):
-> - Verify attestations and code measurements; do not re-execute (except where there is no hardware).
+> - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Only verified attestation weight counts; finality level is per transaction (2/10/33/67%), raised
 >   automatically with value.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
 > - Per-lane quorum verification with certificates; drop and continue, never halt.
 > - Votes are for the validator set and checkpoints, never in front of each transaction.
-> - Any validator can check any TEE platform's evidence with public keys.
+> - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`33` §4, CHECKLIST §17.242). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
 >
 > **The running node does not yet match this** (`33` §2): its network path is two-thirds voting in lockstep.

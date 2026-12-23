@@ -11,11 +11,10 @@
 //! - **`aevor-storage`** — real (in-memory) object persistence via `ObjectStore`
 //!   backed by `MemoryBackend`.
 //!
-//! This composes the core write path: `transactions → DAG conflict rejection →
-//! persist accepted writes → record rejections`. It is deliberately backend-
-//! agnostic (swap `MemoryBackend` for the real `RocksDB` backend once wired) and
-//! does not yet invoke the VM interpreter (which is not implemented — see the
-//! stub-and-simulation register).
+//! - **`aevor-vm`** — runs each accepted transaction's bytecode.
+//!
+//! This composes the write path: `transactions → DAG conflict rejection → execute
+//! → persist accepted writes → record rejections`, over any storage backend.
 
 use aevor_core::primitives::{Address, ObjectId};
 use aevor_core::privacy::PrivacyLevel;

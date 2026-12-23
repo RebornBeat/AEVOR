@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use aevor_core::transaction::SignedTransaction;
+use crate::engine::LaneTxs;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
 use aevor_network::gossip::{MessageTransport, NetworkMessage};
@@ -113,7 +113,7 @@ struct LaneMessage {
     ledger: Hash,
     lane: LaneBlock,
     /// What the lane claims to have executed; the receiver executes it too.
-    txs: Vec<SignedTransaction>,
+    txs: LaneTxs,
 }
 
 /// A decided round, self-certifying.
@@ -122,7 +122,7 @@ struct Decision {
     height: u64,
     round: u32,
     value: Value,
-    lanes: Vec<(LaneBlock, Vec<SignedTransaction>)>,
+    lanes: Vec<(LaneBlock, LaneTxs)>,
     precommits: Vec<Vote>,
 }
 
@@ -152,7 +152,7 @@ struct Journal {
     height: u64,
     /// This node's lane for `height`, its transactions and the ledger digest
     /// it was built on.
-    own: Option<(LaneBlock, Vec<SignedTransaction>, Hash)>,
+    own: Option<(LaneBlock, LaneTxs, Hash)>,
     round: u32,
     step: Step,
     locked: Option<(u32, Value)>,
@@ -507,7 +507,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                     return;
                 }
                 // Signed by its producer, at most two versions of each so nobody
-                // can fill the table, and only what executing it here confirms.
+                // can fill the table, and only what its attestation supports.
                 let hash = lane_hash(&m.lane);
                 let held = self.lanes.values().filter(|h| h.verified.lane.attestation.producer.0 == producer).count();
                 if held < 2 && !self.lanes.contains_key(&hash) && m.lane.attestation.verify(roots) {
@@ -821,7 +821,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         if let Some((own, txs, _)) = &self.journal.own {
             if !decision.lanes.iter().any(|(l, _)| lane_hash(l) == lane_hash(own)) {
                 let mut engine = write_lock(engine);
-                for tx in txs {
+                for tx in &txs.all {
                     let _ = engine.submit(tx.clone());
                 }
             }
@@ -1287,6 +1287,81 @@ mod tests {
         assert!(error.to_string().contains("evidence"), "{error}");
     }
 
+    /// Nodes that never run a contract still answer for its events, and all of
+    /// them give a round the same block hash.
+    #[test]
+    fn contract_events_and_block_hashes_reach_every_node() {
+        use aevor_core::primitives::Hash256;
+        use aevor_crypto::agility::Signer;
+        use aevor_vm::instructions::Instruction;
+        let (_net, mut nodes) = network("events", 4, 4);
+        let (key, sender) = funded();
+        let program = [Instruction::Ld(7), Instruction::Ld(42), Instruction::Emit, Instruction::Ret];
+        let tx = aevor_core::transaction::Transaction::new_simple(
+            key.public_key_multi(),
+            Nonce(1),
+            &[],
+            &[],
+            aevor_vm::bytecode::BytecodeCodec::encode(&program),
+        );
+        let tx = aevor_crypto::agility::sign_transaction(tx, &key);
+        let hash = tx.transaction.hash;
+        run(&mut nodes, 1);
+        let at = nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender)).unwrap();
+        assert!(write_lock(&nodes[at].engine).submit(tx));
+        run(&mut nodes, 4);
+        let blocks = |n: &Node| (1..=3).map(|h| read_lock(&n.engine).block_hash_at_height(h)).collect::<Vec<Option<Hash256>>>();
+        let first = blocks(&nodes[0]);
+        assert!(first.iter().all(Option::is_some));
+        for node in &nodes {
+            assert_eq!(read_lock(&node.engine).events_for_transaction(hash), Some(vec![(7, 42)]));
+            assert_eq!(blocks(node), first);
+        }
+        // A producer's list of events is part of what it attests.
+        let mut producer = write_lock(&nodes[at].engine);
+        let built = producer.build_lane(0, vec![transfer(9, 1, 2)]).unwrap();
+        let mut txs = built.txs.clone();
+        txs.events.push((built.txs.included[0], 1, 1));
+        assert!(producer.verify_lane(&built.lane, txs).is_err());
+    }
+
+    #[test]
+    fn the_software_tee_is_checked_like_any_other_platform() {
+        use aevor_tee::evidence::AttestationEvidence;
+        let producer = engine("software-producer");
+        let checker = engine("software-checker");
+        let built = {
+            let mut e = write_lock(&producer);
+            e.set_attestation_key(keys(1));
+            e.set_in_rounds();
+            e.build_lane(1, vec![transfer(9, 4, 1)]).unwrap()
+        };
+        let mut checker = write_lock(&checker);
+        checker.set_in_rounds();
+        assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_ok());
+
+        // Changing the claimed code breaks the producer's signature.
+        let mut lane = built.lane.clone();
+        lane.attestation.tee_evidence = Some(AttestationEvidence::Simulation { measurement: vec![1; 32] });
+        assert!(!lane.attestation.verify(checker.trust_roots()));
+        // A validator honestly running code the network does not list is refused.
+        checker.set_permitted_platforms([aevor_core::tee::TeePlatform::AmdSev].into());
+        assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_err());
+        checker.set_permitted_platforms(std::collections::HashSet::new());
+        // Transactions other than the attested ones are refused.
+        let mut txs = built.txs.clone();
+        txs.included.clear();
+        let error = checker.verify_lane(&built.lane, txs).unwrap_err();
+        assert!(error.to_string().contains("not the ones it attests"), "{error}");
+        let mut txs = built.txs.clone();
+        txs.all[0].transaction.value = Amount::from_nano(900);
+        assert!(checker.verify_lane(&built.lane, txs).is_err());
+        // A lane without evidence is refused.
+        let mut lane = built.lane.clone();
+        lane.attestation.tee_evidence = None;
+        assert!(checker.verify_lane(&lane, built.txs.clone()).is_err());
+    }
+
     #[test]
     fn a_lane_that_says_more_than_its_transactions_is_refused() {
         let honest = engine("forger");
@@ -1300,6 +1375,7 @@ mod tests {
         };
         let mut checker = write_lock(&checker);
         checker.set_in_rounds();
+        checker.set_execute_again(true);
         let root = checker.state_root();
         assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_ok());
 
@@ -1332,7 +1408,7 @@ mod tests {
         assert!(checker.verify_lane(&lane, built.txs.clone()).is_err());
         // So are transactions that were never signed like that.
         let mut txs = built.txs.clone();
-        txs[0].transaction.value = Amount::from_nano(900);
+        txs.all[0].transaction.value = Amount::from_nano(900);
         assert!(checker.verify_lane(&built.lane, txs).is_err());
         // Checking commits nothing.
         assert_eq!(checker.state_root(), root);

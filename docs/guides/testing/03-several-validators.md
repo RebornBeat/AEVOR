@@ -66,7 +66,35 @@ progress at that height.
 ## Declaring TEE platforms
 
 A genesis validator key may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
-`arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way.
+`arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way. Lanes
+from that validator are then refused unless they carry evidence from that platform.
+
+**Use `network = "devnet"` or `"testnet"` without a TEE.** Validators on `mainnet` need a hardware TEE and a node
+without one refuses to start.
+
+On those networks there is nothing to configure: every node runs AEVOR's software TEE, and nodes on the same
+release accept each other. **All nodes must run the same release.** The software TEE reports its own code
+version and cannot prove it, so use it among people you trust.
+
+A node uses its hardware TEE only if the network accepts code for it. Everyone adds the same section:
+
+```toml
+[tee]
+accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>"]   # "<platform>:<measurement>[,<measurement>]", hex
+permitted_platforms = ["aws-nitro", "simulation"]    # leave out to allow all
+execute_again = false                                # true: also run every lane again as an extra check
+```
+
+| Platform | Measurements, in order | Also needed in `[tee]` |
+|---|---|---|
+| `aws-nitro` | PCR0, PCR1, PCR2 (printed by `nitro-cli build-enclave`) | nothing |
+| `intel-sgx` | MRENCLAVE, MRSIGNER | `sgx_root_fingerprint`: SHA-256 of Intel's SGX root certificate (DER) |
+| `amd-sev` | launch measurement (48 bytes) | `amd_certificates = [...]`: AMD's ASK certificate (DER, hex) for each processor line |
+| `risc-v-keystone` | enclave hash, security monitor hash | `keystone_device_keys = [...]`: one public key per machine |
+| `arm-trustzone` | software component measurements | `trustzone_keys = [...]`: one attestation key per machine |
+
+Hardware TEEs have never been tried with this software. If you have one, your report is especially useful;
+include the output of `aevor tee attest`.
 
 ## Full nodes (no vote)
 

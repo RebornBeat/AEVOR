@@ -28,12 +28,13 @@ use aevor_core::tee::TeePlatform;
 pub struct TeeTrustRoots {
     /// SHA-256 fingerprint of the Intel SGX Root CA, for PCK chain validation.
     pub sgx_root_fingerprint: Option<[u8; 32]>,
-    /// AMD root certificate (DER) used to validate a chip's VCEK certificate.
-    pub amd_root_der: Option<Vec<u8>>,
-    /// The RISC-V Keystone device public key (hardware root of trust).
-    pub keystone_device_key: Option<[u8; 32]>,
-    /// The ARM device Initial Attestation Key (SEC1-encoded P-256 public key).
-    pub trustzone_iak: Option<Vec<u8>>,
+    /// AMD's signing certificates (ASK, DER), one per processor line, which issue
+    /// each chip's VCEK certificate.
+    pub amd_issuers_der: Vec<Vec<u8>>,
+    /// RISC-V Keystone device public keys, one per machine.
+    pub keystone_device_keys: Vec<[u8; 32]>,
+    /// ARM Initial Attestation Keys (SEC1-encoded P-256), one per machine.
+    pub trustzone_iaks: Vec<Vec<u8>>,
 }
 
 /// Hardware attestation evidence, in the producing platform's native format.
@@ -44,13 +45,10 @@ pub enum AttestationEvidence {
         /// The CBOR-encoded signed document.
         document: Vec<u8>,
     },
-    /// Intel SGX DCAP ECDSA quote, with the PCK certificate chain (DER, leaf first)
-    /// when the platform supplies it.
+    /// Intel SGX DCAP ECDSA quote, which carries its own PCK certificate chain.
     Sgx {
         /// The DCAP v3 quote.
         quote: Vec<u8>,
-        /// PCK certificate chain, leaf first.
-        pck_chain: Vec<Vec<u8>>,
     },
     /// AMD SEV-SNP attestation report plus the chip's VCEK certificate (DER),
     /// which varies per machine and so travels with the report.
@@ -70,15 +68,14 @@ pub enum AttestationEvidence {
         /// The 1352-byte Keystone report.
         report: Vec<u8>,
     },
-    /// No real hardware (ep5.5) — a deliberate, permitted-on-testnet/devnet-only
-    /// platform, not the absence of one. Carries no payload of its own: the
-    /// real check this stands in for is a signature by the producer's own
-    /// key over the attestation body, which only [`ExecutionAttestation`]
-    /// (the caller, which alone holds `producer` and `signature` together)
-    /// can perform — see [`Self::verify`]'s doc for why this variant's own
-    /// `verify` cannot make that check itself. Its trust root is the
-    /// producer's own key, not a vendor certificate chain.
-    Simulation,
+    /// AEVOR's software TEE, for machines without TEE hardware. It is verified
+    /// along the same path as hardware: evidence, code measurement against the
+    /// accepted list, binding to the transition. What it cannot give is proof
+    /// that the measurement is true, because the producer's own key signs it.
+    Simulation {
+        /// The software identity the producer claims to run.
+        measurement: Vec<u8>,
+    },
 }
 
 impl AttestationEvidence {
@@ -91,7 +88,7 @@ impl AttestationEvidence {
             Self::SevSnp { .. } => TeePlatform::AmdSev,
             Self::TrustZone { .. } => TeePlatform::ArmTrustZone,
             Self::Keystone { .. } => TeePlatform::RiscvKeystone,
-            Self::Simulation => TeePlatform::Simulation,
+            Self::Simulation { .. } => TeePlatform::Simulation,
         }
     }
 
@@ -120,7 +117,7 @@ impl AttestationEvidence {
                     timestamp_ms: Some(v.timestamp_ms),
                 })
             }
-            Self::Sgx { quote, pck_chain } => {
+            Self::Sgx { quote } => {
                 // Fail closed, as TrustZone and Keystone already do (T-1).
                 //
                 // This was `if let Some(fp)`, which skipped PCK chain validation
@@ -142,33 +139,24 @@ impl AttestationEvidence {
                 let fp = roots.sgx_root_fingerprint.as_ref().ok_or_else(|| TeeError::AttestationFailed {
                     reason: "no Intel SGX root fingerprint configured in trust roots".to_string(),
                 })?;
-                crate::sgx::verify::verify_pck_chain(pck_chain, fp)?;
-                crate::sgx::verify::verify_quote(quote)
+                crate::sgx::verify::verify_quote(quote, fp)
             }
             Self::SevSnp { report, vcek_der } => {
                 // Fail closed for the same reason as SGX above (T-1): without
                 // AMD's root, the VCEK is unrooted and `verify_report` alone
                 // confirms only that the report is self-consistent with a
                 // certificate the attacker also supplied.
-                let amd_root = roots.amd_root_der.as_ref().ok_or_else(|| TeeError::AttestationFailed {
-                    reason: "no AMD root certificate configured in trust roots".to_string(),
+                any_root("AMD certificate", &roots.amd_issuers_der, |issuer| {
+                    crate::sev::verify::verify_vcek(vcek_der, issuer)
                 })?;
-                verify_cert_issued_by(vcek_der, amd_root)?;
                 crate::sev::verify::verify_report(report, vcek_der)
             }
-            Self::TrustZone { token } => {
-                let iak = roots.trustzone_iak.as_ref().ok_or_else(|| TeeError::AttestationFailed {
-                    reason: "no TrustZone IAK configured in trust roots".to_string(),
-                })?;
+            Self::TrustZone { token } => any_root("TrustZone key", &roots.trustzone_iaks, |iak| {
                 crate::trustzone::verify::verify_token(token, iak)
-            }
-            Self::Keystone { report } => {
-                let key =
-                    roots.keystone_device_key.as_ref().ok_or_else(|| TeeError::AttestationFailed {
-                        reason: "no Keystone device key configured in trust roots".to_string(),
-                    })?;
+            }),
+            Self::Keystone { report } => any_root("Keystone device key", &roots.keystone_device_keys, |key| {
                 crate::keystone::verify::verify_report(report, key)
-            }
+            }),
             // Deliberately does not, and cannot, verify a signature itself
             // (ep5.5) — this variant carries no payload, so there is
             // nothing here to check against. `user_data` is left empty
@@ -180,9 +168,9 @@ impl AttestationEvidence {
             // platform *before* relying on this method's `user_data`
             // comparison, precisely because this arm cannot make the real
             // check on its own.
-            Self::Simulation => Ok(VerifiedEnclave {
+            Self::Simulation { measurement } => Ok(VerifiedEnclave {
                 platform: TeePlatform::Simulation,
-                measurements: Vec::new(),
+                measurements: vec![measurement.clone()],
                 user_data: Vec::new(),
                 nonce: Vec::new(),
                 timestamp_ms: None,
@@ -191,20 +179,20 @@ impl AttestationEvidence {
     }
 }
 
-/// Check that `cert_der` carries a valid signature from `issuer_der`.
-fn verify_cert_issued_by(cert_der: &[u8], issuer_der: &[u8]) -> TeeResult<()> {
-    use x509_parser::prelude::*;
-
-    let (_, cert) = X509Certificate::from_der(cert_der)
-        .map_err(|e| TeeError::AttestationFailed { reason: format!("parse certificate: {e}") })?;
-    let (_, issuer) = X509Certificate::from_der(issuer_der)
-        .map_err(|e| TeeError::AttestationFailed { reason: format!("parse issuer: {e}") })?;
-    cert.verify_signature(Some(issuer.public_key())).map_err(|e| TeeError::AttestationFailed {
-        reason: format!("certificate not issued by the configured root: {e}"),
-    })
+/// The first configured root that verifies. No root means it cannot be verified.
+fn any_root<R, T>(what: &str, roots: &[R], check: impl Fn(&R) -> TeeResult<T>) -> TeeResult<T> {
+    let mut last = TeeError::AttestationFailed { reason: format!("no {what} configured in trust roots") };
+    for root in roots {
+        match check(root) {
+            Ok(v) => return Ok(v),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
-/// Produce real hardware evidence binding `user_data`, using whichever TEE this
+/// Produce real hardware evidence binding `user_data`, at most 64 bytes (what SGX
+/// and SEV-SNP reports can carry; callers bind a digest), using whichever TEE this
 /// machine provides. Returns `Ok(None)` when no TEE is present (the off-hardware
 /// simulation path), so callers use one code path in every environment.
 ///
@@ -212,12 +200,14 @@ fn verify_cert_issued_by(cert_der: &[u8], issuer_der: &[u8]) -> TeeResult<()> {
 /// Returns an error only when a TEE *is* present but the device rejects the
 /// request — a real failure worth surfacing rather than silently simulating.
 pub fn produce(user_data: &[u8]) -> TeeResult<Option<AttestationEvidence>> {
+    if user_data.len() > 64 {
+        return Err(TeeError::AttestationFailed { reason: "a TEE report binds at most 64 bytes".to_string() });
+    }
     if crate::nitro::is_available() {
         return Ok(Some(AttestationEvidence::Nitro { document: crate::nitro::attest(user_data)? }));
     }
     if sgx_available() {
-        let (quote, pck_chain) = sgx_quote(user_data)?;
-        return Ok(Some(AttestationEvidence::Sgx { quote, pck_chain }));
+        return Ok(Some(AttestationEvidence::Sgx { quote: sgx_quote(user_data)? }));
     }
     if sev_available() {
         let (report, vcek_der) = sev_report(user_data)?;
@@ -292,18 +282,15 @@ pub(crate) fn sgx_available() -> bool {
     std::path::Path::new(SGX_QUOTE).exists()
 }
 
-/// Bind `user_data` (padded/truncated to the 64-byte `REPORT_DATA` field) and read
-/// back the DCAP quote. The PCK chain is embedded in the quote's certification
-/// data on DCAP platforms, so it is returned empty here and validated from the
-/// quote when the network pins an Intel root.
-fn sgx_quote(user_data: &[u8]) -> TeeResult<(Vec<u8>, Vec<Vec<u8>>)> {
+/// Bind `user_data`, zero-padded to the 64-byte `REPORT_DATA` field, and read back
+/// the DCAP quote, which carries its PCK certificate chain.
+fn sgx_quote(user_data: &[u8]) -> TeeResult<Vec<u8>> {
     let mut report_data = [0u8; 64];
     let n = user_data.len().min(64);
     report_data[..n].copy_from_slice(&user_data[..n]);
     std::fs::write(SGX_USER_REPORT_DATA, report_data)
         .map_err(|e| io_err("write SGX user_report_data", &e))?;
-    let quote = std::fs::read(SGX_QUOTE).map_err(|e| io_err("read SGX quote", &e))?;
-    Ok((quote, Vec::new()))
+    std::fs::read(SGX_QUOTE).map_err(|e| io_err("read SGX quote", &e))
 }
 
 pub(crate) fn sev_available() -> bool {
@@ -323,13 +310,18 @@ fn sev_report(user_data: &[u8]) -> TeeResult<(Vec<u8>, Vec<u8>)> {
     let report =
         std::fs::read(format!("{dir}/outblob")).map_err(|e| io_err("read tsm outblob", &e))?;
     // auxblob carries the certificate chain (VCEK/ASK/ARK) when the host provides it.
-    let vcek = std::fs::read(format!("{dir}/auxblob")).unwrap_or_default();
+    let vcek = std::fs::read(format!("{dir}/auxblob"))
+        .ok()
+        .and_then(|table| crate::sev::verify::vcek_from_table(&table));
     let _ = std::fs::remove_dir(&dir);
+    let vcek = vcek.ok_or_else(|| TeeError::AttestationFailed {
+        reason: "this host does not give its guests the chip's VCEK certificate".to_string(),
+    })?;
     Ok((report, vcek))
 }
 
 pub(crate) fn keystone_available() -> bool {
-    std::path::Path::new(KEYSTONE_DEVICE).exists()
+    cfg!(target_arch = "riscv64") && std::path::Path::new(KEYSTONE_DEVICE).exists()
 }
 
 /// Keystone's runtime exposes attestation through its enclave device: write the
@@ -349,7 +341,8 @@ fn keystone_report(user_data: &[u8]) -> TeeResult<Vec<u8>> {
 }
 
 pub(crate) fn trustzone_available() -> bool {
-    std::path::Path::new(OPTEE_DEVICE).exists()
+    // AMD laptops also have a `/dev/tee0`, for their own security processor.
+    cfg!(any(target_arch = "aarch64", target_arch = "arm")) && std::path::Path::new(OPTEE_DEVICE).exists()
 }
 
 /// Retrieve a PSA attestation token through the OP-TEE device, binding
@@ -397,7 +390,7 @@ mod tests {
             TeePlatform::AwsNitro
         );
         assert_eq!(
-            AttestationEvidence::Sgx { quote: vec![], pck_chain: vec![] }.platform(),
+            AttestationEvidence::Sgx { quote: vec![] }.platform(),
             TeePlatform::IntelSgx
         );
         assert_eq!(
@@ -418,12 +411,12 @@ mod tests {
     fn malformed_evidence_is_rejected_on_every_platform() {
         let roots = TeeTrustRoots {
             sgx_root_fingerprint: None,
-            amd_root_der: None,
-            keystone_device_key: Some([0u8; 32]),
-            trustzone_iak: Some(vec![4u8; 65]),
+            amd_issuers_der: vec![],
+            keystone_device_keys: vec![[0u8; 32]],
+            trustzone_iaks: vec![vec![4u8; 65]],
         };
         assert!(AttestationEvidence::Nitro { document: vec![1, 2, 3] }.verify(&roots).is_err());
-        assert!(AttestationEvidence::Sgx { quote: vec![0; 10], pck_chain: vec![] }
+        assert!(AttestationEvidence::Sgx { quote: vec![0; 10] }
             .verify(&roots)
             .is_err());
         assert!(AttestationEvidence::SevSnp { report: vec![0; 10], vcek_der: vec![] }
@@ -457,7 +450,7 @@ mod tests {
     fn an_unconfigured_root_means_cannot_verify_on_every_platform_uniformly() {
         let empty = TeeTrustRoots::default();
         for (platform, evidence) in [
-            ("SGX", AttestationEvidence::Sgx { quote: vec![0; 10], pck_chain: vec![vec![1; 4]] }),
+            ("SGX", AttestationEvidence::Sgx { quote: vec![0; 10] }),
             ("AMD SEV", AttestationEvidence::SevSnp { report: vec![0; 10], vcek_der: vec![1; 4] }),
             ("TrustZone", AttestationEvidence::TrustZone { token: vec![9, 9] }),
             (
