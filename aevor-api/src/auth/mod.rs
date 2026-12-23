@@ -86,6 +86,27 @@ impl ApiKeyRegistry {
         self.hashed_keys.insert(*blake3::hash(key.as_bytes()).as_bytes(), scopes);
     }
 
+    /// Read a key file: one key per line, `<scopes> <BLAKE3 of the key, hex>`,
+    /// scopes separated by commas; `#` starts a comment.
+    ///
+    /// # Errors
+    /// The first line that is not in that form.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut registry = Self::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or_default().trim();
+            if line.is_empty() {
+                continue;
+            }
+            let bad = || format!("line {}: expected '<scope>[,<scope>] <64 hex characters>'", number + 1);
+            let (scopes, hash) = line.split_once(char::is_whitespace).ok_or_else(bad)?;
+            let scopes = scopes.split(',').map(PermissionScope::parse).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+            let hash = crate::rest::hex_decode_32(hash.trim()).ok_or_else(bad)?;
+            registry.hashed_keys.insert(hash, scopes);
+        }
+        Ok(registry)
+    }
+
     /// Validate a presented key, returning its granted scopes if it's real.
     ///
     /// The comparison against every registered hash is constant-time (see the
@@ -107,6 +128,61 @@ impl ApiKeyRegistry {
     pub fn is_empty(&self) -> bool {
         self.hashed_keys.is_empty()
     }
+}
+
+/// Make a random key. Returns the key for the client, and the hash that goes
+/// into the server's key file.
+///
+/// # Errors
+/// The system has no randomness to give.
+pub fn new_key() -> aevor_crypto::CryptoResult<(String, String)> {
+    let secret = aevor_crypto::signatures::Ed25519KeyPair::generate()?.seed();
+    let key = format!("aevor_{}", hex::encode(secret));
+    let hash = blake3::hash(key.as_bytes()).to_hex().to_string();
+    Ok((key, hash))
+}
+
+/// Why a request was turned away before reaching any handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    InvalidKey,
+    KeyRequired,
+    RateLimited { retry_after_ms: u64 },
+}
+
+/// The gate every transport puts in front of its handlers. A key that is not
+/// registered is refused, never treated as absent. Callers without a key share
+/// one allowance per network address.
+///
+/// # Errors
+/// Why the request may not proceed.
+pub fn admit(
+    stack: &crate::middleware::MiddlewareStack,
+    key: Option<&str>,
+    peer: Option<std::net::IpAddr>,
+) -> Result<Option<AuthorizedCaller>, Refusal> {
+    let caller = match key {
+        Some(key) => {
+            let known = stack.auth_registry.as_ref().and_then(|r| r.validate(key));
+            Some(known.ok_or(Refusal::InvalidKey)?)
+        }
+        None if stack.require_key => return Err(Refusal::KeyRequired),
+        None => None,
+    };
+    if let Some(limiter) = &stack.rate_limiter {
+        let bucket = key.map_or_else(|| peer.map_or_else(|| "unknown address".to_string(), |ip| ip.to_string()), str::to_string);
+        if let crate::rate_limiting::RateLimitResult::Limited { retry_after_ms } = limiter.check(&bucket, caller.is_some()) {
+            return Err(Refusal::RateLimited { retry_after_ms });
+        }
+    }
+    Ok(caller)
+}
+
+/// Whether `caller` may do something that needs `scope`. Callers without a key
+/// were let in by [`admit`] and are not limited to scopes.
+#[must_use]
+pub fn may(caller: Option<&AuthorizedCaller>, scope: PermissionScope) -> bool {
+    caller.is_none_or(|c| c.has_scope(scope))
 }
 
 /// Byte-for-byte comparison that does not short-circuit on the first
@@ -138,6 +214,42 @@ impl ApiAuth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_key_works_through_a_key_file_with_only_its_scopes() {
+        let (key, hash) = new_key().unwrap();
+        assert_ne!(key, new_key().unwrap().0);
+        let registry = ApiKeyRegistry::parse(&format!("# clients\n\nread,write {hash}  # alice\n")).unwrap();
+        let caller = registry.validate(&key).unwrap();
+        assert!(caller.has_scope(PermissionScope::Write) && !caller.has_scope(PermissionScope::Admin));
+        assert!(registry.validate(&hash).is_none(), "the stored hash is not a key");
+        for bad in ["read", "owner 00", &format!("root {hash}"), "read zz"] {
+            assert!(ApiKeyRegistry::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_gate_requires_keys_only_when_told_to_and_limits_by_address() {
+        use crate::middleware::MiddlewareStack;
+        use crate::rate_limiting::{FairRateLimiter, RateLimitPolicy};
+        let (key, hash) = new_key().unwrap();
+        let stack = |required| {
+            MiddlewareStack::builder()
+                .with_auth_registry(ApiKeyRegistry::parse(&format!("read {hash}")).unwrap())
+                .with_required_key(required)
+                .with_rate_limiter(FairRateLimiter::new(RateLimitPolicy { unauthenticated_rpm: 2, authenticated_rpm: 9 }))
+                .build()
+        };
+        let (a, b) = ("10.0.0.1".parse().ok(), "10.0.0.2".parse().ok());
+        assert_eq!(admit(&stack(true), None, a), Err(Refusal::KeyRequired));
+        assert!(admit(&stack(true), Some(&key), a).unwrap().is_some());
+        assert_eq!(admit(&stack(false), Some("made up"), a), Err(Refusal::InvalidKey));
+        let open = stack(false);
+        assert_eq!(admit(&open, None, a), Ok(None));
+        assert_eq!(admit(&open, None, a), Ok(None));
+        assert!(matches!(admit(&open, None, a), Err(Refusal::RateLimited { .. })));
+        assert_eq!(admit(&open, None, b), Ok(None), "another address has its own allowance");
+    }
 
     fn registry_with_one_key() -> (ApiKeyRegistry, &'static str) {
         let mut r = ApiKeyRegistry::new();

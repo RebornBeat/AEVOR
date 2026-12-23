@@ -61,7 +61,7 @@ type FunctionLowering = (Vec<Instruction>, Vec<(usize, FunctionIndex)>, Vec<usiz
 #[must_use]
 pub fn net_stack_effect(node: &IrNode) -> usize {
     match node {
-        IrNode::Caller | IrNode::Entropy | IrNode::DeployFromMemory { .. } => 4,
+        IrNode::Caller | IrNode::ImmediateCaller | IrNode::Entropy | IrNode::DeployFromMemory { .. } => 4,
         IrNode::BlockHashAt(_) => 4,
         IrNode::TxValue | IrNode::SelfBalance => 2,
         _ => 1,
@@ -291,6 +291,7 @@ impl LowerCtx {
             }
             IrNode::CurrentHeight => self.out.push(Instruction::CurrentHeight),
             IrNode::Caller => self.out.push(Instruction::Caller),
+            IrNode::ImmediateCaller => self.out.push(Instruction::ImmediateCaller),
             IrNode::Revert(code) => {
                 self.lower_node(code);
                 self.out.push(Instruction::Revert);

@@ -68,12 +68,14 @@ pub struct AevorGrpcService<C: NodeConnection + Send + Sync + 'static> {
     /// only ever holds real TCP-backed connections — the real
     /// [`GrpcServer`] is the only caller that ever supplies this.
     multi_network: Option<Arc<crate::network_routing::MultiNetworkApi>>,
+    /// The same keys and limits as REST.
+    middleware: crate::middleware::MiddlewareStack,
 }
 
 impl<C: NodeConnection + Send + Sync + 'static> AevorGrpcService<C> {
     #[must_use]
     pub fn new(bridge: Arc<RestBridge<C>>) -> Self {
-        Self { bridge, multi_network: None }
+        Self { bridge, multi_network: None, middleware: crate::middleware::MiddlewareStack::default() }
     }
 
     /// Like [`Self::new`], but with real multi-network routing available for
@@ -83,7 +85,37 @@ impl<C: NodeConnection + Send + Sync + 'static> AevorGrpcService<C> {
         bridge: Arc<RestBridge<C>>,
         multi_network: Arc<crate::network_routing::MultiNetworkApi>,
     ) -> Self {
-        Self { bridge, multi_network: Some(multi_network) }
+        Self { bridge, multi_network: Some(multi_network), middleware: crate::middleware::MiddlewareStack::default() }
+    }
+
+    /// Put API keys and rate limits in front of every call.
+    #[must_use]
+    pub fn gated(mut self, middleware: crate::middleware::MiddlewareStack) -> Self {
+        self.middleware = middleware;
+        self
+    }
+
+    #[allow(clippy::result_large_err)] // tonic's own error type
+    fn admit<T>(&self, request: &Request<T>, scope: crate::auth::PermissionScope) -> Result<(), Status> {
+        let key = match request.metadata().get("x-api-key").map(|v| v.to_str()) {
+            Some(Err(_)) => return Err(Status::unauthenticated("invalid API key")),
+            Some(Ok(key)) => Some(key),
+            None => None,
+        };
+        let caller = crate::auth::admit(&self.middleware, key, request.remote_addr().map(|a| a.ip())).map_err(|refusal| {
+            match refusal {
+                crate::auth::Refusal::InvalidKey => Status::unauthenticated("invalid API key"),
+                crate::auth::Refusal::KeyRequired => Status::unauthenticated("this server requires an API key (x-api-key)"),
+                crate::auth::Refusal::RateLimited { retry_after_ms } => {
+                    Status::resource_exhausted(format!("rate limit exceeded, retry after {retry_after_ms}ms"))
+                }
+            }
+        })?;
+        if crate::auth::may(caller.as_ref(), scope) {
+            Ok(())
+        } else {
+            Err(Status::permission_denied("API key does not have the required scope for this operation"))
+        }
     }
 
     /// Resolve the requested `network` name to its connected bridge via
@@ -114,6 +146,7 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         &self,
         request: Request<SubmitTransactionRequest>,
     ) -> Result<Response<SubmitTransactionResponse>, Status> {
+        self.admit(&request, crate::auth::PermissionScope::Write)?;
         let req = request.into_inner();
         let tx: SignedTransaction = serde_json::from_str(&req.signed_transaction_json)
             .map_err(|e| Status::invalid_argument(format!("invalid transaction JSON: {e}")))?;
@@ -139,6 +172,7 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         &self,
         request: Request<QueryObjectRequest>,
     ) -> Result<Response<QueryObjectResponse>, Status> {
+        self.admit(&request, crate::auth::PermissionScope::Read)?;
         let req = request.into_inner();
         let bytes = crate::rest::hex_decode_32(&req.id_hex)
             .ok_or_else(|| Status::invalid_argument("object id must be 64 hex characters"))?;
@@ -163,6 +197,7 @@ pub struct GrpcServer {
     config: GrpcConfig,
     bridge: Arc<RestBridge<TcpNodeConnection>>,
     multi_network: Arc<crate::network_routing::MultiNetworkApi>,
+    middleware: crate::middleware::MiddlewareStack,
 }
 
 impl GrpcServer {
@@ -171,7 +206,15 @@ impl GrpcServer {
             bridge: Arc::new(crate::rest::bridge_for(config.node_tls_fingerprint, node_addr)),
             config,
             multi_network: Arc::new(router),
+            middleware: crate::middleware::MiddlewareStack::default(),
         }
+    }
+
+    /// Put API keys and rate limits in front of every call.
+    #[must_use]
+    pub fn gated(mut self, middleware: crate::middleware::MiddlewareStack) -> Self {
+        self.middleware = middleware;
+        self
     }
 
     /// The gRPC server configuration (listen address, TLS credentials).
@@ -183,7 +226,10 @@ impl GrpcServer {
     /// Build the tonic service, ready to add to a `tonic::transport::Server`.
     #[must_use]
     pub fn service(&self) -> AevorServer<AevorGrpcService<TcpNodeConnection>> {
-        AevorServer::new(AevorGrpcService::with_multi_network(self.bridge.clone(), self.multi_network.clone()))
+        AevorServer::new(
+            AevorGrpcService::with_multi_network(self.bridge.clone(), self.multi_network.clone())
+                .gated(self.middleware.clone()),
+        )
     }
 
     /// Start the gRPC server and serve until shutdown.
@@ -403,6 +449,27 @@ mod tests {
             Err(status) => assert_eq!(status.code(), tonic::Code::InvalidArgument),
             Ok(_) => panic!("expected an InvalidArgument error"),
         }
+    }
+
+    #[tokio::test]
+    async fn keys_and_scopes_are_enforced_as_on_rest() {
+        let (reader, reader_hash) = crate::auth::new_key().unwrap();
+        let registry = crate::auth::ApiKeyRegistry::parse(&format!("read {reader_hash}")).unwrap();
+        let stack = crate::middleware::MiddlewareStack::builder().with_auth_registry(registry).with_required_key(true).build();
+        let service = service_over(true).gated(stack);
+        let query = |key: Option<&str>| {
+            let mut r = Request::new(QueryObjectRequest { id_hex: "01".repeat(32), network: String::new() });
+            if let Some(k) = key {
+                r.metadata_mut().insert("x-api-key", k.parse().unwrap());
+            }
+            r
+        };
+        assert_eq!(service.query_object(query(None)).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+        assert_eq!(service.query_object(query(Some("guess"))).await.unwrap_err().code(), tonic::Code::Unauthenticated);
+        assert!(service.query_object(query(Some(&reader))).await.is_ok());
+        let mut submit = Request::new(SubmitTransactionRequest { signed_transaction_json: signed_tx_json(), network: String::new() });
+        submit.metadata_mut().insert("x-api-key", reader.parse().unwrap());
+        assert_eq!(service.submit_transaction(submit).await.unwrap_err().code(), tonic::Code::PermissionDenied);
     }
 
     #[test]

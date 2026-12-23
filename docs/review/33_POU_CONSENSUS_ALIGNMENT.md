@@ -150,8 +150,8 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
 `MultiTeeCoordinator`.
 
 **Claims that were wrong about behaviour:**
-- API authentication: `aevor-api` configures no key registry, so any presented key is rejected, while a
-  request with no key passes `require_scope` and can submit transactions (they must still be signed).
+- API authentication: `aevor-api` configured no key registry, gRPC had no checks at all, `--enable-graphql`
+  only logged a line, and a backend given by host name was silently replaced by 127.0.0.1. All fixed (P-11).
 - `z1` in-enclave execution is a compliance check followed by an ordinary function call.
 - Hardware attestation (found and fixed in this review): (1) no started node could be given accepted code or
   trust roots, so any hardware lane would have been refused; `[tee]` now sets them. (2) SGX, SEV-SNP and
@@ -163,7 +163,7 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
   open: certificate expiry, revocation and firmware versions are not checked, and the TrustZone and Keystone
   device calls are unconfirmed guesses at interfaces that vary by machine.
 - A regression from re-execution: a producer was no longer credited its own fees. Fixed, tested.
-- Congestion pricing: the base fee does not adjust on a networked node.
+- Congestion pricing: the base fee did not adjust on a networked node, and `max_gas_price` was ignored. Fixed (P-12).
 
 - Contract events and block hashes were lost on networked nodes: they were written while building a lane and
   discarded with it. Fixed: a lane carries its events under the attested commitment, and every node records
@@ -171,11 +171,11 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
 - `require_production` (mainnet) was read by nothing a started node runs, so mainnet would have accepted the
   software TEE. Now enforced for every node that takes part in rounds.
 - `Tokenomics.md` lists the congestion controller, graduated slashing and four subnet fee modes as implemented.
-  They are library features: a networked node keeps a fixed base fee, slashes only on a submitted report, and
-  cannot select a subnet. Its Part VI says Confidential objects rest on zero-knowledge proofs; the code and
+  The controller now runs on networked nodes (P-12) and double signing is reported automatically; graduated
+  slashing and subnet selection remain library features. Its Part VI says Confidential objects rest on zero-knowledge proofs; the code and
   guide 2.06 say TEE. Owner's document, not edited.
 - Guide 10.30 said `Caller` returns the immediate caller and that the node lowers structured calls. The code
-  returns the transaction's signer, and no lowering exists. Guide corrected; P-13, P-14.
+  returned the transaction's signer, and no lowering exists. `ImmediateCaller` added (P-13); lowering is P-14.
 - Guides 3.02, 3.06, 5.04, 5.08, 4.13, 10.02b, 10.11c, 10.21 and 02.xx described finished features as missing
   (networking, upgrades, call tracing) or old rules. Corrected.
 

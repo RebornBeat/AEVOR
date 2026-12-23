@@ -248,6 +248,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
     b"validator_registry",
     b"validator_platforms",
     b"punished",
+    b"base_fee",
 ];
 
 /// The running node: real subsystems, composed.
@@ -1066,7 +1067,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 9; // 9: lanes are certified by the validators of their TEE platform
+pub const PROTOCOL_RULES_VERSION: u32 = 10; // 10: the base fee follows demand; ImmediateCaller
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -2279,7 +2280,10 @@ impl NodeEngine {
             mempool: Vec::new(),
             subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
-            fee_market: Self::fee_market_from(&crate::subnet::SubnetPolicy::public_mainnet().fee),
+            fee_market: Self::fee_market_from(
+                &crate::subnet::SubnetPolicy::public_mainnet().fee,
+                Self::load_state_blob(&reserved_blobs, b"base_fee"),
+            ),
             validator_reward: Self::load_state_blob(&reserved_blobs, b"validator_reward").unwrap_or(Amount::ZERO),
             balances: Self::load_state_blob(&reserved_blobs, b"balances").unwrap_or_default(),
             tx_heights: std::collections::HashMap::new(),
@@ -3787,12 +3791,12 @@ impl NodeEngine {
         stored
     }
 
-    /// Derive the initial dynamic fee market from a subnet's fee config: a
-    /// congestion-based market fee when fees are on, or `Free` when feeless.
-    fn fee_market_from(fee: &aevor_config::economics::FeeConfig) -> FeePolicy {
+    /// The fee market of a subnet, at the base fee this node last `stored` or
+    /// else the configured one. `Free` when feeless.
+    fn fee_market_from(fee: &aevor_config::economics::FeeConfig, stored: Option<u64>) -> FeePolicy {
         if fee.enabled {
             FeePolicy::MarketBased {
-                base_fee: GasPrice(fee.base_fee_nano.max(fee.min_gas_price_nano)),
+                base_fee: GasPrice(stored.unwrap_or(fee.base_fee_nano).max(fee.min_gas_price_nano)),
                 max_multiplier: 8,
             }
         } else {
@@ -3816,6 +3820,28 @@ impl NodeEngine {
     fn tx_intrinsic_gas(tx: &SignedTransaction) -> u64 {
         let size = bincode::serialize(tx).map_or(0, |b| b.len());
         intrinsic_gas(size, DEFAULT_INTRINSIC_TX_GAS, DEFAULT_GAS_PER_BYTE)
+    }
+
+    /// Move the base fee after a block that used `gas`. Use beyond the block
+    /// limit counts as a full block, which bounds each step.
+    fn advance_fee_market(&mut self, gas: u64) {
+        let fee = &self.subnet.fee;
+        let gas = gas.min(fee.block_gas_limit);
+        let next = self.fee_market.after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
+        self.fee_market = next;
+        let base_fee = self.current_base_fee();
+        Self::persist_state_blob(&mut self.executor, b"base_fee", &base_fee);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_block_gas_limit(&mut self, limit: u64) {
+        self.subnet.fee.block_gas_limit = limit;
+    }
+
+    /// Whether the base fee is above what the sender agreed to pay.
+    fn costs_too_much(&self, tx: &SignedTransaction) -> bool {
+        let limit = tx.transaction.max_gas_price.0;
+        limit != 0 && self.current_base_fee() > limit
     }
 
     /// The current congestion-based base fee (nano/gas). Zero on a feeless subnet.
@@ -3912,6 +3938,9 @@ impl NodeEngine {
             if !payload.is_empty() && aevor_vm::bytecode::BytecodeCodec::decode(payload).is_err() {
                 continue;
             }
+            if self.costs_too_much(&tx) {
+                continue;
+            }
             let sender = tx.sender();
             let intrinsic = Self::tx_intrinsic_gas(&tx);
             if base_fee > 0 {
@@ -3946,7 +3975,7 @@ impl NodeEngine {
             }
             let amount = tx.transaction.value;
             let Ok(recipient) = <[u8; 32]>::try_from(tx.transaction.payload.as_slice()) else { continue };
-            if amount == Amount::ZERO || !verify_transaction(&tx) {
+            if amount == Amount::ZERO || self.costs_too_much(&tx) || !verify_transaction(&tx) {
                 continue;
             }
             let fee = u128::from(Self::tx_intrinsic_gas(&tx)).saturating_mul(u128::from(base_fee));
@@ -4013,13 +4042,7 @@ impl NodeEngine {
         if block_fee != Amount::ZERO {
             Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
         }
-        let target = self.target_gas();
-        self.fee_market = self.fee_market.after_block(
-            block_gas,
-            target,
-            self.subnet.fee.fee_adjustment_bps,
-            self.subnet.fee.min_gas_price_nano,
-        );
+        self.advance_fee_market(block_gas);
         // Balance delta: each changed account with its new absolute balance, in
         // canonical (BTreeSet) address order so the commitment is deterministic.
         let balance_deltas: Vec<(Address, u128)> =
@@ -4065,7 +4088,8 @@ impl NodeEngine {
             MerkleBackend::Sorted,
         )?;
         engine.subnet = subnet;
-        engine.fee_market = Self::fee_market_from(&engine.subnet.fee);
+        let stored = (engine.height > 0).then(|| engine.current_base_fee());
+        engine.fee_market = Self::fee_market_from(&engine.subnet.fee, stored);
         Ok(engine)
     }
 
@@ -4358,7 +4382,7 @@ impl NodeEngine {
         // hash), and it's exactly the ordering that makes misrouting cost
         // an attacker nothing extra: rejected before any real work runs on
         // their behalf, not after.
-        if self.follower || !self.sender_is_assigned_to_self(&tx.sender()) {
+        if self.follower || self.costs_too_much(&tx) || !self.sender_is_assigned_to_self(&tx.sender()) {
             return false;
         }
         self.requeue(tx)
@@ -4445,8 +4469,8 @@ impl NodeEngine {
         self.position = None;
     }
 
-    /// Digest of the account ledger (balances, stakes, delegations, nonces and
-    /// unbonding), which the state root does not cover. Validators that agree
+    /// Digest of the account ledger (balances, stakes, delegations, nonces,
+    /// unbonding and the base fee), which the state root does not cover. Validators that agree
     /// on history report the same value.
     #[must_use]
     pub fn ledger_digest(&self) -> [u8; 32] {
@@ -4476,6 +4500,7 @@ impl NodeEngine {
                 .map(|(a, v, at)| [&a.0[..], &v.0.to_le_bytes(), &at.to_le_bytes()].concat())
                 .collect(),
         );
+        h.update(&self.current_base_fee().to_le_bytes());
         h.finalize().0 .0
     }
 
@@ -4489,6 +4514,7 @@ impl NodeEngine {
             ledger_digest: hex::encode(self.ledger_digest()),
             pending_transactions: self.mempool.len() as u64,
             staked_accounts: self.staked_addresses().len() as u64,
+            base_fee: self.current_base_fee(),
             rules_version: PROTOCOL_RULES_VERSION,
             networked: self.networked,
             tee_platform: aevor_tee::evidence::detect_platform().map(|p| format!("{p:?}")),
@@ -4509,17 +4535,20 @@ impl NodeEngine {
     /// for a caller that isn't `process_block` itself.
     pub fn drain_mempool(&mut self) -> Vec<SignedTransaction> {
         // Oldest first, up to what fits comfortably in one lane message; the
-        // rest wait for the next round.
+        // rest wait for the next round, as do those the fee has risen above.
+        let (mut ready, mut waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.mempool).into_iter().partition(|tx| !self.costs_too_much(tx));
         let mut bytes = 0u64;
-        let count = self
-            .mempool
+        let count = ready
             .iter()
             .take_while(|tx| {
                 bytes = bytes.saturating_add(bincode::serialized_size(tx).unwrap_or(u64::MAX));
                 bytes <= MAX_LANE_TRANSACTION_BYTES
             })
             .count();
-        self.mempool.drain(..count).collect()
+        waiting.extend(ready.drain(count..));
+        self.mempool = waiting;
+        ready
     }
 
     /// Produce a block from all pending mempool transactions, executing them
@@ -4529,7 +4558,9 @@ impl NodeEngine {
     /// Returns [`NodeError::SubsystemCrash`] if execution or a storage read
     /// fails.
     pub fn produce_block(&mut self) -> NodeResult<BlockOutcome> {
-        let pending = std::mem::take(&mut self.mempool);
+        let (pending, waiting) =
+            std::mem::take(&mut self.mempool).into_iter().partition(|tx| !self.costs_too_much(tx));
+        self.mempool = waiting;
         self.process_block(pending)
     }
 

@@ -546,11 +546,8 @@ impl RestServer {
     /// fails any of the three never reaches [`handle_submit`]/[`handle_query`]/
     /// the GraphQL executor. `/tx` requires [`PermissionScope::Write`];
     /// `/object/:id` requires [`PermissionScope::Read`]. `/graphql` requires
-    /// only [`PermissionScope::Read`] — a single endpoint serves both queries
-    /// and mutations, and splitting that requirement by *operation type*
-    /// (Read for queries, Write for mutations) needs inspecting the parsed
-    /// GraphQL document rather than the route alone; that finer split is not
-    /// yet implemented and is not being claimed as done here.
+    /// [`PermissionScope::Read`], and its `submitTransaction` mutation checks for
+    /// [`PermissionScope::Write`] itself.
     ///
     /// Kept separate from [`serve`](Self::serve) so tests can exercise routing
     /// and handler logic (via `axum::Router::oneshot`) without binding a real
@@ -593,13 +590,7 @@ impl RestServer {
                 require_scope,
             ))
             .with_state(self.bridge.clone());
-        let schema = crate::graphql::build_schema(self.bridge.clone());
-        let graphql_route = axum::Router::new()
-            .route("/graphql", axum::routing::post_service(async_graphql_axum::GraphQL::new(schema)))
-            .route_layer(axum::middleware::from_fn_with_state(
-                crate::auth::PermissionScope::Read,
-                require_scope,
-            ));
+        let graphql_route = self.graphql_route();
         // Multi-network routes (§17.143/q7): `/network/:network/tx` and
         // `/network/:network/object/:id` select a backend PER REQUEST via
         // `self.multi_network`, rather than the single, statically-bound
@@ -631,6 +622,25 @@ impl RestServer {
                 self.middleware.clone(),
                 authenticate_and_rate_limit,
             ))
+            .layer(self.middleware.cors_layer())
+    }
+
+    fn graphql_route(&self) -> axum::Router {
+        let schema = crate::graphql::build_schema(self.bridge.clone());
+        axum::Router::new()
+            .route("/graphql", axum::routing::post(crate::graphql::handle::<TcpNodeConnection>))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                require_scope,
+            ))
+            .with_state(schema)
+    }
+
+    /// Only `POST /graphql`, behind the same gate, for its own address.
+    pub fn graphql_router(&self) -> axum::Router {
+        self.graphql_route()
+            .layer(axum::middleware::from_fn_with_state(self.middleware.clone(), authenticate_and_rate_limit))
+            .layer(self.middleware.cors_layer())
     }
 
     /// Start the REST server and serve until the process is terminated.
@@ -645,7 +655,19 @@ impl RestServer {
     /// address, if the certificate/key cannot be loaded, or if exactly one
     /// of `tls_cert`/`tls_key` is set without the other.
     pub async fn serve(&self) -> crate::ApiResult<()> {
-        let service = self.router().into_make_service_with_connect_info::<SocketAddr>();
+        self.serve_router(self.router()).await
+    }
+
+    /// Like [`Self::serve`], for [`Self::graphql_router`] alone.
+    ///
+    /// # Errors
+    /// The same as [`Self::serve`].
+    pub async fn serve_graphql(&self) -> crate::ApiResult<()> {
+        self.serve_router(self.graphql_router()).await
+    }
+
+    async fn serve_router(&self, router: axum::Router) -> crate::ApiResult<()> {
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
         match (&self.config.tls_cert, &self.config.tls_key) {
             (Some(cert_path), Some(key_path)) => {
                 let tls_config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert_path, key_path)
@@ -715,59 +737,29 @@ pub(crate) async fn authenticate_and_rate_limit(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let (authenticated_caller, rate_limit_key, authenticated) = match (&presented_key, &mw.auth_registry) {
-        (Some(key), Some(registry)) => match registry.validate(key) {
-            Some(caller) => (Some(caller), key.clone(), true),
-            None => {
-                return (
-                    axum::http::StatusCode::UNAUTHORIZED,
-                    axum::extract::Json(ApiErrorResponse {
-                        code: 401,
-                        message: "invalid API key".to_string(),
-                    }),
-                )
-                    .into_response();
-            }
-        },
-        // A key was presented but no registry is configured at all: fail
-        // closed rather than silently accept it as if it were valid.
-        (Some(_), None) => {
-            return (
-                axum::http::StatusCode::UNAUTHORIZED,
-                axum::extract::Json(ApiErrorResponse {
-                    code: 401,
-                    message: "invalid API key".to_string(),
-                }),
-            )
-                .into_response();
-        }
-        (None, _) => {
-            let key = connect_info.map_or_else(
-                || "unauthenticated-no-connect-info".to_string(),
-                |axum::extract::ConnectInfo(addr)| addr.to_string(),
-            );
-            (None, key, false)
-        }
+    let peer = connect_info.map(|axum::extract::ConnectInfo(addr)| addr.ip());
+    let refuse = |status: axum::http::StatusCode, message: String| {
+        (status, axum::extract::Json(ApiErrorResponse { code: status.as_u16().into(), message })).into_response()
     };
-
-    if let Some(limiter) = &mw.rate_limiter {
-        if let crate::rate_limiting::RateLimitResult::Limited { retry_after_ms } =
-            limiter.check(&rate_limit_key, authenticated)
-        {
-            let mut resp = (
+    let authenticated_caller = match crate::auth::admit(&mw, presented_key.as_deref(), peer) {
+        Ok(caller) => caller,
+        Err(crate::auth::Refusal::InvalidKey) => {
+            return refuse(axum::http::StatusCode::UNAUTHORIZED, "invalid API key".to_string());
+        }
+        Err(crate::auth::Refusal::KeyRequired) => {
+            return refuse(axum::http::StatusCode::UNAUTHORIZED, "this server requires an API key (x-api-key)".to_string());
+        }
+        Err(crate::auth::Refusal::RateLimited { retry_after_ms }) => {
+            let mut resp = refuse(
                 axum::http::StatusCode::TOO_MANY_REQUESTS,
-                axum::extract::Json(ApiErrorResponse {
-                    code: 429,
-                    message: format!("rate limit exceeded, retry after {retry_after_ms}ms"),
-                }),
-            )
-                .into_response();
+                format!("rate limit exceeded, retry after {retry_after_ms}ms"),
+            );
             if let Ok(v) = axum::http::HeaderValue::from_str(&retry_after_ms.to_string()) {
                 resp.headers_mut().insert("retry-after-ms", v);
             }
             return resp;
         }
-    }
+    };
 
     req.extensions_mut().insert(authenticated_caller);
     next.run(req).await
@@ -783,7 +775,7 @@ pub(crate) async fn authenticate_and_rate_limit(
 /// deliberately optional-auth design already tested). This layer's only job
 /// is: *if* a caller authenticated, their granted scopes must cover what this
 /// route requires — a Read-only key must not be able to use a Write route.
-async fn require_scope(
+pub(crate) async fn require_scope(
     axum::extract::State(required): axum::extract::State<crate::auth::PermissionScope>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -791,7 +783,7 @@ async fn require_scope(
     use axum::response::IntoResponse;
 
     if let Some(Some(caller)) = req.extensions().get::<Option<crate::auth::AuthorizedCaller>>() {
-        if !caller.has_scope(required) {
+        if !crate::auth::may(Some(caller), required) {
             return (
                 axum::http::StatusCode::FORBIDDEN,
                 axum::extract::Json(ApiErrorResponse {
@@ -1288,8 +1280,9 @@ mod tests {
             .with_state(bridge.clone());
         let schema = crate::graphql::build_schema_over(bridge);
         let graphql_route = axum::Router::new()
-            .route("/graphql", axum::routing::post_service(async_graphql_axum::GraphQL::new(schema)))
-            .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Read, require_scope));
+            .route("/graphql", axum::routing::post(crate::graphql::handle::<FakeConnection>))
+            .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Read, require_scope))
+            .with_state(schema);
         tx_route
             .merge(object_route)
             .merge(graphql_route)
@@ -1560,6 +1553,32 @@ mod tests {
     }
 
     // --- CAPABILITY ---
+
+    #[tokio::test]
+    async fn a_read_only_key_can_query_graphql_but_not_submit_through_it() {
+        for (scopes, may_submit) in [(vec![PermissionScope::Read], false), (vec![PermissionScope::Read, PermissionScope::Write], true)] {
+            let mut registry = ApiKeyRegistry::new();
+            registry.register("k", scopes);
+            let mw = MiddlewareBuilder::new().with_auth_registry(registry).build();
+            let app = router_over_gated(FakeConnection { verifying: true }, mw);
+            let ask = |query: String| {
+                let app = app.clone();
+                async move {
+                    let body = serde_json::to_vec(&serde_json::json!({ "query": query })).unwrap();
+                    let req = axum::http::Request::builder().method("POST").uri("/graphql")
+                        .header("x-api-key", "k").header("content-type", "application/json")
+                        .body(axum::body::Body::from(body)).unwrap();
+                    let resp = app.oneshot(req).await.unwrap();
+                    let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+                    String::from_utf8(bytes.to_vec()).unwrap()
+                }
+            };
+            let found = ask(format!("{{ object(id: \"{}\") {{ found }} }}", "01".repeat(32))).await;
+            assert!(found.contains("\"found\":"), "{found}");
+            let submitted = ask("mutation { submitTransaction(signedTransactionJson: \"{}\") { admitted } }".into()).await;
+            assert_eq!(submitted.contains("write scope"), !may_submit, "{submitted}");
+        }
+    }
 
     #[tokio::test]
     async fn a_valid_api_key_is_admitted() {

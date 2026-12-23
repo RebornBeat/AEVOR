@@ -249,6 +249,11 @@ impl NodeEngine {
     /// As [`Self::apply_decided_round`].
     pub fn commit_round(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
         let outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
+        // Every lane signs the fees it settled at the base fee all validators
+        // share, so all of them work out the same gas for the round.
+        let fees = lanes.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
+        let gas = fees.checked_div(u128::from(self.current_base_fee())).unwrap_or(0);
+        self.advance_fee_market(u64::try_from(gas).unwrap_or(u64::MAX));
         self.certified_lanes.clear();
         self.position = None;
         let me = self.attestation_key.public_key_bytes();

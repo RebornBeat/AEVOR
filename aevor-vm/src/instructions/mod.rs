@@ -134,17 +134,14 @@ pub enum Instruction {
     /// Push the calling address (§17.214 `ea1`) — the transaction's real
     /// sender, as 4 big-endian stack words, the same convention
     /// `ObjRead`/`ObjWrite`/`CallContract` already use for a 256-bit
-    /// value. This is the single most consequential gap this pass closes:
-    /// without it, a contract cannot implement `require(caller == owner)`
-    /// or any access control at all. Deliberately does NOT yet distinguish
-    /// "who signed the original transaction" from "which contract made
-    /// the nearest `CallContract` hop" (Solidity's `tx.origin` vs
-    /// `msg.sender` distinction) — today this always pushes the
-    /// transaction's real sender regardless of call depth, which is
-    /// correct for a direct call and a known simplification for a
-    /// multi-hop cross-contract chain, stated plainly rather than left
-    /// implied.
+    /// value. The signer at every call depth, like Solidity's `tx.origin`;
+    /// access control should use [`Self::ImmediateCaller`].
     Caller,
+    /// Push the address that called this contract directly, as 4 big-endian
+    /// stack words: the calling contract, or the transaction's signer when the
+    /// transaction itself made the call. `Caller` names the signer at every
+    /// depth, so only this tells a contract which contract is calling it.
+    ImmediateCaller,
     /// Pop one value (a caller-chosen code) and abort the current call
     /// with it (§17.214 `ea2`) — a contract's own `require`/`assert`
     /// equivalent, distinct from the VM's pre-existing internal
@@ -317,7 +314,7 @@ impl Instruction {
             // anything, priced like a comparison; GasRemaining reads the
             // meter's own state, essentially free.
             Self::BlockRound | Self::ChainId    =>  50,
-            Self::Caller                        => 100,
+            Self::Caller | Self::ImmediateCaller => 100,
             Self::Entropy                        => 100,
             Self::SelfBalance                    => 100,
             Self::Emit                            => 200,

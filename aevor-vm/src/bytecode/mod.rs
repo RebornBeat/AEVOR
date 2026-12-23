@@ -86,6 +86,7 @@ impl BytecodeCodec {
     const OP_ENTER_STATIC: u8 = 0x2C;
     const OP_EXIT_STATIC: u8 = 0x2D;
     const OP_DEPLOY_FROM_MEMORY: u8 = 0x2E;
+    const OP_IMMEDIATE_CALLER: u8 = 0x2F;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -131,6 +132,7 @@ impl BytecodeCodec {
                 Instruction::Swap => out.push(Self::OP_SWAP),
                 Instruction::Ldm => out.push(Self::OP_LDM),
                 Instruction::Caller => out.push(Self::OP_CALLER),
+                Instruction::ImmediateCaller => out.push(Self::OP_IMMEDIATE_CALLER),
                 Instruction::Revert => out.push(Self::OP_REVERT),
                 Instruction::BlockRound => out.push(Self::OP_BLOCK_ROUND),
                 Instruction::ChainId => out.push(Self::OP_CHAIN_ID),
@@ -204,6 +206,7 @@ impl BytecodeCodec {
                 Self::OP_SWAP => Instruction::Swap,
                 Self::OP_LDM => Instruction::Ldm,
                 Self::OP_CALLER => Instruction::Caller,
+                Self::OP_IMMEDIATE_CALLER => Instruction::ImmediateCaller,
                 Self::OP_REVERT => Instruction::Revert,
                 Self::OP_BLOCK_ROUND => Instruction::BlockRound,
                 Self::OP_CHAIN_ID => Instruction::ChainId,
@@ -324,6 +327,7 @@ mod tests {
             Instruction::Ldm,
             // §17.214, WU-26 — the environment-accessor expansion.
             Instruction::Caller,
+            Instruction::ImmediateCaller,
             Instruction::Revert,
             Instruction::BlockRound,
             Instruction::ChainId,

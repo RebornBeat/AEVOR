@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::process;
 
 use clap::Parser;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 use aevor_api::{
@@ -87,6 +87,19 @@ struct Cli {
     #[arg(long, default_value_t = false)]
     enable_graphql: bool,
 
+    /// File of accepted API keys, one per line: `<scopes> <hash>`, where scopes
+    /// are `read`, `write` or both. Make a line with --new-api-key.
+    #[arg(long, value_name = "FILE")]
+    api_keys: Option<std::path::PathBuf>,
+
+    /// Refuse requests without an API key.
+    #[arg(long, requires = "api_keys")]
+    require_api_key: bool,
+
+    /// Print a new random API key and its line for the key file, then exit.
+    #[arg(long)]
+    new_api_key: bool,
+
     /// Rate limit for unauthenticated requests (per minute).
     #[arg(long, default_value_t = aevor_api::DEFAULT_UNAUTHENTICATED_RATE_LIMIT)]
     rate_limit_unauth: u64,
@@ -140,6 +153,20 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cli = Cli::parse();
+
+    if cli.new_api_key {
+        match aevor_api::auth::new_key() {
+            Ok((key, hash)) => {
+                println!("key for the client (shown only now): {key}");
+                println!("line for the key file:               read,write {hash}");
+            }
+            Err(e) => {
+                eprintln!("could not make a key: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if let Err(e) = init_logging(&cli.log_level, cli.json_logs) {
         eprintln!("Failed to initialize logging: {e}");
@@ -197,7 +224,13 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     let rate_limiter = FairRateLimiter::new(rate_limit_policy);
 
     // Build middleware stack shared across all servers.
-    let middleware = MiddlewareStack::builder()
+    let mut middleware = MiddlewareStack::builder().with_required_key(cli.require_api_key);
+    if let Some(path) = &cli.api_keys {
+        let unusable = |e: String| aevor_api::ApiError::InternalError(format!("API key file '{}': {e}", path.display()));
+        let text = std::fs::read_to_string(path).map_err(|e| unusable(e.to_string()))?;
+        middleware = middleware.with_auth_registry(aevor_api::auth::ApiKeyRegistry::parse(&text).map_err(unusable)?);
+    }
+    let middleware = middleware
         .with_rate_limiter(rate_limiter)
         .with_request_logging(true)
         .with_cors(cli.enable_cors, cli.cors_origins.clone())
@@ -209,11 +242,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     // The node's real wire-protocol address — shared by REST (q1/q8) and gRPC
     // (q3), so both transports bridge to the identical node rather than each
     // parsing `cli.backend` independently.
-    let backend_addr: SocketAddr = cli.backend
-        .trim_start_matches("http://")
-        .trim_start_matches("https://")
-        .parse()
-        .unwrap_or_else(|_| "127.0.0.1:9000".parse().expect("fallback address"));
+    let backend_addr = resolve_backend(&cli.backend)?;
 
     // Real, opt-in TLS for the backend connection (`RestBridge::over_tls`) —
     // shared by REST and gRPC exactly as `backend_addr` is, since both go
@@ -222,7 +251,11 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     // mode for someone who explicitly passed this flag.
     let node_tls_fingerprint = parse_node_tls_fingerprint(cli.node_tls_fingerprint.as_deref())?;
 
-    let mut server_handles = Vec::new();
+    if cli.api_keys.is_some() && cli.tls_cert.is_none() {
+        warn!("API keys are in use without --tls-cert: anyone on the network path can read them");
+    }
+
+    let mut servers = tokio::task::JoinSet::new();
 
     // Start REST server.
     if cli.enable_rest {
@@ -233,12 +266,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             node_tls_fingerprint,
         };
         let rest_server = RestServer::new(rest_config, backend_addr, middleware.clone(), network_router.clone());
-        let handle = tokio::spawn(async move {
-            if let Err(e) = rest_server.serve().await {
-                error!("REST server error: {e}");
-            }
-        });
-        server_handles.push(handle);
+        servers.spawn(async move { ("REST", rest_server.serve().await) });
         info!(addr = %cli.rest_listen, "REST API server started");
     }
 
@@ -250,13 +278,8 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_key: cli.tls_key.clone(),
             node_tls_fingerprint,
         };
-        let grpc_server = GrpcServer::new(grpc_config, backend_addr, network_router.clone());
-        let handle = tokio::spawn(async move {
-            if let Err(e) = grpc_server.serve().await {
-                error!("gRPC server error: {e}");
-            }
-        });
-        server_handles.push(handle);
+        let grpc_server = GrpcServer::new(grpc_config, backend_addr, network_router.clone()).gated(middleware.clone());
+        servers.spawn(async move { ("gRPC", grpc_server.serve().await) });
         info!(addr = %cli.grpc_listen, "gRPC API server started");
     }
 
@@ -269,35 +292,38 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_key: cli.tls_key.clone(),
         };
         let ws_server = WsServer::new(ws_config, middleware.clone(), network_router.clone());
-        let handle = tokio::spawn(async move {
-            if let Err(e) = ws_server.serve().await {
-                error!("WebSocket server error: {e}");
-            }
-        });
-        server_handles.push(handle);
+        servers.spawn(async move { ("WebSocket", ws_server.serve().await) });
         info!(addr = %cli.ws_listen, "WebSocket API server started");
     }
 
     if cli.enable_graphql {
-        info!(
-            addr = %cli.graphql_listen,
-            "GraphQL API server started"
-        );
-        // GraphQL server initialization follows same pattern as REST/gRPC/WS.
+        let graphql_config = RestConfig {
+            listen_addr: cli.graphql_listen,
+            tls_cert: cli.tls_cert.clone(),
+            tls_key: cli.tls_key.clone(),
+            node_tls_fingerprint,
+        };
+        let server = RestServer::new(graphql_config, backend_addr, middleware.clone(), network_router.clone());
+        servers.spawn(async move { ("GraphQL", server.serve_graphql().await) });
+        info!(addr = %cli.graphql_listen, "GraphQL API server started");
     }
 
     info!("All enabled API servers started — ready to serve requests");
     log_api_info(&cli);
 
-    // Wait for shutdown signal.
-    wait_for_shutdown().await;
-
-    info!("Shutdown signal received — stopping API servers");
-
-    // Abort all server tasks.
-    for handle in server_handles {
-        handle.abort();
+    // A server that stops by itself (a port already in use, say) ends the
+    // program with an error, rather than leaving it up and serving nothing.
+    tokio::select! {
+        () = wait_for_shutdown() => info!("Shutdown signal received — stopping API servers"),
+        Some(stopped) = servers.join_next() => {
+            return Err(match stopped {
+                Ok((name, Err(e))) => aevor_api::ApiError::InternalError(format!("{name} server: {e}")),
+                Ok((name, Ok(()))) => aevor_api::ApiError::InternalError(format!("{name} server stopped")),
+                Err(e) => aevor_api::ApiError::InternalError(format!("a server failed: {e}")),
+            });
+        }
     }
+    servers.shutdown().await;
 
     Ok(())
 }
@@ -366,6 +392,19 @@ fn parse_node_tls_fingerprint(hex_str: Option<&str>) -> ApiResult<Option<[u8; 32
     Ok(Some(array))
 }
 
+/// The node's address, from `host:port` with or without `http://`.
+///
+/// # Errors
+/// The address has no port, or the host name is unknown.
+fn resolve_backend(backend: &str) -> ApiResult<SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let host = backend.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+    let unusable = |why: String| aevor_api::ApiError::InternalError(format!("--backend '{backend}': {why}"));
+    let found: Vec<SocketAddr> = host.to_socket_addrs().map_err(|e| unusable(e.to_string()))?.collect();
+    // Nodes listen on IPv4 unless told otherwise.
+    found.iter().find(|a| a.is_ipv4()).or(found.first()).copied().ok_or_else(|| unusable("no address found".into()))
+}
+
 fn print_banner(cli: &Cli) {
     info!("AEVOR API Server v{}", env!("CARGO_PKG_VERSION"));
     info!(
@@ -377,7 +416,7 @@ fn print_banner(cli: &Cli) {
 
 fn log_api_info(cli: &Cli) {
     if cli.enable_rest {
-        info!("REST:       http://{}/api/v1/", cli.rest_listen);
+        info!("REST:       http://{}/", cli.rest_listen);
     }
     if cli.enable_grpc {
         info!("gRPC:       grpc://{}/", cli.grpc_listen);
@@ -397,6 +436,14 @@ fn log_api_info(cli: &Cli) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_backend_may_be_a_host_name_and_is_never_guessed() {
+        let default = Cli::parse_from(["aevor-api"]).backend;
+        assert_eq!(resolve_backend(&default).unwrap(), "127.0.0.1:9000".parse().unwrap());
+        assert!(resolve_backend("http://127.0.0.1").is_err(), "no port");
+        assert!(Cli::try_parse_from(["aevor-api", "--require-api-key"]).is_err(), "needs a key file");
+    }
 
     #[test]
     fn cli_default_ports_are_correct() {

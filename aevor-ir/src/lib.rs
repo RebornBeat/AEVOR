@@ -140,6 +140,9 @@ pub enum IrNode {
     /// `LocalGet` as scratch storage plus `Eq`/`And` — proven to work this
     /// way by the reference ownership-check contract, not merely asserted.
     Caller,
+    /// Push the address that called this contract directly (`aevor-vm`'s
+    /// `ImmediateCaller`), as four stack words like [`IrNode::Caller`].
+    ImmediateCaller,
     /// Evaluate `code`, then abort the current call with it as the
     /// reason (§17.214/WU-26 `ea2` — `aevor-vm`'s `Revert`) — a
     /// contract's own `require`/`assert` equivalent, distinct from a VM-

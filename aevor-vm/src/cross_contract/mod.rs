@@ -96,6 +96,8 @@ pub struct CrossCallState<'a> {
     /// transaction script that is not itself a deployed contract; `Some`
     /// once execution has entered a callee via `Instruction::CallContract`.
     pub current_contract: Option<Address>,
+    /// The contract that called this one; `None` when the transaction did.
+    pub caller: Option<Address>,
     /// Shared across the *whole* call chain (top-level interpreter plus
     /// every nested one), so cross-contract recursion is limited
     /// independently of same-program `Call`/`Ret` recursion, which

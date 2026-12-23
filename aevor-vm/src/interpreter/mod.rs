@@ -401,7 +401,7 @@ impl Interpreter {
                     let topic = self.pop()?;
                     events.push((topic, data));
                 }
-                Instruction::Caller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
+                Instruction::Caller | Instruction::ImmediateCaller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
                     return Err(VmError::ContractAbort {
                         code: 10,
                         message: "environment accessor requires execute_with_objects".into(),
@@ -1071,6 +1071,7 @@ impl Interpreter {
                         // whatever it calls next.
                         let nested_cross_call = crate::cross_contract::CrossCallState {
                             current_contract: Some(callee),
+                            caller: state.current_contract,
                             depth_guard: state.depth_guard,
                             parent: call_hash,
                             next_call_index: state.next_call_index,
@@ -1114,12 +1115,12 @@ impl Interpreter {
                 // sequence it already would for any other 256-bit
                 // comparison. TxValue does the analogous 2-word split for
                 // a 128-bit Amount (high word first, then low).
-                Instruction::Caller => {
-                    let bytes = tx_context.sender.0;
-                    self.stack.push(u64::from_be_bytes(bytes[0..8].try_into().unwrap_or_default()));
-                    self.stack.push(u64::from_be_bytes(bytes[8..16].try_into().unwrap_or_default()));
-                    self.stack.push(u64::from_be_bytes(bytes[16..24].try_into().unwrap_or_default()));
-                    self.stack.push(u64::from_be_bytes(bytes[24..32].try_into().unwrap_or_default()));
+                Instruction::Caller | Instruction::ImmediateCaller => {
+                    let direct = cross_call.as_ref().and_then(|c| c.caller).filter(|_| instr == Instruction::ImmediateCaller);
+                    let bytes = direct.unwrap_or(tx_context.sender).0;
+                    for word in bytes.chunks(8) {
+                        self.stack.push(u64::from_be_bytes(word.try_into().unwrap_or_default()));
+                    }
                 }
                 Instruction::Entropy => {
                     let bytes = tx_context.entropy_seed;
@@ -1271,7 +1272,7 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, And, BlockHashAt, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight,
+        Add, Alloc, And, BlockHashAt, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight, ImmediateCaller,
         DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
         Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
         Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
@@ -2781,6 +2782,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([2u8; 32]),
             next_call_index: &mut next_call_index,
@@ -2842,6 +2844,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([1u8; 32]),
             next_call_index: &mut next_call_index,
@@ -3307,6 +3310,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([1u8; 32]),
             next_call_index: &mut next_call_index,
@@ -3322,6 +3326,41 @@ mod tests {
     }
 
     #[test]
+    fn a_contract_sees_which_contract_called_it() {
+        let (inner, outer) = (aevor_core::primitives::Address([7u8; 32]), aevor_core::primitives::Address([8u8; 32]));
+        let run_script = |last: Instruction, target: u8| {
+            let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+            deploy_bytecode(&mut store, inner, &[last]);
+            let mut forward = addr_words(7).to_vec();
+            forward.push(CallContract);
+            deploy_bytecode(&mut store, outer, &forward);
+            let code = [inner, outer].iter().map(crate::cross_contract::contract_code_object_id).collect();
+            let declared = ReadWriteSet { reads: code, ..rw(vec![], vec![]) };
+            let mut gate = fresh_gated(&mut store, &declared);
+            let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+            let mut next_call_index = 0u64;
+            let cross_call = crate::cross_contract::CrossCallState {
+                current_contract: None,
+                caller: None,
+                depth_guard: &mut depth_guard,
+                parent: aevor_core::primitives::Hash256([1u8; 32]),
+                next_call_index: &mut next_call_index,
+                tracer: None,
+            };
+            let mut script = addr_words(target).to_vec();
+            script.push(CallContract);
+            Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64)
+                .execute_with_objects_and_tracing(&script, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+                .unwrap()
+                .return_value
+        };
+        let word = |b: u8| u64::from_be_bytes([b; 8]);
+        assert_eq!(run_script(ImmediateCaller, 8), word(8), "through the outer contract");
+        assert_eq!(run_script(ImmediateCaller, 7), word(1), "called by the transaction itself");
+        assert_eq!(run_script(Caller, 8), word(1), "Caller stays the signer");
+    }
+
+    #[test]
     fn calling_an_undeclared_contract_is_rejected_not_silently_skipped() {
         let callee = aevor_core::primitives::Address([8u8; 32]);
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
@@ -3334,6 +3373,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([1u8; 32]),
             next_call_index: &mut next_call_index,
@@ -3358,6 +3398,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([1u8; 32]),
             next_call_index: &mut next_call_index,
@@ -3392,6 +3433,7 @@ mod tests {
         let mut next_call_index = 0u64;
         let cross_call = crate::cross_contract::CrossCallState {
             current_contract: None,
+            caller: None,
             depth_guard: &mut depth_guard,
             parent: aevor_core::primitives::Hash256([1u8; 32]),
             next_call_index: &mut next_call_index,
@@ -3424,6 +3466,7 @@ mod tests {
             tracer.begin_transaction(tx_hash);
             let cross_call = crate::cross_contract::CrossCallState {
                 current_contract: None,
+                caller: None,
                 depth_guard: &mut depth_guard,
                 parent: tx_hash,
                 next_call_index: &mut next_call_index,

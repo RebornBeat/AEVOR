@@ -240,6 +240,10 @@ impl WsServer {
         axum::Router::new()
             .route("/ws", axum::routing::get(handle_ws_upgrade_primary))
             .route("/network/:network/ws", axum::routing::get(handle_ws_upgrade_for_network))
+            .route_layer(axum::middleware::from_fn_with_state(
+                crate::auth::PermissionScope::Read,
+                crate::rest::require_scope,
+            ))
             .with_state(self.buses.clone())
             .layer(axum::middleware::from_fn_with_state(
                 self.middleware.clone(),

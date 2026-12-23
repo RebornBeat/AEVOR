@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// The sliding window's length. One minute, matching `requests_per_minute`.
 const WINDOW: Duration = Duration::from_mins(1);
 
+/// Callers remembered before those idle for a full window are forgotten.
+const MAX_TRACKED_CALLERS: usize = 10_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RateLimit { pub requests_per_minute: u64, pub burst: u64 }
 
@@ -69,6 +72,9 @@ impl RateLimiter {
         let limit = if authenticated { self.policy.authenticated_rpm } else { self.policy.unauthenticated_rpm };
         let now = Instant::now();
         let mut windows = self.windows.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if windows.len() >= MAX_TRACKED_CALLERS && !windows.contains_key(key) {
+            windows.retain(|_, w| w.timestamps.last().is_some_and(|t| now.duration_since(*t) < WINDOW));
+        }
         let window = windows.entry(key.to_string()).or_default();
         window.timestamps.retain(|t| now.duration_since(*t) < WINDOW);
 

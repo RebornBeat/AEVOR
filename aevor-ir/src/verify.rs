@@ -72,6 +72,7 @@ fn node_uses_tee(node: &IrNode) -> bool {
         | IrNode::Call(_)
         | IrNode::CurrentHeight
         | IrNode::Caller
+        | IrNode::ImmediateCaller
         | IrNode::BlockRound
         | IrNode::ChainId
         | IrNode::TxValue
@@ -145,6 +146,7 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
         | IrNode::Call(_)
         | IrNode::CurrentHeight
         | IrNode::Caller
+        | IrNode::ImmediateCaller
         | IrNode::BlockRound
         | IrNode::ChainId
         | IrNode::TxValue
@@ -218,6 +220,7 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
         | IrNode::CallContract(_)
         | IrNode::CurrentHeight
         | IrNode::Caller
+        | IrNode::ImmediateCaller
         | IrNode::BlockRound
         | IrNode::ChainId
         | IrNode::TxValue

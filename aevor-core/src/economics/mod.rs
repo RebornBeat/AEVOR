@@ -227,7 +227,11 @@ pub fn next_base_fee(
     let target = i128::from(target_gas);
     let adj = i128::from(adjustment_bps);
     // delta = base * adj_bps * (used - target) / (target * 10_000)
-    let delta = base_i * adj * (used - target) / (target * 10_000);
+    let mut delta = base_i * adj * (used - target) / (target * 10_000);
+    if used > target {
+        // Rounding must not hold a low fee at the floor however full blocks get.
+        delta = delta.max(1);
+    }
     let next = (base_i + delta).max(i128::from(min_price)).max(0);
     u64::try_from(next).unwrap_or(u64::MAX)
 }
@@ -465,6 +469,12 @@ mod tests {
         assert_eq!(down, 875, "-12.5% when a full step below target");
         // Exactly at target: unchanged.
         assert_eq!(next_base_fee(base, target, target, adj_bps, min), base);
+    }
+
+    #[test]
+    fn a_fee_too_small_for_a_percentage_step_still_rises() {
+        assert_eq!(next_base_fee(5, 16_000_000, 15_000_000, 125, 1), 6);
+        assert_eq!(next_base_fee(5, 15_000_000, 15_000_000, 125, 1), 5);
     }
 
     #[test]

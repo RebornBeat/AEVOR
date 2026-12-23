@@ -1745,6 +1745,47 @@ mod tests {
         assert_eq!(mine.iter().filter(|v| v.accepted).count(), 1);
     }
 
+    /// The producer and a validator that only checked the lane must agree on the
+    /// next base fee, and it must survive a restart.
+    #[test]
+    fn the_base_fee_follows_demand_the_same_way_on_every_validator() {
+        let (producer, other) = (engine("fee-producer"), engine("fee-other"));
+        let mut a = write_lock(&producer);
+        let mut b = write_lock(&other);
+        for e in [&mut a, &mut b] {
+            e.set_attestation_key(keys(1));
+            e.set_in_rounds();
+        }
+        let start = a.current_base_fee();
+        let round = |a: &mut NodeEngine, b: &mut NodeEngine, txs: Vec<aevor_core::transaction::SignedTransaction>| {
+            let built = a.build_lane(1, txs).unwrap();
+            let checked = b.verify_lane(&built.lane, built.txs.clone()).unwrap();
+            let agreed = a.current_base_fee();
+            assert_eq!(built.lane.attestation.settled_fees % u128::from(agreed), 0);
+            b.commit_round(vec![checked]).unwrap();
+            a.commit_round(vec![built]).unwrap();
+            assert_eq!(a.ledger_digest(), b.ledger_digest());
+            assert_eq!(a.current_base_fee(), b.current_base_fee());
+            a.current_base_fee()
+        };
+        let idle = round(&mut a, &mut b, vec![]);
+        assert!(idle < start, "an empty round makes gas cheaper");
+        for e in [&mut a, &mut b] {
+            e.set_block_gas_limit(100);
+        }
+        let busy = round(&mut a, &mut b, vec![transfer(9, 4, 1)]);
+        assert!(busy > idle, "a full round makes gas dearer");
+
+        // A sender's limit holds: the transaction waits instead of overpaying.
+        let mut capped = transfer(9, 4, 2).transaction;
+        capped.max_gas_price = aevor_core::primitives::GasPrice(busy - 1);
+        let capped = aevor_crypto::agility::sign_transaction(capped, &funded().0);
+        assert!(!a.submit(capped.clone()), "too low from the start");
+        assert!(a.requeue(capped));
+        assert!(a.drain_mempool().is_empty());
+        assert_eq!(a.pending_count(), 1);
+    }
+
     /// State roots do not cover balances, so two heights can share one.
     #[test]
     fn a_lane_belongs_to_one_height_only() {

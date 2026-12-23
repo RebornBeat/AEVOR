@@ -155,7 +155,8 @@ pub struct Transaction {
     pub outputs: Vec<TransactionOutput>,
     /// Gas limit for execution.
     pub gas_limit: GasAmount,
-    /// Maximum gas price acceptable.
+    /// The highest base fee, in nano per gas, the sender will pay. The
+    /// transaction waits while the base fee is higher. Zero means any price.
     pub max_gas_price: GasPrice,
     /// Token amount transferred (for Transfer transactions).
     pub value: Amount,
@@ -258,7 +259,7 @@ impl Transaction {
             inputs,
             outputs: Vec::new(),
             gas_limit: GasAmount(1_000_000),
-            max_gas_price: GasPrice(1),
+            max_gas_price: GasPrice::ZERO,
             value: Amount::ZERO,
             payload,
             required_security_level: SecurityLevel::Minimal,

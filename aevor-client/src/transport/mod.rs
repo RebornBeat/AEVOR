@@ -227,6 +227,8 @@ pub struct NodeStatusReply {
     pub pending_transactions: u64,
     /// Accounts with stake.
     pub staked_accounts: u64,
+    /// What one gas costs now, in nano. It moves with demand.
+    pub base_fee: u64,
     /// Execution rules version; validators must match.
     pub rules_version: u32,
     /// Whether the node runs rounds with peers.
@@ -624,6 +626,15 @@ impl TcpNodeConnection {
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to node status") }),
         }
+    }
+
+    /// The price limit to put on a transaction sent now: twice what gas costs,
+    /// so that it survives rising demand but not a runaway fee.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn suggested_max_gas_price(&self) -> ClientResult<aevor_core::primitives::GasPrice> {
+        Ok(aevor_core::primitives::GasPrice(self.node_status()?.base_fee.saturating_mul(2)))
     }
 
     /// Every currently-staked validator this node knows about.

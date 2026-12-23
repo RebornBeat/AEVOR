@@ -126,12 +126,15 @@ They have **not** been reproduced on two real machines yet.
   signing is slashed automatically. ☐ Frontier, audit, and slashing for bad evidence.
 - ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
 - ☑ **Per-item review.** Verdict, basis and documents for each itemised row: [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md).
-- ☐ **P-11 API authentication** (gRPC has none at all)**:** let an operator register keys, and decide whether keyless writes are
-  allowed (`33` §7).
-- ☐ **P-13 Contracts cannot see which contract called them.** `Caller` is always the transaction's signer, while
-  guide 10.30 promised the immediate caller. Add an immediate-caller instruction before contracts hold value.
+- ☑ **P-11 API authentication** on REST, GraphQL, gRPC and WebSocket (guide 4.19). `--api-keys FILE` holds hashed
+  keys with scopes, `--new-api-key` makes one, `--require-api-key` refuses keyless requests. Keyless requests stay
+  allowed by default, because every transaction is signed by its sender. ☐ Changing the file needs a restart.
+- ☑ **P-13 Contracts can see which contract called them:** `ImmediateCaller` (opcode 0x2F; guides 3.06, 10.30).
+  `Caller` stays the transaction's signer.
 - ☐ **P-14 Structured contract calls** (guide 10.30: selectors, payload, lowering) are specified, not built.
-- ☐ **P-12 Congestion pricing on a networked node:** gas is not attested, so the base fee stays fixed.
+- ☑ **P-12 Congestion pricing on a networked node.** Each lane signs the fees it settled at the shared base fee, so
+  every validator works out the same gas and the same next fee. The fee is stored and part of the ledger digest. A
+  transaction's `max_gas_price` is now honoured (0 means any price); the CLI and faucet set twice the current fee.
 > Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
 - ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption (decision)

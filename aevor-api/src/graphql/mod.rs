@@ -21,7 +21,6 @@
 //! JSON representation the REST `POST /tx` body already uses, and forwards it
 //! to the identical deserialize-then-`RestBridge::submit` path.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use async_graphql::{Context, EmptySubscription, Error as GqlError, Object, Schema, SimpleObject};
@@ -31,8 +30,6 @@ use aevor_client::exec::NodeConnection;
 use aevor_client::transport::TcpNodeConnection;
 use aevor_core::primitives::{Hash256, ObjectId};
 use aevor_core::transaction::SignedTransaction;
-
-pub struct GraphQlConfig { pub listen_addr: SocketAddr }
 
 /// The result of a `submitTransaction` mutation.
 #[derive(SimpleObject)]
@@ -91,6 +88,11 @@ impl<C: NodeConnection + Send + Sync + 'static> Mutation<C> {
         ctx: &Context<'_>,
         signed_transaction_json: String,
     ) -> async_graphql::Result<SubmitResult> {
+        // The route asks only for read access, because queries share it.
+        let caller = ctx.data_opt::<Option<crate::auth::AuthorizedCaller>>().and_then(Option::as_ref);
+        if !crate::auth::may(caller, crate::auth::PermissionScope::Write) {
+            return Err(GqlError::new("API key does not have the write scope"));
+        }
         let bridge = ctx.data::<Arc<RestBridge<C>>>()?.clone();
         let tx: SignedTransaction = serde_json::from_str(&signed_transaction_json)
             .map_err(|e| GqlError::new(format!("invalid transaction JSON: {e}")))?;
@@ -113,6 +115,7 @@ pub fn build_schema(bridge: Arc<RestBridge<TcpNodeConnection>>) -> AevorSchema<T
         Mutation(std::marker::PhantomData),
         EmptySubscription,
     )
+    .limit_complexity(MAX_FIELDS_PER_REQUEST)
     .data(bridge)
     .finish()
 }
@@ -127,11 +130,23 @@ pub fn build_schema_over<C: NodeConnection + Send + Sync + 'static>(
         Mutation(std::marker::PhantomData),
         EmptySubscription,
     )
+    .limit_complexity(MAX_FIELDS_PER_REQUEST)
     .data(bridge)
     .finish()
 }
 
-pub struct GraphQlServer;
+/// The most fields one request may ask for, so that a single request cannot
+/// stand in for thousands and escape the rate limit.
+const MAX_FIELDS_PER_REQUEST: usize = 500;
+
+/// `POST /graphql`: run the request as the caller the middleware identified.
+pub(crate) async fn handle<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(schema): axum::extract::State<AevorSchema<C>>,
+    axum::extract::Extension(caller): axum::extract::Extension<Option<crate::auth::AuthorizedCaller>>,
+    axum::extract::Json(request): axum::extract::Json<async_graphql::Request>,
+) -> axum::extract::Json<async_graphql::Response> {
+    axum::extract::Json(schema.execute(request.data(caller)).await)
+}
 
 #[cfg(test)]
 mod tests {

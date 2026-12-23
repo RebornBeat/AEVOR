@@ -145,6 +145,7 @@ impl ContractCommand {
 /// pattern.
 fn build_deploy_transaction(
     chain: aevor_core::primitives::ChainId,
+    max_gas_price: aevor_core::primitives::GasPrice,
     wallet: &aevor_wallet::Wallet,
     bytecode: Vec<u8>,
 ) -> (aevor_core::transaction::SignedTransaction, u64) {
@@ -165,6 +166,7 @@ fn build_deploy_transaction(
     );
     tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
     tx.chain_id = chain;
+    tx.max_gas_price = max_gas_price;
     (aevor_crypto::agility::sign_transaction(tx, wallet), nonce)
 }
 
@@ -173,6 +175,7 @@ fn build_deploy_transaction(
 /// directly testable without a live server.
 fn build_invoke_transaction(
     chain: aevor_core::primitives::ChainId,
+    max_gas_price: aevor_core::primitives::GasPrice,
     wallet: &aevor_wallet::Wallet,
     bytecode: Vec<u8>,
     reads: &[aevor_core::primitives::ObjectId],
@@ -190,6 +193,7 @@ fn build_invoke_transaction(
         bytecode,
     );
     tx.chain_id = chain;
+    tx.max_gas_price = max_gas_price;
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
 
@@ -203,7 +207,8 @@ fn submit_invoke_transaction(
     writes: &[aevor_core::primitives::ObjectId],
 ) -> CliResult<()> {
     use aevor_client::exec::NodeConnection;
-    let signed = build_invoke_transaction(chain, wallet, bytecode, reads, writes);
+    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+    let signed = build_invoke_transaction(chain, limit, wallet, bytecode, reads, writes);
     let response = conn
         .submit_transaction(&signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
@@ -241,7 +246,8 @@ fn submit_deploy_transaction(
     use aevor_client::exec::NodeConnection;
     use aevor_crypto::agility::Signer;
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    let (signed, nonce) = build_deploy_transaction(chain, wallet, bytecode);
+    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+    let (signed, nonce) = build_deploy_transaction(chain, limit, wallet, bytecode);
     let response = conn
         .submit_transaction(&signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
@@ -277,7 +283,7 @@ mod tests {
 
     #[test]
     fn build_deploy_transaction_sets_the_real_type_and_payload() {
-        let (signed, _nonce) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![1, 2, 3, 4]);
+        let (signed, _nonce) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![1, 2, 3, 4]);
         assert_eq!(signed.transaction.tx_type, aevor_core::transaction::TransactionType::Deploy);
         assert_eq!(signed.transaction.payload, vec![1, 2, 3, 4]);
     }
@@ -285,15 +291,15 @@ mod tests {
     #[test]
     fn build_deploy_transaction_produces_a_genuinely_verifiable_signature() {
         use aevor_crypto::agility::verify_transaction;
-        let (signed, _nonce) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![9, 9]);
+        let (signed, _nonce) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![9, 9]);
         assert!(verify_transaction(&signed));
     }
 
     #[test]
     fn build_deploy_transaction_uses_a_nonzero_nonce_not_a_fixed_placeholder() {
-        let (_signed_a, nonce_a) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![1]);
+        let (_signed_a, nonce_a) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![1]);
         std::thread::sleep(std::time::Duration::from_millis(2));
-        let (_signed_b, nonce_b) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![1]);
+        let (_signed_b, nonce_b) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![1]);
         assert_ne!(nonce_a, nonce_b, "two real, sequential deploy transactions must not collide on the same nonce");
     }
 
@@ -328,7 +334,7 @@ mod tests {
     fn build_invoke_transaction_sets_the_plain_type_and_declared_sets() {
         let code_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([7u8; 32]));
         let write_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([8u8; 32]));
-        let signed = build_invoke_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![1, 2, 3], &[code_id], &[write_id]);
+        let signed = build_invoke_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![1, 2, 3], &[code_id], &[write_id]);
         assert_eq!(signed.transaction.tx_type, aevor_core::transaction::TransactionType::Call, "an invoke transaction must not be Deploy or Upgrade -- it goes through the ordinary execution path");
         assert_eq!(signed.transaction.payload, vec![1, 2, 3]);
         let read_ids: Vec<_> = signed.transaction.inputs.iter()
@@ -344,7 +350,7 @@ mod tests {
     #[test]
     fn build_invoke_transaction_produces_a_genuinely_verifiable_signature() {
         use aevor_crypto::agility::verify_transaction;
-        let signed = build_invoke_transaction(aevor_core::primitives::ChainId::MAINNET, &wallet(), vec![9], &[], &[]);
+        let signed = build_invoke_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![9], &[], &[]);
         assert!(verify_transaction(&signed));
     }
 

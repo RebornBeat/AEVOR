@@ -104,6 +104,7 @@ impl FaucetAccount {
         );
         tx.tx_type = TransactionType::Transfer;
         tx.chain_id = self.chain;
+        tx.max_gas_price = self.node.suggested_max_gas_price().map_err(|e| FaucetError::Node { reason: e.to_string() })?;
         tx.value = Amount::from_nano(u128::from(amount));
         let response = self
             .node

@@ -713,6 +713,7 @@ impl ComposedExecutor {
                     let mut depth_guard = aevor_vm::cross_contract::CallDepthGuard::new(vm_config.max_call_depth);
                     let mut next_call_index = 0u64;
                     let cross_call = aevor_vm::cross_contract::CrossCallState {
+                        caller: None,
                         current_contract: None,
                         depth_guard: &mut depth_guard,
                         parent: rw.transaction,
