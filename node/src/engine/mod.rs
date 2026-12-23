@@ -949,7 +949,7 @@ pub struct LaneVerdictReport {
 /// moving to the same new version. This is the mechanism that keeps every node on
 /// the same finalized code — divergence is not merely discouraged, it is
 /// cryptographically rejected at verification.
-pub const PROTOCOL_RULES_VERSION: u32 = 6; // rc11: read_commitment + settled_fees + issuance now part of the signed body (rc10/rc4)
+pub const PROTOCOL_RULES_VERSION: u32 = 7; // 7: transaction signatures cover the whole body
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {

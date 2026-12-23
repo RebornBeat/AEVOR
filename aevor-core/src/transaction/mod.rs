@@ -199,27 +199,21 @@ impl Transaction {
         writes
     }
 
-    /// The canonical bytes a wallet signs.
+    /// The canonical bytes a wallet signs: every field of the body except
+    /// [`hash`](Transaction::hash), which is `BLAKE3` of these bytes. The
+    /// encoding is length-delimited and domain-separated, so no field can be
+    /// altered, or bytes moved between fields, without breaking the signature.
     ///
-    /// Covers the semantic body — chain, nonce, sender, declared read/write
-    /// sets, and payload — so the signature binds replay protection
-    /// (`chain_id`, `nonce`) and the effect of the transaction. The transaction
-    /// [`hash`](Transaction::hash) is `BLAKE3(signing_bytes())` and so is not
-    /// itself included here.
+    /// # Panics
+    /// Never in practice: every field is plain data that always serializes.
     #[must_use]
     pub fn signing_bytes(&self) -> Vec<u8> {
-        let mut m = Vec::new();
-        m.extend_from_slice(&self.chain_id.0.to_le_bytes());
-        m.extend_from_slice(&self.nonce.0.to_le_bytes());
-        m.extend_from_slice(&self.sender.0);
-        for w in self.declared_write_set() {
-            m.extend_from_slice(&w.0 .0);
-        }
-        for r in self.declared_read_set() {
-            m.extend_from_slice(&r.0 .0);
-        }
-        m.extend_from_slice(&self.payload);
-        m
+        bincode::serialize(&(
+            (b"aevor-transaction-v2", self.chain_id, self.tx_type, self.sender, &self.sender_public_key, self.nonce),
+            (&self.inputs, &self.outputs, self.gas_limit, self.max_gas_price, self.value),
+            (&self.payload, self.required_security_level, self.privacy_level, &self.metadata),
+        ))
+        .expect("a transaction body always serializes")
     }
 
     /// Build a minimal transaction: a sender key, nonce, read/write object sets,
@@ -425,6 +419,22 @@ impl TransactionReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_bytes_change_with_every_field_a_relay_could_alter() {
+        let key = MultiPublicKey { scheme: crate::crypto::SignatureSchemeId::Ed25519, bytes: vec![1; 32] };
+        let object = ObjectId(Hash256([2; 32]));
+        let base = Transaction::new_simple(key, Nonce(0), &[], &[object], vec![3]);
+        let mut altered = vec![base.clone(); 5];
+        altered[0].value = Amount::from_nano(1);
+        altered[1].tx_type = TransactionType::Unstake;
+        altered[2].gas_limit = GasAmount(7);
+        altered[3].max_gas_price = GasPrice(9);
+        altered[4].inputs[0].access_type = InputAccessType::Read;
+        for tx in altered {
+            assert_ne!(tx.signing_bytes(), base.signing_bytes());
+        }
+    }
 
     #[test]
     fn transaction_status_finality_progression() {
