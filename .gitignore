@@ -32,3 +32,33 @@
 # Keystore files (NEVER commit these)
 *.keystore
 *.keyfile
+
+# Build output in any nested directory
+**/target/
+
+# Secrets and key material — never commit
+.env
+.env.*
+*.pem
+*.key
+*.der
+*.p12
+keystore*.json
+*keystore*.json
+
+# Local node state, logs and tester log bundles
+.aevor/
+aevor-data/
+data-node*/
+logs/
+*.log.*
+aevor-test-report-*/
+
+# Local tool settings
+.claude/settings.local.json
+
+# Core dumps and editor swap files
+core.[0-9]*
+*.swp
+*.swo
+*~
