@@ -29,7 +29,7 @@ Everyone can take part. No TEE and no GPU are needed.
 
 - On-chain governance, subnet creation and bridges. Those commands are hidden and report "not
   implemented", as do `node stop/restart/upgrade` (stop a node with Ctrl-C or your service manager).
-- Full, archive and light node modes, the REST/gRPC server, Windows and macOS: not covered by this test
+- Archive and light node modes, the REST/gRPC server (for a full node see guide 3), Windows and macOS: not covered by this test
   round and not verified for it.
 
 No throughput figures: please don't quote performance from test machines.

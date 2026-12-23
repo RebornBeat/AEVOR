@@ -63,6 +63,18 @@ A newcomer first catches up, then starts contributing at that height. A removed 
 Keep earlier blocks in the file and add new ones after them. A node without the change stops making
 progress at that height.
 
+## Full nodes (no vote)
+
+Someone who wants their own copy of the chain without validating creates a key, and everyone adds its
+public key to a `followers` line (above any `[[...]]` blocks) and its address to `peers`, then restarts:
+
+```toml
+followers = ["ed25519:<full node public key>"]
+```
+
+The full node uses the same genesis lists and lists the validators as its `peers`. It answers `status`
+queries; send transactions to a validator.
+
 ## Known limits
 
 - `that validator's ledger differs`: the nodes do not share the same history. Check that the validator

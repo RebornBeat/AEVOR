@@ -63,6 +63,10 @@ pub struct NodeConfig {
     /// Scheduled validator set changes, `[[validator_changes]]`.
     #[serde(default)]
     pub validator_changes: Vec<ValidatorChange>,
+    /// Keys of non-validating full nodes, `ed25519:<public key>`. They receive
+    /// and replay every round but have no vote.
+    #[serde(default)]
+    pub followers: Vec<String>,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -83,6 +87,7 @@ impl Default for NodeConfig {
             genesis_validators: Vec::new(),
             genesis_allocations: Vec::new(),
             validator_changes: Vec::new(),
+            followers: Vec::new(),
         }
     }
 }

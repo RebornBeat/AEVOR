@@ -402,6 +402,8 @@ pub struct NodeEngine {
     replaying: bool,
     /// Lanes are applied round by round with other validators'.
     in_rounds: bool,
+    /// A full node with no vote: it cannot put transactions into rounds.
+    follower: bool,
     chain_id: aevor_core::primitives::ChainId,
     /// How this validator's state is partitioned. `Monolithic` by default (full
     /// state, the proven mode); `Sharded` for extreme scale, where this validator
@@ -2146,6 +2148,7 @@ impl NodeEngine {
             networked: false,
             replaying: false,
             in_rounds: false,
+            follower: false,
             chain_id: aevor_core::primitives::ChainId::MAINNET,
             sharding: crate::sharding::ShardingMode::Monolithic,
             // D-9 invariant (see the fields' own docs): validator_id is
@@ -4039,7 +4042,7 @@ impl NodeEngine {
         // hash), and it's exactly the ordering that makes misrouting cost
         // an attacker nothing extra: rejected before any real work runs on
         // their behalf, not after.
-        if !self.sender_is_assigned_to_self(&tx.sender()) {
+        if self.follower || !self.sender_is_assigned_to_self(&tx.sender()) {
             return false;
         }
         // A transaction signed for another network must not be replayed here.
@@ -4067,6 +4070,12 @@ impl NodeEngine {
     /// end-of-round effects wait for every lane.
     pub fn set_in_rounds(&mut self) {
         self.in_rounds = true;
+    }
+
+    /// Make this a full node: it follows the chain and answers queries, and
+    /// refuses transactions, which only a validator can include.
+    pub fn set_follower(&mut self) {
+        self.follower = true;
     }
 
     /// Set the network this node accepts transactions for (default mainnet).

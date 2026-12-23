@@ -43,6 +43,8 @@ pub struct OrchestratorConfig {
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
     /// See `NodeConfig::validator_changes`.
     pub validator_changes: Vec<crate::config::ValidatorChange>,
+    /// See `NodeConfig::followers`.
+    pub followers: Vec<String>,
 }
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
@@ -77,6 +79,7 @@ impl OrchestratorConfig {
             genesis_validators: cfg.genesis_validators,
             genesis_allocations: cfg.genesis_allocations,
             validator_changes: cfg.validator_changes,
+            followers: cfg.followers,
         })
     }
 }
@@ -270,6 +273,8 @@ impl NodeOrchestrator {
         // node must be on it and be given every other member as a peer:
         // rounds need messages between every pair.
         let mut changes: Vec<(u64, Vec<[u8; 32]>)> = Vec::new();
+        let mut followers: Vec<[u8; 32]> = Vec::new();
+        let mut is_follower = false;
         let validators: Vec<[u8; 32]> = if self.config.gossip_addr.is_some() {
             let invalid = |reason: String| NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
@@ -296,8 +301,11 @@ impl NodeOrchestrator {
             }
             if !keys.is_empty() {
                 let sets = std::iter::once(&keys).chain(changes.iter().map(|(_, set)| set));
-                if !sets.clone().any(|set| set.contains(&signing_key.public_key_bytes())) {
-                    return Err(invalid("this node's key is in no validator set".to_string()));
+                followers = parse(&self.config.followers)?;
+                let me = signing_key.public_key_bytes();
+                is_follower = !sets.clone().any(|set| set.contains(&me));
+                if is_follower && !followers.contains(&me) {
+                    return Err(invalid("this node's key is in no validator set and not in followers".to_string()));
                 }
                 let largest = sets.map(Vec::len).max().unwrap_or(1);
                 if self.config.peers.len() + 1 < largest {
@@ -318,6 +326,9 @@ impl NodeOrchestrator {
                 reason: format!("no chain ID for network '{}'", self.config.network),
             }
         })?);
+        if is_follower {
+            engine.set_follower();
+        }
         if !self.config.peers.is_empty() {
             engine.set_networked();
         }
@@ -401,6 +412,7 @@ impl NodeOrchestrator {
                 // Without a validator list this node is its own network.
                 let mut trusted = validators.clone();
                 trusted.extend(changes.iter().flat_map(|(_, set)| set.iter().copied()));
+                trusted.extend(followers.iter().copied());
                 trusted.push(signing_key.public_key_bytes());
                 let network = crate::network::ValidatorNetwork::bind_secure(
                     bind_addr,
@@ -585,7 +597,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
         }
     }
 
@@ -619,7 +631,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -665,7 +677,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
         }
     }
 
@@ -807,7 +819,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

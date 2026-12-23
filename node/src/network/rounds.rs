@@ -420,7 +420,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             .map(|v| v.voter)
             .collect();
         let lanes: Value = sorted_value(decision.lanes.iter());
-        voters.len() >= self.set_at(decision.height).len() * 2 / 3 + 1 && lanes == decision.value
+        voters.len() > self.set_at(decision.height).len() * 2 / 3 && lanes == decision.value
     }
 
     fn receive(&mut self, roots: &aevor_tee::evidence::TeeTrustRoots) {
@@ -631,16 +631,13 @@ impl<T: MessageTransport> RoundDriver<T> {
         if self.proposer(height, round) != self.me() || self.journal.proposals.iter().any(|p| p.round == round) {
             return Ok(());
         }
-        let (value, valid_round) = match &self.journal.valid {
-            Some((r, v)) => (v.clone(), Some(*r)),
-            None => {
-                let producers: BTreeSet<Hash> = self.lanes.values().map(|(l, _)| l.attestation.producer.0).collect();
-                if producers.len() < self.validators.len() && self.started.elapsed() < self.timing.collect {
-                    return Ok(());
-                }
-                let Some(value) = self.compose(engine) else { return Ok(()) };
-                (value, None)
+        let (value, valid_round) = if let Some((r, v)) = &self.journal.valid { (v.clone(), Some(*r)) } else {
+            let producers: BTreeSet<Hash> = self.lanes.values().map(|(l, _)| l.attestation.producer.0).collect();
+            if producers.len() < self.validators.len() && self.started.elapsed() < self.timing.collect {
+                return Ok(());
             }
+            let Some(value) = self.compose(engine) else { return Ok(()) };
+            (value, None)
         };
         let signature = self.keys.sign(&proposal_bytes(height, round, &value, valid_round)).0 .0.to_vec();
         let proposal = Proposal { height, round, value, valid_round, proposer: self.me(), signature };
@@ -1098,10 +1095,27 @@ mod tests {
         }
         let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
         assert_eq!(digests.len(), 1);
-        let producers = |height| nodes[0].driver.stored(height).map(|d| d.lanes.len()).unwrap_or(0);
+        let producers = |height| nodes[0].driver.stored(height).map_or(0, |d| d.lanes.len());
         assert_eq!(producers(2), 4);
         assert!((5..9).any(|h| producers(h) == 5), "the new validator contributed lanes");
         assert_eq!(producers(11), 4);
+    }
+
+    #[test]
+    fn a_follower_replays_every_round_without_a_vote() {
+        let (net, mut nodes) = network("follow", 4, 4);
+        let outsider = RoundDriver::new(net.connect(), keys(7), 7, set(4), None, RoundTiming::fast());
+        nodes.push(Node { driver: outsider, engine: engine("follow-full") });
+        assert!(write_lock(&nodes[1].engine).submit(transfer(9, 4, 1)));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while nodes.iter().any(|n| read_lock(&n.engine).height() < 6) {
+            for node in &mut nodes {
+                node.driver.tick(&node.engine).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(Instant::now() < deadline, "rounds stopped");
+        }
+        assert_eq!(read_lock(&nodes[4].engine).balance_of(Address::from_bytes([9; 32])), Amount::from_nano(4));
     }
 
     #[test]
