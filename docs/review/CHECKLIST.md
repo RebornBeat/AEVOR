@@ -28,7 +28,8 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-23 One offline validator halted the chain.** Rounds are now agreed with Tendermint
   (`node/src/network/rounds.rs`): more than two thirds must be online, decided rounds are stored and
   replayed by returning nodes. Checked with four processes on one machine. ☐ Equal weight per genesis
-  validator, not stake-weighted; no membership changes; decided rounds are never pruned; the
+  validator, not stake-weighted; membership changes are scheduled in every node's config, not
+  decided on chain; decided rounds are never pruned; the
   implementation has had no independent review or adversarial network testing.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
@@ -49,7 +50,8 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-18 Transaction signatures omitted type, amount and other fields.** Fixed; rules version 7.
 - ☑ **R-19 `chain_id` was never enforced.** Nodes admit only their network's chain ID; the CLI signs for
   `--network`.
-- ☐ **R-20 Slash transactions can make two lanes touch one account** and stall a round.
+- ☑ **R-20 Slash transactions could stall a round.** The proposer now leaves a conflicting lane out; its
+  node rebuilds its state if that lane had changes.
 
 ### 0.2 High
 - ☑ **R-05 Transport hardening.** Validator links use Noise `XX` with each side's Noise key signed by its

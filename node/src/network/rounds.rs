@@ -176,8 +176,10 @@ pub struct RoundDriver<T: MessageTransport> {
     transport: T,
     keys: Ed25519KeyPair,
     lane_id: u32,
-    /// All validators, sorted. Always includes this node.
+    /// The validators of the current height, sorted.
     validators: Vec<Hash>,
+    /// Validator sets by the height they take effect, oldest first.
+    schedule: Vec<(u64, Vec<Hash>)>,
     timing: RoundTiming,
     dir: Option<PathBuf>,
     journal: Journal,
@@ -274,7 +276,9 @@ impl<T: MessageTransport> RoundDriver<T> {
         timing: RoundTiming,
     ) -> Self {
         let mut set: BTreeSet<Hash> = validators.into_iter().collect();
-        set.insert(keys.public_key_bytes());
+        if set.is_empty() {
+            set.insert(keys.public_key_bytes());
+        }
         if let Some(dir) = &dir {
             if let Err(error) = std::fs::create_dir_all(dir.join("rounds")) {
                 tracing::error!(%error, "cannot create the round directory");
@@ -289,7 +293,8 @@ impl<T: MessageTransport> RoundDriver<T> {
             transport,
             keys,
             lane_id,
-            validators: set.into_iter().collect(),
+            validators: set.iter().copied().collect(),
+            schedule: vec![(0, set.into_iter().collect())],
             timing,
             dir,
             journal,
@@ -311,6 +316,32 @@ impl<T: MessageTransport> RoundDriver<T> {
         };
         driver.restore();
         driver
+    }
+
+    /// Replace the validator set from the given heights on. Every validator
+    /// must be given the same changes before the first of them takes effect.
+    #[must_use]
+    pub fn with_changes(mut self, changes: impl IntoIterator<Item = (u64, Vec<Hash>)>) -> Self {
+        for (from, keys) in changes {
+            let mut set: Vec<Hash> = keys.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
+            set.sort_unstable();
+            if !set.is_empty() {
+                self.schedule.push((from, set));
+            }
+        }
+        self.schedule.sort_by_key(|(from, _)| *from);
+        self.validators = self.set_at(self.journal.height).to_vec();
+        self
+    }
+
+    fn set_at(&self, height: u64) -> &[Hash] {
+        self.schedule.iter().rev().find(|(from, _)| *from <= height).map_or(&[], |(_, set)| set)
+    }
+
+    /// Whether this node votes and produces at the current height. A node
+    /// outside the set only follows.
+    fn is_member(&self) -> bool {
+        self.validators.contains(&self.me())
     }
 
     fn restore(&mut self) {
@@ -385,11 +416,11 @@ impl<T: MessageTransport> RoundDriver<T> {
         let voters: BTreeSet<Hash> = decision
             .precommits
             .iter()
-            .filter(|v| self.validators.contains(&v.voter) && signed_by(&v.voter, &message, &v.signature))
+            .filter(|v| self.set_at(decision.height).contains(&v.voter) && signed_by(&v.voter, &message, &v.signature))
             .map(|v| v.voter)
             .collect();
         let lanes: Value = sorted_value(decision.lanes.iter());
-        voters.len() >= self.quorum() && lanes == decision.value
+        voters.len() >= self.set_at(decision.height).len() * 2 / 3 + 1 && lanes == decision.value
     }
 
     fn receive(&mut self, roots: &aevor_tee::evidence::TeeTrustRoots) {
@@ -440,17 +471,18 @@ impl<T: MessageTransport> RoundDriver<T> {
             return;
         }
         if at > height {
+            // Only a sign that this node is behind; a validator of that height
+            // must have signed it.
+            let set = self.set_at(at).to_vec();
             let trusted = match &message {
-                Message::Vote(v) => self.vote_is_genuine(v),
-                Message::Proposal(p) => self.proposal_is_genuine(p),
-                Message::Lane(m) => {
-                    self.validators.contains(&m.lane.attestation.producer.0) && m.lane.attestation.verify(roots)
-                }
+                Message::Vote(v) => set.contains(&v.voter) && self.vote_is_signed(v),
+                Message::Lane(m) => set.contains(&m.lane.attestation.producer.0) && m.lane.attestation.verify(roots),
+                Message::Proposal(p) => set.contains(&p.proposer),
                 _ => false,
             };
             if trusted {
                 self.behind = true;
-                if at == height + 1 && self.early.len() < 4 * self.validators.len() {
+                if at == height + 1 && self.early.len() < 4 * set.len() {
                     self.early.push(message);
                 }
             }
@@ -483,8 +515,12 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn vote_is_genuine(&self, vote: &Vote) -> bool {
-        self.validators.contains(&vote.voter)
-            && signed_by(&vote.voter, &vote_bytes(vote.height, vote.round, vote.kind, vote.id), &vote.signature)
+        self.validators.contains(&vote.voter) && self.vote_is_signed(vote)
+    }
+
+    #[allow(clippy::unused_self)]
+    fn vote_is_signed(&self, vote: &Vote) -> bool {
+        signed_by(&vote.voter, &vote_bytes(vote.height, vote.round, vote.kind, vote.id), &vote.signature)
     }
 
     fn proposal_is_genuine(&self, p: &Proposal) -> bool {
@@ -770,6 +806,7 @@ impl<T: MessageTransport> RoundDriver<T> {
 
     fn advance(&mut self, height: u64) -> NodeResult<()> {
         self.journal = Journal { height, ..Journal::default() };
+        self.validators = self.set_at(height).to_vec();
         self.save()?;
         self.lanes.clear();
         self.proposals.clear();
@@ -856,6 +893,13 @@ impl<T: MessageTransport> RoundDriver<T> {
             return self.apply(engine, &decision).map(RoundProgress::Completed);
         }
         if self.journal.own.is_none() {
+            if !self.is_member() {
+                // Follow the chain by asking for each decision.
+                if self.ticks % 25 == 1 {
+                    self.send(&Message::WantDecision(self.journal.height));
+                }
+                return Ok(RoundProgress::Waiting(0));
+            }
             if self.behind {
                 // Catch up before producing anything.
                 if self.ticks % 5 == 1 {
@@ -891,7 +935,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             }
         }
         let have: BTreeSet<Hash> = self.lanes.values().map(|(l, _)| l.attestation.producer.0).collect();
-        Ok(RoundProgress::Waiting(self.validators.len() - have.len()))
+        Ok(RoundProgress::Waiting(self.validators.len().saturating_sub(have.len())))
     }
 }
 
@@ -1028,6 +1072,36 @@ mod tests {
         let digests: BTreeSet<Hash> =
             nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
         assert_eq!(digests.len(), 1);
+    }
+
+    #[test]
+    fn a_scheduled_change_adds_and_then_removes_a_validator() {
+        let net = LocalNetwork::new();
+        let changes = [(4u64, set(5)), (9u64, set(4))];
+        let mut nodes: Vec<Node> = (0..5)
+            .map(|i| Node {
+                driver: RoundDriver::new(net.connect(), keys(i), u32::from(i), set(4), None, RoundTiming::fast())
+                    .with_changes(changes.clone()),
+                engine: engine(&format!("change-{i}")),
+            })
+            .collect();
+        assert!(write_lock(&nodes[0].engine).submit(transfer(8, 9, 1)));
+        // A validator that has been removed follows by asking the others, so
+        // everyone keeps ticking.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while nodes.iter().any(|n| read_lock(&n.engine).height() < 13) {
+            for node in &mut nodes {
+                node.driver.tick(&node.engine).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(Instant::now() < deadline, "stopped at {:?}", nodes.iter().map(|n| n.driver.journal.height).collect::<Vec<_>>());
+        }
+        let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
+        assert_eq!(digests.len(), 1);
+        let producers = |height| nodes[0].driver.stored(height).map(|d| d.lanes.len()).unwrap_or(0);
+        assert_eq!(producers(2), 4);
+        assert!((5..9).any(|h| producers(h) == 5), "the new validator contributed lanes");
+        assert_eq!(producers(11), 4);
     }
 
     #[test]

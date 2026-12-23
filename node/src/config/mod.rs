@@ -1,6 +1,16 @@
 //! Node configuration.
 use serde::{Deserialize, Serialize};
 
+/// The validator set that applies from a height on. Every node must be given
+/// the same changes before that height is reached.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ValidatorChange {
+    /// The first height the set applies to.
+    pub from_height: u64,
+    /// The whole set from then on, `ed25519:<public key>`.
+    pub validators: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeConfig {
     pub data_dir: std::path::PathBuf,
@@ -50,6 +60,9 @@ pub struct NodeConfig {
     /// file. Must be identical on every node of a network.
     #[serde(default)]
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
+    /// Scheduled validator set changes, `[[validator_changes]]`.
+    #[serde(default)]
+    pub validator_changes: Vec<ValidatorChange>,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -69,6 +82,7 @@ impl Default for NodeConfig {
             tls: false,
             genesis_validators: Vec::new(),
             genesis_allocations: Vec::new(),
+            validator_changes: Vec::new(),
         }
     }
 }

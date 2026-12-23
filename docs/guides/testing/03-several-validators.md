@@ -47,11 +47,26 @@ If a node logs `restart this node and it will rebuild its state`, restart it. It
 `set-aside-<time>` folder and rebuilds from the others. Please report it; a transaction it had accepted
 may need sending again.
 
+## Adding or removing a validator
+
+Agree on a height comfortably in the future (`status node` shows the current one). Everyone, including a
+newcomer, adds the same block to the **end** of their config, lists the newcomer in `peers`, and restarts
+one at a time:
+
+```toml
+[[validator_changes]]
+from_height = 5000                      # the first height the new set applies to
+validators = ["ed25519:<key 1>", "ed25519:<key 2>", "ed25519:<key 3>", "ed25519:<key 5>"]   # the whole set
+```
+
+A newcomer first catches up, then starts contributing at that height. A removed node keeps following.
+Keep earlier blocks in the file and add new ones after them. A node without the change stops making
+progress at that height.
+
 ## Known limits
 
 - `that validator's ledger differs`: the nodes do not share the same history. Check that the validator
   and allocation lists are identical, then everyone deletes data and restarts.
-- There is no way to add or remove a validator in a running network.
 - An account is handled by one validator. While that validator is offline its transactions wait, and if a
   command answers that the node did not admit the transaction, send it to another validator with `-e`.
 - Each node keeps every decided round on disk; watch disk space on long runs.

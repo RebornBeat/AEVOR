@@ -222,10 +222,25 @@ impl ValidatorNetwork {
         validators: Vec<[u8; 32]>,
         dir: Option<std::path::PathBuf>,
     ) -> SyncHandle {
+        self.run_continuous_with_changes(engine, cfg, timing, validators, Vec::new(), dir)
+    }
+
+    /// As [`Self::run_continuous`], with scheduled validator set changes.
+    #[must_use]
+    pub fn run_continuous_with_changes(
+        self,
+        engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
+        cfg: RoundConfig,
+        timing: RoundTiming,
+        validators: Vec<[u8; 32]>,
+        changes: Vec<(u64, Vec<[u8; 32]>)>,
+        dir: Option<std::path::PathBuf>,
+    ) -> SyncHandle {
         let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, validators, dir, timing);
+            let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, validators, dir, timing)
+                .with_changes(changes);
             let mut quiet_since = std::time::Instant::now();
             while !should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
