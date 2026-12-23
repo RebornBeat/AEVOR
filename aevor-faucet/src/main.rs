@@ -36,7 +36,7 @@ struct Cli {
     listen: SocketAddr,
 
     /// AEVOR node RPC endpoint for validator coordination.
-    #[arg(short = 'n', long, default_value = "http://localhost:8731")]
+    #[arg(short = 'n', long, default_value = "http://127.0.0.1:26658")]
     node_endpoint: String,
 
     /// Network to serve (testnet, devnet — faucet refuses to run on mainnet).

@@ -22,8 +22,7 @@ impl GovernanceCommand {
     /// # Errors
     /// Returns an error if the underlying governance operation fails.
     pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        println!("governance command");
-        Ok(())
+        Err(crate::CliError::NotImplemented { command: "governance".to_string() })
     }
 }
 

@@ -48,7 +48,7 @@ EXAMPLES:
 ",
 )]
 struct Cli {
-    /// AEVOR RPC endpoint (default: http://localhost:8731).
+    /// AEVOR RPC endpoint (default: http://127.0.0.1:26658).
     #[arg(short, long, value_name = "URL", global = true)]
     endpoint: Option<String>,
 
@@ -223,7 +223,7 @@ fn build_context(cli: &Cli) -> CliResult<CliContext> {
     let endpoint = cli
         .endpoint
         .clone()
-        .unwrap_or_else(|| "http://localhost:8731".to_string());
+        .unwrap_or_else(|| "http://127.0.0.1:26658".to_string());
 
     let network_ctx = NetworkContext::new(&cli.network, &endpoint)?;
 

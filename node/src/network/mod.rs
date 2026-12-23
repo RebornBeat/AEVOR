@@ -226,13 +226,29 @@ impl ValidatorNetwork {
                     e.drain_mempool()
                 };
                 let mut e = engine.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                let _ = network.run_round(&mut e, &cfg, my_txs);
-                // A round's outcome (converged, or quorum-timeout) is
-                // deliberately not treated as fatal — a timed-out round
-                // just means this cycle didn't converge in time; the next
-                // interval tries again. Real logging of outcomes (success
-                // vs timeout vs apply-error) is a further, not-yet-wired
-                // observability increment, not attempted here.
+                let submitted = my_txs.len();
+                match network.run_round(&mut e, &cfg, my_txs) {
+                    Ok(outcome) if submitted > 0 || outcome.objects_applied > 0 => tracing::info!(
+                        height = e.height(),
+                        lanes = outcome.lanes_applied,
+                        submitted,
+                        objects = outcome.objects_applied,
+                        state_root = %hex::encode(outcome.state_root.0 .0),
+                        "round converged"
+                    ),
+                    Ok(outcome) => tracing::debug!(
+                        height = e.height(),
+                        lanes = outcome.lanes_applied,
+                        state_root = %hex::encode(outcome.state_root.0 .0),
+                        "empty round converged"
+                    ),
+                    Err(error) => tracing::warn!(
+                        height = e.height(),
+                        submitted,
+                        %error,
+                        "round failed; this node's own lane stays applied and its transactions are not retried"
+                    ),
+                }
             }
         });
         SyncHandle { should_stop, thread: Some(thread) }

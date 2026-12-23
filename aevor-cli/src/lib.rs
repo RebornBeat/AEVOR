@@ -168,6 +168,13 @@ pub enum CliError {
     #[error("node is not running")]
     NodeNotRunning,
 
+    /// The command is declared but does nothing yet.
+    #[error("'{command}' is not implemented yet")]
+    NotImplemented {
+        /// The unimplemented command group.
+        command: String,
+    },
+
     /// Confirmation required but not provided.
     #[error("confirmation required (use --yes to bypass)")]
     ConfirmationRequired,

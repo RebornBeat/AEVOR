@@ -143,8 +143,7 @@ impl StatusCommand {
                 Ok(())
             }
             Self::Node | Self::Network | Self::Validators | Self::Consensus => {
-                println!("status command");
-                Ok(())
+                Err(crate::CliError::NotImplemented { command: "status node/network/validators/consensus".to_string() })
             }
         }
     }

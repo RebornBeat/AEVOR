@@ -10,8 +10,7 @@ impl CliConfig {
     /// # Errors
     /// Returns an error if reading, validating, or writing the config fails.
     pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        println!("config command");
-        Ok(())
+        Err(crate::CliError::NotImplemented { command: "config".to_string() })
     }
 }
 

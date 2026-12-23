@@ -225,8 +225,12 @@ impl NodeOrchestrator {
 
         let wallet = load_or_generate_operator_wallet(self.config.key_file.as_ref())?;
         let owner = wallet.address();
+        let signing_key = wallet.ed25519_keypair().ok_or_else(|| NodeError::InitializationFailed {
+            subsystem: "operator-key".to_string(),
+            reason: "the operator keystore must hold an ed25519 key".to_string(),
+        })?;
 
-        let engine = crate::engine::NodeEngine::open_from_genesis(
+        let mut engine = crate::engine::NodeEngine::open_from_genesis(
             self.config.data_dir.clone(),
             owner,
             aevor_core::privacy::PrivacyLevel::Public,
@@ -238,6 +242,11 @@ impl NodeOrchestrator {
             subsystem: "engine".to_string(),
             reason: e.to_string(),
         })?;
+
+        // The engine's constructor derives a placeholder key from `owner`,
+        // which is public. Install the operator's real key before the node
+        // can sign anything.
+        engine.set_attestation_key(signing_key.clone());
 
         let listen_addr: std::net::SocketAddr =
             self.config.listen_addr.parse().map_err(|e| NodeError::InvalidConfiguration {
@@ -330,20 +339,7 @@ impl NodeOrchestrator {
                 let lane_id = u32::from_le_bytes([owner.0[0], owner.0[1], owner.0[2], owner.0[3]]) % 1000;
                 let round_cfg = crate::network::RoundConfig {
                     lane_id,
-                    // Same derivation NodeEngine's own constructor uses for
-                    // `attestation_key` (`Ed25519KeyPair::from_seed(owner.0)`)
-                    // — so this validator's round-producer key and its
-                    // engine's own attestation key are the SAME keypair, and
-                    // `run_round`'s `set_attestation_key(cfg.producer.clone())`
-                    // is a no-op consistency preservation, not a silent
-                    // identity swap. Still a placeholder in the sense that a
-                    // real deployment should load a genuine operator key from
-                    // a keystore rather than derive one from the address —
-                    // that gap predates D-9 (the engine constructor already
-                    // had it) and is out of this fix's scope, which is making
-                    // the signature cryptographically bind to whatever key is
-                    // configured, not configuring the key itself.
-                    producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0),
+                    producer: signing_key.clone(),
                     expected_lanes: peer_addrs.len() + 1,
                     poll: std::time::Duration::from_millis(100),
                     max_polls: 50,
@@ -440,6 +436,16 @@ fn load_or_generate_operator_wallet(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_node_does_not_sign_with_a_key_derived_from_its_public_address() {
+        let handle = NodeOrchestrator::new(unique_config("devnet", "real-key")).unwrap().start().unwrap();
+        let address = handle.peer_id().0 .0;
+        let engine = handle.engine().unwrap().read().unwrap();
+        let guessable = aevor_crypto::signatures::Ed25519KeyPair::from_seed(address).public_key_bytes();
+        assert_ne!(engine.attestation_public_key(), guessable, "anyone could forge this node's signature");
+        assert_eq!(engine.attestation_address().0, address, "the signing key must be the operator's own");
+    }
     use crate::config::NodeConfig;
     use aevor_core::primitives::{Address, Amount};
 

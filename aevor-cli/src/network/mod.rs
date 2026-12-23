@@ -20,8 +20,7 @@ impl NetworkCommand {
     /// # Errors
     /// Returns an error if the underlying network operation fails.
     pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        println!("network command");
-        Ok(())
+        Err(crate::CliError::NotImplemented { command: "network".to_string() })
     }
 }
 

@@ -3731,7 +3731,18 @@ impl NodeEngine {
         if engine.was_genuinely_fresh_at_open {
 
             engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
-            engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
+            // Genesis balances must be identical on every node. With a
+            // configured validator set the initial supply goes to the
+            // lowest validator address (independent of list order); only a
+            // chain with no configured validators credits the local owner.
+            let supply_recipient = genesis
+                .genesis_validators
+                .iter()
+                .filter_map(|k| Self::parse_genesis_validator_key(k))
+                .map(|k| aevor_crypto::agility::derive_address(&k))
+                .min_by_key(|a| a.0)
+                .unwrap_or(owner);
+            engine.fund(supply_recipient, Amount::from_nano(genesis.initial_supply_nano));
             let min_stake = Amount::from_nano(consensus.min_validator_stake);
             for key_str in &genesis.genesis_validators {
                 let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
@@ -7512,6 +7523,37 @@ mod delegated_staking_tests {
                 !node.lane_assigned_to_self(&Hash256(h), aevor_core::tee::TeePlatform::Simulation, 0, 1, 3),
                 "a lane whose platform has no capable verifier must be assigned to nobody (withheld everywhere), lane {i}"
             );
+        }
+    }
+
+    #[test]
+    fn nodes_with_different_owners_build_identical_genesis_balances() {
+        let mut genesis = aevor_config::defaults::devnet_defaults().network.genesis;
+        let consensus = aevor_config::defaults::devnet_defaults().consensus;
+        let keys: Vec<Ed25519KeyPair> = (1u8..=2).map(|i| Ed25519KeyPair::from_seed([i; 32])).collect();
+        genesis.genesis_validators = keys.iter().map(|k| hex::encode(k.public_key_bytes())).collect();
+        let addrs: Vec<Address> = keys
+            .iter()
+            .map(|k| aevor_crypto::agility::derive_address(&k.public_key_multi()))
+            .collect();
+
+        let open_as = |tag: &str, owner: Address| {
+            let dir = std::env::temp_dir().join(format!("aevor-genesis-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            NodeEngine::open_from_genesis(
+                dir,
+                owner,
+                aevor_core::privacy::PrivacyLevel::Public,
+                aevor_core::consensus::SecurityLevel::Minimal,
+                &genesis,
+                &consensus,
+            )
+            .unwrap()
+        };
+        let a = open_as("a", addrs[0]);
+        let b = open_as("b", addrs[1]);
+        for addr in &addrs {
+            assert_eq!(a.balance_of(*addr), b.balance_of(*addr));
         }
     }
 

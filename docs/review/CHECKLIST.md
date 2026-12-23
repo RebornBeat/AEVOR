@@ -15,23 +15,26 @@ mark disagrees with this list, this list is newer. §0.1–§0.3 come from readi
 They have **not** been reproduced on two real machines yet.
 
 ### 0.1 Critical — fix before any external tester runs a networked node
-- ☐ **R-01 Node signing key is derived from the public address.** `NodeEngine::open_from_genesis`
-  builds `attestation_key = Ed25519KeyPair::from_seed(owner.0)`, and the round producer in
-  `node/src/orchestrator` does the same. Anyone who knows a validator's address can compute its
-  private key and sign lanes and certificates as that validator. The operator keystore's real key is
-  never installed. This voids the D-9 guarantee for a running node.
-- ☐ **R-02 Genesis state differs per node.** Each node credits `initial_supply_nano` to its *own*
-  `owner`. Peers hold different prior balances, so the conservation check should reject a lane that
-  moves the producer's balance. Empty rounds converge; rounds with transactions are expected not to.
+- ☑ **R-01 Node signing key was derived from the public address.** Fixed: the orchestrator installs the
+  operator keystore's Ed25519 key for attestations and round production; a non-Ed25519 operator key is
+  refused. Test: `a_running_node_does_not_sign_with_a_key_derived_from_its_public_address`.
+  ☐ Remaining: `NodeEngine`'s constructor still starts from the derived placeholder key, so any other
+  embedder must call `set_attestation_key`.
+- ☑ **R-02 Genesis balances differed per node.** Fixed: with configured genesis validators the initial
+  supply goes to the lowest validator address (**owner to confirm this allocation rule**); only a chain
+  with no configured validators credits the local owner. Test:
+  `nodes_with_different_owners_build_identical_genesis_balances`.
+  ☐ Remaining: all nodes must still be given the same validator list; nothing checks it at handshake.
 - ☐ **R-03 A failed round diverges the node.** `produce_attested_batch` applies the node's own lane
-  before quorum. On timeout the drained transactions are lost and state is ahead of peers, with no
+  before quorum. Seen as the intermittent failure of
+  `two_validators_over_real_tcp_converge_via_run_continuous` (heights 21 vs 22). On timeout the drained transactions are lost and state is ahead of peers, with no
   resync path.
-- ☐ **R-04 Round outcomes are discarded** (`let _ = network.run_round(..)`). A node that never
-  converges logs nothing, so returned tester logs would be useless.
+- ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
+  dedicated test).
 
 ### 0.2 High
-- ☐ **R-05 Gossip listener** reads inbound frames one at a time with no timeout (one idle connection
-  stalls it), allows 64 MiB frames, and does not authenticate peers.
+- ◐ **R-05 Gossip listener.** A 5 s read timeout is in place. ☐ Still: one connection at a time, 64 MiB
+  frames, no peer authentication.
 - ☐ **R-06 sh1c sharded round is not on the live path.** `run_round` only sends `Block` and calls
   `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
   engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
@@ -39,10 +42,10 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-07 Validator platform registry is local, not agreed.** `register_validator` records *this*
   machine's detected platform for every validator, so mixed-hardware testers compute different quorums.
   Genesis needs to declare each validator's platform.
-- ☐ **R-08 CLI default endpoint is port 8731; the node listens on 26658.** The faucet has the same
-  default.
-- ☐ **R-09 CLI stubs exit 0 while doing nothing:** `node`, `network`, `governance`, `config`,
-  `tee detect|attest|configure|status`, `status node|network|validators|consensus`.
+- ☑ **R-08 CLI and faucet default endpoint** is now `http://127.0.0.1:26658`, the node's own default.
+- ☑ **R-09 CLI stubs** now fail with "not implemented". ☐ The commands themselves are still to build:
+  `node`, `network`, `governance`, `config`, `tee detect|attest|configure|status`,
+  `status node|network|validators|consensus`.
 - ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
 - ☐ **R-11 No value transfer (G-18 / D-6 / T-E).** Testers cannot fund an account after genesis; the
   faucet cannot dispense.

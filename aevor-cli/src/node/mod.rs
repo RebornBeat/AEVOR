@@ -27,8 +27,7 @@ impl NodeCommand {
     /// # Errors
     /// Returns an error if the underlying node operation fails.
     pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        println!("Node command");
-        Ok(())
+        Err(crate::CliError::NotImplemented { command: "node".to_string() })
     }
 }
 

@@ -129,6 +129,11 @@ impl TcpTransport {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
+                // Frames are read one connection at a time, so a silent peer
+                // must not be able to hold the listener.
+                if stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).is_err() {
+                    continue;
+                }
                 if let Some(msg) = Self::read_message(&mut stream) {
                     inbox_bg
                         .lock()

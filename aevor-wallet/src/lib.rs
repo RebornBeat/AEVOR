@@ -247,6 +247,17 @@ impl Wallet {
     }
 
     /// Secret material for custody. Treat as the private key.
+    /// The Ed25519 signing keypair held by this wallet, or `None` for the
+    /// other schemes. A validator node needs it: lane attestations and
+    /// certificates are Ed25519-signed.
+    #[must_use]
+    pub fn ed25519_keypair(&self) -> Option<Ed25519KeyPair> {
+        match &self.keys {
+            Keys::Ed25519(k) => Some(k.clone()),
+            Keys::MlDsa65(_) | Keys::Hybrid(_) => None,
+        }
+    }
+
     fn secret_bytes(&self) -> Vec<u8> {
         match &self.keys {
             Keys::Ed25519(k) => k.seed().to_vec(),

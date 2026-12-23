@@ -151,8 +151,7 @@ impl TeeCommand {
                 Ok(())
             }
             Self::Detect(_) | Self::Attest(_) | Self::Configure(_) | Self::Status => {
-                println!("tee command");
-                Ok(())
+                Err(crate::CliError::NotImplemented { command: "tee detect/attest/configure/status".to_string() })
             }
         }
     }
