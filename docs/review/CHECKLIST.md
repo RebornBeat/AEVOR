@@ -70,7 +70,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
-| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–1660, `network/mod.rs` |
+| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–1660 and 2200–3640, `network/mod.rs` |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
@@ -227,6 +227,16 @@ Languages (L-1 to L-6) do not depend on these steps.
   give the same hash; `conservation_holds` uses the rounded `total` instead of the exact `holds()`.
 - ☐ **R-54 The engine still carries a security level and a finality committee** (`security_level`, `ConsensusEngine`, `CommitteeMember`, `finalize_block`),
   from `6d0eb1d`. Levels are information only (D3). Remove with P-9 and T-3.
+- ☐ **R-55 Staking, unstaking and slashing reports are free.** `apply_staking_transactions` charges no fee, and with no minimum stake set (the default) a
+  stake of zero succeeds. Accounts with no money can add themselves to `validator_registry` without limit, and every lane with a staking transaction is executed again
+  by every node. Charge the normal fee and refuse a stake of zero.
+- ☐ **R-56 A staking transaction records the wrong TEE platform.** `register_validator` writes the platform of the machine that runs it, not the staker's, and
+  overwrites the declared one. `on_trial` undoes it in networked rounds; it stays on a solo node and through `process_stake`. Remove it: platforms are declared (R-07).
+- ☐ **R-57 Delegated stake counts twice.** `total_backing` counts a delegator's stake for the validator it backs and again as the delegator's own.
+  Unstaking everything keeps the delegation, and delegating again moves all earlier stake as well. No effect while each validator has one vote; fix before stake decides anything (P-3d, P-10).
+- ☐ **R-58 A crash while saving can leave a mixed state, and a damaged record is read as empty.** Height, balances, stakes and nonces are saved one
+  by one, not together, and failures are only logged. `load_state_blob` turns an unreadable record into an empty one, so all balances could start at zero without an
+  error. Save a height's changes as one unit and refuse to start on an unreadable record. To check: what `LogBackend` guarantees.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
 - ☐ **T-1–T-5 Tests that enforce the old design** (Part D). T-1 votes. T-2 one shared starting state (`lane_not_forking_from_round_base_is_rejected`
