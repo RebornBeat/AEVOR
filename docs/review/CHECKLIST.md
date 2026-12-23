@@ -6,6 +6,76 @@ This replaces the previous sprawl of per-topic docs (see §3 for the consolidati
 
 **Legend:** ☑ done · ◐ in progress · ☐ not started · ⚠ gap found (needs work)
 
+---
+
+## §0. CURRENT REMAINING WORK (full review of 2026-12-22) — read this first
+
+This is the one current list. Sections below are the dated history and the detail; where an older
+mark disagrees with this list, this list is newer. §0.1–§0.3 come from reading the production code.
+They have **not** been reproduced on two real machines yet.
+
+### 0.1 Critical — fix before any external tester runs a networked node
+- ☐ **R-01 Node signing key is derived from the public address.** `NodeEngine::open_from_genesis`
+  builds `attestation_key = Ed25519KeyPair::from_seed(owner.0)`, and the round producer in
+  `node/src/orchestrator` does the same. Anyone who knows a validator's address can compute its
+  private key and sign lanes and certificates as that validator. The operator keystore's real key is
+  never installed. This voids the D-9 guarantee for a running node.
+- ☐ **R-02 Genesis state differs per node.** Each node credits `initial_supply_nano` to its *own*
+  `owner`. Peers hold different prior balances, so the conservation check should reject a lane that
+  moves the producer's balance. Empty rounds converge; rounds with transactions are expected not to.
+- ☐ **R-03 A failed round diverges the node.** `produce_attested_batch` applies the node's own lane
+  before quorum. On timeout the drained transactions are lost and state is ahead of peers, with no
+  resync path.
+- ☐ **R-04 Round outcomes are discarded** (`let _ = network.run_round(..)`). A node that never
+  converges logs nothing, so returned tester logs would be useless.
+
+### 0.2 High
+- ☐ **R-05 Gossip listener** reads inbound frames one at a time with no timeout (one idle connection
+  stalls it), allows 64 MiB frames, and does not authenticate peers.
+- ☐ **R-06 sh1c sharded round is not on the live path.** `run_round` only sends `Block` and calls
+  `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
+  engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
+  comment names `cfg.sharded`.
+- ☐ **R-07 Validator platform registry is local, not agreed.** `register_validator` records *this*
+  machine's detected platform for every validator, so mixed-hardware testers compute different quorums.
+  Genesis needs to declare each validator's platform.
+- ☐ **R-08 CLI default endpoint is port 8731; the node listens on 26658.** The faucet has the same
+  default.
+- ☐ **R-09 CLI stubs exit 0 while doing nothing:** `node`, `network`, `governance`, `config`,
+  `tee detect|attest|configure|status`, `status node|network|validators|consensus`.
+- ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
+- ☐ **R-11 No value transfer (G-18 / D-6 / T-E).** Testers cannot fund an account after genesis; the
+  faucet cannot dispense.
+- ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
+  absent and unused. GPU testers exercise the same CPU path as everyone else.
+- ☐ **R-13 Round loop holds the engine write lock** while waiting for peers (RPC stalls up to 5 s).
+
+### 0.3 Consensus and architecture still open
+- ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
+- ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption (decision)
+- ☐ `max_validators`: enforce or remove (decision) · rc9 graduated policy (decision)
+- ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
+- ☐ Contract front-ends (Move vs Rust eDSL; decision) · z23–z26 contract↔TEE bridge, usage, billing, mesh
+- ☐ ep3 benchmarks on production hardware · real-hardware TEE attestation runs (no TEE on the dev machine)
+- ☐ C-41 cross-platform TEE gateways (future work, after hardware testing)
+
+### 0.4 Work units without a closure record (detail: §17.100 and each `### WU-nn` section)
+- ◐ WU-01 defense layer (i3–i18, 3 docs) · ◐ WU-02 core adoptions · ◐ WU-03 only `u5` left
+- ◐ WU-04 interface layer (see §17.126; some items closed since)
+- ☐ WU-05 storage · WU-06 network · WU-07 multi-validator PoU · WU-09 metrics · WU-10 VM cleanup
+- ☐ WU-11 MPC-A · WU-12 multi-frontend compiler · WU-13 governance · WU-14 name service
+- ☐ WU-15 bridge + chains · WU-16 tuning + sharding · WU-17 oracle · WU-18 agentic · WU-19 cross-chain TEE
+- ☐ WU-20 SDKs · WU-21 smaller gaps G-05…G-14 · WU-22 dApp suite (Phase 1 blocked on R-11)
+- ☐ §17.99 code-independent docs (~95)
+- ☑ Closed: WU-08, WU-23, WU-24, WU-25, WU-26, WU-29
+
+### 0.5 Release, testing and documentation
+- ☐ Guides per user type (end user, developer, node operator, validator, tester by hardware)
+- ☐ Tester log collection and return instructions
+- ☐ Master onboarding prompt for a model with no project knowledge
+- ☐ Two-machine and mixed-hardware network test
+- ☐ CI that runs `test_aevor.sh`; `CHECKSUMS.txt` is from 2026-09-08 and predates MILESTONE 112–113
+
 **WORKING CADENCE (agreed).** A **full `cat` of all four working files every ~5 milestones**, not every
 milestone. At each full-cat point we extract an explicit **NEXT-STEPS QUEUE of 5–10 items** (§11) and then
 execute those items over the following milestones *without* re-catting — re-catting only when the queue is
