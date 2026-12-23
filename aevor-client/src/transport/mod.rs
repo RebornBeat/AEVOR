@@ -342,10 +342,18 @@ pub fn write_frame<W: Write>(w: &mut W, bytes: &[u8]) -> std::io::Result<()> {
 /// # Errors
 /// Returns an I/O error if the read fails or the frame is oversized.
 pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
+    read_frame_up_to(r, MAX_FRAME)
+}
+
+/// [`read_frame`] with a tighter limit, for reading from untrusted clients.
+///
+/// # Errors
+/// An I/O failure, or a frame longer than `max`.
+pub fn read_frame_up_to<R: Read>(r: &mut R, max: usize) -> std::io::Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     r.read_exact(&mut len_buf)?;
     let len = u32::from_le_bytes(len_buf) as usize;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "frame exceeds maximum size",

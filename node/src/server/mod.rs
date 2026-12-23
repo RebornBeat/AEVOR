@@ -13,10 +13,45 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use aevor_client::exec::SubmitResponse;
 use aevor_client::transport::{
-    read_frame, write_frame, NodeRequest, NodeResponse, StakeOperationKind, ValidatorStatusReply,
+    read_frame_up_to, write_frame, NodeRequest, NodeResponse, StakeOperationKind, ValidatorStatusReply,
 };
 
 use crate::engine::NodeEngine;
+
+/// Open connections per remote address.
+type Remotes = Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>;
+
+/// One remote connection's place in [`Remotes`], released when dropped.
+struct RemoteSlot(Option<(Remotes, std::net::IpAddr)>);
+
+impl RemoteSlot {
+    fn take(remotes: &Remotes, ip: std::net::IpAddr) -> Option<Self> {
+        if ip.to_canonical().is_loopback() {
+            return Some(Self(None));
+        }
+        let mut open = remotes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = open.entry(ip).or_insert(0);
+        if *count >= NodeServer::MAX_CONNECTIONS_PER_REMOTE {
+            return None;
+        }
+        *count += 1;
+        Some(Self(Some((Arc::clone(remotes), ip))))
+    }
+}
+
+impl Drop for RemoteSlot {
+    fn drop(&mut self) {
+        if let Some((remotes, ip)) = &self.0 {
+            let mut open = remotes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(count) = open.get_mut(ip) {
+                *count -= 1;
+                if *count == 0 {
+                    open.remove(ip);
+                }
+            }
+        }
+    }
+}
 
 /// A running [`NodeServer`] instance — the bound address, plus real,
 /// synchronous shutdown (§17.153, closing the gap `NodeHandle::shutdown`'s
@@ -88,6 +123,11 @@ impl NodeServer {
     /// spawned, so an attacker opening many connections cannot exhaust
     /// threads or memory past this bound.
     const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+    /// Connections one remote address may hold at once. Local clients are not
+    /// limited.
+    const MAX_CONNECTIONS_PER_REMOTE: usize = 16;
+    /// Largest request read from a client.
+    const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
     /// Bind a server to `addr` (use port 0 to let the OS choose) serving the
     /// given engine, and spawn its accept loop. Returns a [`RunningServer`]
@@ -135,16 +175,18 @@ impl NodeServer {
         let active_connections = Arc::new(AtomicUsize::new(0));
         let connections_accepted = Arc::new(AtomicUsize::new(0));
         let connections_accepted_thread = connections_accepted.clone();
+        let remotes = Remotes::default();
         let thread = std::thread::spawn(move || {
             loop {
                 if should_stop_thread.load(Ordering::SeqCst) {
                     return;
                 }
                 match listener.accept() {
-                    Ok((stream, _peer)) => {
+                    Ok((stream, peer)) => {
                         if active_connections.load(Ordering::SeqCst) >= Self::MAX_CONCURRENT_CONNECTIONS {
                             continue; // over the bound — drop rather than queue or spawn
                         }
+                        let Some(slot) = RemoteSlot::take(&remotes, peer.ip()) else { continue };
                         active_connections.fetch_add(1, Ordering::SeqCst);
                         connections_accepted_thread.fetch_add(1, Ordering::SeqCst);
                         let engine = engine.clone();
@@ -152,6 +194,7 @@ impl NodeServer {
                         std::thread::spawn(move || {
                             Self::handle_connection(stream, &engine, connection_timeout);
                             active.fetch_sub(1, Ordering::SeqCst);
+                            drop(slot);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -188,7 +231,7 @@ impl NodeServer {
         let _ = stream.set_read_timeout(Some(connection_timeout));
         let _ = stream.set_write_timeout(Some(connection_timeout));
         loop {
-            let Ok(request_bytes) = read_frame(&mut stream) else { return };
+            let Ok(request_bytes) = read_frame_up_to(&mut stream, Self::MAX_REQUEST_BYTES) else { return };
             let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
                 return;
             };
@@ -255,16 +298,18 @@ impl NodeServer {
         let active_connections = Arc::new(AtomicUsize::new(0));
         let connections_accepted = Arc::new(AtomicUsize::new(0));
         let connections_accepted_thread = connections_accepted.clone();
+        let remotes = Remotes::default();
         let thread = std::thread::spawn(move || {
             loop {
                 if should_stop_thread.load(Ordering::SeqCst) {
                     return;
                 }
                 match listener.accept() {
-                    Ok((tcp_stream, _peer)) => {
+                    Ok((tcp_stream, peer)) => {
                         if active_connections.load(Ordering::SeqCst) >= Self::MAX_CONCURRENT_CONNECTIONS {
                             continue; // over the bound — drop rather than queue or spawn
                         }
+                        let Some(slot) = RemoteSlot::take(&remotes, peer.ip()) else { continue };
                         let _ = tcp_stream.set_nonblocking(false);
                         let _ = tcp_stream.set_read_timeout(Some(connection_timeout));
                         let _ = tcp_stream.set_write_timeout(Some(connection_timeout));
@@ -276,6 +321,7 @@ impl NodeServer {
                         std::thread::spawn(move || {
                             Self::handle_tls_connection(tcp_stream, &engine, &tls_config);
                             active.fetch_sub(1, Ordering::SeqCst);
+                            drop(slot);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -306,7 +352,7 @@ impl NodeServer {
         let Ok(conn) = rustls::ServerConnection::new(tls_config.clone()) else { return };
         let mut tls_stream = rustls::StreamOwned::new(conn, tcp_stream);
         loop {
-            let Ok(request_bytes) = read_frame(&mut tls_stream) else { return };
+            let Ok(request_bytes) = read_frame_up_to(&mut tls_stream, Self::MAX_REQUEST_BYTES) else { return };
             let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
                 return;
             };
@@ -503,6 +549,19 @@ mod tests {
     }
 
     // --- CAPABILITY: the real, full round trip ---
+
+    #[test]
+    fn one_remote_address_cannot_take_every_connection() {
+        let remotes = Remotes::default();
+        let far: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+        let held: Vec<_> = (0..NodeServer::MAX_CONNECTIONS_PER_REMOTE)
+            .map(|_| RemoteSlot::take(&remotes, far).expect("within the limit"))
+            .collect();
+        assert!(RemoteSlot::take(&remotes, far).is_none());
+        assert!(RemoteSlot::take(&remotes, "127.0.0.1".parse().unwrap()).is_some());
+        drop(held);
+        assert!(RemoteSlot::take(&remotes, far).is_some());
+    }
 
     #[test]
     fn a_properly_signed_stake_request_succeeds_over_a_real_tcp_connection() {
