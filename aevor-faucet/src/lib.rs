@@ -4,34 +4,25 @@
 //! through validator-coordinated rate limiting, without identity verification
 //! systems that would compromise privacy or create centralized dependencies.
 //!
-//! ## Decentralized Design
+//! ## How a request works
 //!
-//! Traditional faucets rely on centralized rate limiting servers or identity
-//! verification (GitHub OAuth, phone verification, etc.) that create:
-//! - Single points of failure
-//! - Privacy-compromising identity requirements
-//! - Centralized control over who can access testnet resources
+//! 1. The client fetches a single-use challenge (`GET /challenge`).
+//! 2. It finds a nonce for which `BLAKE3(challenge ‖ recipient ‖ nonce)` has
+//!    the required leading zero bits, and posts it (`POST /request`).
+//! 3. The faucet signs an ordinary transfer from its own account and submits it
+//!    to its node.
 //!
-//! AEVOR's faucet uses **validator-coordinated rate limiting** through blockchain
-//! consensus mechanisms, providing:
-//! - Decentralized rate enforcement without central servers
-//! - Privacy-preserving access without identity requirements
-//! - Sybil resistance through cryptographic proof-of-work challenges
-//! - Fair distribution verified by multiple validators
+//! ## Limits
 //!
-//! ## Rate Limiting Mechanisms
-//!
-//! Rate limiting uses a combination of:
-//! 1. **Address-based cooldowns**: Addresses must wait between requests
-//! 2. **Proof-of-work challenges**: Light computational work prevents bot flooding
-//! 3. **Validator consensus**: Rate records are stored in blockchain state
-//! 4. **Stake-weighted fairness**: Validators collectively enforce limits
+//! One grant per recipient and [`http::GRANTS_PER_CLIENT`] per client address
+//! in each cooldown period. They are held in memory by this faucet process:
+//! restarting it resets them, and separate faucets do not share them.
 //!
 //! ## No Identity Verification
 //!
 //! This crate never requires phone numbers, email addresses, OAuth logins, or
 //! any external identity verification. Sybil resistance comes from cryptographic
-//! mechanisms and blockchain consensus, not surveillance.
+//! work and cooldowns, not surveillance.
 
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
@@ -141,6 +132,20 @@ pub enum FaucetError {
         reason: String,
     },
 
+    /// The faucet is not set up to sign and send.
+    #[error("faucet configuration: {reason}")]
+    Configuration {
+        /// What is missing or wrong.
+        reason: String,
+    },
+
+    /// The node could not be reached or refused the request.
+    #[error("node: {reason}")]
+    Node {
+        /// What the node said.
+        reason: String,
+    },
+
     /// Network type does not support faucet (mainnet).
     #[error("faucet not available on network: {network}")]
     NetworkNotSupported {
@@ -156,8 +161,8 @@ pub type FaucetResult<T> = Result<T, FaucetError>;
 // CONSTANTS
 // ============================================================
 
-/// Default token distribution amount per request (1,000 test tokens).
-pub const DEFAULT_DISTRIBUTION_AMOUNT: u64 = 1_000_000_000; // 1,000 AEVOR in nanoAEVOR
+/// Default token distribution amount per request.
+pub const DEFAULT_DISTRIBUTION_AMOUNT: u64 = 1_000_000_000; // 1 AEVOR (10^9 nano)
 
 /// Default cooldown period between faucet requests in seconds (24 hours).
 pub const DEFAULT_COOLDOWN_SECONDS: u64 = 86_400;

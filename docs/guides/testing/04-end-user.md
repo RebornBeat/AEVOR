@@ -13,6 +13,28 @@ $A status balance <address>       # lower by the staked amount, after a few seco
 
 In `validator stake`, `--validator` takes **your key file**, not an address.
 
+## Get test tokens from a faucet
+
+Whoever runs the network can offer a faucet:
+
+```bash
+export AEVOR_KEYSTORE_PASSPHRASE='<a passphrase>'
+target/debug/aevor keys generate --keystore-out ~/aevor-test/faucet.json
+# fund the printed address with a transfer or a genesis allocation, then:
+target/debug/aevor-faucet --network devnet -n http://127.0.0.1:26658 \
+    --key-file ~/aevor-test/faucet.json --distribution-amount 1000000
+```
+
+It listens on port 8740. Anyone who can reach it asks for tokens with:
+
+```bash
+target/debug/aevor-faucet request --faucet <IP>:8740 --recipient <address>
+```
+
+One grant per address and ten per client address each day, plus a small proof of work. The limits are
+forgotten when the faucet restarts. Build it with `cargo build -j 2 -p aevor-faucet`. With several
+validators, point `-n` at the validator that accepts the faucet's transfers.
+
 ## Send tokens
 
 ```bash

@@ -240,9 +240,12 @@ dependencies = [
 name = "aevor-faucet"
 version = "0.1.0"
 dependencies = [
+ "aevor-client",
  "aevor-consensus",
  "aevor-core",
  "aevor-crypto",
+ "aevor-wallet",
+ "blake3",
  "clap",
  "getrandom 0.2.17",
  "hex",

@@ -1,17 +1,148 @@
-//! Faucet HTTP server.
+//! Faucet HTTP server: `GET /challenge`, `POST /request`, `GET /status`.
 use serde::{Deserialize, Serialize};
-use std::net::SocketAddr;
-use crate::{faucet::Faucet, FaucetResult};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aevor_core::primitives::Address;
+
+use crate::cooldown::CooldownTracker;
+use crate::faucet::{Faucet, FaucetAccount};
+use crate::{FaucetError, FaucetResult, POW_CHALLENGE_EXPIRY_SECONDS};
+
+/// Grants one client address may collect per cooldown period.
+pub const GRANTS_PER_CLIENT: u32 = 10;
+/// Unused challenges held at once.
+const MAX_OPEN_CHALLENGES: usize = 10_000;
+/// Largest request (head and body) read.
+const MAX_REQUEST_BYTES: usize = 4096;
 
 #[derive(Clone, Debug)]
 pub struct HttpConfig { pub listen_addr: SocketAddr, pub enable_cors: bool, pub max_concurrent_requests: usize }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FaucetRequest { pub recipient: String, pub pow_nonce: u64 }
+pub struct FaucetRequest {
+    /// Recipient address, 64 hex characters.
+    pub recipient: String,
+    /// A challenge from `GET /challenge`, hex.
+    pub challenge: String,
+    /// The proof-of-work solution.
+    pub pow_nonce: u64,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FaucetResponse { pub success: bool, pub tx_hash: Option<String>, pub error: Option<String> }
 
-pub struct RequestHandler;
+/// Leading zero bits of `BLAKE3(challenge ‖ recipient ‖ nonce)`.
+pub fn work_bits(challenge: &[u8; 32], recipient: &[u8; 32], nonce: u64) -> u32 {
+    let mut h = blake3::Hasher::new();
+    h.update(challenge);
+    h.update(recipient);
+    h.update(&nonce.to_le_bytes());
+    let mut bits = 0;
+    for byte in h.finalize().as_bytes() {
+        bits += byte.leading_zeros();
+        if *byte != 0 {
+            break;
+        }
+    }
+    bits
+}
+
+/// The first nonce meeting `difficulty`.
+pub fn solve(challenge: &[u8; 32], recipient: &[u8; 32], difficulty: u32) -> u64 {
+    (0..u64::MAX).find(|n| work_bits(challenge, recipient, *n) >= difficulty).unwrap_or(0)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Challenges and cooldowns.
+pub struct RequestHandler {
+    difficulty: u32,
+    cooldown_seconds: u64,
+    challenges: HashMap<[u8; 32], u64>,
+    recipients: CooldownTracker,
+    clients: HashMap<IpAddr, (u64, u32)>,
+    served: u64,
+}
+
+impl RequestHandler {
+    pub fn new(difficulty: u32, cooldown_seconds: u64) -> Self {
+        Self {
+            difficulty,
+            cooldown_seconds,
+            challenges: HashMap::new(),
+            recipients: CooldownTracker::new(cooldown_seconds),
+            clients: HashMap::new(),
+            served: 0,
+        }
+    }
+
+    /// Issue a single-use challenge.
+    ///
+    /// # Errors
+    /// Too many unused challenges, or no system randomness.
+    pub fn challenge(&mut self, now: u64) -> FaucetResult<[u8; 32]> {
+        self.challenges.retain(|_, expires| *expires > now);
+        let mut bytes = [0u8; 32];
+        if self.challenges.len() >= MAX_OPEN_CHALLENGES || getrandom::getrandom(&mut bytes).is_err() {
+            return Err(FaucetError::InvalidProofOfWork { reason: "no challenge available, try again later".into() });
+        }
+        self.challenges.insert(bytes, now + POW_CHALLENGE_EXPIRY_SECONDS);
+        Ok(bytes)
+    }
+
+    /// Check the work and the limits, using up the challenge.
+    ///
+    /// # Errors
+    /// An unknown or expired challenge, too little work, or a cooldown.
+    pub fn admit(
+        &mut self,
+        client: IpAddr,
+        recipient: Address,
+        challenge: [u8; 32],
+        nonce: u64,
+        now: u64,
+    ) -> FaucetResult<()> {
+        let refuse = |reason: &str| Err(FaucetError::InvalidProofOfWork { reason: reason.into() });
+        if self.challenges.remove(&challenge).map_or(true, |expires| expires <= now) {
+            return refuse("unknown or expired challenge");
+        }
+        if work_bits(&challenge, &recipient.0, nonce) < self.difficulty {
+            return refuse("the nonce does not meet the difficulty");
+        }
+        self.recipients.check(&recipient, now)?;
+        if let Some((since, count)) = self.clients.get(&client) {
+            if *count >= GRANTS_PER_CLIENT && now < since + self.cooldown_seconds {
+                return Err(FaucetError::AddressInCooldown {
+                    address: client.to_string(),
+                    remaining_seconds: since + self.cooldown_seconds - now,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Record a grant that was actually sent.
+    pub fn granted(&mut self, client: IpAddr, recipient: Address, now: u64) {
+        self.recipients.start(recipient, now);
+        let entry = self.clients.entry(client).or_insert((now, 0));
+        if now >= entry.0 + self.cooldown_seconds {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        self.served += 1;
+    }
+}
+
+struct Shared {
+    handler: RequestHandler,
+    account: FaucetAccount,
+}
 
 pub struct FaucetServer { faucet: Faucet, config: HttpConfig }
 impl FaucetServer {
@@ -23,21 +154,190 @@ impl FaucetServer {
     /// The listen address this server binds to.
     pub fn listen_addr(&self) -> SocketAddr { self.config.listen_addr }
 
-    /// The faucet instance that processes token distribution requests.
-    ///
-    /// The faucet enforces cooldown periods, proof-of-work checks, and rate
-    /// limiting before submitting distribution transactions to the validator set.
+    /// The faucet configuration this server runs with.
     pub fn faucet(&self) -> &Faucet { &self.faucet }
 
-    /// Start the faucet HTTP server and run until shutdown.
+    /// Serve requests until the process is stopped.
     ///
     /// # Errors
-    /// Returns an error if the server cannot bind to the configured address or
-    /// encounters a fatal error while serving requests.
+    /// The keystore cannot be opened or the address cannot be bound.
     pub fn serve_until_shutdown(&self) -> FaucetResult<()> {
-        println!("Faucet server listening on {}", self.config.listen_addr);
+        let passphrase = std::env::var("AEVOR_KEYSTORE_PASSPHRASE").map_err(|_| FaucetError::Configuration {
+            reason: "set AEVOR_KEYSTORE_PASSPHRASE to open the faucet key".into(),
+        })?;
+        let account = FaucetAccount::open(self.faucet.config(), &passphrase)?;
+        let listener = TcpListener::bind(self.config.listen_addr).map_err(|e| FaucetError::Configuration {
+            reason: format!("cannot listen on {}: {e}", self.config.listen_addr),
+        })?;
+        tracing::info!(address = %hex::encode(account.address().0), "faucet account");
+        self.serve(&listener, account);
         Ok(())
     }
+
+    /// Serve connections from an already-bound listener.
+    pub fn serve(&self, listener: &TcpListener, account: FaucetAccount) {
+        let config = self.faucet.config().clone();
+        let shared = Arc::new(Mutex::new(Shared {
+            handler: RequestHandler::new(config.pow_difficulty, config.cooldown_seconds),
+            account,
+        }));
+        let active = Arc::new(AtomicUsize::new(0));
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            if active.load(Ordering::SeqCst) >= self.config.max_concurrent_requests {
+                continue;
+            }
+            active.fetch_add(1, Ordering::SeqCst);
+            let (shared, active) = (Arc::clone(&shared), Arc::clone(&active));
+            let (config, cors) = (config.clone(), self.config.enable_cors);
+            std::thread::spawn(move || {
+                handle(stream, &shared, &config, cors);
+                active.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    }
+}
+
+/// The request line's method and path, and the body.
+fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 1024];
+    loop {
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = std::str::from_utf8(&data[..end]).ok()?;
+            let length = head
+                .lines()
+                .filter_map(|l| l.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .map_or(Some(0), |(_, v)| v.trim().parse::<usize>().ok())?;
+            if length > MAX_REQUEST_BYTES {
+                return None;
+            }
+            let body = &data[end + 4..];
+            if body.len() >= length {
+                let mut words = head.lines().next()?.split_whitespace();
+                return Some((words.next()?.to_string(), words.next()?.to_string(), body[..length].to_vec()));
+            }
+        }
+        if data.len() > MAX_REQUEST_BYTES || std::time::Instant::now() > deadline {
+            return None;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        data.extend_from_slice(&chunk[..n]);
+    }
+}
+
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    hex::decode(text).ok()?.try_into().ok()
+}
+
+fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet::FaucetConfig, cors: bool) {
+    let timeout = Some(Duration::from_secs(5));
+    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+        return;
+    }
+    let Ok(client) = stream.peer_addr().map(|a| a.ip()) else { return };
+    let Some((method, path, body)) = read_request(&mut stream) else { return };
+    let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
+    let (status, reply) = match (method.as_str(), path.as_str()) {
+        ("GET", "/challenge") => match lock().handler.challenge(now_unix()) {
+            Ok(c) => (200, serde_json::json!({
+                "challenge": hex::encode(c),
+                "difficulty_bits": config.pow_difficulty,
+                "expires_in_seconds": POW_CHALLENGE_EXPIRY_SECONDS,
+            })),
+            Err(e) => (503, serde_json::json!({ "error": e.to_string() })),
+        },
+        ("GET", "/status") => {
+            let s = lock();
+            match s.account.balance() {
+                Ok(balance) => (200, serde_json::json!({
+                    "network": config.network,
+                    "address": hex::encode(s.account.address().0),
+                    "balance_nano": balance.as_nano().to_string(),
+                    "distribution_amount_nano": config.distribution_amount,
+                    "cooldown_seconds": config.cooldown_seconds,
+                    "requests_served": s.handler.served,
+                })),
+                Err(e) => (502, serde_json::json!({ "error": e.to_string() })),
+            }
+        }
+        ("POST", "/request") => {
+            let parsed = serde_json::from_slice::<FaucetRequest>(&body)
+                .ok()
+                .and_then(|r| Some((Address(hex32(&r.recipient)?), hex32(&r.challenge)?, r.pow_nonce)));
+            let result = match parsed {
+                None => Err((400, "expected recipient, challenge (64 hex characters each) and pow_nonce".to_string())),
+                Some((recipient, challenge, nonce)) => {
+                    // Held across the send, so limits and nonces stay in order.
+                    let mut s = lock();
+                    let now = now_unix();
+                    s.handler
+                        .admit(client, recipient, challenge, nonce, now)
+                        .map_err(|e| (429, e.to_string()))
+                        .and_then(|()| {
+                            let hash = s.account.send(recipient, config.distribution_amount).map_err(|e| (502, e.to_string()))?;
+                            s.handler.granted(client, recipient, now);
+                            Ok(hex::encode(hash.0))
+                        })
+                }
+            };
+            let (status, response) = match result {
+                Ok(hash) => (200, FaucetResponse { success: true, tx_hash: Some(hash), error: None }),
+                Err((status, error)) => (status, FaucetResponse { success: false, tx_hash: None, error: Some(error) }),
+            };
+            (status, serde_json::to_value(response).unwrap_or_default())
+        }
+        _ => (404, serde_json::json!({ "error": "unknown path" })),
+    };
+    let body = reply.to_string();
+    let cors_header = if cors { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{cors_header}Connection: close\r\n\r\n{body}",
+        if status == 200 { "OK" } else { "Error" },
+        body.len()
+    );
+}
+
+fn call(server: SocketAddr, request: &str) -> FaucetResult<serde_json::Value> {
+    let fail = |e: String| FaucetError::Node { reason: format!("faucet at {server}: {e}") };
+    let mut stream = TcpStream::connect_timeout(&server, Duration::from_secs(5)).map_err(|e| fail(e.to_string()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(60))).map_err(|e| fail(e.to_string()))?;
+    stream.write_all(request.as_bytes()).map_err(|e| fail(e.to_string()))?;
+    let mut response = String::new();
+    stream.take(64 * 1024).read_to_string(&mut response).map_err(|e| fail(e.to_string()))?;
+    let body = response.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+    serde_json::from_str(body).map_err(|e| fail(e.to_string()))
+}
+
+/// Client side: fetch a challenge, solve it and ask for tokens.
+///
+/// # Errors
+/// The faucet is unreachable or refused; its reason is included.
+pub fn request_tokens(server: SocketAddr, recipient: [u8; 32]) -> FaucetResult<String> {
+    let reply = call(server, "GET /challenge HTTP/1.1\r\nConnection: close\r\n\r\n")?;
+    let refused = |v: &serde_json::Value| FaucetError::Node {
+        reason: v["error"].as_str().unwrap_or("unexpected reply").to_string(),
+    };
+    let challenge = reply["challenge"].as_str().and_then(hex32).ok_or_else(|| refused(&reply))?;
+    // A server asking for more than 32 bits is not one worth working for.
+    let difficulty = reply["difficulty_bits"].as_u64().filter(|d| *d <= 32).ok_or_else(|| refused(&reply))?;
+    let body = serde_json::to_string(&FaucetRequest {
+        recipient: hex::encode(recipient),
+        challenge: hex::encode(challenge),
+        pow_nonce: solve(&challenge, &recipient, u32::try_from(difficulty).unwrap_or(32)),
+    })
+    .map_err(|e| FaucetError::Node { reason: e.to_string() })?;
+    let reply = call(
+        server,
+        &format!("POST /request HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+    )?;
+    reply["tx_hash"].as_str().map(str::to_string).ok_or_else(|| refused(&reply))
 }
 
 #[cfg(test)]
@@ -71,5 +371,44 @@ mod tests {
         let r = FaucetResponse { success: true, tx_hash: Some("0xABC".into()), error: None };
         assert!(r.success);
         assert!(r.tx_hash.is_some());
+    }
+
+    fn client(n: u8) -> IpAddr {
+        IpAddr::from([10, 0, 0, n])
+    }
+
+    fn attempt(h: &mut RequestHandler, ip: IpAddr, to: u8, now: u64) -> FaucetResult<()> {
+        let recipient = Address([to; 32]);
+        let challenge = h.challenge(now).unwrap();
+        let nonce = solve(&challenge, &recipient.0, 8);
+        h.admit(ip, recipient, challenge, nonce, now)?;
+        h.granted(ip, recipient, now);
+        Ok(())
+    }
+
+    #[test]
+    fn work_is_bound_to_the_recipient_and_the_challenge_is_single_use() {
+        let mut h = RequestHandler::new(16, 100);
+        let challenge = h.challenge(0).unwrap();
+        let nonce = solve(&challenge, &[1; 32], 16);
+        // Someone else's solution does not carry over (but for a 1 in 65536 fluke).
+        assert!(h.admit(client(1), Address([2; 32]), challenge, nonce, 0).is_err());
+        assert!(h.admit(client(1), Address([1; 32]), challenge, nonce, 0).is_err(), "used up");
+        let challenge = h.challenge(0).unwrap();
+        let nonce = solve(&challenge, &[1; 32], 16);
+        assert!(h.admit(client(1), Address([1; 32]), challenge, nonce, POW_CHALLENGE_EXPIRY_SECONDS).is_err(), "expired");
+    }
+
+    #[test]
+    fn recipients_and_clients_are_limited_per_period() {
+        let mut h = RequestHandler::new(8, 100);
+        attempt(&mut h, client(1), 1, 0).unwrap();
+        assert!(attempt(&mut h, client(2), 1, 50).is_err(), "same recipient");
+        attempt(&mut h, client(2), 1, 100).unwrap();
+        for to in 0..GRANTS_PER_CLIENT {
+            attempt(&mut h, client(3), 10 + to as u8, 200).unwrap();
+        }
+        assert!(attempt(&mut h, client(3), 99, 200).is_err(), "same client");
+        attempt(&mut h, client(3), 99, 300).unwrap();
     }
 }

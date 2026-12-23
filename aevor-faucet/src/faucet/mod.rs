@@ -1,7 +1,10 @@
 //! Faucet core: request processing and distribution.
 
 use serde::{Deserialize, Serialize};
-use aevor_core::primitives::{Address, Amount};
+use aevor_client::exec::NodeConnection;
+use aevor_client::transport::TcpNodeConnection;
+use aevor_core::primitives::{Address, Amount, ChainId, Hash256, Nonce};
+use aevor_core::transaction::{Transaction, TransactionType};
 use crate::{FaucetError, FaucetResult};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,6 +39,83 @@ pub struct FaucetStatus {
     pub balance: FaucetBalance,
     pub requests_served: u64,
     pub cooldown_seconds: u64,
+}
+
+/// The faucet's signing account and its connection to a node.
+pub struct FaucetAccount {
+    wallet: aevor_wallet::Wallet,
+    chain: ChainId,
+    node: TcpNodeConnection,
+    last_nonce: u64,
+}
+
+impl FaucetAccount {
+    /// Load the keystore named in `config` and target its node.
+    ///
+    /// # Errors
+    /// No key file, an unreadable keystore, or a bad network or node address.
+    pub fn open(config: &FaucetConfig, passphrase: &str) -> FaucetResult<Self> {
+        let fail = |reason: String| FaucetError::Configuration { reason };
+        let path = config.key_file.as_ref().ok_or_else(|| fail("--key-file is required".into()))?;
+        let wallet = aevor_wallet::Keystore::load(passphrase, path)
+            .map_err(|e| fail(format!("cannot open '{}': {e}", path.display())))?;
+        let chain = ChainId::for_network(&config.network)
+            .ok_or_else(|| fail(format!("unknown network '{}'", config.network)))?;
+        let endpoint = config.node_endpoint.trim_start_matches("http://").trim_end_matches('/');
+        let address = endpoint
+            .parse()
+            .map_err(|_| fail(format!("node endpoint '{endpoint}' is not an IP:port address")))?;
+        Ok(Self { wallet, chain, node: TcpNodeConnection::connect(address), last_nonce: 0 })
+    }
+
+    /// The account tokens are sent from.
+    pub fn address(&self) -> Address {
+        self.wallet.address()
+    }
+
+    /// The account's balance on the node.
+    ///
+    /// # Errors
+    /// The node is unreachable.
+    pub fn balance(&self) -> FaucetResult<Amount> {
+        self.node.balance(self.address()).map_err(|e| FaucetError::Node { reason: e.to_string() })
+    }
+
+    /// Sign and submit a transfer of `amount` nano to `recipient`.
+    ///
+    /// # Errors
+    /// Too little balance, an unreachable node, or a refused transaction.
+    pub fn send(&mut self, recipient: Address, amount: u64) -> FaucetResult<Hash256> {
+        let available = u64::try_from(self.balance()?.as_nano()).unwrap_or(u64::MAX);
+        if available <= amount {
+            return Err(FaucetError::InsufficientBalance { available, requested: amount });
+        }
+        // Strictly increasing, as the node's per-sender nonce rule requires.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.last_nonce = now.max(self.last_nonce.saturating_add(1));
+        let mut tx = Transaction::new_simple(
+            self.wallet.public_key(),
+            Nonce(self.last_nonce),
+            &[],
+            &[],
+            recipient.0.to_vec(),
+        );
+        tx.tx_type = TransactionType::Transfer;
+        tx.chain_id = self.chain;
+        tx.value = Amount::from_nano(u128::from(amount));
+        let response = self
+            .node
+            .submit_transaction(&self.wallet.sign_prepared(tx))
+            .map_err(|e| FaucetError::Node { reason: e.to_string() })?;
+        if !response.admitted {
+            return Err(FaucetError::Node {
+                reason: "the node did not admit the transfer (wrong --network, or another validator handles this account)".into(),
+            });
+        }
+        Ok(response.tx_hash)
+    }
 }
 
 pub struct Faucet { config: FaucetConfig }

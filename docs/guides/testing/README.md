@@ -26,7 +26,6 @@ Everyone can take part. No TEE and no GPU are needed.
 
 ## Not available in this preview
 
-- The faucet (send tokens with `aevor transfer` instead).
 - `aevor node`, `network`, `governance`, `config`, `tee detect/attest/configure/status` and
   `status node/network/validators/consensus`. They report "not implemented".
 - Full, archive and light node modes, the REST/gRPC server, Windows and macOS: not covered by this test

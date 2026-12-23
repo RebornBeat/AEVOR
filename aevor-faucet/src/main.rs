@@ -66,6 +66,23 @@ struct Cli {
     /// Enable structured JSON logging.
     #[arg(long)]
     json_logs: bool,
+
+    /// Without a command, serve the faucet.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum Command {
+    /// Ask a running faucet for test tokens.
+    Request {
+        /// The faucet's address.
+        #[arg(long, default_value = "127.0.0.1:8740")]
+        faucet: SocketAddr,
+        /// Recipient address (64 hex characters).
+        #[arg(long)]
+        recipient: String,
+    },
 }
 
 // ============================================================
@@ -80,12 +97,9 @@ fn main() {
         process::exit(1);
     }
 
-    info!("Starting AEVOR Faucet Server");
-    info!(
-        network = %cli.network,
-        listen = %cli.listen,
-        "Faucet configuration"
-    );
+    if let Some(Command::Request { faucet, recipient }) = &cli.command {
+        process::exit(request(*faucet, recipient));
+    }
 
     let exit_code = match run_faucet(cli) {
         Ok(()) => {
@@ -116,7 +130,25 @@ fn run_faucet(cli: Cli) -> FaucetResult<()> {
     run_faucet_inner(cli)
 }
 
+fn request(faucet: SocketAddr, recipient: &str) -> i32 {
+    let Some(recipient) = hex::decode(recipient).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()) else {
+        eprintln!("--recipient must be 64 hex characters");
+        return 2;
+    };
+    match aevor_faucet::http::request_tokens(faucet, recipient) {
+        Ok(hash) => {
+            println!("sent; transaction {hash}");
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
 fn run_faucet_inner(cli: Cli) -> FaucetResult<()> {
+    info!(network = %cli.network, listen = %cli.listen, "Starting AEVOR Faucet Server");
     // Build faucet configuration.
     let faucet_config = FaucetConfig {
         network: cli.network.clone(),

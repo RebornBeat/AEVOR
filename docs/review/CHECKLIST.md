@@ -49,8 +49,9 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-20 Slash transactions can make two lanes touch one account** and stall a round.
 
 ### 0.2 High
-- ◐ **R-05 Gossip listener.** A 5 s read timeout is in place. ☐ Still: one connection at a time, 64 MiB
-  frames, no peer authentication.
+- ☑ **R-05 Transport hardening.** One thread per inbound connection (cap 64), peer IP allowlist, 32 MiB
+  message cap, bounded queue and mempool, verified transaction hashes. ☐ Still no transport encryption or
+  peer authentication beyond source IP, and no per-client rate limit on the RPC port.
 - ☐ **R-06 sh1c sharded round is not on the live path.** `run_round` only sends `Block` and calls
   `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
   engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
@@ -63,8 +64,8 @@ They have **not** been reproduced on two real machines yet.
   `node`, `network`, `governance`, `config`, `tee detect|attest|configure|status`,
   `status node|network|validators|consensus`.
 - ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
-- ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. ☐ Still: faucet
-  dispensing has not been wired to it or tested.
+- ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. The faucet was a stub that served
+  nothing; it now sends transfers (tested against a solo node).
 - ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
   absent and unused. GPU testers exercise the same CPU path as everyone else.
 - ☑ **R-13** closed with R-03.
