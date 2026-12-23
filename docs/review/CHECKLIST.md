@@ -28,6 +28,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 | Step | Work | Item | Design |
 |---|---|---|---|
+| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42 | `29` §1.5 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.7 |
 | 2 | Lane key made inside the enclave; one certifying group | P-4, R-43 | `29` §1.6–1.7 |
 | 3 | Reads carry versions | P-3a | `29` §1.5 |
@@ -35,7 +36,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 5 | Contract calls go to the contract's home lane | P-3c | `29` §1.5 |
 | 6 | Checkpoints | P-3d | `29` §1.5 |
 | 7 | Delete the voting and its tests | P-3e, T-1, T-2 | `29` §1.8 |
-| 8 | Remove what slows a producer | R-42, R-44 | `29` §2.6 |
+| 8 | Remove what slows a producer | R-44 | `29` §2.6 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
 | 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps | P-6, P-10, P-2, T-3 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure | R-41 | `BENCHMARK_LEDGER.md` |
@@ -168,6 +169,14 @@ Languages (L-1 to L-6) do not depend on these steps.
   checkpoint (`29` §1.7). **Before P-3e.**
 - ☐ **R-44 Each round copies, hashes and saves whole account tables** (`on_trial`, `ledger_digest`, `persist_state_blob`), so cost
   grows with the number of accounts, not the number of transactions. Work on changed accounts only.
+- ☐ **R-45 A cheating validator can get its slashed stake back.** The whole penalty is paid to whoever reports it, so a validator that
+  reports itself from another account loses nothing. Stake being withdrawn is not slashed either (`apply_slashing_evidence` reads only
+  `stakes`), so it can ask to withdraw first. Pay the reporter a small part, destroy the rest, and slash stake that is still unbonding.
+- ☐ **R-46 A contract serves one call per lane.** Two transactions in a lane that touch the same object, one writing: the second is dropped as
+  failed and its nonce is spent (`process_program_batch_and_trace`, PASS 1). Users of a busy contract see random failures. Run them one after
+  the other in the lane's order, and keep running unrelated ones in parallel.
+- ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
+  Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
 - ☐ **T-1–T-5 Tests that enforce the old design** (Part D). T-1 votes. T-2 one shared starting state (`lane_not_forking_from_round_base_is_rejected`
   becomes "a stale read is refused"). T-3 security levels as a rule. T-4 single-process tests, good for execution but no proof of consensus.
   **T-5 missing tests, written first:** a slow validator does not slow others; any order gives one state; a second enclave with the same operator key
@@ -219,6 +228,9 @@ Languages (L-1 to L-6) do not depend on these steps.
 - ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
 - ☐ Contract front-ends: L-1–L-6 above · z23–z26 contract↔TEE bridge, usage, billing, mesh
 - ☐ ep3 benchmarks on production hardware · real-hardware TEE attestation runs (no TEE on the dev machine)
+- ☐ **P-15 Split the node for SGX, TrustZone and Keystone** (`29` §1.6): signature checks, execution and lane signing in the enclave, the rest outside.
+  On SEV-SNP and Nitro the whole node goes in; ☐ build an image without operator login or debug mode.
+- ☐ `tonic` 0.11 pulls in a second, older HTTP stack (axum 0.6, hyper 0.14, rustls 0.22): longer builds, no known defect (archive §17.213)
 - ☐ C-41 cross-platform TEE gateways (future work, after hardware testing)
 
 ### 0.4 Work units without a closure record (detail: §17.100 and each `### WU-nn` section)
@@ -674,6 +686,14 @@ Basis: C 242 · R 124 · M 0.
 | G-21 | Program deployment | LIVE | WU-23 | guides 3.05, 10.11c |
 | G-22 | VM jit, stdlib, privacy modules | BUILT | no caller; removal of `privacy` recommended | guide 09.xx |
 | G-23 | Latency-based peer choice | BUILT | §17.201; no live caller | WP 8 |
+| G-24 | Named end-to-end tests for oracle, agentic, cross-chain TEE, SDKs and G-05–G-14 | NONE | listed in the archive with each work unit; write them with the feature | archive WU-17–WU-21 |
+| G-25 | Accelerated and plain paths give the same result | NONE | test `accelerated-path-produces-identical-result-to-scalar`, with G-16 or R-12 | 23 §4 |
+| G-26 | AevorDev needs real Git protocol support | NONE | not scoped; also needs z24–z26. AevorVoice is part of AevorChat | LAUNCH_GUIDE; 18 |
+| G-27 | Disclosure to a third party | NONE | an owner cannot grant one outsider access to one private object | WP 5; archive §17.138 |
+| G-28 | Privacy and memory isolation in the VM | PART | `MemoryIsolation` and `VmPrivacyContext` exist; nothing enforces them | WP 5; 11 |
+| G-29 | Calling another contract's code on your own storage | NONE | not in the instruction set; upgrades work without it (`Upgrade`), so decide whether it is wanted | archive §17.214 |
+| G-30 | Dapp storage kept apart from chain state, or in the same store | NONE | decide before the storage service (z24) | archive §17.211 |
+| G-31 | A tool that suggests what a call must declare | NONE | possible when the called address is fixed in the program | archive §17.184 |
 
 ---
 
@@ -931,8 +951,8 @@ Basis: C 242 · R 124 · M 0.
 
 ## Part D. Every test
 
-2,442 tests in 272 files, listed from the source on 2026-12-23. **Linked by module, not read one by one.** The end-to-end tests were read when
-written up in the archive (§5.3). "keep" means nothing in the new design changes them as far as a search shows; a T item is read test by test when that work is done.
+2,442 tests in 272 files, listed from the source on 2026-12-23. **The 183 tests the search tied to consensus were read one by one** (D.0). The
+rest are linked by module and were not read individually. "keep" means nothing in the new design changes them as far as a search shows; a T item is read test by test when that work is done.
 "Reaches a node" says whether a started program uses the module; a passing test in a "no" row proves nothing about the network.
 
 | Crate | Tests |
@@ -964,15 +984,75 @@ written up in the archive (§5.3). "keep" means nothing in the new design change
 
 ### D.0 Tests that follow the old design
 
-From a pattern search; the counts are approximate.
+183 tests mention rounds, lanes, votes, security levels or whole blocks, and were read one by one on 2026-12-23. Most protect something the new
+design still needs. The benchmarks are under R-41.
 
-| Group | Roughly | What to do |
-|---|---|---|
-| Votes and rounds (`node/src/network/rounds.rs`) | 24 | **T-1.** Drop those that require the vote, such as `two_of_four_offline_stops_the_chain_without_splitting_it` and `a_decision_without_a_quorum_of_signatures_is_refused`. Rewrite the setup of the rest and keep what they protect: one lane per position, fees, events, platform groups. |
-| Lanes sharing one starting state (`engine`, `end_to_end`) | 30 | **T-2.** `lane_not_forking_from_round_base_is_rejected` enforces lockstep itself. |
-| Security levels as a rule (`aevor-consensus`, `aevor-core`, `aevor-dag`) | 55 | **T-3.** Turn into display tests, or remove with the code. |
-| One process playing the whole network (`process_block`, `finalize_block`) | 45 | **T-4.** Good tests of execution; never cite them for consensus. |
-| Everything else | 2,290 | Independent of consensus as far as the search shows |
+**What the tests prove today, and what they do not.** They cover execution, fees, signatures, forged and altered lanes, and storage well. No test
+covers: validators at different speeds, lanes that arrive in different orders over several rounds, lanes that depend on each other, one operator
+running two enclaves, or a split network. That is why the lockstep design passed every test. They are T-5.
+
+**T-1 Votes and rounds** (`node/src/network/rounds.rs`, 24 tests, all on the live path). Two go; 11 change; the rest stay.
+
+| Test | Decision |
+|---|---|
+| `four_validators_agree_and_apply_each_others_transfers` | Keep; only the setup (`run` waits for a height) changes |
+| `one_of_four_offline_does_not_stop_the_chain_and_catches_up` | Keep; add that the others do not slow down |
+| `a_scheduled_change_adds_and_then_removes_a_validator` | Rewrite: the change happens at a checkpoint |
+| `a_follower_replays_every_round_without_a_vote` | Keep what it protects: a node that is no validator follows along |
+| `two_of_four_offline_stops_the_chain_without_splitting_it` | Drop. New test: with two of four away, the other two keep producing and only checkpoints wait |
+| `messages_from_outsiders_and_forged_votes_are_ignored` | Rewrite for approvals and checkpoint votes |
+| `a_decision_without_a_quorum_of_signatures_is_refused` | Drop with decisions. Same test for checkpoints |
+| `a_validator_that_missed_rounds_applies_them_and_resends_its_transactions` | Keep; its own chain of lanes continues instead |
+| `the_producer_is_credited_the_fees_of_its_own_lane` | Keep; only the setup (`run` waits for a height) changes |
+| `object_writes_and_staking_execute_identically_everywhere` | Keep; compares state after all lanes are in, in any order |
+| `a_lane_claiming_hardware_must_carry_evidence_that_verifies` | Keep; only the setup (`run` waits for a height) changes |
+| `every_kind_of_transaction_and_every_failure_keeps_the_chain_going` | Keep; only the setup (`run` waits for a height) changes |
+| `contract_events_and_block_hashes_reach_every_node` | Keep; only the setup (`run` waits for a height) changes |
+| `a_lane_is_judged_only_by_validators_of_its_own_platform` | Keep; its group of three is small, see `29` §3.6 |
+| `a_certificate_replaces_knowledge_of_another_platform` | Keep; only the setup (`run` waits for a height) changes |
+| `a_validator_never_certifies_two_lanes_of_one_producer` | Keep, as a second line of defence |
+| `the_base_fee_follows_demand_the_same_way_on_every_validator` | Keep; only the setup (`run` waits for a height) changes |
+| `a_lane_belongs_to_one_height_only` | Keep; a height becomes a position in the producer's chain |
+| `double_signing_is_reported_and_punished_once` | Keep; only the setup (`run` waits for a height) changes |
+| `rebuilding_the_state_does_not_forget_what_was_signed` | Rewrite: after a restart the enclave has a new lane key and signs nothing at an old position |
+| `staking_does_not_give_accounts_to_someone_who_produces_no_lanes` | Keep; only the setup (`run` waits for a height) changes |
+| `enough_verifiers_is_two_thirds_of_those_drawn_or_of_the_group` | **Enforces the fault in R-43.** Becomes: only two thirds of the one drawn group counts |
+| `the_software_tee_is_checked_like_any_other_platform` | Keep; only the setup (`run` waits for a height) changes |
+| `a_lane_that_says_more_than_its_transactions_is_refused` | Keep; only the setup (`run` waits for a height) changes |
+
+**T-2 One shared starting state** (`node/tests/end_to_end.rs` and `node/src/engine/mod.rs`). All of these call `apply_lane_round`, `apply_foreign_lanes` or
+`apply_attested_batch`, which no running node uses (R-47). They pass while the network could still be wrong.
+
+| Test | Decision |
+|---|---|
+| `lane_not_forking_from_round_base_is_rejected` | **Enforces lockstep.** Becomes two tests: a lane with a stale read is refused; an honest lane that is only behind is accepted |
+| `sh1c_verdicts_match_the_applying_path_over_valid_and_corrupt_lanes` | Its "wrong-fork-point" case is the same rule; replace that case with a stale read |
+| `cross_lane_object_double_spend_is_rejected`, `cross_lane_same_account_settlement_is_rejected`, `cross_lane_nonce_conflict_in_the_same_round_is_rejected`, `cross_lane_delegation_conflict_in_the_same_round_is_rejected`, `duplicate_transaction_set_across_lanes_is_rejected` | Keep the attack, change the reason: only the lane that owns an account or object may write it, in any round |
+| `lanes_apply_commutatively_same_lanes_different_orders_same_root` | Proves order inside one round only. Extend to lanes from several positions |
+| `late_arriving_validator_converges_by_applying_the_round_afterwards` | **Proves nothing about lateness:** a fresh node applies the same round once. Rewrite with a node that is several lanes behind |
+| `the_stake_effect_converges_but_slashing_history_stays_genuinely_local` | Requires each node to have its own record of offences. Replace: the record is agreed, so nobody is punished twice or missed |
+| `a_solo_validator_with_zero_configured_peers_still_reaches_quorum_and_advances_height`, `idle_validators_complete_every_round` | Use the older `run_round`; move to the live path |
+| `sharded_verification_bounded_slice_full_coverage`, `shard_local_conflict_checking_requires_full_coverage`, `conflict_certification_degenerates_correctly_for_monolithic`, `sharded_mode_partitions_state_across_validators`, `a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_delta` | Library only. Keep until sharding is decided (WU-16) |
+| All others in this group | Keep what they protect (altered or forged lanes, fees, contract code and objects reaching other nodes); move them to the live path |
+
+**T-3 Security levels.** The search found 107; about half only pass a level to `NodeEngine::open` or a request, which does not make it a rule.
+
+| Tests | Decision |
+|---|---|
+| `aevor-consensus` `finality` (8), `frontier` (3 of 4), `engine` (9), `pou::a_higher_security_level_requires_more_verified_weight`; `node/src/tee.rs` (4 of 5) | **Use a level to decide what is final.** No running node uses them. Remove with the code in P-9, keeping the evidence checks of `pou` and `tee.rs` |
+| `aevor-core` `consensus` (9), `aevor-consensus` `security_levels` (2 of 4), `transaction_status_security_level` | Keep: names, order and percentages, as shown to dapps. `security_level_bft_threshold` calls 33% fault tolerant; reword to what it means for a reader |
+| `security_level_config_default_levels` | A default and a governance level are rules; remove with the setting |
+| `accelerator_config_for_returns_matching_level`, `accelerator_all_levels_require_tee` | Remove with `SecurityLevelAccelerator` |
+| `checkpoint_full_security_check`, `consensus_round_bft_check` | Rewrite with checkpoints (P-3d) |
+| Genesis, restart, subnet, server, API and TEE service tests | Keep. The level is only an argument; drop it when `open` no longer takes one |
+
+**T-4 One process standing in for the network** (`process_block`, `finalize_block`). Good tests of execution, fees and storage; keep. Never cite them for consensus.
+
+| Test | Decision |
+|---|---|
+| `full_pipeline_wallet_to_finality` | Its last part finalizes by security level with BLS; cut that part |
+| `conflicting_transactions_are_rejected`, and `write_write_conflict_rejects_second_transaction`, `read_write_conflict_is_detected`, `program_batch_rejects_conflicts_before_execution` in `aevor-execution` | **Enforce the fault in R-46.** Become: both run, in order |
+| `two_independent_nodes_converge_to_identical_state`, `independent_nodes_settle_identically_same_rules_same_result` | Keep: the same input gives the same result |
 
 ### D.1 By file
 

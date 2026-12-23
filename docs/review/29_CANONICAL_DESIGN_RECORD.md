@@ -84,6 +84,14 @@ runs no faster than one validator, unless its storage is split over several obje
 third of all validators are away, lanes continue but nothing can be moved. A home lane can delay or reorder calls, as a
 sender's lane can; moving assignments at checkpoints limits it.
 
+**What a call touches is known before it runs.** A transaction declares every object it reads or writes, including those of the contracts
+it calls, and anything undeclared is refused (`GatedObjectStore`). It cannot be worked out by reading the program, because a contract can
+choose at run time whom to call (archive §17.184). So the home lane is known without running anything. Conflicts are found in one pass
+over all transactions, never one pass per kind (archive §17.116).
+
+**Within a lane, transactions that touch the same object run one after the other, in the lane's order.** They are not refused. Those that
+touch different objects run in parallel. (Today the second one is dropped as failed: R-46.)
+
 ### 1.6 One lane per position: the enclave's lane key
 **Canonical (2026-12-23). Not built yet.** This is what makes the consensus hardware-based.
 
@@ -122,6 +130,17 @@ of validators have confirmed. That is what the security levels are for: the dapp
 
 **The software TEE cannot give this guarantee,** because its operator controls the memory. It follows the same path and rules, and there
 double lanes are only detected and punished. That is why mainnet needs hardware.
+
+**What must run inside the TEE.** The lane key means nothing if the operator can reach the code or memory next to it. Inside: checking
+signatures, checking the versions of what is read, executing, computing the result, choosing the position and signing. Outside, and not trusted: the
+network, the disk, the APIs. Old state fed in from outside gives stale versions, and the lane is refused.
+
+| Platform | How |
+|---|---|
+| AMD SEV-SNP, AWS Nitro | The whole node runs in the confidential machine. The measurement covers the whole image, and the image has no operator login and no debug mode |
+| Intel SGX, ARM TrustZone, RISC-V Keystone | Only the inside part above is built as the enclave; the rest of the node runs next to it. **This split does not exist yet** |
+
+Today the node is one ordinary program, so on the second group it cannot give this guarantee at all.
 
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
 
@@ -169,7 +188,8 @@ proportions. They are not AEVOR's speed.
 network throughput ≈ N_lanes × per-lane production rate
 ```
 **Production is the bottleneck** (~11.5k tx/s per core), not verification (~1.05M,
-~90× headroom) and not finality (O(1) BLS aggregation).
+~90× headroom) and not finality. BLS signatures are only a convenience for light clients and viewers (C-40). They never decide what
+is valid and are not needed to produce or apply a lane.
 
 **Measured basis.** Per-lane production cost is **flat** with lane count
 (first-half vs second-half of 32 isolated lanes: ratio 1.01 / 1.00 / 0.99 across
