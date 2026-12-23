@@ -374,6 +374,12 @@ impl NodeServer {
     /// runs. Called only for a request [`Self::is_read_only`] says is not
     /// read-only.
     fn process_write(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
+        // These change only this node's state. With peers that is a fork.
+        if engine.is_networked() && matches!(request, NodeRequest::Stake(_) | NodeRequest::SlashReport(_)) {
+            return NodeResponse::Error(
+                "this node has peers: submit it network-wide, as a transaction".to_string(),
+            );
+        }
         match request {
             NodeRequest::Submit(tx) => {
                 let admitted = engine.submit(tx.clone());

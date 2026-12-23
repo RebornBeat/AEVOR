@@ -46,6 +46,10 @@ pub struct NodeConfig {
     /// genesis logic only ever applies once (`was_genuinely_fresh_at_open`).
     #[serde(default)]
     pub genesis_validators: Vec<String>,
+    /// Liquid balances at genesis, `[[genesis_allocations]]` in the config
+    /// file. Must be identical on every node of a network.
+    #[serde(default)]
+    pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -64,6 +68,7 @@ impl Default for NodeConfig {
             peers: Vec::new(),
             tls: false,
             genesis_validators: Vec::new(),
+            genesis_allocations: Vec::new(),
         }
     }
 }

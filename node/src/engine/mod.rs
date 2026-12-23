@@ -395,6 +395,9 @@ pub struct NodeEngine {
     /// in `node/src/` — this is that dependency's first real use, not a new
     /// architectural direction.
     event_bus: Option<std::sync::Arc<aevor_api::websocket::EventBus>>,
+    /// Set when this node runs rounds with other validators; state may then
+    /// change only through the rounds themselves.
+    networked: bool,
     /// How this validator's state is partitioned. `Monolithic` by default (full
     /// state, the proven mode); `Sharded` for extreme scale, where this validator
     /// stores and applies only the objects/accounts it owns.
@@ -2110,6 +2113,7 @@ impl NodeEngine {
             tx_nonces: Self::load_state_blob(&reserved_blobs, b"tx_nonces").unwrap_or_default(),
             delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
+            networked: false,
             sharding: crate::sharding::ShardingMode::Monolithic,
             // D-9 invariant (see the fields' own docs): validator_id is
             // ALWAYS Hash256(attestation_key.public_key_bytes()). This
@@ -2198,6 +2202,23 @@ impl NodeEngine {
         if self.stakes.contains_key(&self_addr) {
             self.promote_if_self(self_addr);
         }
+    }
+
+    /// Hardware trust roots used to verify peer attestations.
+    #[must_use]
+    pub fn trust_roots(&self) -> &aevor_tee::evidence::TeeTrustRoots {
+        &self.trust_roots
+    }
+
+    /// Mark this node as running rounds with other validators.
+    pub fn set_networked(&mut self) {
+        self.networked = true;
+    }
+
+    /// Whether this node runs rounds with other validators.
+    #[must_use]
+    pub fn is_networked(&self) -> bool {
+        self.networked
     }
 
     /// The account address this node's attestation key derives to (D-9).
@@ -3670,6 +3691,42 @@ impl NodeEngine {
         Ok(engine)
     }
 
+    /// Validate the genesis allocation list.
+    ///
+    /// # Errors
+    /// Rejects a malformed or repeated address, a zero amount, and a total
+    /// that with the validators' bonded stake exceeds the initial supply.
+    fn parse_genesis_allocations(
+        genesis: &aevor_config::network::GenesisConfig,
+        stake_per_validator: u128,
+    ) -> NodeResult<Vec<(Address, Amount)>> {
+        let fail = |reason: String| NodeError::InitializationFailed { subsystem: "genesis".to_string(), reason };
+        let mut seen = std::collections::HashSet::new();
+        let mut total = stake_per_validator.saturating_mul(genesis.genesis_validators.len() as u128);
+        let mut parsed = Vec::with_capacity(genesis.allocations.len());
+        for allocation in &genesis.allocations {
+            let bytes: [u8; 32] = hex::decode(&allocation.address)
+                .ok()
+                .and_then(|b| b.try_into().ok())
+                .ok_or_else(|| fail(format!("allocation address '{}' is not 64 hex characters", allocation.address)))?;
+            if !seen.insert(bytes) {
+                return Err(fail(format!("address '{}' is allocated twice", allocation.address)));
+            }
+            if allocation.amount_nano == 0 {
+                return Err(fail(format!("allocation for '{}' is zero", allocation.address)));
+            }
+            total = total.saturating_add(u128::from(allocation.amount_nano));
+            parsed.push((Address::from_bytes(bytes), Amount::from_nano(u128::from(allocation.amount_nano))));
+        }
+        if !parsed.is_empty() && total > genesis.initial_supply_nano {
+            return Err(fail(format!(
+                "allocations plus validator stake ({total}) exceed the initial supply ({})",
+                genesis.initial_supply_nano
+            )));
+        }
+        Ok(parsed)
+    }
+
     /// Open a node and apply real genesis state from configuration
     /// (§17.147/Subject 3) — initial supply, minimum validator stake, and
     /// genesis validators — rather than the ad-hoc per-test `fund()`/
@@ -3683,8 +3740,9 @@ impl NodeEngine {
     /// 1. Opens the node exactly as [`Self::open`] would.
     /// 2. Applies `consensus.min_validator_stake` via
     ///    [`Self::set_min_validator_stake`].
-    /// 3. Funds `owner` (the genesis treasury account) with
-    ///    `genesis.initial_supply_nano`.
+    /// 3. Funds the accounts in `genesis.allocations`. Only when both that
+    ///    list and the validator list are empty does `owner` receive
+    ///    `genesis.initial_supply_nano` (a local scratch chain).
     /// 4. For each entry in `genesis.genesis_validators` — parsed by
     ///    [`Self::parse_genesis_validator_key`] (Ed25519, ML-DSA-65, or the
     ///    hybrid scheme; see that function's own doc for the exact format
@@ -3731,18 +3789,17 @@ impl NodeEngine {
         if engine.was_genuinely_fresh_at_open {
 
             engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
-            // Genesis balances must be identical on every node. With a
-            // configured validator set the initial supply goes to the
-            // lowest validator address (independent of list order); only a
-            // chain with no configured validators credits the local owner.
-            let supply_recipient = genesis
-                .genesis_validators
-                .iter()
-                .filter_map(|k| Self::parse_genesis_validator_key(k))
-                .map(|k| aevor_crypto::agility::derive_address(&k))
-                .min_by_key(|a| a.0)
-                .unwrap_or(owner);
-            engine.fund(supply_recipient, Amount::from_nano(genesis.initial_supply_nano));
+            // Balances come only from the explicit allocation list, so every
+            // node builds the same ledger. A chain with neither allocations
+            // nor validators is a local scratch chain: its operator holds
+            // the supply.
+            let allocations = Self::parse_genesis_allocations(genesis, consensus.min_validator_stake)?;
+            if allocations.is_empty() && genesis.genesis_validators.is_empty() {
+                engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
+            }
+            for (address, amount) in allocations {
+                engine.fund(address, amount);
+            }
             let min_stake = Amount::from_nano(consensus.min_validator_stake);
             for key_str in &genesis.genesis_validators {
                 let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
@@ -3810,7 +3867,7 @@ impl NodeEngine {
     /// SLH-DSA-128s, FAEST-128s) aren't wired here either — adding one is a
     /// new match arm and an expected-length entry, not a redesign, once
     /// there's a concrete reason to.
-    fn parse_genesis_validator_key(s: &str) -> Option<aevor_core::crypto::MultiPublicKey> {
+    pub(crate) fn parse_genesis_validator_key(s: &str) -> Option<aevor_core::crypto::MultiPublicKey> {
         let (scheme, hex_part) = match s.split_once(':') {
             Some((prefix, rest)) => {
                 let lower = prefix.to_lowercase();
@@ -7534,34 +7591,59 @@ mod delegated_staking_tests {
         }
     }
 
+    fn open_genesis(
+        tag: &str,
+        owner: Address,
+        genesis: &aevor_config::network::GenesisConfig,
+    ) -> NodeResult<NodeEngine> {
+        let dir = std::env::temp_dir().join(format!("aevor-alloc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        NodeEngine::open_from_genesis(
+            dir,
+            owner,
+            aevor_core::privacy::PrivacyLevel::Public,
+            aevor_core::consensus::SecurityLevel::Minimal,
+            genesis,
+            &aevor_config::defaults::devnet_defaults().consensus,
+        )
+    }
+
+    fn allocation(byte: u8, amount_nano: u64) -> aevor_config::network::GenesisAllocation {
+        aevor_config::network::GenesisAllocation { address: hex::encode([byte; 32]), amount_nano }
+    }
+
     #[test]
     fn nodes_with_different_owners_build_identical_genesis_balances() {
         let mut genesis = aevor_config::defaults::devnet_defaults().network.genesis;
-        let consensus = aevor_config::defaults::devnet_defaults().consensus;
         let keys: Vec<Ed25519KeyPair> = (1u8..=2).map(|i| Ed25519KeyPair::from_seed([i; 32])).collect();
         genesis.genesis_validators = keys.iter().map(|k| hex::encode(k.public_key_bytes())).collect();
+        genesis.allocations = vec![allocation(7, 5_000), allocation(8, 6_000)];
         let addrs: Vec<Address> = keys
             .iter()
             .map(|k| aevor_crypto::agility::derive_address(&k.public_key_multi()))
             .collect();
+        let a = open_genesis("a", addrs[0], &genesis).unwrap();
+        let b = open_genesis("b", addrs[1], &genesis).unwrap();
+        for addr in addrs.iter().copied().chain([Address::from_bytes([7; 32]), Address::from_bytes([8; 32])]) {
+            assert_eq!(a.balance_of(addr), b.balance_of(addr));
+        }
+        assert_eq!(a.balance_of(Address::from_bytes([7; 32])), Amount::from_nano(5_000));
+        assert_eq!(a.balance_of(addrs[0]), Amount::ZERO, "a validator gets nothing liquid unless allocated");
+    }
 
-        let open_as = |tag: &str, owner: Address| {
-            let dir = std::env::temp_dir().join(format!("aevor-genesis-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            NodeEngine::open_from_genesis(
-                dir,
-                owner,
-                aevor_core::privacy::PrivacyLevel::Public,
-                aevor_core::consensus::SecurityLevel::Minimal,
-                &genesis,
-                &consensus,
-            )
-            .unwrap()
-        };
-        let a = open_as("a", addrs[0]);
-        let b = open_as("b", addrs[1]);
-        for addr in &addrs {
-            assert_eq!(a.balance_of(*addr), b.balance_of(*addr));
+    #[test]
+    fn invalid_genesis_allocations_are_refused() {
+        let owner = Address::from_bytes([1; 32]);
+        let mut genesis = aevor_config::defaults::devnet_defaults().network.genesis;
+        genesis.initial_supply_nano = 10_000;
+        for (tag, allocations) in [
+            ("over", vec![allocation(7, 10_001)]),
+            ("twice", vec![allocation(7, 1), allocation(7, 2)]),
+            ("zero", vec![allocation(7, 0)]),
+            ("bad", vec![aevor_config::network::GenesisAllocation { address: "xyz".into(), amount_nano: 1 }]),
+        ] {
+            genesis.allocations = allocations;
+            assert!(open_genesis(tag, owner, &genesis).is_err(), "{tag} must be refused");
         }
     }
 

@@ -80,6 +80,15 @@ impl NetworkType {
     }
 }
 
+/// One liquid balance created at genesis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenesisAllocation {
+    /// Account address: 64 hex characters.
+    pub address: String,
+    /// Amount in nano. `u64` because TOML cannot carry larger integers.
+    pub amount_nano: u64,
+}
+
 /// Genesis block configuration.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GenesisConfig {
@@ -89,6 +98,11 @@ pub struct GenesisConfig {
     pub initial_supply_nano: u128,
     /// Genesis validator public keys.
     pub genesis_validators: Vec<String>,
+    /// Liquid balances at genesis. Every node must be given the same list.
+    /// With the validators' bonded stake it may not exceed
+    /// `initial_supply_nano`.
+    #[serde(default)]
+    pub allocations: Vec<GenesisAllocation>,
     /// Protocol version at genesis.
     pub protocol_version: String,
 }
@@ -99,6 +113,7 @@ impl Default for GenesisConfig {
             genesis_hash: None,
             initial_supply_nano: 1_000_000_000 * 1_000_000_000u128, // 1B AEVOR
             genesis_validators: Vec::new(),
+            allocations: Vec::new(),
             protocol_version: "1.0.0".into(),
         }
     }

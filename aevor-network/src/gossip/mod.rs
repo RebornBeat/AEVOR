@@ -195,7 +195,9 @@ impl MessageTransport for TcpTransport {
         let bytes = encode_message(&message);
         let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX).to_le_bytes();
         for peer in &self.peers {
-            if let Ok(mut stream) = std::net::TcpStream::connect(peer) {
+            // Bounded: an unreachable peer must not stall the caller.
+            let timeout = std::time::Duration::from_secs(2);
+            if let Ok(mut stream) = std::net::TcpStream::connect_timeout(peer, timeout) {
                 let _ = stream.write_all(&len);
                 let _ = stream.write_all(&bytes);
                 let _ = stream.flush();

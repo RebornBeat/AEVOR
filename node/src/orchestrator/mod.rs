@@ -39,6 +39,8 @@ pub struct OrchestratorConfig {
     /// Genesis validator override — see `NodeConfig::genesis_validators`'s
     /// own doc for exactly what this changes and what it doesn't.
     pub genesis_validators: Vec<String>,
+    /// Genesis balances — see `NodeConfig::genesis_allocations`.
+    pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
 }
 impl OrchestratorConfig {
     /// Build an `OrchestratorConfig` from a `NodeConfig`.
@@ -71,6 +73,7 @@ impl OrchestratorConfig {
             peers: cfg.peers,
             tls: cfg.tls,
             genesis_validators: cfg.genesis_validators,
+            genesis_allocations: cfg.genesis_allocations,
         })
     }
 }
@@ -222,6 +225,16 @@ impl NodeOrchestrator {
         if !self.config.genesis_validators.is_empty() {
             genesis.genesis_validators = self.config.genesis_validators.clone();
         }
+        if !self.config.genesis_allocations.is_empty() {
+            genesis.allocations = self.config.genesis_allocations.clone();
+        }
+        // Without a shared validator list each node would mint its own supply.
+        if !self.config.peers.is_empty() && genesis.genesis_validators.is_empty() {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: "a node with peers needs the network's genesis_validators".to_string(),
+            });
+        }
 
         let wallet = load_or_generate_operator_wallet(self.config.key_file.as_ref())?;
         let owner = wallet.address();
@@ -247,6 +260,42 @@ impl NodeOrchestrator {
         // which is public. Install the operator's real key before the node
         // can sign anything.
         engine.set_attestation_key(signing_key.clone());
+
+        // Who may contribute lanes. With gossip and a validator list, this
+        // node must be on it and be given every other member as a peer:
+        // a round needs all of them.
+        let validators: Vec<[u8; 32]> = if self.config.gossip_addr.is_some() {
+            let invalid = |reason: String| NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason,
+            };
+            let mut keys = Vec::with_capacity(genesis.genesis_validators.len());
+            for key in &genesis.genesis_validators {
+                let parsed = crate::engine::NodeEngine::parse_genesis_validator_key(key)
+                    .and_then(|k| <[u8; 32]>::try_from(k.bytes.as_slice()).ok())
+                    .ok_or_else(|| invalid(format!("validator key '{key}' must be ed25519 to run rounds")))?;
+                if !keys.contains(&parsed) {
+                    keys.push(parsed);
+                }
+            }
+            if !keys.is_empty() {
+                if !keys.contains(&signing_key.public_key_bytes()) {
+                    return Err(invalid("this node's key is not in genesis_validators".to_string()));
+                }
+                if self.config.peers.len() + 1 != keys.len() {
+                    return Err(invalid(format!(
+                        "{} validators need {} peers, {} configured",
+                        keys.len(), keys.len() - 1, self.config.peers.len()
+                    )));
+                }
+            }
+            keys
+        } else {
+            Vec::new()
+        };
+        if !self.config.peers.is_empty() {
+            engine.set_networked();
+        }
 
         let listen_addr: std::net::SocketAddr =
             self.config.listen_addr.parse().map_err(|e| NodeError::InvalidConfiguration {
@@ -344,7 +393,13 @@ impl NodeOrchestrator {
                     poll: std::time::Duration::from_millis(100),
                     max_polls: 50,
                 };
-                Some(network.run_continuous(engine.clone(), round_cfg, std::time::Duration::from_secs(2)))
+                Some(network.run_continuous(
+                    engine.clone(),
+                    round_cfg,
+                    std::time::Duration::from_secs(2),
+                    validators,
+                    Some(self.config.data_dir.join("round-journal.bin")),
+                ))
             }
             _ => None,
         };
@@ -459,7 +514,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(),
         }
     }
 
@@ -493,7 +548,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -539,7 +594,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(),
         }
     }
 
@@ -645,7 +700,7 @@ mod tests {
 
     #[test]
     fn reloading_an_existing_key_file_recovers_the_same_peer_id() {
-        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase-2");
+        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase");
         let path = std::env::temp_dir().join(format!("aevor-orch-keystore-reload-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut cfg1 = unique_config("devnet", "reload-1");
@@ -681,7 +736,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(
@@ -710,17 +765,36 @@ mod tests {
         cfg_b.gossip_addr = Some(gossip_b);
         cfg_b.peers = vec![gossip_a];
 
+        // Two operators, each with a keystore, listed as the validator set.
+        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase");
+        let mut keys = Vec::new();
+        for cfg in [&mut cfg_a, &mut cfg_b] {
+            std::fs::create_dir_all(&cfg.data_dir).unwrap();
+            let path = cfg.data_dir.with_extension("key.json");
+            let wallet = aevor_wallet::Wallet::generate().unwrap();
+            aevor_wallet::Keystore::save(&wallet, "orchestrator-test-passphrase", &path).unwrap();
+            keys.push(hex::encode(wallet.public_key_bytes()));
+            cfg.key_file = Some(path);
+        }
+        cfg_a.genesis_validators = keys.clone();
+        cfg_b.genesis_validators = keys;
+
         let handle_a = NodeOrchestrator::new(cfg_a).unwrap().start().unwrap();
         let handle_b = NodeOrchestrator::new(cfg_b).unwrap().start().unwrap();
         assert!(handle_a.is_syncing(), "a node with gossip_addr and peers configured must report itself as syncing");
         assert!(handle_b.is_syncing());
 
         // Real wall-clock wait for real rounds over real sockets.
-        std::thread::sleep(std::time::Duration::from_millis(2500));
+        std::thread::sleep(std::time::Duration::from_millis(7000));
 
         let root_a = handle_a.engine().unwrap().write().unwrap().state_root();
         let root_b = handle_b.engine().unwrap().write().unwrap().state_root();
         assert_eq!(root_a, root_b, "two full orchestrators, started exactly as aevor node start would, must converge");
+        // Equal roots alone are true of two nodes that never agreed on
+        // anything; more than one completed round is not.
+        let height_a = handle_a.engine().unwrap().read().unwrap().height();
+        let height_b = handle_b.engine().unwrap().read().unwrap().height();
+        assert!(height_a.min(height_b) >= 1 && height_a.abs_diff(height_b) <= 1, "{height_a} {height_b}");
 
         handle_a.shutdown().unwrap();
         handle_b.shutdown().unwrap();
