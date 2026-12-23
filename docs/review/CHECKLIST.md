@@ -55,22 +55,22 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-consensus` | 13 | 1,846 | 1,719 | ☑ | R-74, R-75, R-76 |
 | `aevor-core` | 19 | 7,583 | 2,475 | ☐ |  |
 | `aevor-crypto` | 20 | 3,464 | 1,268 | ☐ |  |
-| `aevor-dag` | 11 | 1,520 | 1,391 | ☐ |  |
+| `aevor-dag` | 11 | 1,520 | 1,391 | ☑ | R-78, R-79, R-89 |
 | `aevor-execution` | 13 | 1,933 | 1,570 | ☐ |  |
 | `aevor-faucet` | 10 | 1,093 | 390 | ☐ |  |
 | `aevor-governance` | 11 | 488 | 535 | ☐ |  |
 | `aevor-ir` | 5 | 1,162 | 679 | ☐ |  |
 | `aevor-metrics` | 12 | 753 | 519 | ☐ |  |
 | `aevor-move` | 11 | 472 | 365 | ☐ |  |
-| `aevor-network` | 15 | 1,755 | 975 | ☐ |  |
+| `aevor-network` | 15 | 1,755 | 975 | ☑ | R-86 to R-89 |
 | `aevor-ns` | 11 | 810 | 477 | ☐ |  |
 | `aevor-security` | 11 | 777 | 802 | ☐ |  |
 | `aevor-storage` | 13 | 2,020 | 1,048 | ☐ |  |
-| `aevor-tee` | 21 | 3,892 | 2,184 | ☐ |  |
+| `aevor-tee` | 21 | 3,892 | 2,184 | ☑ | R-80 to R-85, R-89 |
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
-| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: all of `src` and `tests`, except `rounds.rs` from 1294 and `tests/benchmarks.rs` |
+| `node` | 29 | 7,123 | 16,976 | ☑ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. R-42 to R-73, R-76, R-89 |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
@@ -165,7 +165,9 @@ Languages (L-1 to L-6) do not depend on these steps.
   and Keystone device calls need confirming on a machine. `[tee] minimum_versions` refuses old enclave
   versions on SGX and SEV-SNP. ☐ No certificate expiry, revocation or firmware (TCB) checks. ☐ Staking and slashing lanes still execute everywhere.
 - ☐ **P-2 Show dapps how many validators have confirmed a transaction** (the security level). Information only: it
-  never affects consensus (owner's decision 2026-12-23, `29` §1.9 D3).
+  never affects consensus (owner's decision 2026-12-23, `29` §1.9 D3, how in §1.10). ☐ Count from the lanes themselves, no extra messages (after P-3b)
+  ☐ level in the transaction status on every API ☐ a stream and a client call "wait for level X" ☐ CLI and wallet show it ☐ proof a contract can check
+  ☐ guide 02.05 ☐ tests: levels only rise, a missing validator delays nothing, production speed is the same with and without watchers. Replaces the accelerator (R-77).
 - ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
   - ☐ **P-3a** Reads carry the version they saw (§17.232); a lane is refused for a stale read, not a different starting state.
   - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
@@ -294,6 +296,43 @@ Languages (L-1 to L-6) do not depend on these steps.
   `sharded_verification…` accepts certificates signed by unregistered keys (`is_valid_for` never asks who the verifier is). `corruption_detection…` expects a lane with a forged signature to be blamed on the
   validator it names, which would let anyone frame a validator; the live path refuses such evidence, so delete function and test. `aevor-consensus`: `finalized_round_produces_real_finality_proof` builds its "real" proof from made-up signatures.
   Good and worth keeping: contract deploy, call, upgrade and storage tests, the API and TLS suites, the slashing-report tests (move the first group to the live path).
+- ☐ **R-77 The Security Level Accelerator strayed from its purpose** (owner, 2026-12-23: it speeds up and shows confirmations, it never limits). As first written (`3e8440e`, `c2a5a30`, `d898469`,
+  April 2025) it asked nearby validators first and raised a transaction's level as confirmations came in; nothing waited for it. It became a rule in `6d0eb1d` (2026-07-20: `finalize_block` calls
+  a block final at the node's level) and `567db51` (2026-08-05: `PouAttestationGate::with_escalation`, "enforced, not requested"). A running node uses neither. **Decision:** remove
+  `SecurityLevelAccelerator` (a table without users), `ValidatorTopologyScore`, `ParticipationThreshold`, the four empty `*Security` types, `SecurityLevelConfig` in `aevor-config`, and choosing verifiers by distance (it would
+  break the random draw of `29` §1.7). Keep the `SecurityLevel` names and percentages, and build them as P-2 (`29` §1.10). Also wrong today: `aevor-storage` receipts always say
+  `FinalizedBasic`, whatever was confirmed; `required_security_level` is signed in every transaction and nothing reads it (remove it, the client decides how long to wait).
+- ☐ **R-78 The double DAG is not on the live path** (`aevor-dag`, whole crate read). A node uses only `dependency` and `execution_dag`, which run transactions inside one lane in parallel; both are good. No block has parents
+  and there is no macro-DAG. No user outside the crate: `MicroDag`, `MacroDag`, `ForkResolution`, `BlockOrdering`, `OrderingCommitment`, `TopologicalSort`, `ConflictResolver`, the frontier types, `DagStore`, `WorkloadDistributor`,
+  `ExecutionLaneManager`; `LaneAssignment` only from the old sharded path. Do not wire them as they are: `FrontierCorruptionDetector::check` only tests that a list is not empty; `requires_sequential` says no for a read after a write, and a test
+  enforces it; `OrderingCommitment` and `dag_hash` combine by XOR and can be forged; fork choice by lowest hash can be steered; zero lanes panics. Build P-3b from `29` §1.5 and delete the rest.
+  The crate comments claim conflicts are rejected (they run one after the other), corruption is impossible, and TPS figures nobody measured.
+- ☐ **R-79 The flow commitment is weaker than its comment says.** Adding hashes modulo 2^256 is not "as hard as breaking BLAKE3": known methods find a clash far more cheaply. The transactions are committed separately, which limits the harm.
+  Hash the sorted list instead. The comment also promises sorting and counts the code does not have.
+- ☐ **R-80 TrustZone and Keystone evidence can never be produced** (`aevor-tee/src/evidence`). `trustzone_token` and `keystone_report` read and write the device file; those drivers accept only control calls, and Keystone evidence
+  has to be asked for from inside the enclave. Write them with P-15.
+- ☐ **R-81 On some platforms the evidence does not prove which AEVOR code ran.** A TrustZone (PSA) token measures the device's firmware, not a program in the normal world. On SEV-SNP the measurement covers only what is measured at start, and any administrator
+  inside the machine can request a report for any data; the privilege level (VMPL) is not checked. So the image must have no login (P-15) and a TrustZone lane must be signed by a trusted application whose own measurement is checked.
+- ☐ **R-82 Gaps in the evidence checks.** TrustZone: the security lifecycle claim is not checked, so debug devices pass although guides 06.09 and 09.07 say they are refused; components without a measurement are skipped, which shifts the others.
+  SGX: header version, key type and the Quoting Enclave's product id are not checked, and Intel signs other enclaves with the same signer. Nitro: no check that chain certificates may sign. SEV-SNP: hosts that use a VLEK key are not supported.
+- ☐ **R-83 Making evidence can go wrong when lanes run at the same time.** The SEV report directory is named per process and `generation` is not checked; the SGX pseudo-files are shared by the whole process. Two threads can take each other's report.
+  An Intel TDX guest is taken for SEV-SNP, because the provider is not read. The directory stays behind after an error.
+- ☐ **R-84 Validators can disagree about how old Nitro evidence is.** Its age is measured with each checker's own clock (`require_accepted_evidence`), and only Nitro carries a time. Bind evidence to the lane's position instead, as the other platforms do.
+- ☐ **R-85 `aevor-tee` holds imitations next to the real thing.** Real and good: `evidence`, `registry`, the five `verify` modules. Imitations: `attestation::seal` and `AttestationVerifier` sign for all five hardware names with one public key (used by
+  `aevor-consensus::pou`, `aevor-execution/src/enclave`, `aevor-security`, `node/src/tee.rs`), and tests require a fake SGX report to pass; five `generate_report` functions; `verify_cross_platform` wants equal measurements, which differ by design.
+  No users: `isolation`, `anti_snooping`, `acceleration`, most of `multi_tee`, `TeeBackend`, the second Nitro registry and others. `TeeRuntime::execute` only calls the closure, though the comment says it runs inside an enclave. Delete the imitations
+  so nobody can mistake them for evidence.
+- ☐ **R-86 The set of trusted peers is fixed when the node starts** (`SecureTransport::bind`, called once in `orchestrator`). A validator that joins by staking is refused by all running nodes, and one that left or was removed stays trusted, until each restarts.
+  Peers come only from the config file. Update both from the checkpointed validator set (P-3d).
+- ☐ **R-87 The validator network does not scale and can be blocked.** At most 64 inbound connections: from the 66th validator on, some can never connect to a node that everyone dials, and strangers can hold the places for 5 s each
+  without a key. All peers share one inbox of 1,024 messages of up to 32 MB, which can reach 32 GB, and one validator can push out everyone else's messages; the message does not say who sent it. Everyone sends everything to everyone, with one connection
+  in each direction. Limit by validator after the handshake, one queue per validator bounded in bytes, a separate small limit for unauthenticated connections, and forwarding between peers.
+- ☐ **R-88 Most of `aevor-network` is names without function** (whole crate read). Real: `gossip` (Noise links, sound handshake) and the Reed-Solomon code in `availability` (correct, unused, one byte at a time and so slow). `transport`, `topology`, `privacy`, `discovery`, `rdma`,
+  `propagation`, `bandwidth`, `protocol` and `Router` are settings and counters: "encrypted channel" sets a flag, "anonymous discovery" returns a flag. The crate comment claims QUIC, RDMA, traffic hiding and measured gains; none exists.
+  `DiverseLowLatencySelector` works but never sees a measured latency, starts with the group of the lowest hash, and can report 1 of 5 groups as met. `MAX_BLOCK_MESSAGE_SIZE` (64 MB) contradicts the real limit (32 MB). Remove the empty types or build them; correct y1–y17.
+- ☐ **R-89 What the `rounds.rs`, `aevor-dag`, `aevor-tee`, `aevor-network` and benchmark code does not prove.** The `rounds.rs` tests use the live path and are sound, but they require the voting (two of four away stops the chain); rewrite with P-3. `every_kind_of_transaction…` requires
+  failed transactions to be free, against R-48. Many crate tests set a flag and read it back. **Benchmarks, all 21 read:** none uses the live path (R-47); "network" figures are one process's rate multiplied by the number of lanes, up to 10,000; all lanes use one funded sender and three instructions;
+  the text calls finality "O(1) ~1.3 ms" without measuring it there; "sharded" speed divides the whole round's transactions by the time for a part of it. Replace them, do not just repair them (R-41).
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
@@ -646,11 +685,11 @@ Basis: C 242 · R 124 · M 0.
 | t19 | Index Part 10 | DOC-NONE | C |  | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | u1 | Move `aevor-vm::parallel::ExecutionDagTracer` INTO aevor-dag (owns micro+macro | LIVE | R | flow commitment bound into every sealed lane | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
 | u2 | Delete the aevor-vm duplicate half after the move | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
-| u3 | Rename `speculative` → `pre_execution` | DONE | R | rename or removal done (m55) | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
+| u3 | Rename `speculative` → `pre_execution` | DONE | R | renamed, later removed | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
 | u4 | Implement `core::traits::Parallelizable` on `ReadWriteSet` (= r4) | DONE | R | implemented with equivalence tests (m63) | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
 | u5 | Tidy internal conflict representation (dependency/conflict/micro_dag use one c | NONE | C | tidy-up; no behaviour depends on it | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
 | u6 | e2e `execution-dag-attestation` | LIVE | R | flow commitment bound into every sealed lane | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
-| u7 | e2e `fork-resolution-determinism` | LIVE | R | in use | guides 02.03, 02.xx; 29 §2.4 | D6 | aevor-dag |
+| u7 | e2e `fork-resolution-determinism` | BUILT | R | no user outside the crate (R-78) | guides 02.03, 02.xx; 29 §2.4 | D6 | aevor-dag |
 | u8 | Index: the Dual-DAG (→ Triple-DAG) headline doc | DOC-PART | C |  | guides 02.03, 02.xx; 29 §2.4 |  | aevor-dag |
 | v1 | Wire `multi_tee` (distributed execution + cross-platform consistency) | BUILT | R | library only; `multi_tee` has no live caller | guide 6.5a; 05; §17.185-190 | D10 | aevor-execution |
 | v2 | Wire `privacy_boundaries` (mixed-privacy execution across the 5 levels) | BUILT | C | module exists, not called | guide 6.5a; 05; §17.185-190 |  | aevor-execution |
@@ -1290,7 +1329,6 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | `aevor-dag/src/micro_dag/mod.rs` | 10 | u1-u8, P-3b | 29 §1.5; guide 02.03 | partly | keep |
 | `aevor-dag/src/ordering/mod.rs` | 9 | u1-u8, P-3b | 29 §1.5; guide 02.03 | partly | keep |
 | `aevor-dag/src/parallel/mod.rs` | 14 | u1-u8, P-3b | 29 §1.5; guide 02.03 | partly | keep |
-| `aevor-dag/src/pre_execution/mod.rs` | 7 | u1-u8, P-3b | 29 §1.5; guide 02.03 | partly | keep |
 | `aevor-dag/src/storage/mod.rs` | 4 | u1-u8, P-3b | 29 §1.5; guide 02.03 | partly | keep |
 | `aevor-execution/src/lib.rs` | 11 | v1-v19, z1-z4 | guide 6.5a | partly | keep |
 | `aevor-execution/src/aggregation/mod.rs` | 9 | v1-v19, z1-z4 | guide 6.5a | partly | keep |
@@ -1565,7 +1603,6 @@ running two enclaves, or a split network. That is why the lockstep design passed
 - `aevor-dag/src/micro_dag/mod.rs`: empty_dag_hash_is_zero, dag_hash_differs_for_different_tx_sets, is_fully_parallel_when_all_roots, is_not_fully_parallel_with_dependency, root_entries_excludes_dependent_entries, parallelism_ratio_all_roots_is_one, parallelism_ratio_empty_dag_is_one, conflict_edge_sequential_for_write_after_write, conflict_edge_not_sequential_for_read_after_write, parallel_execution_set_cleared_means_no_conflicts
 - `aevor-dag/src/ordering/mod.rs`: parallel_group_empty_is_zero_root, parallel_group_is_set_commitment_order_insensitive, parallel_group_differs_for_different_transaction_sets, dependency_sequence_is_position_sensitive, dependency_sequence_empty_is_zero_root, dependency_sequence_same_order_is_deterministic, parallel_and_sequence_commitments_differ_for_same_transactions, dependency_order_fields, causal_order_roots_and_transactions
 - `aevor-dag/src/parallel/mod.rs`: transactions_accumulate_into_their_assigned_lane, an_empty_lane_is_present_but_empty, all_lanes_used_reflects_actual_saturation, a_zero_lane_manager_uses_nothing_by_definition, an_out_of_range_lane_is_refused_not_invented, accumulation_is_incremental_not_a_replacement, distribute_single_lane_gets_all_transactions, distribute_even_split_across_lanes, distribute_more_lanes_than_transactions, distribute_preserves_all_transactions, distribute_no_dependencies_initially, parallelism_factor_all_parallel, parallelism_factor_all_serial, parallelism_factor_zero_total_returns_one
-- `aevor-dag/src/pre_execution/mod.rs`: pre_execution_decision_accept, pre_execution_decision_reject_stores_reason, conflict_free_set_len_and_is_empty, pre_execution_batch_counts_accepts_and_rejects, pre_execution_batch_accepted_set_contains_only_accepted, rejected_transaction_never_appears_in_accepted_set, all_accepted_batch_is_fully_parallel
 - `aevor-dag/src/storage/mod.rs`: dag_store_insert_and_get, dag_store_get_missing_returns_none, dag_storage_entry_with_block_reference, dag_store_multiple_entries
 - `aevor-execution/src/lib.rs`: execution_constants_are_reasonable, vm_failed_error_formats_correctly, gas_limit_exceeded_contains_values, privacy_violation_error_formats, tee_allocation_failed_formats, transaction_rejected_is_pre_execution_not_rollback, execution_result_ok_is_ok, execution_result_err_is_err, pipeline_config_default_enables_parallel, execution_metrics_default_zero, scheduling_decision_lane_assigned
 - `aevor-execution/src/aggregation/mod.rs`: consistency_check_all_successful, consistency_check_any_failure_returns_false, consistency_check_empty_set_is_consistent, aggregator_sums_gas_correctly, aggregator_empty_batch_is_zero, aggregator_includes_failed_gas_in_total, parallel_result_set_successful_changes_from_merged, parallel_result_set_inconsistent_marked_correctly, execution_summary_counts_match

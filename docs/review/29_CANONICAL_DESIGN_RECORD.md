@@ -176,6 +176,15 @@ D1–D11 are quoted by checklist items.
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
 signing (it only proves it afterwards).
 
+### 1.10 Security levels: for dapps, never a limit
+**Canonical (2026-12-23). Not built yet.** The Security Level Accelerator was meant to make confirmations fast and visible. It never was a brake. The separate accelerator code goes (CHECKLIST R-77); this replaces it.
+
+- **Confirmations cost no extra messages.** Every lane lists the newest lanes its validator has accepted since its last one. The lane is signed anyway, so this is a signed confirmation of those lanes and of all they list. A checkpoint vote counts too, for validators with nothing to send.
+- **Accepted is not the same as needed.** The list is separate from the lanes this one depends on (§1.5). Nothing ever waits for it, so a level cannot slow or stop a lane.
+- **A level is a share of stake:** 2%, 10%, 33%, 67%. By stake, because a count could be raised with many tiny validators. The API reports the number of validators as well.
+- **It is fast by itself.** Nearby validators receive a lane first and so confirm first. Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
+- **What a dapp can do:** read the level, get told when it rises, or wait for one before it goes on. A contract cannot read the level, because each node sees its own at a given moment. It can accept a proof (the signed confirmations) as input, which every node checks the same way.
+
 ---
 
 ## 2. Scaling
