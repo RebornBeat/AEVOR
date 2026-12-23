@@ -26,6 +26,8 @@ give it access to the repository.
 >   (validator set, assignment, state root), never in front of a transaction.
 > - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because
 >   something it read elsewhere has changed since: nodes would disagree (`29` §1.5, `docs/review/models/lane_order.py`).
+> - Anything that comes from another lane, a payment or a lent object, counts for a home only once its own chain has named that lane.
+> - When you change a part, read its tests, check each against `29`, correct or remove it, and note it in CHECKLIST Part E.
 > - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
 > - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.

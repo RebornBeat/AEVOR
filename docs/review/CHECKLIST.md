@@ -10,6 +10,7 @@ work is in [`../MASTER_PROMPT.md`](../MASTER_PROMPT.md). Update this file; do no
 | B | Every item: verdict, finding, what to read, where its tests are |
 | C | Every document: written or not |
 | D | Every test, tied to its items and design section |
+| E | Progress: each fix with the tests reviewed for it |
 
 History, including all `§1`–`§17.x`, `WU-nn` and `§6.4` sections that code and older documents quote, is in
 [`CHECKLIST_REVIEW_ARCHIVE.md`](CHECKLIST_REVIEW_ARCHIVE.md). Its marks are old; this file wins.
@@ -33,17 +34,17 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 0c | Remove what only imitates protection, then what is only a name | first R-85, R-74, `aevor-security` (R-120); then R-54, R-71, R-77, R-78, R-88, R-94, R-95, R-103, R-108, R-120, R-121 | `29` §7 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.8 |
 | 2 | Storage: one record per account, one write per lane, one root per checkpoint | R-44, R-58, R-60, R-90, R-93, R-111 | `29` §4 |
-| 3 | Partitions and home lanes; changes instead of totals | P-3a, P-3c, R-125 | `29` §1.2, §1.4, §1.5 |
+| 3 | Partitions and home lanes; changes instead of totals | P-3a, P-3c, P-24, R-125 | `29` §1.2, §1.4, §1.5 |
 | 4 | Lane key made inside the enclave; verdicts signed there; one group drawn by stake; repair the evidence checks | P-4, P-5, R-43, R-52, R-57, R-80 to R-84 | `29` §1.6–1.7 |
 | 5 | Each validator has its own chain of lanes, naming what it depends on | P-3b, R-47 | `29` §1.5 |
-| 6 | Checkpoints; validators join and leave through them | P-3d, R-10, R-75, R-86 | `29` §1.8 |
+| 6 | Checkpoints; validators join and leave through them | P-3d, P-22, P-23, P-25, P-29, R-10, R-75, R-86 | `29` §1.8 |
 | 7 | Delete the voting per round and its tests | P-3e, R-23, T-1, T-2 | `29` §1.8 |
 | 8 | Fees, payments to validators, assets, trial run, changing keys | R-50, R-104, R-112, P-16, P-21 | `29` §5 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
-| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, T-3, R-12, R-87 | `29` §2.5–2.6 |
+| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, P-26, T-3, R-12, R-87 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
-| 13 | Private objects, services, names, bridge, governance | P-15, P-18 to P-20 | `29` §6, §7 |
+| 13 | Private objects, services, names, bridge, governance | P-15, P-18, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
 
 **Existing tests come last** (R-67, R-76, R-89, R-126): after each part is built, its old tests are checked against `29` and corrected or removed. A test is never the reason to keep a behaviour.
 
@@ -82,7 +83,7 @@ Reopened at the owner's request after it had been called done too early. ☑ mea
 
 
 ### 0.0.2 Final review: done 2026-12-23
-The decisions F-1 to F-14 are in `29` §9 with what was rejected and why; **what is still open is in `29` §9.1 (O-1 to O-11).** Four things in the design were wrong and are corrected there: stale reads between lanes may not be refused (nodes would disagree, shown with `models/lane_order.py`);
+The decisions F-1 to F-14 are in `29` §9 with what was rejected and why; the questions O-1 to O-11 are answered in §9.1. Four things in the design were wrong and are corrected there: stale reads between lanes may not be refused (nodes would disagree, shown with `models/lane_order.py`);
 67% confirmations are not protection against broken hardware, a checkpoint is; one home per contract would have sent every payment of a popular token through one validator; a lane may not state new totals.
 A second pass found three faults in the new text itself, also corrected: checkers were to be paid in a lane signed before anyone had checked it; payments into another home were forbidden by the home rule; contracts had no clock once lanes are independent.
 ☐ For the owner to confirm before mainnet: the pace at which the validators' reserve is paid out (`29` §5.3).
@@ -448,6 +449,14 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26.
 - ☐ **P-19 Privacy levels one after another** (`29` §6): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
 - ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
+- ☐ **P-22 Encrypted submission, listing of held-back transactions** (O-1, `29` §1.5) · step 6
+- ☐ **P-23 Silent checkers are not drawn; partitions leave a stalled platform** (O-2, §1.7) · step 6
+- ☐ **P-24 Lending objects, queues inside partitions** (O-3, §1.5) · step 3
+- ☐ **P-25 Joining from a checkpoint; lanes kept in pieces for 30 days** (O-4, §1.8) · step 6
+- ☐ **P-26 Lanes travel in pieces** (O-5, §2.7) · step 10, with R-87
+- ☐ **P-27 Keepers per part of the state** (O-6, §2.2) · after step 11, only if measured to be needed
+- ☐ **P-28 Subnets that follow each other's checkpoints** (O-7, §7) · step 13
+- ☐ **P-29 Checkpoint votes signed twice** (O-11, §1.8) · step 6, with P-3d
 - ☐ **P-21 The validators' reserve** (`29` §5.3): 40% of the supply at genesis, paid out by checkpoint; remove the 5% inflation from `aevor-config`.
 - ☐ **R-126 Tests that demand the wrong thing** (found while reading the tests of the smaller crates in full, 2026-12-23). **Handled last, each checked against `29`** (owner's instruction); listed here so they are not lost. All in code no running node uses, but a passing test makes it look safe.
   - Demand unsafe behaviour: `verify_state_accepts_nonempty_proof` (bridge: the three bytes 1, 2, 3 count as proof from Ethereum), `authenticator_accepts_nonzero_signature` (security), `verifier_accepts_nonempty_bytecode` (move), `verifier_accepts_solution_with_enough_leading_zeros` (faucet: the solution is never recomputed),
@@ -1890,3 +1899,11 @@ running two enclaves, or a split network. That is why the lockstep design passed
 - `node/tests/api_tls_bridge.rs`: rest_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node, rest_over_tls_with_the_wrong_pinned_fingerprint_is_rejected, grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node, grpc_over_tls_with_the_wrong_pinned_fingerprint_is_rejected
 - `node/tests/benchmarks.rs`: bench_execution_throughput, bench_finality_latency, bench_state_proof_latency, bench_bls_finality_scaling, bench_signature_wire_size, bench_execution_by_signature_scheme, bench_pou_reexecute_vs_verify, bench_sparse_merkle_scaling, bench_combined_pou_scaling, bench_full_matrix, bench_multi_lane_round, bench_sharded_verification_scaling, bench_full_pipeline, bench_gas_and_fee_estimates, bench_fee_market_dynamics, bench_balance_in_root_overhead, bench_controlled_lane_independence, bench_state_sharding_scaling, bench_round_constant_breakdown, bench_sharded_conflict_checking, bench_monolithic_apply_breakdown
 - `node/tests/end_to_end.rs`: full_pipeline_wallet_to_finality, bad_signature_is_dropped_before_execution, conflicting_transactions_are_rejected, failed_program_rejects_and_commits_no_state, state_reconstructs_from_durable_log_on_restart, two_independent_nodes_converge_to_identical_state, hybrid_wallet_transacts_end_to_end, post_quantum_wallet_transacts_end_to_end, transaction_propagates_across_nodes_and_they_converge, multi_block_height_advances_and_root_evolves, client_submits_and_queries_verified_state, node_modes_apply_distinct_policies, client_submits_and_queries_over_real_socket, sparse_merkle_backend_reproduces_state_and_proves_in_engine, pou_verify_by_attestation_reproduces_state_without_reexecuting, multi_lane_round_deterministic_ordering_consistent_state, sharded_verification_bounded_slice_full_coverage, corruption_detection_produces_slashing_evidence, feeless_subnet_charges_no_fee_fee_subnet_charges_gas, subnet_privacy_baseline_rejects_below_and_stamps_at_level, permissioned_subnet_admits_only_permitted_senders, fee_market_simulation_congestion_pq_price_rewards, balance_settlement_debits_senders_credits_validator_and_guards_abuse, independent_nodes_settle_identically_same_rules_same_result, verifier_stays_balance_consistent_on_fast_path, multi_lane_settlement_correct_under_sender_sharding, multi_node_round_over_transport_converges_with_settlement, cross_lane_object_double_spend_is_rejected, duplicate_transaction_set_across_lanes_is_rejected, lane_not_forking_from_round_base_is_rejected, tampered_lane_balance_delta_is_rejected, cross_lane_same_account_settlement_is_rejected, apply_foreign_lanes_producer_flow_converges, run_round_over_real_transport_converges, sharded_mode_partitions_state_across_validators, shard_aware_execution_partitions_work_exactly_once, cross_shard_delta_ships_all_writes_while_storing_only_owned, lane_cannot_be_attributed_to_a_victim_validator, shard_local_conflict_checking_requires_full_coverage, shard_local_conflict_check_still_catches_double_spend_in_its_slice, conflict_certification_degenerates_correctly_for_monolithic, parallel_conflict_detection_matches_sequential_above_threshold, deploy_then_call_from_another_transaction_through_the_real_node_produces_a_real_flow_commitment, calling_an_undeclared_contract_through_the_real_node_is_rejected_not_silently_skipped, a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node, a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_the_attested_batch, a_contract_takes_arguments_and_only_it_can_change_its_storage, upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytecode, upgrading_as_a_different_sender_through_the_real_node_is_rejected, the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_the_deploy, a_regular_object_written_by_one_validator_is_readable_by_another_that_only_applied_its_attestation, a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_delta, lanes_apply_commutatively_same_lanes_different_orders_same_root, late_arriving_validator_converges_by_applying_the_round_afterwards
+
+---
+
+## Part E. Progress: what was fixed, and which tests were reviewed with it
+Newest last. A test is reviewed when its body was read and compared with `29`.
+
+| Item | Changed | Tests reviewed | Tests corrected, removed or added |
+|---|---|---|---|

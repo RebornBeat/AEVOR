@@ -4,7 +4,7 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the known decisions (F-1 to F-14) were weighed together. The result is in this text. **Not everything is settled:** §9.1 lists what is open.
+**Final review, 2026-12-23.** After every crate and document had been read, the known decisions (F-1 to F-14) were weighed together. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. Most of it is not built yet: `CHECKLIST.md` §0.0 has the order.
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
@@ -83,11 +83,23 @@ writes would then be judged by arrival order: one node refuses the first, anothe
 an operator could feed its enclave old data from its own disk. For things at home there is only one order, so every node gives the same answer.
 
 **Checked with a model** (`models/lane_order.py`, 1,500 random networks of 5 lanes and 6 nodes, with cheating producers and random arrival): with these rules all nodes always ended up equal. When nodes judged by
-the balance they saw, they differed in 343 networks; with the old rule of refusing stale reads, in 1,158. The model does not cover objects handed over between homes, moved partitions or checkpoints.
+the balance they saw, they differed in 343 networks; with the old rule of refusing stale reads, in 1,158. Moved partitions and checkpoints are not covered.
 
 **A call to a contract.** The sender's lane checks the signature, uses the nonce and sets aside the fee limit and any payment. The contract's home lane runs the call, and returns what is left over.
 If both are the same lane it is one step, otherwise two. If the call needs contracts with different homes, it runs at the home with the lowest id, after the others hand their objects over
 in order of id, so two such calls cannot block each other. The objects go back when it is done.
+
+**Lending in detail (O-3).** The lane that needs an object asks for it; the object's home lends it in its own lane and may not touch it until it comes back; the borrower names that lane, runs the call, and gives it back in its own.
+**What comes from another lane, an object as much as a payment, counts for a home only once its own chain has named that lane**, on every node. (`models/object_loans.py`: no differences in 3,000 networks; when nodes let a home
+use an object as soon as they had seen it handed over, 106.) A loan not made within two checkpoints fails the call and refunds it. If the borrower disappears, the checkpoint that moves its partitions cancels its open loans at its last recorded position.
+
+**Calls wait in the partition, not at the validator.** When a home lane names another lane, the calls in it that are addressed to its partitions join a queue that is part of those partitions' state. So a new home finds the queue as the old one left it.
+
+**Nobody can jump the queue (O-1).** A home's operator could otherwise read a call and put its own in front.
+- A transaction is encrypted to the enclave of the sender's home; a call passed on is encrypted again to the contract's home. The operator sees sender, fee limit and where it goes, not what it does. It is published once it has run. If the enclave restarted meanwhile and cannot read it, it is refused and refunded.
+- The accepted code decides the order. In a lane that is full: highest signed price, then arrival.
+- **Holding back is noticed.** A user may give a transaction to any validator, which lists its hash in its own lane. An enclave that names that lane must include the transaction or state a valid reason. If one is still missing two checkpoints later, the home loses the partition. No further penalty, since a bad connection looks the same.
+
 
 **What a user declares.** Objects, or **a whole contract**, which covers everything that contract stores. Anything else is refused at run time. The declaration tells where to
 send the call, what can run in parallel, and what the user allows to be changed. The user does not have to know it: a trial run fills it in (R-104). If a contract may
@@ -167,8 +179,15 @@ a power cut that restarted more than a third of the validators would stop the ch
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
 
 ### 1.7 What a certificate means, and what everyone checks
-**The group.** 64 places are drawn by stake among the validators of the producer's platform, all of them if there are fewer. Two thirds must say: the evidence is valid, the code is
-accepted, I hold this lane's data. If some are away, a further draw replaces them; that is safe once §1.6 is in place, and not before.
+**The group.** 64 places are drawn by stake among the validators of the producer's platform, all of them if there are fewer. **One group per producer from one checkpoint to the next, and no extra draws:** a second group would only need to
+overlap a little less to let two lanes through. Two thirds must say: the evidence is valid, the code is accepted, the lane names one of the two newest checkpoints, I hold this lane's data, and I have approved no other lane at this position.
+
+**So double lanes are stopped twice (O-8).** Even if some platform let an operator copy a running enclave with its key, the checkers' enclaves would each approve only one of the two lanes, and two thirds twice out of one group always overlap by a third.
+An operator would have to break the TEE of a third of its checkers as well. Per platform: SEV-SNP guests must forbid migration in their policy, which the evidence shows; SGX and Nitro have no way to copy a running enclave; TrustZone and Keystone
+machines are admitted only with encrypted memory. Still to be tried on real machines.
+
+**Silence does not pay (O-2).** Someone with more than a third of a platform's stake could stop its lanes by not answering. Every lane lists the lanes its validator has accepted (§1.10), so silence is on record: whoever left out more than half of what it was drawn for between two checkpoints
+is not drawn again until it has answered a trial for one interval, and gets nothing. If a platform certifies nothing between two checkpoints, its partitions move to producers on other platforms. An attack lasts two checkpoints, about 20 seconds, and steals nothing.
 
 **Verdicts are made and signed inside the checker's enclave.** Then a dishonest operator can only stay silent. A false certificate needs a broken TEE, not just a majority on a
 small platform. This closes the weakness of small groups, which stake alone cannot: someone could own most of a rarely used platform.
@@ -192,7 +211,14 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 proven, and it is harmless here: **no transaction ever waits for it.** Starting value: about every 10 seconds. By stake, because votes per validator could be bought by splitting into many small
 ones; delegated stake counts once, for the validator it backs (R-57).
 
-**Moves take two checkpoints** (lane keys, partitions): the first closes the old, the second records its last certified position and opens the new.
+**Moves take two checkpoints** (lane keys, partitions). The first closes the old: checkers who know it approve that producer's lanes only if they name it, and each says in its own lane which position it approved last. The second needs such statements from
+more than half of the group, so it cannot miss a certified lane; it records the last position and opens the new home from there.
+
+**A new or returning node (O-4)** follows the checkpoints from genesis or from one younger than the waiting time for stake, fetches the partitions of the newest one from several peers, each checked against the state root, and then the lanes since. For this every node keeps the state of the two newest checkpoints.
+Checkpoints are kept forever. Full lanes are kept by the drawn group until the second next checkpoint, then split into pieces by the existing Reed-Solomon code and spread over all validators: a third of the pieces restores them. Kept for 30 days; archive nodes keep everything.
+
+**Quantum computers (O-11).** Checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
+Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
 
 **If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
 would remove each other and two chains would remain. Such a loss is repaired by people, with a new genesis from the last checkpoint.
@@ -302,7 +328,8 @@ from one core and one process (R-41), and beyond what a single node can receive 
 ### 2.2 Splitting the state: later, and prepared for now
 **Canonical (final review, F-13).** In the first release every validator keeps all state. Splitting it does not make lanes faster; it lifts the last limit in §1.5, what one node can
 receive and store. The partitions of §1.4 are the unit for it: a validator could later keep some of them, and the state root is already built as a tree over partitions (§4.1).
-What still has to be designed then: who checks and stores a partition, and how many copies there are.
+**How (O-6).** Partitions are grouped into 256 parts. 64 **keepers** per part are drawn by stake across all platforms at a checkpoint and change a few at a time. They store it, and make for it the checks that every node makes today (§1.7): right home, old versions, no money created. Two thirds of them sign the part's root, and the checkpoint takes it from there.
+A producer reads what it does not hold from keepers, with a proof. Checkers of a lane's evidence need no state. Built only if the measurements of step 11 show that one node cannot keep up.
 
 The present sharded mode goes (R-47): only tests use it, its certificates are unsigned, and they answer a question that no longer exists. With one home per object, two lanes cannot conflict.
 
@@ -350,6 +377,12 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 
 **Share of work (P-10):** partitions move at checkpoints towards validators that got more work certified, a little at a time. No validator holds more than 5% of the partitions, or twice an equal
 share in a small network. Partitions whose contracts call each other often are put together.
+
+---
+
+### 2.7 How lanes travel (O-5)
+The producer cuts a lane into pieces with the existing Reed-Solomon code, one per receiver, and each receiver passes its piece to the others; a third of the pieces is enough. The producer sends about three times the lane's size however many validators there are, not once per validator. Small lanes are sent whole. The checkers get the full lane, everyone else the
+changes and the certificate (P-17). Up to 500 validators everybody is connected to everybody; above that in two steps through groups. Missing pieces are asked for by hash. Limits are per validator, in bytes (R-87).
 
 ---
 
@@ -459,7 +492,6 @@ The four years are a starting value for the owner to confirm before mainnet.
 is announced and becomes valid after a waiting time, during which the old one can cancel it. An owner may instead deposit the hash of a quantum-safe key in advance: from then on **only** that key can replace the current one, so breaking the
 old key gains nothing.
 
-Checkpoint votes and certificates use ordinary signatures and are not safe against a quantum computer. That is a stated limit; no scheme for combining many quantum-safe signatures is ready.
 
 ---
 
@@ -477,12 +509,28 @@ Checkpoint votes and certificates use ordinary signatures and are not safe again
 - **What is read stays private.** Everything a transaction writes takes the highest level it has read. Only the owner can release something to a lower one, explicitly.
 - **Keys.** Each private object has its own key, encrypted to its owner and to its home enclave. When a partition moves, the old enclave passes the keys on. For the case that it is gone, the key is also split among several
   enclaves, on more than one platform where possible. Rejected: one shared key for the whole network, because then a single broken enclave opens everything.
+- **The protocol (O-9).** Object keys are encrypted under the partition's key, which only the home enclave holds. The partition key is split with the existing Shamir code among 16 enclaves on at least two platforms, 11 needed. They give their shares only to the lane key that a checkpoint names as the new home. The new home makes a new partition key and re-encrypts as objects are used.
+- **Confidential:** all requests to a home have the same size and are run in groups at fixed times; changes are published in the same number per group, some of them empty. This hides who used what, not that something happened.
+- **Secret-shared:** first version for sums only (votes, sealed totals), which `aevor-zk` can do. General computing among several parties is not promised.
 - **On networks with the software TEE** the levels can be tried out but protect nothing, and the API says so.
 
 ---
 
 ## 7. What the chain itself contains
 **Canonical (final review, F-11).** The rule of guide 09.xx applies: not being called is never a reason to delete. What is unique is moved over first, and each removal is logged.
+
+**Subnets (O-7).** A subnet is a network of its own with the same software: its own genesis, validators, fees and checkpoints. Mainnet knows it by its validator set and follows its checkpoints, and the other way round, so both can check proofs from each other. Money sent to a subnet is locked on mainnet, and never more comes back than was locked, so a
+broken subnet can harm only itself. Three ways to run one: on its own; anchored, where it pays to have its checkpoints recorded on mainnet so that they cannot be rewritten; or secured, where it pays mainnet validators to run it (the launch guide's rule).
+
+**Governance (O-10).** Anyone with 0.1% of the stake may propose, with a deposit that is lost if fewer than a tenth agree. Voting lasts 7 days, by stake.
+
+| What | Needed | Takes effect |
+|---|---|---|
+| A setting, within limits fixed in the code | Two thirds of the votes, at least 40% of the stake voting | After 7 days |
+| New accepted code, a new platform | Two thirds of **all** stake | After 7 days, so that anyone who disagrees can leave |
+| Emergency: remove a platform or a code version | Two thirds of all stake | Next checkpoint. It can only remove, never add |
+
+No vote can create coins, touch someone's balance or open private objects; these are not settings but code.
 
 **One mechanism for everything outside a lane.** A contract cannot wait for a service in the middle of a call. It leaves a request; the answer comes back as a transaction to the contract, signed inside the provider's
 enclave. Checkers check that evidence and do not repeat the work, so an answer need not be repeatable. TEE services, the oracle and access for other chains are all this one mechanism (P-18).
@@ -534,24 +582,23 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-13 Splitting the state | Later, by partition (§2.2) | The present sharded mode |
 | F-14 Time | The checkpoint is the clock (§1.8) | A block height, which needs all lanes in step |
 
-### 9.1 What is still open
-A direction is given for some of these, but none is worked out. They are not settled, and nothing should be built that assumes an answer.
+### 9.1 The eleven open questions, answered 2026-12-23
 
-| | Question | Needed before |
+| | Question | Answer |
 |---|---|---|
-| O-1 | **Delay and favouritism.** The operator of a home lane sees transactions before its enclave does and can hold them back or put its own in front. Possible answer: users encrypt to the enclave. How is holding back noticed and punished? | Mainnet |
-| O-2 | **One owner can stop a small platform.** Whoever holds more than a third of one platform's stake can keep silent, and no lane of that platform is certified. No money can be taken, but its accounts wait until they are moved | Step 4 |
-| O-3 | **Hand-over between homes and moving partitions** in detail, with absent validators. Not covered by the model | Step 3 |
-| O-4 | **How a new or returning node catches up,** and who keeps old transactions when most nodes receive only the changes (P-17) | Step 6 |
-| O-5 | **How lanes travel** between hundreds of validators: today everyone sends to everyone (R-87) | Step 10 |
-| O-6 | **Splitting the state:** who stores and checks a part, how many copies. Until then one node's capacity limits the whole network | After step 11 |
-| O-7 | **Subnets:** how they use mainnet's checkpoints, lanes and fees, and how money moves between them | Step 13 |
-| O-8 | **Can a paused or copied enclave keep its lane key?** Needs real machines, per platform. If yes, §1.6 does not hold there | Mainnet |
-| O-9 | **Private keys of objects:** the exact protocol for passing on and splitting them. Confidential and Secret-shared have no design beyond their promise | Step 13 |
-| O-10 | **Governance:** who may propose, how long the wait, what may never be changed | Step 13 |
-| O-11 | **Checkpoint votes safe against quantum computers** | Not known today |
+| O-1 | Delay and favouritism | Encrypted to the enclave; order set by the code; holding back costs the partition (§1.5) |
+| O-2 | One owner stops a small platform | Silent checkers are not drawn; partitions move to other platforms (§1.7) |
+| O-3 | Lending and moving | Counts once named; moves need statements from half the group (§1.5, §1.8) |
+| O-4 | Catching up, old transactions | From checkpoints; pieces kept 30 days (§1.8) |
+| O-5 | How lanes travel | Reed-Solomon pieces (§2.7) |
+| O-6 | Splitting the state | 64 keepers per part, only if needed (§2.2) |
+| O-7 | Subnets | Own networks that follow each other's checkpoints (§7) |
+| O-8 | Copied enclaves | Stopped by the checkers as well (§1.7). ☐ Try on real machines |
+| O-9 | Keys of private objects | Split among 16 enclaves on two platforms (§6) |
+| O-10 | Governance | Table in §7 |
+| O-11 | Quantum computers | Checkpoint votes signed twice (§1.8). Vendors' signatures stay outside our control |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.
 
-**What this review could not test:** nothing here has been built. The rules in §1.5 passed a small model, which is not a proof; T-5 has to try the real code in many orders of arrival, including hand-overs and moves. An outside expert should read §1.5 to §1.8 before mainnet.
+**What this review could not test:** nothing here has been built. The rules in §1.5 passed two small models, which is not a proof; T-5 has to try the real code in many orders of arrival, including moves, which the models leave out. An outside expert should read §1.5 to §1.8 before mainnet.
