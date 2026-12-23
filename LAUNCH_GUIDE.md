@@ -1,4 +1,7 @@
 # AEVOR: The Complete Launch & Ecosystem Master Guide
+
+> **This is a plan, not a status report.** It *assumes* a finished system. Finalized benchmarks and a proven
+> finality claim do not exist yet. For what works today see [the README](README.md#project-status).
 *From Testnet Utility to Mainnet Genesis & YZi Labs Partnership*
 
 This is the fully realized, comprehensive launch guide for the AEVOR blockchain. It assumes the architecture—Dual-DAG, AevorVM, TEE-as-a-Service, Aevor-NS, and Mixed Privacy—is 100% finalized, with finalized benchmarks vastly exceeding 200,000+ sustained TPS and deterministic finality mathematically proven.
