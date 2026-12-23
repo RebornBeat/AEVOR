@@ -1,19 +1,17 @@
 [package]
 name = "aevor-zk"
-description = "AEVOR ZK proof infrastructure: Groth16, PLONK, Halo2, STARK, Bulletproofs, MPC, recursive composition, TEE-accelerated proving"
+description = "AEVOR zero-knowledge range proofs and private aggregation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-aevor-core   = { workspace = true }
 aevor-crypto = { workspace = true }
 bulletproofs = { workspace = true }
 merlin       = { workspace = true }
 curve25519-dalek = { workspace = true }
 sha2         = { workspace = true }
-aevor-tee    = { workspace = true }
 serde        = { workspace = true }
 thiserror    = { workspace = true }
 getrandom    = { workspace = true }

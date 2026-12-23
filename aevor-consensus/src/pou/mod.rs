@@ -43,7 +43,6 @@ use aevor_core::tee::{AttestationReport, TeePlatform};
 use aevor_tee::attestation::AttestationVerifier;
 
 use crate::engine::AttestationCollection;
-use crate::security_levels::SecurityLevelPolicy;
 
 /// Why an attestation was refused admission to the finality weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,32 +136,6 @@ impl PouAttestationGate {
     pub fn requiring_production(mut self) -> Self {
         self.require_production = true;
         self
-    }
-
-    /// Create a gate whose required security level is **derived from the
-    /// transaction value by policy**, not chosen by the submitter.
-    ///
-    /// This is the Security Level Accelerator applied at the admission point:
-    /// the policy's escalation triggers are evaluated against `value_nano`, and
-    /// the highest triggered level becomes the level finality must reach. A
-    /// submitter cannot request a weaker level for a high-value operation,
-    /// because the level is never taken from the request — it is computed here.
-    ///
-    /// Returns the gate together with the level the policy demanded, so the
-    /// caller can surface the escalation rather than silently applying it.
-    #[must_use]
-    pub fn with_escalation(
-        policy: &SecurityLevelPolicy,
-        value_nano: u128,
-        block_hash: BlockHash,
-        total_weight: ValidatorWeight,
-        outcome_digest: Hash256,
-    ) -> (Self, SecurityLevel) {
-        let required = policy.effective_level_for_value(value_nano);
-        (
-            Self::new(block_hash, required, total_weight, outcome_digest),
-            required,
-        )
     }
 
     /// The security level this gate requires before finality.
@@ -648,113 +621,6 @@ mod tests {
         );
         assert_eq!(g.min_svn(), cfg.attestation.min_svn);
         assert_eq!(g.requires_production(), cfg.attestation.require_production);
-    }
-
-    // --- SECURITY-LEVEL ESCALATION IS ENFORCED, NOT REQUESTED (accelerator wiring) ---
-
-    fn escalating_policy() -> SecurityLevelPolicy {
-        use crate::security_levels::EscalationTrigger;
-        SecurityLevelPolicy {
-            base_level: SecurityLevel::Minimal,
-            escalation_triggers: vec![EscalationTrigger::on_value(1_000, SecurityLevel::Full)],
-            allow_degradation: false,
-            degradation_floor: SecurityLevel::Minimal,
-        }
-    }
-
-    #[test]
-    fn a_low_value_transaction_uses_the_base_level() {
-        let (g, level) = PouAttestationGate::with_escalation(
-            &escalating_policy(),
-            10, // below the trigger
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        assert_eq!(level, SecurityLevel::Minimal);
-        assert_eq!(g.required_security_level(), SecurityLevel::Minimal);
-    }
-
-    #[test]
-    fn a_high_value_transaction_is_escalated_by_policy() {
-        let (g, level) = PouAttestationGate::with_escalation(
-            &escalating_policy(),
-            10_000, // above the trigger
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        assert_eq!(level, SecurityLevel::Full, "policy must escalate on value");
-        assert_eq!(g.required_security_level(), SecurityLevel::Full);
-    }
-
-    #[test]
-    fn escalation_cannot_be_suppressed_by_the_submitter() {
-        // The submitter has no input to the level at all: it is computed from
-        // the policy and the value. A high-value operation therefore cannot be
-        // admitted at the weak level even if that is what the caller wanted.
-        let policy = escalating_policy();
-        let (mut escalated, level) = PouAttestationGate::with_escalation(
-            &policy,
-            10_000,
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        assert_eq!(level, SecurityLevel::Full);
-
-        // Weight that WOULD have satisfied Minimal does not satisfy Full.
-        escalated.submit(attestation(1), ValidatorWeight::from_u64(10), &report_for(digest()));
-        assert!(
-            !escalated.meets_required_level(),
-            "a high-value tx must not finalize on Minimal-sized weight"
-        );
-
-        // The same weight at the un-escalated level would have been enough —
-        // proving the escalation is what raised the bar.
-        let (mut base, _) = PouAttestationGate::with_escalation(
-            &policy,
-            10,
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        base.submit(attestation(1), ValidatorWeight::from_u64(10), &report_for(digest()));
-        assert!(base.meets_required_level());
-    }
-
-    #[test]
-    fn an_escalated_round_finalizes_once_the_higher_weight_is_verified() {
-        let (mut g, _) = PouAttestationGate::with_escalation(
-            &escalating_policy(),
-            10_000,
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        for v in 1..=8u8 {
-            g.submit(attestation(v), ValidatorWeight::from_u64(10), &report_for(digest()));
-        }
-        assert!(g.meets_required_level(), "80/100 meets Full");
-    }
-
-    #[test]
-    fn escalation_still_requires_verified_attestation() {
-        // Escalation raises the bar; it does not change what counts as weight.
-        let (mut g, _) = PouAttestationGate::with_escalation(
-            &escalating_policy(),
-            10_000,
-            block(),
-            ValidatorWeight::from_u64(100),
-            digest(),
-        );
-        for v in 1..=8u8 {
-            let mut r = report_for(digest());
-            r.raw_report = vec![0xFF; 64]; // forged
-            g.submit(attestation(v), ValidatorWeight::from_u64(10), &r);
-        }
-        assert_eq!(g.verified_weight().as_u64(), 0);
-        assert!(!g.meets_required_level());
     }
 
     // --- PLATFORM RESTRICTION (merged from aevor-vm::tee_integration's

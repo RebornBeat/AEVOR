@@ -57,7 +57,7 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 
 **Trusted execution & privacy**
 - `aevor-tee` — the multi-platform TEE engine (five platforms), attestation verification, isolation, anti-snooping, and TEE-as-a-Service.
-- `aevor-zk` — zero-knowledge proofs and multi-party computation.
+- `aevor-zk` — range proofs for hidden amounts and private aggregation among several parties.
 
 **Networking**
 - `aevor-network` — transport (TCP/TLS/QUIC/RDMA), topology-aware routing, gossip, discovery, and erasure-coded data availability.

@@ -36,6 +36,7 @@ The codebase has **no abandoned-work markers**. Every simulation is deliberate a
 ## Part B — The simulation register (items to swap before mainnet)
 
 ### B1 · Zero-Knowledge proof systems — `aevor-zk`
+> **Status (Milestone 123): CLOSED.** Bulletproofs is the one proof system. The simulated ones described below are removed (guide 09.xx), and `mpc` adds up private numbers for real.
 > **Status (Milestone 20): DONE.** Real Bulletproofs range proofs (audited `bulletproofs` v5.0.0, same curve25519-dalek 4.1.3 — no second curve lib) in `aevor-zk::bulletproofs`: `RangeProof::prove`/`verify_range` prove an amount is in [0, 2^64) in zero knowledge; commitments use the Bulletproofs generators so commitment + range proof + homomorphic balance check are coherent. Tampered commitment/proof rejected; balanced vs unbalanced transactions distinguished. M19's stepping-stone amount commitment in aevor-crypto was removed (mismatched generators) — one confidential-amount commitment, coherent with its range proof.
 > **Status (Milestone 19): commitment layer REAL; range proof outstanding.** Real EC Pedersen commitments (`value·G + blinding·H` over Ristretto) with homomorphic add/sub + a real confidential-balance check now live in `aevor_crypto::proofs::pedersen`; the crate's former hash-based (fake) Pedersen now delegates to this one primitive (no duplicate logic). Outstanding: a full **Bulletproofs range proof** (amount ∈ [0, 2^n)) via the vetted `bulletproofs` crate — a focused follow-on.
 **Files:** `proving/mod.rs:35`, `plonk/mod.rs`, `halo2/mod.rs:32`, plus STARK/Bulletproofs/Groth16 modules.
@@ -173,6 +174,7 @@ The codebase has **no abandoned-work markers**. Every simulation is deliberate a
 ---
 
 ### B10 · Client transport (HTTP / gRPC / WebSocket) — `aevor-client`
+> **Status (Milestone 123): DONE.** Sending, waiting for the outcome, queries and WebSocket subscriptions all work over real connections; the unconnected client types are removed.
 > **Status (Milestone 12): client submission/query path DONE over a `NodeConnection` seam** (`aevor_client::exec::Client` + `EngineConnection`); a client builds/signs/submits transactions of any scheme and queries objects with **verified Merkle proofs**. **Remaining:** the real socket transport (HTTP/gRPC/QUIC) implementing `NodeConnection`, and status/finality polling.
 **Files:** `query/mod.rs:125,140,155`, `transaction/mod.rs:92–96`, `subscription/mod.rs:104,115`.
 **Current behavior — most significant *integration* gap:** every client method is fully structured but the transport is not wired. Query/transaction methods return `ClientError::ConnectionFailed { reason: "not yet connected" }`; the subscription client returns `"WebSocket transport not yet wired"`. Polling logic (`TransactionPoller::wait_for_finality`), endpoint handling, and status state-machine are all real and correct.

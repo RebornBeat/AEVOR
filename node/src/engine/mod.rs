@@ -35,7 +35,7 @@ use aevor_vm::context::BlockContext;
 use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_dag::dependency::ReadWriteSet;
-use aevor_dag::macro_dag::{BlockOrdering, LaneAssignment};
+use aevor_dag::macro_dag::LaneAssignment;
 use aevor_execution::composed::ComposedExecutor;
 use aevor_storage::backend::{BackendConfig, LogBackend};
 use aevor_storage::merkle::MerkleProver;
@@ -288,17 +288,6 @@ pub struct NodeEngine {
     /// the settlement ledger — the abuse guard is that a sender who cannot cover
     /// its transaction's maximum fee is rejected before execution.
     balances: std::collections::HashMap<Address, Amount>,
-    /// The block height each transaction hash was genuinely included at
-    /// (Subject 2, §17.197) — the single-node-honest piece of "confirmation
-    /// tracking": *inclusion* is something this node can answer for real.
-    /// Full confirmation *against the four security levels* would need
-    /// knowing how many OTHER validators have also attested to this
-    /// transaction, which requires real peer-to-peer sync — confirmed not
-    /// to exist yet (Subject 3's own documented gap; `node::transport::
-    /// InMemoryNet` is explicitly test-only, "models the logic of
-    /// exchange, not the wire"). This field is the honest foundation that
-    /// full tracking would build on, not a stand-in that pretends to be it.
-    tx_heights: std::collections::HashMap<Hash256, u64>,
     /// Registered TEE service providers and their allocations (`z12`,
     /// §17.200) — wires `aevor_tee::service::TeeServiceAllocator`, which
     /// already existed and was already real and tested, into the node
@@ -479,6 +468,8 @@ pub struct NodeEngine {
     punished: std::collections::BTreeSet<([u8; 32], [u8; 32])>,
     /// Accepted transactions of the last batch, in commitment order.
     last_included: Vec<Hash256>,
+    /// Transactions of the last batch that failed.
+    last_failed: Vec<Hash256>,
     /// Contract events of the lane last built: transaction, topic, data.
     last_events: Vec<(Hash256, u64, u64)>,
     /// Hardware roots of trust for verifying peers' code-identity
@@ -939,9 +930,10 @@ impl LaneBlock {
     }
 }
 
-/// The transfers accepted in one batch.
+/// Transactions of one batch the engine carries out itself, without the VM:
+/// transfers, deployments and upgrades.
 #[derive(Default)]
-struct Transfers {
+struct Direct {
     accepted: Vec<(Hash256, Address)>,
     credits: Vec<(Address, u128)>,
     fees: u128,
@@ -1028,6 +1020,27 @@ pub fn software_measurement() -> Vec<u8> {
     h.finalize().0 .0.to_vec()
 }
 
+/// What a lane signs about its transactions: those that took effect, those that
+/// failed and the events, in order.
+fn transactions_commitment(included: &[Hash256], failed: &[Hash256], events: &[(Hash256, u64, u64)]) -> [u8; 32] {
+    let mut h = Blake3Hasher::new();
+    for hash in included {
+        h.update(&hash.0);
+    }
+    if !failed.is_empty() {
+        let mut f = Blake3Hasher::new();
+        f.update(b"aevor-lane-failed");
+        for hash in failed {
+            f.update(&hash.0);
+        }
+        h.update(&f.finalize().0 .0);
+    }
+    if let Some(digest) = events_digest(events) {
+        h.update(&digest);
+    }
+    h.finalize().0 .0
+}
+
 /// What a lane's transaction commitment ends with when its contracts emitted
 /// events, so nodes that do not execute the lane can record them.
 fn events_digest(events: &[(Hash256, u64, u64)]) -> Option<[u8; 32]> {
@@ -1067,7 +1080,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 11; // 11: only an object's owner may write it; contract calls take arguments
+pub const PROTOCOL_RULES_VERSION: u32 = 12; // 12: a lane commits to deployments and failures; code pays a fee
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -2286,7 +2299,6 @@ impl NodeEngine {
             ),
             validator_reward: Self::load_state_blob(&reserved_blobs, b"validator_reward").unwrap_or(Amount::ZERO),
             balances: Self::load_state_blob(&reserved_blobs, b"balances").unwrap_or_default(),
-            tx_heights: std::collections::HashMap::new(),
             tee_allocator: Self::load_state_blob(&reserved_blobs, b"tee_allocator")
                 .unwrap_or_else(aevor_tee::service::TeeServiceAllocator::new),
             stakes: Self::load_state_blob(&reserved_blobs, b"stakes").unwrap_or_default(),
@@ -2362,6 +2374,7 @@ impl NodeEngine {
             position: None,
             punished: Self::load_state_blob(&reserved_blobs, b"punished").unwrap_or_default(),
             last_included: Vec::new(),
+            last_failed: Vec::new(),
             last_events: Vec::new(),
             trust_roots: Self::load_state_blob(&reserved_blobs, b"trust_roots").unwrap_or_default(),
             slashing_history: Self::load_state_blob(&reserved_blobs, b"slashing_history").unwrap_or_default(),
@@ -2896,15 +2909,27 @@ impl NodeEngine {
         }
     }
 
-    /// Record which height each of these transactions was genuinely
-    /// included at (Subject 2, §17.197) — called alongside
-    /// `publish_tx_confirmed`, using the exact same `tx_senders` data,
-    /// right after `self.height` advances to the value these transactions
-    /// actually landed at.
-    fn record_tx_heights(&mut self, tx_senders: &[(Hash256, Address)]) {
-        for (hash, _sender) in tx_senders {
-            self.tx_heights.insert(*hash, self.height);
+    /// Remember what became of these transactions, for anyone who asks.
+    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = Hash256>, succeeded: bool) {
+        let outcome = aevor_core::transaction::TransactionOutcome { height: self.height, succeeded };
+        for hash in txs {
+            Self::persist_state_blob(&mut self.executor, &Self::outcome_purpose(hash), &outcome);
         }
+    }
+
+    /// What the block at `height` contains, if this node applied it.
+    #[must_use]
+    pub fn block(&self, height: u64) -> Option<aevor_client::transport::BlockSummary> {
+        let data = self.executor.metadata_object(&Self::block_purpose(height)).ok().flatten()?;
+        bincode::deserialize(&data).ok()
+    }
+
+    fn block_purpose(height: u64) -> Vec<u8> {
+        [b"block:".as_slice(), &height.to_le_bytes()].concat()
+    }
+
+    fn outcome_purpose(hash: Hash256) -> Vec<u8> {
+        [b"outcome:".as_slice(), &hash.0].concat()
     }
 
     /// Persist the current height to durable storage (§17.206) — call
@@ -3142,14 +3167,17 @@ impl NodeEngine {
         reserved.get(&Self::derive_state_blob_object_id(purpose)).and_then(|data| bincode::deserialize(data).ok())
     }
 
-    /// The height a transaction was genuinely included at, if this node
-    /// has seen it (Subject 2, §17.197) — `None` if this node never
-    /// processed it, which is not necessarily "it doesn't exist": without
-    /// peer-to-peer sync (Subject 3's own documented gap), a different
-    /// validator's inclusion of it wouldn't be visible here.
+    /// What became of a transaction, or `None` if no round has processed it.
+    #[must_use]
+    pub fn transaction_outcome(&self, hash: Hash256) -> Option<aevor_core::transaction::TransactionOutcome> {
+        let data = self.executor.metadata_object(&Self::outcome_purpose(hash)).ok().flatten()?;
+        bincode::deserialize(&data).ok()
+    }
+
+    /// The height at which a transaction took effect.
     #[must_use]
     pub fn transaction_height(&self, hash: Hash256) -> Option<u64> {
-        self.tx_heights.get(&hash).copied()
+        self.transaction_outcome(hash).filter(|o| o.succeeded).map(|o| o.height)
     }
 
     /// Register a real, signature-verified TEE service provider capability
@@ -3964,9 +3992,9 @@ impl NodeEngine {
     /// intrinsic fee and record a credit for the recipient (the payload, 32
     /// bytes). Malformed or unaffordable transfers are dropped. Returns the
     /// other transactions unchanged.
-    fn apply_transfer_transactions(&mut self, txs: Vec<SignedTransaction>) -> (Vec<SignedTransaction>, Transfers) {
+    fn apply_transfer_transactions(&mut self, txs: Vec<SignedTransaction>) -> (Vec<SignedTransaction>, Direct) {
         let mut passthrough = Vec::with_capacity(txs.len());
-        let mut transfers = Transfers::default();
+        let mut direct = Direct::default();
         let base_fee = self.current_base_fee();
         for tx in txs {
             if tx.transaction.tx_type != aevor_core::transaction::TransactionType::Transfer {
@@ -3984,15 +4012,31 @@ impl NodeEngine {
             if !self.debit(sender, Amount::from_nano(total)) {
                 continue;
             }
-            transfers.fees = transfers.fees.saturating_add(fee);
-            transfers.credits.push((Address::from_bytes(recipient), amount.0));
-            transfers.accepted.push((tx.transaction.hash, sender));
+            direct.fees = direct.fees.saturating_add(fee);
+            direct.credits.push((Address::from_bytes(recipient), amount.0));
+            direct.accepted.push((tx.transaction.hash, sender));
         }
-        if transfers.fees > 0 {
-            self.validator_reward = self.validator_reward.saturating_add(Amount::from_nano(transfers.fees));
-            Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
+        (passthrough, direct)
+    }
+
+    /// Take the fee of a deployment or upgrade, which grows with the size of the
+    /// code. `None` if its sender cannot or will not pay it.
+    fn charge_for_code(&mut self, tx: &SignedTransaction) -> Option<u128> {
+        if self.costs_too_much(tx) {
+            return None;
         }
-        (passthrough, transfers)
+        let fee = u128::from(Self::tx_intrinsic_gas(tx)).saturating_mul(u128::from(self.current_base_fee()));
+        self.debit(tx.sender(), Amount::from_nano(fee)).then_some(fee)
+    }
+
+    /// Record a paid deployment or upgrade, or give the fee back if it failed.
+    fn settle_code(&mut self, tx: &SignedTransaction, fee: u128, written: bool, direct: &mut Direct) {
+        if written {
+            direct.fees = direct.fees.saturating_add(fee);
+            direct.accepted.push((tx.transaction.hash, tx.sender()));
+        } else {
+            self.apply_credits(&[(tx.sender(), fee)]);
+        }
     }
 
     /// Add received amounts to the accounts this validator stores.
@@ -4597,7 +4641,7 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
+        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| *h), true);
         let state_root = self.state.root();
 
         // 4. Compute the block hash committing to height, state root, and txs.
@@ -4843,6 +4887,7 @@ impl NodeEngine {
     fn apply_deploy_transactions(
         &mut self,
         txs: Vec<SignedTransaction>,
+        direct: &mut Direct,
     ) -> (Vec<SignedTransaction>, Vec<(Hash256, DeployTxResult)>) {
         let mut passthrough = Vec::with_capacity(txs.len());
         let mut deploy_results = Vec::new();
@@ -4874,7 +4919,13 @@ impl NodeEngine {
             hasher.update(&sender.0);
             hasher.update(&tx.transaction.nonce.0.to_be_bytes());
             let address = Address(hasher.finalize().0 .0);
-            match self.executor.deploy_contract_code(address, &tx.transaction.payload, sender) {
+            let Some(fee) = self.charge_for_code(&tx) else {
+                deploy_results.push((hash, DeployTxResult::Rejected));
+                continue;
+            };
+            let written = self.executor.deploy_contract_code(address, &tx.transaction.payload, sender);
+            self.settle_code(&tx, fee, written.is_ok(), direct);
+            match written {
                 Ok(()) => deploy_results.push((hash, DeployTxResult::Accepted { address })),
                 Err(_) => deploy_results.push((hash, DeployTxResult::Rejected)),
             }
@@ -4899,6 +4950,7 @@ impl NodeEngine {
     fn apply_upgrade_transactions(
         &mut self,
         txs: Vec<SignedTransaction>,
+        direct: &mut Direct,
     ) -> (Vec<SignedTransaction>, Vec<(Hash256, UpgradeTxResult)>) {
         let mut passthrough = Vec::with_capacity(txs.len());
         let mut upgrade_results = Vec::new();
@@ -4929,7 +4981,13 @@ impl NodeEngine {
                 upgrade_results.push((hash, UpgradeTxResult::Rejected));
                 continue;
             }
-            match self.executor.upgrade_contract_code(target_address, &new_bytecode, sender) {
+            let Some(fee) = self.charge_for_code(&tx) else {
+                upgrade_results.push((hash, UpgradeTxResult::Rejected));
+                continue;
+            };
+            let written = self.executor.upgrade_contract_code(target_address, &new_bytecode, sender);
+            self.settle_code(&tx, fee, written.is_ok(), direct);
+            match written {
                 Ok(()) => upgrade_results.push((hash, UpgradeTxResult::Accepted { address: target_address })),
                 Err(_) => upgrade_results.push((hash, UpgradeTxResult::Rejected)),
             }
@@ -5132,8 +5190,12 @@ impl NodeEngine {
     /// claim — the same reason `stake_commitment`/`delegation_commitment`
     /// are independently recomputed rather than merely checked for
     /// presence.
-    fn check_and_apply_nonces(&mut self, txs: Vec<SignedTransaction>) -> (Vec<SignedTransaction>, Vec<(Address, u64)>) {
+    fn check_and_apply_nonces(
+        &mut self,
+        txs: Vec<SignedTransaction>,
+    ) -> (Vec<SignedTransaction>, Vec<(Address, u64)>, Vec<Hash256>) {
         let mut survivors = Vec::with_capacity(txs.len());
+        let mut attempted = Vec::with_capacity(txs.len());
         let mut deltas: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
         for tx in txs {
             if !verify_transaction(&tx) {
@@ -5147,6 +5209,7 @@ impl NodeEngine {
                 Some(last) if nonce <= last => {} // genuine replay — dropped, not pushed to survivors
                 _ => {
                     deltas.insert(sender, nonce);
+                    attempted.push(tx.transaction.hash);
                     survivors.push(tx);
                 }
             }
@@ -5159,7 +5222,7 @@ impl NodeEngine {
         }
         let mut delta_vec: Vec<(Address, u64)> = deltas.into_iter().collect();
         delta_vec.sort_by_key(|(addr, _)| addr.0);
-        (survivors, delta_vec)
+        (survivors, delta_vec, attempted)
     }
 
     /// Produce a real, PoU-attested state transition from `txs`: real nonce
@@ -5215,7 +5278,7 @@ impl NodeEngine {
         // transactions — bypassing its own mempool entirely — had no
         // nonce enforcement here at all, and neither did a verifying
         // validator, since nonces were never part of the attested state.
-        let (txs, nonces) = self.check_and_apply_nonces(txs);
+        let (txs, nonces, attempted) = self.check_and_apply_nonces(txs);
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must
@@ -5223,16 +5286,20 @@ impl NodeEngine {
         let (txs, staking_results) = self.apply_staking_transactions(txs);
         // Value transfers: handled here like staking, after it so a sender
         // cannot spend what it has just staked.
-        let (txs, transfers) = self.apply_transfer_transactions(txs);
+        let (txs, mut direct) = self.apply_transfer_transactions(txs);
         // Real program deployment as a transaction type (Subject 6 / WU-23,
         // s6.4) — the same "handled before, not inside" shape staking
         // already has, for the same reason: a deploy transaction is data to
         // be written, not a program to execute.
-        let (txs, deploy_results) = self.apply_deploy_transactions(txs);
+        let (txs, deploy_results) = self.apply_deploy_transactions(txs, &mut direct);
         // Real contract upgrades (WU-08 v6.1/v6.2, §17.186) — same shape as
         // Deploy, for the same reason: an upgrade writes bytecode rather
         // than executing any of its own.
-        let (txs, upgrade_results) = self.apply_upgrade_transactions(txs);
+        let (txs, upgrade_results) = self.apply_upgrade_transactions(txs, &mut direct);
+        if direct.fees > 0 {
+            self.validator_reward = self.validator_reward.saturating_add(Amount::from_nano(direct.fees));
+            Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
+        }
         // Same abuse guard + per-sender fee metadata as the plain block path.
         // Shard-aware execution: a sharded validator executes only the
         // transactions it coordinates (monolithic executes all).
@@ -5340,13 +5407,13 @@ impl NodeEngine {
                 balances_by_addr.insert(*addr, self.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
             }
         }
-        for (_, sender) in &transfers.accepted {
+        for (_, sender) in &direct.accepted {
             balances_by_addr.insert(*sender, self.balance_of(*sender).0);
         }
         let mut balances: Vec<(Address, u128)> = balances_by_addr.into_iter().collect();
         balances.sort_unstable_by_key(|(a, _)| a.0);
-        let credits = transfers.credits;
-        let settled = block_fee.0.saturating_add(transfers.fees);
+        let credits = direct.credits;
+        let settled = block_fee.0.saturating_add(direct.fees);
         // C-21: entries created this batch only (see the snapshot's own doc
         // at function entry for why a length-based diff is safe here).
         let unbondings: Vec<(Address, u128, u64)> = self.unbonding[pre_batch_unbonding_len..]
@@ -5364,46 +5431,25 @@ impl NodeEngine {
         }
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
-        self.record_tx_heights(&transfers.accepted);
-        let staking_included: Vec<(Hash256, Address)> = staking_results
-            .iter()
-            .filter_map(|(hash, result)| match result {
-                StakingTxResult::Accepted { addr, .. } => Some((*hash, *addr)),
-                _ => None,
-            })
-            .collect();
-        self.record_tx_heights(&staking_included);
         let state_root = self.state.root();
 
-        let mut txh = Blake3Hasher::new();
-        for h in &applied.tx_hashes {
-            txh.update(&h.0);
-        }
-        // Staking transactions bypassed `verify_execute_commit` (§17.159) but
-        // are still real, accepted-or-rejected content of this block, so
-        // their hashes are folded into the same commitment — a verifier
-        // that only saw `applied.tx_hashes` would be attesting to an
-        // incomplete transaction set.
-        let staking_tx_hashes: Vec<Hash256> = staking_results.iter().map(|(h, _)| *h).collect();
-        for h in &staking_tx_hashes {
-            txh.update(&h.0);
-        }
-        for (h, _) in &transfers.accepted {
-            txh.update(&h.0);
-        }
-        if let Some(digest) = events_digest(&applied.emitted_events) {
-            txh.update(&digest);
-        }
-        let tx_commitment = txh.finalize().0;
-        self.last_events.clone_from(&applied.emitted_events);
-        self.last_included = applied
+        // Everything the lane did is committed to: what took effect, what
+        // failed (its nonce is used up all the same) and the events.
+        let included: Vec<Hash256> = applied
             .tx_hashes
             .iter()
-            .chain(&staking_tx_hashes)
             .copied()
-            .chain(transfers.accepted.iter().map(|(h, _)| *h))
+            .chain(staking_results.iter().filter(|(_, r)| matches!(r, StakingTxResult::Accepted { .. })).map(|(h, _)| *h))
+            .chain(direct.accepted.iter().map(|(h, _)| *h))
             .collect();
+        let done: std::collections::HashSet<Hash256> = included.iter().copied().collect();
+        let failed: Vec<Hash256> = attempted.into_iter().filter(|h| !done.contains(h)).collect();
+        self.record_outcomes(included.iter().copied(), true);
+        self.record_outcomes(failed.iter().copied(), false);
+        let tx_commitment = Hash256(transactions_commitment(&included, &failed, &applied.emitted_events));
+        self.last_events.clone_from(&applied.emitted_events);
+        self.last_included = included;
+        self.last_failed = failed;
         let balance_commitment = StateDelta::balance_commitment(&balances, &credits);
 
         // §17.159: real staking dispatch — every address whose stake
@@ -5513,10 +5559,7 @@ impl NodeEngine {
         let mut hasher = Blake3Hasher::new();
         hasher.update(&self.height.to_le_bytes());
         hasher.update(&state_root.0 .0);
-        for h in &applied.tx_hashes {
-            hasher.update(&h.0);
-        }
-        for h in &staking_tx_hashes {
+        for h in &self.last_included {
             hasher.update(&h.0);
         }
         let block_hash: BlockHash = hasher.finalize().0;
@@ -6117,13 +6160,10 @@ impl NodeEngine {
             }
         }
 
-        // 3. Deterministic leaderless ordering by each lane's canonical hash
-        //    (its tx_commitment), via the macro-DAG ordering primitive.
-        let hashes: Vec<BlockHash> =
-            lanes.iter().map(|l| Hash256(l.attestation.tx_commitment)).collect();
-        let ordering = BlockOrdering::deterministic(&hashes);
-        let lane_by_hash: std::collections::HashMap<[u8; 32], &LaneBlock> =
-            lanes.iter().map(|l| (l.attestation.tx_commitment, l)).collect();
+        // 3. The same order on every validator: by transaction commitment, then
+        //    by producer, since lanes without transactions share a commitment.
+        let mut ordering: Vec<&LaneBlock> = lanes.iter().collect();
+        ordering.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
 
         // 4. Apply each lane's delta in the deterministic order. Object writes
         //    reproduce the state root; balance changes are checked against the
@@ -6144,10 +6184,7 @@ impl NodeEngine {
         // write — the same reason `apply_foreign_lanes` checks against an
         // incrementally-built set rather than a precomputed one.
         let mut writes_seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
-        for h in &ordering.ordered_blocks {
-            let lane = lane_by_hash
-                .get(&h.0)
-                .expect("every ordered hash maps to a submitted lane");
+        for lane in ordering {
             if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits)
                 != lane.attestation.balance_commitment
             {
@@ -7333,8 +7370,12 @@ impl NodeConnection for EngineConnection<'_> {
     fn transaction_status(
         &self,
         hash: aevor_core::primitives::Hash256,
-    ) -> aevor_client::ClientResult<Option<u64>> {
-        Ok(self.engine.transaction_height(hash))
+    ) -> aevor_client::ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
+        Ok(self.engine.transaction_outcome(hash))
+    }
+
+    fn block(&self, height: u64) -> aevor_client::ClientResult<Option<aevor_client::transport::BlockSummary>> {
+        Ok(self.engine.block(height))
     }
 
     fn events_for_transaction(
@@ -9276,7 +9317,7 @@ mod event_pipeline_tests {
         let event = rx.try_recv().expect("a BlockFinalized event must have been published");
         match event {
             Event::BlockFinalized { height, .. } => assert_eq!(height, before_height + 1, "the event must carry the REAL new height, not a placeholder"),
-            other @ Event::TxConfirmed { .. } => panic!("expected BlockFinalized, got {other:?}"),
+            other => panic!("expected BlockFinalized, got {other:?}"),
         }
     }
 
@@ -9312,6 +9353,7 @@ mod event_pipeline_tests {
             match event {
                 Event::BlockFinalized { .. } => saw_block = true,
                 Event::TxConfirmed { .. } => saw_tx = true,
+                Event::TxFailed { .. } => panic!("nothing failed"),
             }
         }
         assert!(saw_block && saw_tx, "produce_attested_batch must publish both event kinds too, not only process_block");

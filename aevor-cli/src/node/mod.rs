@@ -10,18 +10,12 @@ pub struct StartArgs {
     /// The node's config file.
     #[arg(long)] pub node_config: Option<std::path::PathBuf>,
 }
-#[derive(Debug, Serialize, Deserialize, Parser)]
-pub struct StopArgs { #[arg(long)] pub force: bool }
-#[derive(Debug, Serialize, Deserialize, Parser)]
-pub struct StatusArgs { #[arg(long, default_value = "human")] pub output: String }
-#[derive(Debug, Serialize, Deserialize, Parser)]
-pub struct UpgradeArgs { #[arg(long)] pub version: Option<String> }
-
-pub struct NodeRunner;
-
 #[derive(Debug, Subcommand)]
 pub enum NodeCommand {
-    Start(StartArgs), Stop(StopArgs), Status(StatusArgs), Restart, Upgrade(UpgradeArgs),
+    /// Run a node in the foreground. Stop it with Ctrl-C or your service manager.
+    Start(StartArgs),
+    /// The node's chain, height and ledger.
+    Status,
 }
 impl NodeCommand {
     /// Execute this node command.
@@ -31,11 +25,7 @@ impl NodeCommand {
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
         match self {
             Self::Start(args) => start(args),
-            Self::Status(_) => crate::status::StatusCommand::Node.run(ctx, output),
-            // The node runs in the foreground of whatever started it.
-            Self::Stop(_) | Self::Restart | Self::Upgrade(_) => Err(crate::CliError::NotImplemented {
-                command: "node stop/restart/upgrade (stop the node with Ctrl-C or your service manager)".to_string(),
-            }),
+            Self::Status => crate::status::StatusCommand::Node.run(ctx, output),
         }
     }
 }
@@ -73,19 +63,5 @@ mod tests {
         let args = StartArgs { mode: "full".into(), key_file: None, node_config: None };
         assert_eq!(args.mode, "full");
         assert!(args.key_file.is_none());
-    }
-
-    #[test]
-    fn stop_args_force_flag() {
-        let args = StopArgs { force: false };
-        assert!(!args.force);
-    }
-
-    #[test]
-    fn upgrade_args_optional_version() {
-        let args = UpgradeArgs { version: Some("2.0.0".into()) };
-        assert_eq!(args.version.as_deref(), Some("2.0.0"));
-        let no_ver = UpgradeArgs { version: None };
-        assert!(no_ver.version.is_none());
     }
 }

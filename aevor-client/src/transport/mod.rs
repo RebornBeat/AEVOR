@@ -237,6 +237,30 @@ pub struct NodeStatusReply {
     pub tee_platform: Option<String>,
 }
 
+/// What a block contains.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockSummary {
+    /// Its height.
+    pub height: u64,
+    /// Its hash.
+    pub block_hash: aevor_core::primitives::Hash256,
+    /// The root of the state after it.
+    pub state_root: aevor_core::primitives::Hash256,
+    /// Its transactions, by lane.
+    pub transactions: Vec<BlockTransaction>,
+}
+
+/// A transaction in a [`BlockSummary`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockTransaction {
+    /// Its hash.
+    pub hash: aevor_core::primitives::Hash256,
+    /// Who signed it.
+    pub sender: aevor_core::primitives::Address,
+    /// Whether it took effect.
+    pub succeeded: bool,
+}
+
 /// A request from a client to a node.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
@@ -279,6 +303,8 @@ pub enum NodeRequest {
     ListValidators,
     /// The node's own view of the chain.
     NodeStatus,
+    /// What the block at this height contains.
+    Block(u64),
     /// Real, verified slashing evidence submission (§17.156) — the wire
     /// protocol on top of `NodeEngine::submit_verified_slashing_evidence`
     /// (§17.155). Reuses `aevor_consensus::slashing::SlashingEvidence`
@@ -299,9 +325,8 @@ pub enum NodeResponse {
     /// An account's current real balance — zero if never funded, matching
     /// `NodeEngine::balance_of`'s own semantics exactly.
     Balance(aevor_core::primitives::Amount),
-    /// The height a transaction was included at, or `None` if this node
-    /// never processed it.
-    TransactionStatus(Option<u64>),
+    /// What became of a transaction, or `None` if no round has processed it.
+    TransactionStatus(Option<aevor_core::transaction::TransactionOutcome>),
     /// A transaction's real emitted events, or `None` if this node has
     /// none on record for it (§17.214/WU-26 `ea3`).
     TransactionEvents(Option<Vec<(u64, u64)>>),
@@ -320,6 +345,8 @@ pub enum NodeResponse {
     ListValidators(Vec<ValidatorStatusReply>),
     /// The node's own view of the chain.
     NodeStatus(NodeStatusReply),
+    /// A block, or `None` if the node does not have it.
+    Block(Option<BlockSummary>),
     /// Result of a slash report — the real, applied penalties, only present
     /// when the evidence genuinely verified.
     SlashReport(Vec<aevor_consensus::slashing::SlashingPenalty>),
@@ -535,13 +562,21 @@ impl NodeConnection for TcpNodeConnection {
         }
     }
 
-    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
         match self.round_trip(&NodeRequest::TransactionStatus(hash))? {
             NodeResponse::TransactionStatus(height) => Ok(height),
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse {
                 reason: format!("unexpected {other:?} response to transaction status query"),
             }),
+        }
+    }
+
+    fn block(&self, height: u64) -> ClientResult<Option<BlockSummary>> {
+        match self.round_trip(&NodeRequest::Block(height))? {
+            NodeResponse::Block(block) => Ok(block),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to block query") }),
         }
     }
 

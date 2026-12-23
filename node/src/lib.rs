@@ -159,10 +159,7 @@ pub mod prelude {
         GracefulShutdown, ShutdownReason, ShutdownSequence, ShutdownTimeout,
         StatePreservation,
     };
-    pub use crate::config::{
-        NodeConfig, ValidatorConfig, FullNodeConfig, ArchiveConfig,
-        LightNodeConfig,
-    };
+    pub use crate::config::NodeConfig;
     pub use crate::health::{
         HealthChecker, HealthStatus, SubsystemHealth, ReadinessProbe,
         LivenessProbe,

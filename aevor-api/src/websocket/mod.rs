@@ -1,28 +1,13 @@
-//! WebSocket API server for live feeds (§17.145/q4).
+//! Live events over WebSocket.
 //!
-//! # What is real here, and what genuinely is not — stated precisely
-//!
-//! **Real**: the WebSocket transport itself. A client connects to `/ws`,
-//! sends a [`SubscriptionFilter`] as its first message, and receives every
-//! matching [`Event`] published to this server's [`EventBus`] for the
-//! lifetime of the connection — genuine `axum` WebSocket upgrade handling,
-//! genuine filter matching, genuine delivery via a real
-//! `tokio::sync::broadcast` channel, gated by the same auth middleware
-//! REST and gRPC already use.
-//!
-//! **Not real, and not pretended to be**: the *event source*. Nothing in
-//! `node::engine` currently calls anything that would reach
-//! [`EventBus::publish`] — no block-finalized hook, no transaction-confirmed
-//! hook. Confirmed by direct search: zero references to any event-bus type
-//! anywhere in `node/`. Building that cross-crate pipeline (a real node
-//! emitting events that reach this bus) is a genuinely separate, larger
-//! piece — this module's [`EventBus::publish`] is the honest hook point
-//! for it, not a claim that it already happens.
+//! A client connects to `/ws` and sends a [`SubscriptionFilter`] as JSON. From
+//! then on it receives every matching [`Event`]. It may send more filters on the
+//! same connection. The events come from the node, which [`follow_node`] asks
+//! for each new block.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug)]
 pub struct WsConfig {
@@ -39,58 +24,7 @@ pub struct WsConfig {
     pub tls_key: Option<std::path::PathBuf>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SubscriptionFilter { pub event_types: Vec<String>, pub addresses: Vec<String> }
-
-pub struct Subscription { pub id: String, pub filter: SubscriptionFilter }
-
-/// A real, typed event this server can publish and deliver to matching
-/// subscribers. Deliberately narrow for now (the two event types an initial
-/// real node→client pipeline would need first) — adding a new kind of event
-/// is a new enum variant plus a `type_name()` arm, not a redesign.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type")]
-pub enum Event {
-    /// A block reached finality.
-    BlockFinalized { height: u64, state_root_hex: String },
-    /// A specific transaction was confirmed, optionally associated with an
-    /// address (its sender) for address-filtered delivery.
-    TxConfirmed { tx_hash_hex: String, address_hex: Option<String> },
-}
-
-impl Event {
-    #[must_use]
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Event::BlockFinalized { .. } => "BlockFinalized",
-            Event::TxConfirmed { .. } => "TxConfirmed",
-        }
-    }
-
-    /// Does this event satisfy `filter`?
-    ///
-    /// `event_types` empty means "every type"; non-empty means "only these
-    /// named types" (matching [`Self::type_name`]). `addresses` empty means
-    /// "no address filter"; non-empty means the event must be associated
-    /// with one of the given addresses — an event with no associated
-    /// address (like `BlockFinalized`) never matches a non-empty address
-    /// filter, since an address-scoped subscriber is asking for events
-    /// relevant to specific addresses, not the network's general activity.
-    #[must_use]
-    pub fn matches(&self, filter: &SubscriptionFilter) -> bool {
-        let type_ok = filter.event_types.is_empty()
-            || filter.event_types.iter().any(|t| t == self.type_name());
-        let addr_ok = if filter.addresses.is_empty() {
-            true
-        } else {
-            match self {
-                Event::TxConfirmed { address_hex: Some(a), .. } => filter.addresses.iter().any(|f| f == a),
-                _ => false,
-            }
-        };
-        type_ok && addr_ok
-    }
-}
+pub use aevor_client::subscription::{Event, SubscriptionFilter};
 
 /// A real, in-process broadcast of [`Event`]s to every current subscriber.
 /// Backed by `tokio::sync::broadcast` — cheap to clone (an `Arc` internally),
@@ -112,9 +46,7 @@ impl EventBus {
         Self { sender }
     }
 
-    /// Publish an event to every current subscriber. The hook point a real
-    /// node→client event pipeline would call — see the module docs for why
-    /// nothing calls it yet.
+    /// Publish an event to every current subscriber.
     pub fn publish(&self, event: Event) {
         // Err only means "zero receivers currently connected" — not a
         // failure; there is nothing to deliver to, which is fine.
@@ -140,32 +72,57 @@ impl Default for EventBus {
     }
 }
 
-/// Per-network event buses (§17.157) — WebSocket events are *pushed*, not
-/// requested, so multi-network routing here can't reuse REST/gRPC's
-/// request-forwarding pattern (§17.144/q7's second transport): there is no
-/// single "the request" to route, only an open, standing subscription. Each
-/// configured network gets its own, fully real, independently-functioning
-/// [`EventBus`] — subscribing, filter-matching, and delivery all genuinely
-/// work for every network's bus, exactly as they always have for the
-/// primary one.
-///
-/// # What this does NOT yet do — stated honestly
-/// A non-primary network's bus is real and addressable but starts, and
-/// stays, empty unless something explicitly calls [`EventBus::publish`] on
-/// it. There is no cross-node event-*forwarding* pipeline yet — no
-/// mechanism that reaches out to a remote network and relays its events
-/// into the local bus for it. This is the same "real primitive, not yet
-/// automatically fed" shape §17.147/150 already used for genesis and
-/// staking configuration before those were wired up — the infrastructure
-/// this increment builds is exactly what such a forwarding pipeline would
-/// need to publish into, once it exists.
+/// Publish everything that happens on a node, starting from now, until the bus
+/// is gone. Blocks its thread. After losing the node it carries on where it
+/// stopped.
+pub fn follow_node(node: &aevor_client::transport::TcpNodeConnection, bus: &std::sync::Weak<EventBus>) {
+    use aevor_client::exec::NodeConnection;
+    let mut next: Option<u64> = None;
+    let mut reachable = true;
+    while let Some(bus) = bus.upgrade() {
+        let step = node.node_status().and_then(|status| {
+            let from = *next.get_or_insert(status.height + 1);
+            for height in from..=status.height {
+                let Some(block) = node.block(height)? else { break };
+                publish_block(&bus, &block);
+                next = Some(height + 1);
+            }
+            Ok(())
+        });
+        match step {
+            Ok(()) => reachable = true,
+            Err(error) => {
+                if std::mem::take(&mut reachable) {
+                    tracing::warn!(%error, "cannot reach the node for live events; trying again");
+                }
+            }
+        }
+        drop(bus);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+fn publish_block(bus: &EventBus, block: &aevor_client::transport::BlockSummary) {
+    for tx in &block.transactions {
+        let (tx_hash_hex, address_hex) = (hex::encode(tx.hash.0), Some(hex::encode(tx.sender.0)));
+        bus.publish(if tx.succeeded {
+            Event::TxConfirmed { tx_hash_hex, address_hex }
+        } else {
+            Event::TxFailed { tx_hash_hex, address_hex }
+        });
+    }
+    bus.publish(Event::BlockFinalized { height: block.height, state_root_hex: hex::encode(block.state_root.0) });
+}
+
+/// One [`EventBus`] per configured network.
 struct NetworkBuses {
+    max_filters: usize,
     primary: Arc<EventBus>,
     others: std::sync::Mutex<std::collections::HashMap<aevor_client::multi_network::NetworkId, Arc<EventBus>>>,
 }
 impl NetworkBuses {
-    fn new() -> Self {
-        Self { primary: Arc::new(EventBus::new()), others: std::sync::Mutex::new(std::collections::HashMap::new()) }
+    fn new(max_filters: usize) -> Self {
+        Self { max_filters, primary: Arc::new(EventBus::new()), others: std::sync::Mutex::new(std::collections::HashMap::new()) }
     }
 
     /// The bus for a named network — the primary bus for an empty name
@@ -190,7 +147,8 @@ pub struct WsServer {
 
 impl WsServer {
     pub fn new(config: WsConfig, middleware: crate::middleware::MiddlewareStack, _router: crate::network_routing::MultiNetworkApi) -> Self {
-        Self { config, middleware, buses: Arc::new(NetworkBuses::new()) }
+        let buses = Arc::new(NetworkBuses::new(config.max_subscriptions_per_connection));
+        Self { config, middleware, buses }
     }
 
     /// The WebSocket server configuration.
@@ -199,13 +157,7 @@ impl WsServer {
     /// The socket address this WebSocket server binds to.
     pub fn listen_addr(&self) -> SocketAddr { self.config.listen_addr }
 
-    /// Maximum number of event subscriptions allowed per connection.
-    ///
-    /// Not yet enforced (§17.145 built one filter per connection, the real,
-    /// achievable increment now — multiple simultaneous subscriptions per
-    /// connection, where this limit would actually matter, is a further,
-    /// not-yet-built increment, stated honestly rather than silently
-    /// pretended to be already checked).
+    /// How many filters one connection may send.
     pub fn max_subscriptions_per_connection(&self) -> usize {
         self.config.max_subscriptions_per_connection
     }
@@ -297,7 +249,7 @@ async fn handle_ws_upgrade_primary(
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> axum::response::Response {
     let bus = buses.primary.clone();
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus))
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus, buses.max_filters))
 }
 
 async fn handle_ws_upgrade_for_network(
@@ -306,19 +258,19 @@ async fn handle_ws_upgrade_for_network(
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> axum::response::Response {
     let bus = buses.get_or_create(&network);
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus))
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus, buses.max_filters))
 }
 
 /// The real per-connection loop: read one subscription filter, then forward
 /// every matching bus event until the client disconnects or sends a close.
-async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc<EventBus>) {
+async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc<EventBus>, max_filters: usize) {
     use axum::extract::ws::Message;
     use futures::StreamExt;
 
     // First message must be a SubscriptionFilter; anything else (or
     // disconnection before sending one) ends the connection immediately —
     // there is nothing to deliver without a filter.
-    let filter = loop {
+    let mut filters = vec![loop {
         match socket.next().await {
             Some(Ok(Message::Text(text))) => match serde_json::from_str::<SubscriptionFilter>(&text) {
                 Ok(f) => break f,
@@ -332,14 +284,14 @@ async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc
             Some(Ok(Message::Close(_)) | Err(_)) | None => return,
             Some(Ok(_)) => {} // ignore ping/pong/binary before the filter arrives
         }
-    };
+    }];
 
     let mut receiver = bus.subscribe();
     loop {
         tokio::select! {
             event = receiver.recv() => {
                 match event {
-                    Ok(event) if event.matches(&filter) => {
+                    Ok(event) if filters.iter().any(|f| event.matches(f)) => {
                         let Ok(json) = serde_json::to_string(&event) else { continue };
                         if socket.send(Message::Text(json)).await.is_err() {
                             return; // client disconnected
@@ -352,7 +304,20 @@ async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return,
-                    _ => {} // ignore other client messages for now (no re-subscribe yet)
+                    Some(Ok(Message::Text(text))) => {
+                        let refused = match serde_json::from_str::<SubscriptionFilter>(&text) {
+                            Ok(_) if filters.len() >= max_filters => format!("at most {max_filters} filters per connection"),
+                            Ok(filter) => {
+                                filters.push(filter);
+                                continue;
+                            }
+                            Err(e) => format!("invalid subscription filter: {e}"),
+                        };
+                        if socket.send(Message::Text(serde_json::json!({ "error": refused }).to_string())).await.is_err() {
+                            return;
+                        }
+                    }
+                    Some(Ok(_)) => {}
                 }
             }
         }

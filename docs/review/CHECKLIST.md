@@ -110,18 +110,20 @@ They have **not** been reproduced on two real machines yet.
   defects in the hardware checks were found and fixed (`33` §7). ☐ Never run on real hardware. ☐ TrustZone
   and Keystone device calls need confirming on a machine. `[tee] minimum_versions` refuses old enclave
   versions on SGX and SEV-SNP. ☐ No certificate expiry, revocation or firmware (TCB) checks. ☐ Staking and slashing lanes still execute everywhere.
-- ☐ **P-2 Security levels on the live path** instead of two thirds for every round (`33` §2 P2, §3).
-- ☐ **P-3 Independent validator lanes instead of lockstep rounds** (`33` §3 step 1; `29` §2.1; `15` §2).
+- ☐ **P-2 Show dapps how many validators have confirmed a transaction** (the security level). Information only: it
+  never affects consensus (owner's decision 2026-12-23, `33` D3).
+- ☐ **P-3 Remove the Tendermint voting: independent validator lanes instead of lockstep rounds. NEXT** (steps in `33` §5; `33` §3 step 1; `29` §2.1; `15` §2).
 - ◐ **P-4 Non-equivocation** (`33` §4). Verifiers certify one lane per producer and height; double signing is
   reported and slashed once; rebuilding a node's state keeps what it signed. ☐ Guard inside the enclave, needed
   before low levels are safe.
 - ◐ **P-5 Lanes are certified by their own TEE platform's validators on the live path** (`29` §2.3; §17.230; R-06).
   Uncertified and conflicting lanes are left out and the chain goes on. ☐ A round still needs two thirds of all
-  validators online, until P-2 and P-3.
+  validators online, until P-3.
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
 - ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
   documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `33` §4).
-- ☐ **P-8 PoU attestation gate and security-level escalation on the live path** (`33` §2 D2–D4).
+- ☑ **P-8 Remove security-level escalation** (`SecurityLevelPolicy`, `with_escalation`): levels do not belong in
+  consensus (`33` D4). Supersedes w4, w18 and the escalation entries further down.
 - ◐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5). Double
   signing is slashed automatically. ☐ Frontier, audit, and slashing for bad evidence.
 - ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
@@ -137,12 +139,29 @@ They have **not** been reproduced on two real machines yet.
   code, just by declaring the write. Only the owner can write now; a contract owns what it creates; `SlotRead` and
   `SlotWrite` give each contract storage nobody else can plant values in; stored code carries a mark only a
   deployment writes (guide 3.06).
+- ☑ **R-35 One contract deployment, or one failed transaction, stopped the whole network.** The lane's commitment
+  left out deployments, upgrades and failed transactions, so such a lane looked empty; idle lanes share one
+  commitment, and applying the round looked lanes up by it and applied one of them several times. Found by running
+  a contract on four live nodes. A lane now commits to everything it did, including failures, and lanes are applied
+  in order without a lookup (`every_kind_of_transaction_and_every_failure_keeps_the_chain_going`). Rules version 12.
+- ☑ **R-36 Deployments and upgrades were free.** They now pay the ordinary fee, which grows with the code's size.
+- ☑ **R-37 A transaction's outcome was forgotten on restart, and failures were never reported.** Outcomes and block
+  summaries are stored; `aevor status transaction` says whether it succeeded, `aevor status block` and
+  `GET /block/{height}` show a block.
+- ☑ **R-38 WebSocket subscribers never received anything:** the API server's event source was connected to nothing.
+  It now follows the node; `aevor status watch` and `aevor_client::subscription` receive the events (guide 4.20).
+- ☑ **R-39 Code that only pretended to work:** client calls that always failed, and proof systems that returned empty
+  proofs or accepted anything. Replaced or removed; see the removal log (guide 09.xx).
+- ☑ **R-40 Commands and flags that could only fail or did nothing** are gone (`governance`, `network
+  subnet-create/bridge/peers`, `node stop/restart/upgrade`, `tee configure`, `aevor-node light`, `--enable-api`,
+  `--max-storage-gb`). `--tee-platform` now refuses to start on another platform. `aevor contract upgrade` was missing
+  and is added. On-chain governance, subnets, bridges and light nodes remain unbuilt.
 - ☑ **P-12 Congestion pricing on a networked node.** Each lane signs the fees it settled at the shared base fee, so
   every validator works out the same gas and the same next fee. The fee is stored and part of the ledger digest. A
   transaction's `max_gas_price` is now honoured (0 means any price); the CLI and faucet set twice the current fee.
 > Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
-- ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption (decision)
+- ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption
 - ☑ `max_validators` is enforced at start for genesis and scheduled sets (devnet preset now 16) · ☐ rc9 graduated policy (decision)
 - ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
 - ☐ Contract front-ends (Move vs Rust eDSL; decision) · z23–z26 contract↔TEE bridge, usage, billing, mesh

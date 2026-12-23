@@ -19,8 +19,7 @@
 //!    into an attestation that commits to *that* block, so the attestation
 //!    cannot be presented for a different one.
 //! 3. **Builds the finality gate** — a [`PouAttestationGate`] carrying the
-//!    operator's production/SVN policy and, where a value is involved, the
-//!    policy-derived security level (which the submitter cannot weaken).
+//!    operator's production and SVN policy.
 //!
 //! # Fails closed
 //!
@@ -31,7 +30,6 @@
 
 use aevor_config::tee::{PlatformPreference, TeeConfig};
 use aevor_consensus::pou::PouAttestationGate;
-use aevor_consensus::security_levels::SecurityLevelPolicy;
 use aevor_core::consensus::SecurityLevel;
 use aevor_core::primitives::{BlockHash, Hash256, ValidatorWeight};
 use aevor_core::tee::{AttestationReport, TeePlatform};
@@ -218,33 +216,6 @@ impl NodeTeeContext {
         gate
     }
 
-    /// Build the finality gate with the security level **derived from the
-    /// transaction value by policy** (the Security Level Accelerator).
-    ///
-    /// Returns the gate and the level the policy demanded, so the node can
-    /// surface an escalation rather than applying it silently.
-    #[must_use]
-    pub fn escalating_gate_for_block(
-        &self,
-        outcome: &BlockOutcome,
-        policy: &SecurityLevelPolicy,
-        value_nano: u128,
-        total_weight: ValidatorWeight,
-    ) -> (PouAttestationGate, SecurityLevel) {
-        let (gate, level) = PouAttestationGate::with_escalation(
-            policy,
-            value_nano,
-            outcome.block_hash,
-            total_weight,
-            block_outcome_digest(outcome),
-        );
-        let mut gate = gate.requiring_min_svn(self.min_svn);
-        if self.require_production {
-            gate = gate.requiring_production();
-        }
-        (gate, level)
-    }
-
     /// The block hash this context would gate — exposed for callers that build
     /// their own collection.
     #[must_use]
@@ -342,25 +313,6 @@ mod tests {
         };
         assert!(g.submit(ba, ValidatorWeight::from_u64(10), &att).is_accepted());
         assert!(g.meets_required_level());
-    }
-
-    #[test]
-    fn escalation_applies_at_the_node_level() {
-        use aevor_consensus::security_levels::EscalationTrigger;
-        let c = ctx();
-        let policy = SecurityLevelPolicy {
-            base_level: SecurityLevel::Minimal,
-            escalation_triggers: vec![EscalationTrigger::on_value(1_000, SecurityLevel::Full)],
-            allow_degradation: false,
-            degradation_floor: SecurityLevel::Minimal,
-        };
-        let (_, level) = c.escalating_gate_for_block(
-            &outcome(1, 1),
-            &policy,
-            10_000,
-            ValidatorWeight::from_u64(100),
-        );
-        assert_eq!(level, SecurityLevel::Full, "a high-value block escalates at the node");
     }
 
     // --- SECURITY / NEGATIVE ---

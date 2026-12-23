@@ -93,7 +93,7 @@ pub mod prelude {
         GrpcServer, GrpcConfig, AevorGrpcService,
     };
     pub use crate::websocket::{
-        WsServer, WsConfig, Subscription, SubscriptionFilter,
+        WsServer, WsConfig, SubscriptionFilter,
         Event, EventBus,
     };
     pub use crate::types::{

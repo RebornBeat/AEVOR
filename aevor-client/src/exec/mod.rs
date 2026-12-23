@@ -11,9 +11,11 @@
 //! the full path in tests.
 
 use aevor_core::crypto::MultiPublicKey;
-use aevor_core::primitives::{Nonce, ObjectId, TransactionHash};
+use std::time::{Duration, Instant};
+
+use aevor_core::primitives::{Address, Amount, ChainId, GasPrice, Nonce, ObjectId, TransactionHash};
 use aevor_core::storage::MerkleProof;
-use aevor_core::transaction::{SignedTransaction, Transaction};
+use aevor_core::transaction::{SignedTransaction, Transaction, TransactionOutcome, TransactionType};
 use aevor_crypto::agility::{sign_transaction, Signer};
 
 use crate::verification::MerkleVerifier;
@@ -56,7 +58,13 @@ pub trait NodeConnection {
     ///
     /// # Errors
     /// Returns a client error if the underlying transport fails.
-    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>>;
+    fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>>;
+
+    /// What a block contains, or `None` if the node does not have it.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn block(&self, height: u64) -> ClientResult<Option<crate::transport::BlockSummary>>;
 
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
@@ -92,12 +100,14 @@ pub struct Client<C: NodeConnection, S: Signer> {
     wallet: S,
     connection: C,
     nonce: u64,
+    chain: ChainId,
+    max_gas_price: GasPrice,
 }
 
 impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// Create a client with a wallet and a node connection.
     pub fn new(wallet: S, connection: C) -> Self {
-        Self { wallet, connection, nonce: 0 }
+        Self { wallet, connection, nonce: 0, chain: ChainId::MAINNET, max_gas_price: GasPrice::ZERO }
     }
 
     /// Build, sign, and submit a transaction that reads `reads`, writes
@@ -118,9 +128,7 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
             writes,
             bytecode,
         );
-        self.nonce += 1;
-        let signed = sign_transaction(tx, &self.wallet);
-        self.connection.submit_transaction(&signed)
+        self.send(tx)
     }
 
     /// Query an object and **verify its Merkle proof** before returning the
@@ -141,6 +149,55 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
             }
             None => Ok(None),
         }
+    }
+
+    /// Send transactions for this network, paying at most `max_gas_price`, with
+    /// nonces from `nonce` on. A nonce must be above the account's last one; the
+    /// time in milliseconds always is.
+    #[must_use]
+    pub fn on_network(mut self, chain: ChainId, max_gas_price: GasPrice, nonce: u64) -> Self {
+        (self.chain, self.max_gas_price, self.nonce) = (chain, max_gas_price, nonce);
+        self
+    }
+
+    /// Send `amount` to `recipient`.
+    ///
+    /// # Errors
+    /// As [`Self::submit`].
+    pub fn transfer(&mut self, recipient: Address, amount: Amount) -> ClientResult<SubmitResponse> {
+        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce(self.nonce), &[], &[], recipient.0.to_vec());
+        tx.tx_type = TransactionType::Transfer;
+        tx.value = amount;
+        self.send(tx)
+    }
+
+    fn send(&mut self, mut tx: Transaction) -> ClientResult<SubmitResponse> {
+        tx.chain_id = self.chain;
+        tx.max_gas_price = self.max_gas_price;
+        self.nonce += 1;
+        let signed = sign_transaction(tx, &self.wallet);
+        self.connection.submit_transaction(&signed)
+    }
+
+    /// Wait until the network has processed a transaction. `None` if that takes
+    /// longer than `timeout`.
+    ///
+    /// # Errors
+    /// A transport error.
+    pub fn wait_for(&self, hash: TransactionHash, timeout: Duration) -> ClientResult<Option<TransactionOutcome>> {
+        let started = Instant::now();
+        loop {
+            let outcome = self.connection.transaction_status(hash)?;
+            if outcome.is_some() || started.elapsed() >= timeout {
+                return Ok(outcome);
+            }
+            std::thread::sleep(Duration::from_millis(200).min(timeout));
+        }
+    }
+
+    /// The connection, for the other queries.
+    pub fn connection(&self) -> &C {
+        &self.connection
     }
 
     /// The wallet's public key (scheme-tagged).

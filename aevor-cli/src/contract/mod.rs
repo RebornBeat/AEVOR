@@ -16,6 +16,17 @@ pub struct DeployArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct UpgradeArgs {
+    /// The contract's address (64 hex chars).
+    pub address: String,
+    /// The new bytecode, in the same form as for `deploy`.
+    pub bytecode_file: std::path::PathBuf,
+    /// The key file of the account that deployed the contract.
+    #[arg(long)]
+    pub key_file: Option<std::path::PathBuf>,
+}
+
+#[derive(Debug, Args)]
 pub struct InvokeArgs {
     /// The deployed contract's address to call (64 hex chars).
     pub address: String,
@@ -74,6 +85,9 @@ pub enum ContractCommand {
     /// lands in converges on the same deployed contract, the same way a
     /// staking transaction already does for stake/delegation.
     Deploy(DeployArgs),
+    /// Replace a contract's code, keeping its address and storage. Only the
+    /// account that deployed it can.
+    Upgrade(UpgradeArgs),
     /// Invoke (call) a deployed contract with your own bytecode — the
     /// generic submission path every transaction already goes through
     /// (confirmed empirically, not assumed: `NodeRequest::Submit` never
@@ -121,32 +135,25 @@ impl ContractCommand {
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
         match self {
             Self::Deploy(args) => {
-                let bytecode = std::fs::read(&args.bytecode_file).map_err(|e| {
-                    CliError::IoError(format!("reading bytecode file '{}': {e}", args.bytecode_file.display()))
-                })?;
-                // A real, early sanity check — decode-validate before ever
-                // signing or submitting, so an obviously-malformed bytecode
-                // file fails fast and locally rather than as a rejected
-                // transaction discovered only later. Mirrors
-                // `apply_deploy_transactions`'s own admission check.
-                aevor_vm::bytecode::BytecodeCodec::decode(&bytecode).map_err(|e| CliError::InvalidArgument {
-                    arg: "bytecode_file".to_string(),
-                    reason: format!("does not decode: {e}"),
-                })?;
+                let bytecode = read_bytecode(&args.bytecode_file)?;
 
                 let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
                 let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
                 let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
                 submit_deploy_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, bytecode)
             }
+            Self::Upgrade(args) => {
+                let bytecode = read_bytecode(&args.bytecode_file)?;
+                let mut payload = crate::parse_hex32("address", &args.address)?.to_vec();
+                payload.extend(bytecode);
+                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
+                let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
+                let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                let tx = build_upgrade_transaction(crate::chain_id(ctx)?, limit, &wallet, payload);
+                submit_signed(&mut conn, output, &tx)
+            }
             Self::Invoke(args) => {
-                let bytecode = std::fs::read(&args.bytecode_file).map_err(|e| {
-                    CliError::IoError(format!("reading bytecode file '{}': {e}", args.bytecode_file.display()))
-                })?;
-                aevor_vm::bytecode::BytecodeCodec::decode(&bytecode).map_err(|e| CliError::InvalidArgument {
-                    arg: "bytecode_file".to_string(),
-                    reason: format!("does not decode: {e}"),
-                })?;
+                let bytecode = read_bytecode(&args.bytecode_file)?;
                 send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, args.key_file.as_ref())
             }
             Self::Call(args) => {
@@ -168,6 +175,28 @@ impl ContractCommand {
             }
         }
     }
+}
+
+/// Read bytecode and check that it decodes, before anything is signed.
+fn read_bytecode(path: &std::path::Path) -> CliResult<Vec<u8>> {
+    let bytecode = std::fs::read(path)
+        .map_err(|e| CliError::IoError(format!("reading bytecode file '{}': {e}", path.display())))?;
+    aevor_vm::bytecode::BytecodeCodec::decode(&bytecode).map_err(|e| CliError::InvalidArgument {
+        arg: "bytecode_file".to_string(),
+        reason: format!("does not decode: {e}"),
+    })?;
+    Ok(bytecode)
+}
+
+fn build_upgrade_transaction(
+    chain: aevor_core::primitives::ChainId,
+    max_gas_price: aevor_core::primitives::GasPrice,
+    wallet: &aevor_wallet::Wallet,
+    payload: Vec<u8>,
+) -> aevor_core::transaction::SignedTransaction {
+    let mut tx = build_invoke_transaction(chain, max_gas_price, wallet, payload, &[], &[]).transaction;
+    tx.tx_type = aevor_core::transaction::TransactionType::Upgrade;
+    aevor_crypto::agility::sign_transaction(tx, wallet)
 }
 
 /// Sign and submit `payload`, declaring the contract's code and the given
@@ -265,15 +294,22 @@ fn submit_invoke_transaction(
     reads: &[aevor_core::primitives::ObjectId],
     writes: &[aevor_core::primitives::ObjectId],
 ) -> CliResult<()> {
-    use aevor_client::exec::NodeConnection;
     let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-    let signed = build_invoke_transaction(chain, limit, wallet, bytecode, reads, writes);
+    submit_signed(conn, output, &build_invoke_transaction(chain, limit, wallet, bytecode, reads, writes))
+}
+
+fn submit_signed(
+    conn: &mut aevor_client::transport::TcpNodeConnection,
+    output: &OutputWriter,
+    signed: &aevor_core::transaction::SignedTransaction,
+) -> CliResult<()> {
+    use aevor_client::exec::NodeConnection;
     let response = conn
-        .submit_transaction(&signed)
+        .submit_transaction(signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
     if !response.admitted {
         return Err(CliError::ConnectionFailed {
-            reason: "the node did not admit the invoke transaction to its mempool".to_string(),
+            reason: "the node did not accept the transaction; try the validator this account is assigned to".to_string(),
         });
     }
     output.print(&ContractInvokeSubmitted {
@@ -352,6 +388,14 @@ mod tests {
         use aevor_crypto::agility::verify_transaction;
         let (signed, _nonce) = build_deploy_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![9, 9]);
         assert!(verify_transaction(&signed));
+    }
+
+    #[test]
+    fn an_upgrade_names_the_contract_and_is_signed() {
+        let tx = build_upgrade_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet(), vec![5; 40]);
+        assert_eq!(tx.transaction.tx_type, aevor_core::transaction::TransactionType::Upgrade);
+        assert_eq!(tx.transaction.payload, vec![5; 40]);
+        assert!(aevor_crypto::agility::verify_transaction(&tx));
     }
 
     #[test]

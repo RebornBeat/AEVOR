@@ -12,7 +12,6 @@ use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 use aevor_cli::{
     config::CliConfig as ConfigCmd,
     context::{CliContext, NetworkContext},
-    governance::GovernanceCommand,
     keys::KeysCommand,
     network::NetworkCommand,
     node::NodeCommand,
@@ -30,7 +29,7 @@ use aevor_cli::{
 /// AEVOR — Infrastructure Administration Tool
 ///
 /// Manages AEVOR node operations, validator registration, network administration,
-/// governance participation, and TEE configuration.
+/// contracts and TEE services.
 #[derive(Debug, Parser)]
 #[command(
     name = "aevor",
@@ -42,7 +41,7 @@ AEVOR infrastructure administration tool for node operators and validators.
 EXAMPLES:
   aevor node start --mode validator
   aevor validator register --stake 100000
-  aevor governance propose --type parameter-change
+  aevor contract deploy contract.bytecode --key-file key.json
   aevor status --network mainnet
 ",
 )]
@@ -83,7 +82,7 @@ struct Cli {
 /// Top-level command groups.
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Node lifecycle: start, stop, restart, status, upgrade.
+    /// Run a node, or ask for its status.
     Node {
         /// Node subcommand.
         #[command(subcommand)]
@@ -103,19 +102,11 @@ enum Commands {
         #[command(subcommand)]
         cmd: aevor_cli::contract::ContractCommand,
     },
-    /// Network administration: subnets, bridges, peers.
+    /// The network as the node sees it.
     Network {
         /// Network subcommand.
         #[command(subcommand)]
         cmd: NetworkCommand,
-    },
-    /// Governance: proposals, voting, delegation.
-    #[command(hide = true)]
-    #[command(alias = "gov")]
-    Governance {
-        /// Governance subcommand.
-        #[command(subcommand)]
-        cmd: GovernanceCommand,
     },
     /// TEE management: detect platforms, verify attestation, configure.
     Tee {
@@ -174,7 +165,7 @@ fn main() {
     let output = OutputWriter::new(cli.output.clone(), cli.quiet);
 
     // Dispatch command.
-    let exit_code = match dispatch(&cli.command, context, output) {
+    let exit_code = match dispatch(&cli.command, &context, &output) {
         Ok(()) => 0,
         Err(e) => {
             handle_error(&e, cli.output);
@@ -191,31 +182,20 @@ fn main() {
 
 fn dispatch(
     command: &Commands,
-    ctx: CliContext,
-    output: OutputWriter,
+    ctx: &CliContext,
+    output: &OutputWriter,
 ) -> CliResult<()> {
-    // All commands run in a tokio runtime since they need async API calls.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| CliError::ConnectionFailed {
-            reason: format!("Failed to create async runtime: {e}"),
-        })?;
-
-    runtime.block_on(async move {
-        match command {
-            Commands::Node { cmd } => cmd.run(&ctx, &output),
-            Commands::Validator { cmd } => cmd.run(&ctx, &output),
-            Commands::Transfer(args) => args.run(&ctx, &output),
-            Commands::Contract { cmd } => cmd.run(&ctx, &output),
-            Commands::Network { cmd } => cmd.run(&ctx, &output),
-            Commands::Governance { cmd } => cmd.run(&ctx, &output),
-            Commands::Tee { cmd } => cmd.run(&ctx, &output),
-            Commands::Keys { cmd } => cmd.run(&ctx, &output),
-            Commands::Config { cmd } => cmd.run(&ctx, &output),
-            Commands::Status { cmd } => cmd.run(&ctx, &output),
-        }
-    })
+    match command {
+        Commands::Node { cmd } => cmd.run(ctx, output),
+        Commands::Validator { cmd } => cmd.run(ctx, output),
+        Commands::Transfer(args) => args.run(ctx, output),
+        Commands::Contract { cmd } => cmd.run(ctx, output),
+        Commands::Network { cmd } => cmd.run(ctx, output),
+        Commands::Tee { cmd } => cmd.run(ctx, output),
+        Commands::Keys { cmd } => cmd.run(ctx, output),
+        Commands::Config { cmd } => cmd.run(ctx, output),
+        Commands::Status { cmd } => cmd.run(ctx, output),
+    }
 }
 
 // ============================================================
@@ -330,10 +310,4 @@ mod tests {
         assert!(matches!(cli.output, OutputFormat::Human));
     }
 
-    #[test]
-    fn governance_alias_works() {
-        let args = vec!["aevor", "gov", "list"];
-        let cli = Cli::parse_from(args);
-        assert!(matches!(cli.command, Commands::Governance { .. }));
-    }
 }

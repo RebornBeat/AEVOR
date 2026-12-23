@@ -2245,7 +2245,7 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([201u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     // 1. Deploy a callee that just returns 77 — a value distinct from
     // anything the caller itself pushes, so a passing test proves the
@@ -2319,7 +2319,7 @@ fn calling_an_undeclared_contract_through_the_real_node_is_rejected_not_silently
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     let callee_bytecode = BytecodeCodec::encode(&[Ld(99)]);
     let deploy_nonce = 1u64;
@@ -2372,7 +2372,7 @@ fn a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node() {
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([203u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     // Deploy B, which itself calls C — a genuine 2-hop cross-contract chain,
     // each contract independently deployed and looked up by its own real,
@@ -2450,7 +2450,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([210u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     let callee_bytecode = BytecodeCodec::encode(&[Ld(66)]);
     let deploy_nonce = 1u64;
@@ -2483,7 +2483,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     // observable object never existed — not a bug in the contract-code
     // sync fix itself, a test-ordering mistake.
     assert!(
-        verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000)),
+        verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)),
         "fund() must succeed before any batch has been applied"
     );
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
@@ -2612,7 +2612,7 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([220u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2683,10 +2683,10 @@ fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
     let mut node = open_node(&dir);
     let real_owner_wallet = Ed25519KeyPair::from_seed([221u8; 32]);
     let real_owner = aevor_crypto::agility::derive_address(&real_owner_wallet.public_key_multi());
-    node.fund(real_owner, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(real_owner, aevor_core::primitives::Amount::from_nano(1_000_000_000));
     let attacker_wallet = Ed25519KeyPair::from_seed([222u8; 32]);
     let attacker = aevor_crypto::agility::derive_address(&attacker_wallet.public_key_multi());
-    node.fund(attacker, aevor_core::primitives::Amount::from_nano(1_000_000));
+    node.fund(attacker, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2760,7 +2760,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([223u8; 32]);
     let owner = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000));
+    producer.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2778,7 +2778,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     // A completely separate, fresh verifier -- never ran the Deploy itself.
     let verifier_dir = temp_dir("upgrade-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
-    assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000)), "fund must succeed before any batch has been applied");
+    assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000_000)), "fund must succeed before any batch has been applied");
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
 
     // The REAL owner now submits a genuine upgrade -- to the VERIFIER,
@@ -2840,7 +2840,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([230u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000));
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
 
     // Producer writes a regular data object (42) via a plain ObjWrite --
     // nothing to do with Deploy/contract code at all.
@@ -2864,7 +2864,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     // A completely separate, fresh verifier -- never ran this write itself.
     let verifier_dir = temp_dir("regular-object-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
-    assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000)));
+    assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
 
     // The verifier now submits ITS OWN transaction that reads that same

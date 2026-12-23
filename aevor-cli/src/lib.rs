@@ -1,17 +1,15 @@
 //! # AEVOR CLI: Infrastructure Administration
 //!
 //! `aevor-cli` provides command-line administration interfaces for managing AEVOR
-//! infrastructure — node operations, validator management, network configuration,
-//! and governance participation.
+//! infrastructure: nodes, validators, accounts, contracts and TEE services.
 //!
 //! ## Architectural Boundary
 //!
 //! This crate provides **infrastructure administration** tools:
-//! - Node lifecycle (start, stop, status, upgrade)
+//! - Starting a node and asking for its status
 //! - Validator operations (register, stake, monitor, slash reporting)
-//! - Network administration (subnet creation, bridge management)
-//! - Governance participation (proposal submission, voting)
-//! - TEE management (attestation verification, platform configuration)
+//! - Transfers, contracts, blocks and live events
+//! - TEE detection and service registration
 //!
 //! It does **not** provide:
 //! - Comprehensive development tooling (contract deployment workflows, test runners)
@@ -28,8 +26,9 @@
 //! aevor
 //! ├── node          Node lifecycle management
 //! ├── validator     Validator registration and operations
-//! ├── network       Network and subnet administration
-//! ├── governance    Governance proposal and voting
+//! ├── transfer      Send tokens
+//! ├── contract      Deploy, upgrade and call contracts
+//! ├── network       The network as the node sees it
 //! ├── tee           TEE platform management and attestation
 //! ├── keys          Key generation and management
 //! ├── config        Configuration management
@@ -45,7 +44,7 @@
 // MODULE DECLARATIONS
 // ============================================================
 
-/// Node commands: start, stop, restart, status, upgrade.
+/// Node commands: start, status.
 pub mod node;
 
 /// Validator commands: register, deregister, stake, unstake, monitor.
@@ -54,11 +53,9 @@ pub mod contract;
 /// Sending tokens.
 pub mod transfer;
 
-/// Network commands: subnet creation, bridge management, peer management.
+/// Network status.
 pub mod network;
 
-/// Governance commands: proposal submission, voting, delegation.
-pub mod governance;
 
 /// TEE commands: platform detection, attestation verification, configuration.
 pub mod tee;
@@ -92,23 +89,17 @@ pub mod args;
 /// ```
 pub mod prelude {
     pub use crate::node::{
-        NodeCommand, StartArgs, StopArgs, StatusArgs, UpgradeArgs,
-        NodeRunner,
+        NodeCommand, StartArgs,
     };
     pub use crate::validator::{
         ValidatorCommand, RegisterArgs, StakeArgs, UnstakeArgs,
         ValidatorMonitor, SlashReportArgs,
     };
     pub use crate::network::{
-        NetworkCommand, SubnetCreateArgs, BridgeArgs, PeerArgs,
-        NetworkAdminConfig,
-    };
-    pub use crate::governance::{
-        GovernanceCommand, ProposeArgs, VoteArgs, DelegateArgs,
-        GovernanceStatus,
+        NetworkCommand,
     };
     pub use crate::tee::{
-        TeeCommand, DetectArgs, AttestArgs, ConfigureArgs,
+        TeeCommand, DetectArgs, AttestArgs,
         TeeStatusDisplay,
     };
     pub use crate::keys::{
@@ -169,13 +160,6 @@ pub enum CliError {
     /// Node is not running but command requires a running node.
     #[error("node is not running")]
     NodeNotRunning,
-
-    /// The command is declared but does nothing yet.
-    #[error("'{command}' is not implemented yet")]
-    NotImplemented {
-        /// The unimplemented command group.
-        command: String,
-    },
 
     /// Confirmation required but not provided.
     #[error("confirmation required (use --yes to bypass)")]

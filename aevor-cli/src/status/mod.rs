@@ -35,6 +35,28 @@ pub struct ObjectArgs {
     pub contract: Option<String>,
 }
 
+#[derive(Debug, Args)]
+pub struct BlockArgs {
+    /// The height of the block.
+    pub height: u64,
+}
+
+#[derive(Debug, Args)]
+pub struct WatchArgs {
+    /// The WebSocket address of an API server.
+    #[arg(default_value = "ws://127.0.0.1:8733/ws")]
+    pub url: String,
+    /// Only transactions sent by this address (64 hex characters).
+    #[arg(long)]
+    pub address: Option<String>,
+    /// Only this kind: `BlockFinalized`, `TxConfirmed` or `TxFailed`. Repeatable.
+    #[arg(long = "type")]
+    pub types: Vec<String>,
+    /// API key, if the server requires one.
+    #[arg(long, env = "AEVOR_API_KEY", hide_env_values = true)]
+    pub api_key: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum StatusCommand {
     /// Height, state root, ledger digest and TEE of the node.
@@ -49,13 +71,7 @@ pub enum StatusCommand {
     /// external CLI wiring the checklist itself named as the missing
     /// piece; the engine-side `NodeEngine::balance_of` already existed.
     Balance(BalanceArgs),
-    /// The height a transaction was genuinely included at, if this node
-    /// has seen it (Subject 2, §17.197) — a single-node, UI/dApp-awareness
-    /// signal ("has my transaction landed"), not a consensus-security
-    /// claim. Full confirmation against the four security levels would
-    /// need knowing how many *other* validators have also attested to
-    /// it, which needs real peer-to-peer sync — confirmed not to exist
-    /// yet (`node::transport::InMemoryNet` is explicitly test-only).
+    /// Which block processed a transaction, and whether it took effect.
     Transaction(TransactionArgs),
     /// An arbitrary object's raw stored value by id (§17.204/Part 9.3 —
     /// this command genuinely did not exist: `query_object` was already
@@ -73,6 +89,26 @@ pub enum StatusCommand {
     /// using the same `NodeConnection`/wire-protocol/REST wiring
     /// `Object`/`Transaction` already established).
     Events(EventsArgs),
+    /// A block's hash, state root and transactions.
+    Block(BlockArgs),
+    /// Print live events from an API server until interrupted.
+    Watch(WatchArgs),
+}
+
+#[derive(serde::Serialize)]
+struct BlockReport {
+    height: u64,
+    found: bool,
+    block_hash_hex: Option<String>,
+    state_root_hex: Option<String>,
+    transactions: Vec<BlockTransactionReport>,
+}
+
+#[derive(serde::Serialize)]
+struct BlockTransactionReport {
+    hash_hex: String,
+    sender_hex: String,
+    succeeded: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -85,6 +121,7 @@ struct BalanceReport {
 struct TransactionReport {
     hash_hex: String,
     included_at_height: Option<u64>,
+    succeeded: Option<bool>,
 }
 
 #[derive(serde::Serialize)]
@@ -107,6 +144,42 @@ impl StatusCommand {
     /// Returns an error if the node connection fails or status cannot be retrieved.
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
         match self {
+            Self::Block(args) => {
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let block = conn.block(args.height).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&BlockReport {
+                    height: args.height,
+                    found: block.is_some(),
+                    block_hash_hex: block.as_ref().map(|b| hex::encode(b.block_hash.0)),
+                    state_root_hex: block.as_ref().map(|b| hex::encode(b.state_root.0)),
+                    transactions: block
+                        .iter()
+                        .flat_map(|b| &b.transactions)
+                        .map(|t| BlockTransactionReport {
+                            hash_hex: hex::encode(t.hash.0),
+                            sender_hex: hex::encode(t.sender.0),
+                            succeeded: t.succeeded,
+                        })
+                        .collect(),
+                });
+                Ok(())
+            }
+            Self::Watch(args) => {
+                let filter = aevor_client::subscription::SubscriptionFilter {
+                    event_types: args.types.clone(),
+                    addresses: args.address.iter().map(|a| a.to_lowercase()).collect(),
+                };
+                let failed = |e: String| CliError::ConnectionFailed { reason: e };
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| failed(e.to_string()))?;
+                runtime.block_on(async {
+                    let opened = aevor_client::subscription::Subscription::open(&args.url, args.api_key.as_deref(), &filter);
+                    let mut events = opened.await.map_err(|e| failed(e.to_string()))?;
+                    loop {
+                        output.print(&events.next().await.map_err(|e| failed(e.to_string()))?);
+                    }
+                })
+            }
             Self::Balance(args) => {
                 let address_bytes = crate::parse_hex32("address", &args.address)?;
                 let address = aevor_core::primitives::Address(address_bytes);
@@ -121,8 +194,12 @@ impl StatusCommand {
                 let hash = aevor_core::primitives::Hash256(hash_bytes);
                 let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
                 let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-                let included_at_height = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                output.print(&TransactionReport { hash_hex: hex::encode(hash.0), included_at_height });
+                let outcome = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&TransactionReport {
+                    hash_hex: hex::encode(hash.0),
+                    included_at_height: outcome.map(|o| o.height),
+                    succeeded: outcome.map(|o| o.succeeded),
+                });
                 Ok(())
             }
             Self::Object(args) => {

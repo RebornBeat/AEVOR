@@ -1,42 +1,12 @@
-//! # AEVOR Client: Infrastructure Connection Management
+//! # AEVOR Client: talking to a node
 //!
-//! `aevor-client` provides connection and authentication primitives for interacting
-//! with AEVOR infrastructure. This crate offers the foundational transport and
-//! authentication layer — not a comprehensive SDK.
+//! - [`exec::Client`]: sign and send transactions, wait for their result, and
+//!   read objects with their Merkle proof checked.
+//! - [`transport::TcpNodeConnection`]: the connection to a node, with optional
+//!   TLS pinned to the node's certificate ([`tls`]).
+//! - [`subscription::Subscription`]: live events from an API server.
 //!
-//! ## Architectural Boundary
-//!
-//! This crate provides **connection primitives** only:
-//! - Transport connections (REST, gRPC, WebSocket, GraphQL)
-//! - Authentication (API keys, JWT, TEE-backed identity)
-//! - Request signing and response verification
-//! - Basic retry and reconnection logic
-//!
-//! Comprehensive SDK functionality (application scaffolding, contract deployment
-//! helpers, transaction builders with business logic, testing frameworks) belongs
-//! in external ecosystem projects that compose these primitives.
-//!
-//! ## Connection Types
-//!
-//! **Validator Connection**: High-performance gRPC connection for transaction
-//! submission and block queries, optimized for production applications.
-//!
-//! **Light Client Connection**: Minimal connection for wallets and mobile apps,
-//! verifying only the data it needs through Merkle proofs.
-//!
-//! **Archive Connection**: Connection to archive nodes for historical data queries.
-//!
-//! ## Multi-Network Support
-//!
-//! A single client instance can manage connections to multiple networks
-//! simultaneously — mainnet, testnet, and permissioned subnets — with
-//! network-tagged requests ensuring correct routing.
-//!
-//! ## Privacy-Preserving Connections
-//!
-//! Connections can be routed through privacy-preserving channels that prevent
-//! infrastructure providers from correlating requests with client IP addresses
-//! or building usage profiles.
+//! Hiding who is asking is left to the user's own network tools.
 
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
@@ -47,17 +17,8 @@
 // MODULE DECLARATIONS
 // ============================================================
 
-/// Connection management: establishing and maintaining infrastructure connections.
-pub mod connection;
-
 /// Authentication: API key, JWT, and TEE-backed identity for connection auth.
 pub mod auth;
-
-/// Transaction submission: signing and submitting transactions to the network.
-pub mod transaction;
-
-/// Query interface: querying blockchain state, objects, and events.
-pub mod query;
 
 /// Subscription: event subscription and live feed management.
 pub mod subscription;
@@ -67,9 +28,6 @@ pub mod light_client;
 
 /// Multi-network: managing connections across multiple network types.
 pub mod multi_network;
-
-/// Privacy connections: privacy-preserving connection routing.
-pub mod privacy;
 
 /// Request signing: cryptographic signing of API requests.
 pub mod signing;
@@ -98,25 +56,9 @@ pub mod tls;
 /// use aevor_client::prelude::*;
 /// ```
 pub mod prelude {
-    pub use crate::connection::{
-        AevorConnection, ConnectionConfig, ConnectionStatus, ConnectionPool,
-        ValidatorConnection, ArchiveConnection, ConnectionBuilder,
-    };
     pub use crate::auth::{
         ClientAuth, ApiKeyAuth, JwtAuth, TeeBackedClientAuth,
         AuthCredentials, AuthToken, AuthRefresh,
-    };
-    pub use crate::transaction::{
-        TransactionClient, SignedTransactionRequest, SubmitResult,
-        TransactionStatus, TransactionPoller,
-    };
-    pub use crate::query::{
-        QueryClient, ObjectQuery, BlockQuery, ValidatorQuery,
-        QueryResult, QueryPagination,
-    };
-    pub use crate::subscription::{
-        SubscriptionClient, EventSubscription, BlockSubscription,
-        TransactionSubscription, EventFilter, LiveEvent,
     };
     pub use crate::light_client::{
         LightClient, LightClientConfig, HeaderSyncState, MerkleVerifiedResponse,
@@ -126,10 +68,6 @@ pub mod prelude {
         MultiNetworkClient, NetworkHandle, NetworkId as ClientNetworkId,
         NetworkSelector,
     };
-    pub use crate::privacy::{
-        PrivacyConnection, AnonymousConnection, ConnectionObfuscation,
-        PrivacyRoutingConfig,
-    };
     pub use crate::signing::{
         RequestSigner, SigningKey, SignedRequest, SignatureAlgorithm,
     };
@@ -137,6 +75,9 @@ pub mod prelude {
         ResponseVerifier, MerkleVerifier, AttestationVerifier as ClientAttestationVerifier,
         VerifiedResponse,
     };
+    pub use crate::exec::{Client, NodeConnection, SubmitResponse};
+    pub use crate::subscription::{Event, Subscription, SubscriptionFilter};
+    pub use crate::transport::TcpNodeConnection;
     pub use crate::{ClientError, ClientResult};
 }
 

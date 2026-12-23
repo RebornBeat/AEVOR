@@ -108,7 +108,7 @@ pub mod prelude {
         SecurityLevel, SecurityLevelConfig, SecurityLevelAccelerator,
         MinimalSecurity, BasicSecurity, StrongSecurity, FullSecurity,
         ValidatorParticipation, ParticipationThreshold,
-        SecurityLevelPolicy, EscalationTrigger, ValidatorTopologyScore,
+        ValidatorTopologyScore,
     };
     pub use crate::attestation::{
         AttestationEvidence, AttestationCollector, AttestationVerifier,

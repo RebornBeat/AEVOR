@@ -1591,6 +1591,47 @@ mod tests {
 
     /// Nodes that never run a contract still answer for its events, and all of
     /// them give a round the same block hash.
+    /// Each of these is alone in its lane while the other lanes are empty.
+    #[test]
+    fn every_kind_of_transaction_and_every_failure_keeps_the_chain_going() {
+        use aevor_core::transaction::{SignedTransaction, TransactionType};
+        let (_net, mut nodes) = network("kinds", 4, 4);
+        let nothing = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ret]);
+        let of = |kind: TransactionType, amount: u128, payload: Vec<u8>, nonce: u64| {
+            let mut tx = transfer(0, amount, nonce).transaction;
+            tx.tx_type = kind;
+            tx.payload = payload;
+            aevor_crypto::agility::sign_transaction(tx, &funded().0)
+        };
+        let mut upgrade_of_nothing = vec![9; 32];
+        upgrade_of_nothing.extend(&nothing);
+        let cases: Vec<(SignedTransaction, bool)> = vec![
+            (of(TransactionType::Deploy, 0, nothing.clone(), 1), true),
+            (of(TransactionType::Deploy, 0, vec![0xEE; 9], 2), false),
+            (of(TransactionType::Upgrade, 0, upgrade_of_nothing, 3), false),
+            (transfer(5, u128::MAX / 2, 4), false),
+            (transfer(5, 6, 5), true),
+            (of(TransactionType::Unstake, 5, Vec::new(), 6), false),
+        ];
+        let mut height = 0;
+        for (tx, succeeds) in cases {
+            let hash = tx.transaction.hash;
+            let at = nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&funded().1)).unwrap();
+            let before = read_lock(&nodes[at].engine).balance_of(funded().1);
+            assert!(write_lock(&nodes[at].engine).submit(tx.clone()), "{:?}", tx.transaction.tx_type);
+            height += 3;
+            run(&mut nodes, height);
+            for node in &nodes {
+                let engine = read_lock(&node.engine);
+                let outcome = engine.transaction_outcome(hash).expect("the network processed it");
+                assert_eq!(outcome.succeeded, succeeds, "{:?}", tx.transaction.tx_type);
+                assert_eq!(engine.balance_of(funded().1) < before, succeeds, "only what takes effect is paid for");
+            }
+        }
+        let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
+        assert_eq!(digests.len(), 1);
+    }
+
     #[test]
     fn contract_events_and_block_hashes_reach_every_node() {
         use aevor_core::primitives::Hash256;

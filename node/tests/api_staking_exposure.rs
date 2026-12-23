@@ -350,7 +350,7 @@ async fn rest_submits_a_real_deploy_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-deploy");
     let wallet = Ed25519KeyPair::from_seed([51u8; 32]);
     let deployer = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(deployer, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(deployer, Amount::from_nano(1_000_000_000));
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
     let bytecode = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(55)]);
@@ -382,4 +382,76 @@ async fn rest_submits_a_real_deploy_that_takes_effect_on_the_real_node() {
     let code_id = aevor_vm::cross_contract::contract_code_object_id(&deployed_address);
     let proof = eng.prove_object(&code_id).expect("prove_object must not error").expect("the deployed contract's code must genuinely exist after a REST-submitted Deploy transaction was applied");
     assert!(proof.is_inclusion);
+}
+
+/// The whole path of live events: a client sends transactions to a node, an API
+/// server follows the node, and a subscriber sees what became of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscriber_hears_what_became_of_transactions() {
+    use aevor_api::websocket::{follow_node, Event, SubscriptionFilter, WsConfig, WsServer};
+    use aevor_client::exec::{Client, NodeConnection};
+    use aevor_client::subscription::Subscription;
+
+    let (engine, node_addr) = real_node("live-events");
+    let wallet = Ed25519KeyPair::from_seed([77u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    engine.write().unwrap().fund(sender, Amount::from_nano(1_000_000_000));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let config = WsConfig { listen_addr: port, max_subscriptions_per_connection: 2, tls_cert: None, tls_key: None };
+    let server = WsServer::new(config, aevor_api::middleware::MiddlewareStack::default(), aevor_api::network_routing::MultiNetworkApi::default());
+    let bus = Arc::downgrade(&server.event_bus());
+    tokio::spawn(async move { server.serve().await });
+    std::thread::spawn(move || follow_node(&TcpNodeConnection::connect(node_addr), &bus));
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+
+    let url = format!("ws://{port}/ws");
+    let mine = SubscriptionFilter { addresses: vec![hex::encode(sender.0)], ..Default::default() };
+    let mut events = Subscription::open(&url, None, &mine).await.expect("the server accepts a subscriber");
+    let mut nobody = Subscription::open(&url, None, &SubscriptionFilter { addresses: vec!["00".into()], ..Default::default() }).await.unwrap();
+
+    let (sent, height) = tokio::task::spawn_blocking(move || {
+        let mut client = Client::new(wallet, TcpNodeConnection::connect(node_addr)).on_network(
+            aevor_core::primitives::ChainId::MAINNET,
+            aevor_core::primitives::GasPrice(1000),
+            1,
+        );
+        let paid = client.transfer(Address([5; 32]), Amount::from_nano(3)).unwrap();
+        let unpayable = client.transfer(Address([5; 32]), Amount::from_nano(u128::MAX / 2)).unwrap();
+        assert!(paid.admitted && unpayable.admitted);
+        assert_eq!(client.wait_for(paid.tx_hash, std::time::Duration::from_millis(10)).unwrap(), None);
+        {
+            let mut e = engine.write().unwrap();
+            let txs = e.drain_mempool();
+            let lane = e.build_lane(0, txs).unwrap();
+            e.commit_round(vec![lane]).unwrap();
+        }
+        let outcome = client.wait_for(paid.tx_hash, std::time::Duration::from_secs(5)).unwrap().unwrap();
+        assert!(outcome.succeeded);
+        let block = client.connection().block(outcome.height).unwrap().expect("the node keeps the block");
+        assert_eq!(block.transactions.len(), 2);
+        assert_eq!(client.connection().block(outcome.height + 1).unwrap(), None);
+        ((paid.tx_hash, unpayable.tx_hash), outcome.height)
+    })
+    .await
+    .unwrap();
+
+    let limit = std::time::Duration::from_secs(10);
+    let first = tokio::time::timeout(limit, events.next()).await.unwrap().unwrap();
+    let second = tokio::time::timeout(limit, events.next()).await.unwrap().unwrap();
+    let address_hex = Some(hex::encode(sender.0));
+    assert_eq!(first, Event::TxConfirmed { tx_hash_hex: hex::encode(sent.0 .0), address_hex: address_hex.clone() });
+    assert_eq!(second, Event::TxFailed { tx_hash_hex: hex::encode(sent.1 .0), address_hex });
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), nobody.next()).await.is_err());
+
+    // One more filter fits on the connection, a third does not.
+    events.add(&SubscriptionFilter { event_types: vec!["BlockFinalized".into()], ..Default::default() }).await.unwrap();
+    events.add(&SubscriptionFilter::default()).await.unwrap();
+    assert!(tokio::time::timeout(limit, events.next()).await.unwrap().unwrap_err().to_string().contains("at most 2"));
+
+    let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
+    let request = axum::http::Request::builder().uri(format!("/block/{height}")).body(axum::body::Body::empty()).unwrap();
+    let body = http_body_util::BodyExt::collect(app.oneshot(request).await.unwrap().into_body()).await.unwrap().to_bytes();
+    let block: JsonResponse<aevor_api::rest::BlockReply> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(block.data.transactions.iter().map(|t| t.succeeded).collect::<Vec<_>>(), [true, false]);
 }

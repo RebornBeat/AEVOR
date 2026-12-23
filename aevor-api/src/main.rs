@@ -292,6 +292,15 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_key: cli.tls_key.clone(),
         };
         let ws_server = WsServer::new(ws_config, middleware.clone(), network_router.clone());
+        let node = match node_tls_fingerprint {
+            Some(pinned) => {
+                let tls = aevor_client::tls::pinned_client_config(pinned).map_err(aevor_api::ApiError::InternalError)?;
+                aevor_client::transport::TcpNodeConnection::connect_tls(backend_addr, tls)
+            }
+            None => aevor_client::transport::TcpNodeConnection::connect(backend_addr),
+        };
+        let bus = std::sync::Arc::downgrade(&ws_server.event_bus());
+        std::thread::spawn(move || aevor_api::websocket::follow_node(&node, &bus));
         servers.spawn(async move { ("WebSocket", ws_server.serve().await) });
         info!(addr = %cli.ws_listen, "WebSocket API server started");
     }

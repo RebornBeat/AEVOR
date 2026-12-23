@@ -210,15 +210,6 @@ impl NodeConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct ValidatorConfig { pub key_file: Option<std::path::PathBuf>, pub tee_platform: String }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct FullNodeConfig { pub enable_api: bool }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct ArchiveConfig { pub max_storage_gb: u64 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
-pub struct LightNodeConfig { pub checkpoint: Option<String> }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,23 +269,5 @@ mod tests {
         assert_eq!(cfg.network, "mainnet");
         assert_eq!(cfg.log_level, "info");
         assert!(cfg.data_dir.ends_with("data"));
-    }
-
-    #[test]
-    fn validator_config_default_no_key_file() {
-        let cfg = ValidatorConfig::default();
-        assert!(cfg.key_file.is_none());
-    }
-
-    #[test]
-    fn archive_config_default_zero_storage() {
-        let cfg = ArchiveConfig::default();
-        assert_eq!(cfg.max_storage_gb, 0);
-    }
-
-    #[test]
-    fn light_node_config_default_no_checkpoint() {
-        let cfg = LightNodeConfig::default();
-        assert!(cfg.checkpoint.is_none());
     }
 }

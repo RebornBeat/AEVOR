@@ -99,11 +99,28 @@ pub struct BalanceReply {
 /// The body of a `GET /transaction/{hash}` response (Subject 2, §17.197).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TransactionStatusReply {
-    /// The height this transaction was included at, if this node has
-    /// seen it. `None` does not necessarily mean it doesn't exist
-    /// anywhere — without peer-to-peer sync, a different validator's
-    /// inclusion of it wouldn't be visible to this node.
+    /// The height of the round that processed the transaction; `null` while it
+    /// is waiting or unknown.
     pub included_at_height: Option<u64>,
+    /// Whether it took effect. A failed one needs a new nonce to be sent again.
+    pub succeeded: Option<bool>,
+}
+
+/// The body of a `GET /block/{height}` response.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BlockReply {
+    pub height: u64,
+    pub block_hash_hex: String,
+    pub state_root_hex: String,
+    pub transactions: Vec<BlockTransactionReply>,
+}
+
+/// A transaction in a [`BlockReply`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BlockTransactionReply {
+    pub hash_hex: String,
+    pub sender_hex: String,
+    pub succeeded: bool,
 }
 
 /// The body of a `GET /transaction/{hash}/events` response
@@ -271,7 +288,7 @@ impl<C: NodeConnection> RestBridge<C> {
     ///
     /// # Errors
     /// Returns a client error if the underlying transport fails.
-    pub fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+    pub fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
         let conn = self
             .next_connection()
             .lock()
@@ -374,13 +391,25 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking balance task panicked: {e}") })?
     }
 
+    /// What the block at `height` contains.
+    ///
+    /// # Errors
+    /// The node cannot be reached.
+    pub async fn block_async(self: std::sync::Arc<Self>, height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+        tokio::task::spawn_blocking(move || {
+            self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block(height)
+        })
+        .await
+        .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking block query task panicked: {e}") })?
+    }
+
     /// Async wrapper around [`Self::transaction_status`] — see
     /// [`Self::submit_async`]'s doc for why this exists.
     ///
     /// # Errors
     /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
     /// panics, or whatever [`Self::transaction_status`] returns.
-    pub async fn transaction_status_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+    pub async fn transaction_status_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
         tokio::task::spawn_blocking(move || self.transaction_status(hash))
             .await
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction status task panicked: {e}") })?
@@ -576,6 +605,7 @@ impl RestServer {
             .with_state(self.bridge.clone());
         let transaction_status_route = axum::Router::new()
             .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route("/block/:height", axum::routing::get(handle_block))
             .route("/transaction/:hash/events", axum::routing::get(handle_transaction_events))
             .route_layer(axum::middleware::from_fn_with_state(
                 crate::auth::PermissionScope::Read,
@@ -866,6 +896,34 @@ async fn handle_balance<C: NodeConnection + Send + Sync + 'static>(
     }
 }
 
+/// `GET /block/{height}`: the block's hash, state root and transactions.
+async fn handle_block<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(height): axum::extract::Path<u64>,
+) -> axum::response::Response {
+    match bridge.block_async(height).await {
+        Ok(Some(b)) => {
+            let data = BlockReply {
+                height: b.height,
+                block_hash_hex: hex::encode(b.block_hash.0),
+                state_root_hex: hex::encode(b.state_root.0),
+                transactions: b
+                    .transactions
+                    .iter()
+                    .map(|t| BlockTransactionReply { hash_hex: hex::encode(t.hash.0), sender_hex: hex::encode(t.sender.0), succeeded: t.succeeded })
+                    .collect(),
+            };
+            (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data, success: true })).into_response()
+        }
+        Ok(None) => (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::extract::Json(ApiErrorResponse { code: 404, message: format!("no block at height {height}") }),
+        )
+            .into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
 /// `GET /transaction/{hash}` — the height a transaction was genuinely
 /// included at, if this node has seen it (Subject 2, §17.197). Same shape
 /// as [`handle_balance`]; `hash` is 64 hex characters.
@@ -885,7 +943,7 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
     };
     let hash = Hash256(bytes);
     match bridge.transaction_status_async(hash).await {
-        Ok(included_at_height) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionStatusReply { included_at_height }, success: true })).into_response(),
+        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionStatusReply { included_at_height: outcome.map(|o| o.height), succeeded: outcome.map(|o| o.succeeded) }, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1259,6 +1317,7 @@ mod tests {
             .route("/object/:id", axum::routing::get(handle_query))
             .route("/balance/:address", axum::routing::get(handle_balance))
             .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
+            .route("/block/:height", axum::routing::get(handle_block))
             .route("/transaction/:hash/events", axum::routing::get(handle_transaction_events))
             .route("/tee/register", axum::routing::post(handle_tee_register))
             .route("/tee/allocate", axum::routing::post(handle_tee_allocate))
@@ -1850,11 +1909,15 @@ mod tests {
             Ok(aevor_core::primitives::Amount::from_nano(424_242))
         }
 
-        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        fn block(&self, _height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+            Ok(None)
+        }
+
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
             // A distinctive, non-None stub -- same reasoning as balance's
             // 424_242 above: None would let a genuinely broken route pass
             // a test asserting "not found" by accident.
-            Ok(Some(777))
+            Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true }))
         }
 
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
@@ -1952,7 +2015,11 @@ mod tests {
             fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
                 Ok(aevor_core::primitives::Amount::ZERO)
             }
-            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            fn block(&self, _height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+                Ok(None)
+            }
+
+            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
                 Ok(None)
             }
             fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
@@ -2036,7 +2103,11 @@ mod tests {
             fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
                 Ok(aevor_core::primitives::Amount::ZERO)
             }
-            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+            fn block(&self, _height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+                Ok(None)
+            }
+
+            fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
                 Ok(None)
             }
             fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
@@ -2205,7 +2276,11 @@ mod tests {
         fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
             Ok(aevor_core::primitives::Amount::ZERO)
         }
-        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        fn block(&self, _height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+            Ok(None)
+        }
+
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
             Ok(None)
         }
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {

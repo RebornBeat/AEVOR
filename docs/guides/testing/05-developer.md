@@ -19,6 +19,13 @@ sleep 7
 $A status object $KEY --contract $ADDR              # found: true, value_hex: 0000000000000001
 ```
 
+To replace the code but keep the address and storage: `$A contract upgrade $ADDR new.bytecode --key-file ...`,
+with the key that deployed it.
+
+To follow what happens as it happens, start `target/debug/aevor-api --backend 127.0.0.1:26658` (your node's
+`listen_addr`) in one terminal and `target/debug/aevor status watch` in another. See
+[live events](../part04-interface/4.20-live-events.md).
+
 To write your own: start from `aevor-ir/examples/`, the
 [contract environment](../part03-developers/3.06-the-contract-environment.md) and the
 [ABI specification](../part10-protocol/10.30-abi-specification.md).

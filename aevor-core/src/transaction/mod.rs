@@ -313,6 +313,16 @@ impl SignedTransaction {
 // TRANSACTION STATUS
 // ============================================================
 
+/// What became of a transaction the network has processed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransactionOutcome {
+    /// The height of the round that processed it.
+    pub height: u64,
+    /// Whether it took effect. A failed transaction changed nothing but used up
+    /// its nonce, so sending it again needs a new one.
+    pub succeeded: bool,
+}
+
 /// The lifecycle status of a submitted transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TransactionStatus {

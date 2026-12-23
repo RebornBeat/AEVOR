@@ -1,4 +1,5 @@
-//! Security Level Accelerator — progressive finality configuration.
+//! Security levels: how many validators have confirmed a transaction, as
+//! information for dapps and wallets. They do not affect consensus.
 //!
 //! The confirmation time values in this module are **current-network estimates**
 //! based on typical latency and validator set size. They are NOT performance
@@ -90,83 +91,6 @@ pub struct ParticipationThreshold {
     pub level: SecurityLevel,
     pub min_fraction: f64,
     pub min_validator_count: usize,
-}
-
-/// A condition that triggers automatic security level escalation.
-///
-/// Applications define escalation triggers so the infrastructure can
-/// automatically provide stronger security for higher-value or higher-risk
-/// operations without requiring explicit application-level coordination.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct EscalationTrigger {
-    /// Amount threshold in nanoAEVOR above which to escalate.
-    pub value_threshold_nano: Option<u128>,
-    /// Security level to escalate to when the trigger fires.
-    pub escalate_to: SecurityLevel,
-    /// Human-readable description of this trigger's purpose.
-    pub description: String,
-}
-
-impl EscalationTrigger {
-    /// Create a value-based escalation trigger.
-    pub fn on_value(threshold_nano: u128, to: SecurityLevel) -> Self {
-        Self {
-            value_threshold_nano: Some(threshold_nano),
-            escalate_to: to,
-            description: format!("escalate to {to} when value > {threshold_nano} nAEVOR"),
-        }
-    }
-
-    /// Evaluate whether this trigger fires for the given transaction value.
-    pub fn fires_for_value(&self, value_nano: u128) -> bool {
-        self.value_threshold_nano.is_some_and(|t| value_nano > t)
-    }
-}
-
-/// Security level policy for an application or deployment.
-///
-/// Defines a base security level, escalation triggers for high-value operations,
-/// and optional degradation to lower levels under specified conditions.
-/// All transitions are seamless — applications receive consistent interfaces
-/// regardless of the active security level.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SecurityLevelPolicy {
-    /// Default security level for routine operations.
-    pub base_level: SecurityLevel,
-    /// Escalation triggers — conditions that automatically raise security.
-    pub escalation_triggers: Vec<EscalationTrigger>,
-    /// Whether automatic degradation is permitted under high load.
-    pub allow_degradation: bool,
-    /// Minimum level below which degradation must not go.
-    pub degradation_floor: SecurityLevel,
-}
-
-impl SecurityLevelPolicy {
-    /// Create a policy with a fixed base level and no escalation.
-    pub fn fixed(level: SecurityLevel) -> Self {
-        Self {
-            base_level: level,
-            escalation_triggers: vec![],
-            allow_degradation: false,
-            degradation_floor: level,
-        }
-    }
-
-    /// Evaluate the effective security level for a given transaction value.
-    ///
-    /// Returns the highest level triggered by the given value, or `base_level`
-    /// if no escalation trigger fires.
-    pub fn effective_level_for_value(&self, value_nano: u128) -> SecurityLevel {
-        self.escalation_triggers.iter()
-            .filter(|t| t.fires_for_value(value_nano))
-            .map(|t| t.escalate_to)
-            .max_by_key(|&l| l as u8)
-            .unwrap_or(self.base_level)
-    }
-}
-
-impl Default for SecurityLevelPolicy {
-    fn default() -> Self { Self::fixed(SecurityLevel::Basic) }
 }
 
 /// Topology score for a validator — used by the security level accelerator
@@ -273,56 +197,6 @@ mod tests {
             participating_weight: ValidatorWeight::from_u64(100),
         };
         assert!((vp.fraction() - 1.0).abs() < 1e-9);
-    }
-
-    // ── SecurityLevelPolicy — escalation/degradation ──────────────────────
-
-    #[test]
-    fn policy_fixed_returns_base_level_always() {
-        let policy = SecurityLevelPolicy::fixed(SecurityLevel::Basic);
-        assert_eq!(policy.effective_level_for_value(0), SecurityLevel::Basic);
-        assert_eq!(policy.effective_level_for_value(u128::MAX), SecurityLevel::Basic);
-    }
-
-    #[test]
-    fn policy_escalation_trigger_fires_on_high_value() {
-        let mut policy = SecurityLevelPolicy::fixed(SecurityLevel::Basic);
-        policy.escalation_triggers.push(
-            EscalationTrigger::on_value(1_000_000_000, SecurityLevel::Strong)
-        );
-        // Below threshold — stays at base
-        assert_eq!(policy.effective_level_for_value(999_999_999), SecurityLevel::Basic);
-        // Above threshold — escalates
-        assert_eq!(policy.effective_level_for_value(1_000_000_001), SecurityLevel::Strong);
-    }
-
-    #[test]
-    fn policy_multiple_triggers_returns_highest_applicable() {
-        let mut policy = SecurityLevelPolicy::fixed(SecurityLevel::Minimal);
-        policy.escalation_triggers.push(EscalationTrigger::on_value(100, SecurityLevel::Basic));
-        policy.escalation_triggers.push(EscalationTrigger::on_value(1_000, SecurityLevel::Strong));
-        policy.escalation_triggers.push(EscalationTrigger::on_value(100_000, SecurityLevel::Full));
-        // Only first trigger fires
-        assert_eq!(policy.effective_level_for_value(500), SecurityLevel::Basic);
-        // First and second fire — returns highest (Strong)
-        assert_eq!(policy.effective_level_for_value(5_000), SecurityLevel::Strong);
-        // All fire — returns Full
-        assert_eq!(policy.effective_level_for_value(200_000), SecurityLevel::Full);
-    }
-
-    #[test]
-    fn policy_no_degradation_by_default_with_fixed() {
-        let policy = SecurityLevelPolicy::fixed(SecurityLevel::Strong);
-        assert!(!policy.allow_degradation);
-        assert_eq!(policy.degradation_floor, SecurityLevel::Strong);
-    }
-
-    #[test]
-    fn escalation_trigger_fires_strictly_above_threshold() {
-        let t = EscalationTrigger::on_value(1000, SecurityLevel::Full);
-        assert!(!t.fires_for_value(1000)); // exactly at threshold — does NOT fire
-        assert!(t.fires_for_value(1001));  // strictly above — fires
-        assert!(!t.fires_for_value(999));  // below — does not fire
     }
 
     // ── ValidatorTopologyScore ────────────────────────────────────────────

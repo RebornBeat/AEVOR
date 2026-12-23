@@ -322,7 +322,11 @@ mod tests {
         fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
             Ok(aevor_core::primitives::Amount::ZERO)
         }
-        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<u64>> {
+        fn block(&self, _height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
+            Ok(None)
+        }
+
+        fn transaction_status(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
             Ok(None)
         }
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {

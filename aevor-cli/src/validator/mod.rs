@@ -638,6 +638,7 @@ mod tests {
 
     #[test]
     fn keystore_passphrase_errors_clearly_when_unset() {
+        let _passphrase_guard = PASSPHRASE_LOCK.lock().unwrap();
         std::env::remove_var("AEVOR_KEYSTORE_PASSPHRASE");
         let result = keystore_passphrase();
         assert!(result.is_err(), "an unset passphrase must be a clear, explicit error");
@@ -688,7 +689,7 @@ mod tests {
     /// fails intermittently (observed only under the workspace sweep, never
     /// solo). Every passphrase-sensitive test holds this lock for its
     /// whole body; env state is process-global, so the lock must be too.
-    static PASSPHRASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::keys::PASSPHRASE_LOCK;
 
 #[test]
     fn loading_a_previously_generated_keystore_recovers_the_same_identity() {

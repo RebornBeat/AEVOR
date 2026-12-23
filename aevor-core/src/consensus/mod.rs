@@ -99,7 +99,7 @@ impl SecurityLevel {
 
     /// Returns `true` if this level is at least as strong as `required`.
     ///
-    /// Used by the uncorrupted frontier verifier and TEE attestation checks.
+    /// For clients that wait for a level. It does not affect consensus.
     pub fn satisfies(&self, required: Self) -> bool {
         *self >= required
     }

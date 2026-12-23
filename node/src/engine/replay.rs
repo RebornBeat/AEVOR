@@ -7,6 +7,7 @@
 //! that path, the software TEE included. Executing again is an optional extra
 //! check ([`NodeEngine::set_execute_again`]).
 
+use aevor_client::transport::{BlockSummary, BlockTransaction};
 use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
 use aevor_core::transaction::{SignedTransaction, TransactionType};
@@ -33,6 +34,8 @@ pub struct LaneTxs {
     pub all: Vec<SignedTransaction>,
     /// Hashes of the accepted ones.
     pub included: Vec<Hash256>,
+    /// Hashes of those that failed and only used up their nonce.
+    pub failed: Vec<Hash256>,
     /// Contract events they emitted: transaction, topic, data.
     pub events: Vec<(Hash256, u64, u64)>,
 }
@@ -61,7 +64,6 @@ impl NodeEngine {
         let unbonding = self.unbonding.clone();
         let delegations = self.delegations.clone();
         let tx_nonces = self.tx_nonces.clone();
-        let tx_heights = self.tx_heights.clone();
         let validator_reward = self.validator_reward;
         let fee_market = self.fee_market.clone();
         let validator_registry = self.validator_registry.clone();
@@ -85,7 +87,6 @@ impl NodeEngine {
         self.validator_registry = validator_registry;
         self.fee_market = fee_market;
         self.validator_reward = validator_reward;
-        self.tx_heights = tx_heights;
         self.tx_nonces = tx_nonces;
         self.delegations = delegations;
         self.unbonding = unbonding;
@@ -113,10 +114,11 @@ impl NodeEngine {
             let produced = engine.produce_attested_batch(txs);
             engine.building_at = [0; 32];
             let (_, attestation, delta) = produced?;
+            let took_effect: std::collections::HashSet<&Hash256> = engine.last_included.iter().collect();
             let effects = LaneEffects {
                 included: kept
                     .iter()
-                    .filter(|tx| engine.tx_heights.get(&tx.transaction.hash) == Some(&engine.height))
+                    .filter(|tx| took_effect.contains(&tx.transaction.hash))
                     .map(|tx| (tx.transaction.hash, tx.sender()))
                     .collect(),
                 new_validators: engine.validator_registry.difference(&registry).copied().collect(),
@@ -125,7 +127,7 @@ impl NodeEngine {
                 punished: engine.punished.difference(&punished).copied().collect(),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
-            let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), events: std::mem::take(&mut engine.last_events) };
+            let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), failed: std::mem::take(&mut engine.last_failed), events: std::mem::take(&mut engine.last_events) };
             Ok(VerifiedLane { lane, txs, effects })
         })
     }
@@ -218,13 +220,7 @@ impl NodeEngine {
         if lane.producer != a.producer || !a.signed_by_producer() {
             return Err(mismatch("the lane is not signed by its producer"));
         }
-        let mut committed = aevor_crypto::hash::Blake3Hasher::new();
-        for hash in &txs.included {
-            committed.update(&hash.0);
-        }
-        if let Some(digest) = super::events_digest(&txs.events) {
-            committed.update(&digest);
-        }
+        let committed = super::transactions_commitment(&txs.included, &txs.failed, &txs.events);
         let senders: std::collections::HashMap<Hash256, Address> = txs
             .all
             .iter()
@@ -236,7 +232,7 @@ impl NodeEngine {
             .map(|tx| (tx.transaction.hash, tx.sender()))
             .collect();
         let included: Option<Vec<_>> = txs.included.iter().map(|h| senders.get(h).map(|s| (*h, *s))).collect();
-        let (Some(included), true) = (included, committed.finalize().0 .0 == a.tx_commitment) else {
+        let (Some(included), true) = (included, committed == a.tx_commitment && txs.failed.iter().all(|h| senders.contains_key(h))) else {
             return Err(mismatch("the lane's transactions are not the ones it attests"));
         };
         let effects = LaneEffects { included, reward: a.settled_fees, ..LaneEffects::default() };
@@ -259,6 +255,7 @@ impl NodeEngine {
         let me = self.attestation_key.public_key_bytes();
         let mut ordered: Vec<_> = lanes.iter().collect();
         ordered.sort_by_key(|v| v.lane.lane_id);
+        let mut transactions = Vec::new();
         let mut block = aevor_crypto::hash::Blake3Hasher::new();
         block.update(&self.height.to_le_bytes());
         block.update(&outcome.state_root.0 .0);
@@ -266,15 +263,25 @@ impl NodeEngine {
             for hash in &lane.txs.included {
                 block.update(&hash.0);
             }
+            let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().map(|tx| (tx.transaction.hash, tx.sender())).collect();
+            for (list, succeeded) in [(&lane.txs.included, true), (&lane.txs.failed, false)] {
+                transactions.extend(list.iter().filter_map(|h| {
+                    senders.get(h).map(|s| BlockTransaction { hash: *h, sender: *s, succeeded })
+                }));
+            }
             self.persist_emitted_events(&lane.txs.events);
+            self.record_outcomes(lane.txs.included.iter().copied(), true);
+            self.record_outcomes(lane.txs.failed.iter().copied(), false);
         }
-        self.persist_block_hash(self.height, block.finalize().0);
+        let block_hash = block.finalize().0;
+        self.persist_block_hash(self.height, block_hash);
+        let summary = BlockSummary { height: self.height, block_hash, state_root: outcome.state_root.0, transactions };
+        Self::persist_state_blob(&mut self.executor, &Self::block_purpose(self.height), &summary);
         for (producer, effects) in lanes.into_iter().map(|v| (v.lane.producer, v.effects)) {
             if producer.0 == me && effects.reward > 0 {
                 self.validator_reward = self.validator_reward.saturating_add(Amount::from_nano(effects.reward));
                 Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
             }
-            self.record_tx_heights(&effects.included);
             self.publish_tx_confirmed(&effects.included);
             if !effects.new_validators.is_empty() {
                 self.validator_registry.extend(effects.new_validators);

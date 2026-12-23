@@ -39,7 +39,7 @@ validators, point `-n` at the validator that accepts the faucet's transfers.
 
 ```bash
 $A transfer --to <recipient address> --amount 1000 --key-file ~/aevor-test/key.json
-$A status transaction <tx_hash_hex>     # included_at_height, once included
+$A status transaction <tx_hash_hex>     # its block, and whether it succeeded
 $A status balance <recipient address>
 ```
 

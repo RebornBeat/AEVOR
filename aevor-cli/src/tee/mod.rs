@@ -9,8 +9,6 @@ use crate::{CliError, CliResult, context::CliContext, output::OutputWriter};
 pub struct DetectArgs;
 #[derive(Debug, Args)]
 pub struct AttestArgs { #[arg(long)] pub platform: Option<String> }
-#[derive(Debug, Args)]
-pub struct ConfigureArgs { #[arg(long)] pub platform: String }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeeStatusDisplay { pub platform: String, pub available: bool, pub is_production: bool }
 
@@ -95,8 +93,6 @@ struct RegisterReport {
 pub enum TeeCommand {
     Detect(DetectArgs),
     Attest(AttestArgs),
-    #[command(hide = true)]
-    Configure(ConfigureArgs),
     Status,
     /// Register a real, signature-verified TEE service provider
     /// capability (`z12`, §17.200).
@@ -174,10 +170,6 @@ impl TeeCommand {
                 });
                 Ok(())
             }
-            // The platform is detected, not chosen.
-            Self::Configure(_) => Err(crate::CliError::NotImplemented {
-                command: "tee configure (the node uses whatever TEE it detects)".to_string(),
-            }),
         }
     }
 }

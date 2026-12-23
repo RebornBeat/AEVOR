@@ -80,6 +80,43 @@ struct Cli {
     mode: Option<NodeMode>,
 }
 
+/// The TEE a validator insists on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum RequiredTee {
+    Auto,
+    Sgx,
+    Sev,
+    Trustzone,
+    Keystone,
+    Nitro,
+}
+
+impl RequiredTee {
+    /// Refuse to start on a machine without the required TEE.
+    fn check(self, detected: Option<aevor_core::tee::TeePlatform>) -> NodeResult<()> {
+        use aevor_core::tee::TeePlatform as P;
+        let wanted = match self {
+            Self::Auto => return Ok(()),
+            Self::Sgx => P::IntelSgx,
+            Self::Sev => P::AmdSev,
+            Self::Trustzone => P::ArmTrustZone,
+            Self::Keystone => P::RiscvKeystone,
+            Self::Nitro => P::AwsNitro,
+        };
+        if detected == Some(wanted) {
+            return Ok(());
+        }
+        Err(NodeError::InvalidConfiguration {
+            node_type: "validator".to_string(),
+            reason: format!(
+                "--tee-platform asks for {}, but this machine has {}",
+                wanted.name(),
+                detected.map_or("no TEE that was detected", |p| p.name())
+            ),
+        })
+    }
+}
+
 /// Node operating modes.
 #[derive(Debug, Subcommand)]
 enum NodeMode {
@@ -92,31 +129,17 @@ enum NodeMode {
         #[arg(short, long, value_name = "FILE")]
         key_file: Option<std::path::PathBuf>,
 
-        /// TEE platform to use (sgx, sev, trustzone, keystone, nitro, auto).
-        #[arg(long, default_value = "auto")]
-        tee_platform: String,
+        /// Start only if the machine has this TEE. The platform is always the
+        /// detected one; `auto` accepts any, including the software TEE.
+        #[arg(long, value_enum, default_value = "auto")]
+        tee_platform: RequiredTee,
     },
 
-    /// Run as a full node — stores complete state, serves API, no consensus.
-    Full {
-        /// Enable the REST API server.
-        #[arg(long, default_value = "true")]
-        enable_api: bool,
-    },
+    /// Run as a full node: follows the chain and answers queries, no vote.
+    Full,
 
-    /// Run as an archive node — stores complete historical state.
-    Archive {
-        /// Maximum archive storage in gigabytes (0 = unlimited).
-        #[arg(long, default_value = "0")]
-        max_storage_gb: u64,
-    },
-
-    /// Run as a light node — verifies headers only, minimal resources.
-    Light {
-        /// Trusted checkpoint hash to start syncing from.
-        #[arg(long)]
-        checkpoint: Option<String>,
-    },
+    /// The same as `full`. No node discards history.
+    Archive,
 }
 
 // ============================================================
@@ -253,7 +276,10 @@ fn build_orchestrator_config(
     // parsed by clap but never reached the orchestrator — determine_mode
     // only extracted the enum variant, dropping the key_file field entirely.
     let key_file = match &cli.mode {
-        Some(NodeMode::Validator { key_file, .. }) => key_file.clone(),
+        Some(NodeMode::Validator { key_file, tee_platform }) => {
+            tee_platform.check(aevor_tee::evidence::detect_platform())?;
+            key_file.clone()
+        }
         _ => None,
     };
 
@@ -268,9 +294,8 @@ fn build_orchestrator_config(
 fn determine_mode(mode: &Option<NodeMode>) -> node::orchestrator::NodeMode {
     match mode {
         Some(NodeMode::Validator { .. }) => node::orchestrator::NodeMode::Validator,
-        Some(NodeMode::Full { .. }) => node::orchestrator::NodeMode::Full,
-        Some(NodeMode::Archive { .. }) => node::orchestrator::NodeMode::Archive,
-        Some(NodeMode::Light { .. }) => node::orchestrator::NodeMode::Light,
+        Some(NodeMode::Full) => node::orchestrator::NodeMode::Full,
+        Some(NodeMode::Archive) => node::orchestrator::NodeMode::Archive,
         None => node::orchestrator::NodeMode::Full, // Default to full node
     }
 }
@@ -394,7 +419,17 @@ mod tests {
     fn cli_parses_archive_mode() {
         let args = vec!["aevor-node", "archive"];
         let cli = Cli::parse_from(args);
-        assert!(matches!(cli.mode, Some(NodeMode::Archive { .. })));
+        assert!(matches!(cli.mode, Some(NodeMode::Archive)));
+    }
+
+    #[test]
+    fn a_required_tee_must_be_the_one_detected() {
+        use aevor_core::tee::TeePlatform as P;
+        let cli = Cli::parse_from(["aevor-node", "validator", "--tee-platform", "sev"]);
+        let Some(NodeMode::Validator { tee_platform, .. }) = cli.mode else { panic!("validator mode") };
+        assert!(tee_platform.check(Some(P::AmdSev)).is_ok());
+        assert!(tee_platform.check(Some(P::IntelSgx)).is_err() && tee_platform.check(None).is_err());
+        assert!(RequiredTee::Auto.check(None).is_ok());
     }
 
     #[test]

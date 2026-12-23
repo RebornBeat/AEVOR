@@ -162,6 +162,11 @@ impl KeysCommand {
     }
 }
 
+/// Held by every test that touches the passphrase variable, which the whole
+/// process shares.
+#[cfg(test)]
+pub(crate) static PASSPHRASE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +185,7 @@ mod tests {
 
     #[test]
     fn passphrase_is_required_from_the_environment() {
+        let _guard = PASSPHRASE_LOCK.lock().unwrap();
         std::env::remove_var(PASSPHRASE_ENV);
         assert!(passphrase().is_err(), "an unset passphrase must be an explicit error");
     }

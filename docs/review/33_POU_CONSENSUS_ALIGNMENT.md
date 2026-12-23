@@ -16,8 +16,8 @@ describes old builds). The whitepaper and the guides were read across several si
 |---|---|---|
 | D1 | Correctness comes from verifying the producer's TEE attestation and code measurement, not from re-execution. Sampled re-execution is an optional backstop. | `29` §1.1; `22` §2–5, §8; guide 02.02 |
 | D2 | A validator's weight counts only if its attestation is for this block, not a repeat, fresh, with a real measurement, and binds the outcome. No verified weight, no finality. | guide 02.02c; `aevor-consensus::pou` |
-| D3 | Finality is chosen per transaction: Minimal 2%, Basic 10% (default), Strong 33%, Full 67% of weight. Higher costs latency, not throughput. | `WHITEPAPER` §3.3, §4.5; guide 02.04 |
-| D4 | The level is raised automatically with value and risk; a submitter cannot lower it. | guide 02.05 |
+| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how many validators have confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
+| D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
 | D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted. | guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; `29` §2.1; `15` §2 |
 | D7 | Each sender belongs to one lane; conflicts are rejected before execution. | `29` §1.4; `22` §7 |
@@ -32,8 +32,8 @@ describes old builds). The whitepaper and the guides were read across several si
 |---|---|---|
 | D1 | **Aligned** (since this review) | One path for every platform, the software TEE included: evidence, accepted code, declared platform, attested transactions. Lanes with staking or slashing are also executed, because the attestation does not carry the registries they change. `[tee] execute_again` adds execution everywhere. Never run on real hardware. |
 | D2 | **Built, not live** | `PouAttestationGate` is wrapped in `node/src/tee.rs` and called only by tests. It works on `aevor-tee` reports, while lanes carry `node::engine::ExecutionAttestation` (two mechanisms, G-20), so wiring needs an adapter. |
-| D3 | **Not aligned** | `network/rounds.rs` is Tendermint voting: every round needs more than two thirds, so every transaction pays Full. |
-| D4 | **Built, not live** | `SecurityLevelPolicy` escalation has no caller on the node's paths. |
+| D3 | **Not built** | Nothing reports to a client how many validators have confirmed a transaction. Separately, `network/rounds.rs` still puts Tendermint voting (more than two thirds) in front of every transaction, which the design does not want (D6). |
+| D4 | Aligned | The running network never consults a level. The unused escalation code is removed. |
 | D5 | **Partly** | A validator that signs two lanes for one height is reported and slashed automatically. No frontier or corruption audit runs, and a lane with bad evidence is refused and logged, not slashed. |
 | D6 | **Not aligned — the largest speed gap** | Lockstep rounds, one proposer, at most one round per second, waiting up to the collection window for slower validators. |
 | D7 | Aligned | Enforced. |
@@ -118,8 +118,16 @@ The large projected figures in `15` and `21` are models from single-core measure
 
 ## 5. Order of work
 
-1. Per-validator lane chains, produced without waiting (D6).
-2. Verified-weight confirmations through `PouAttestationGate`, with levels and escalation (D2–D4).
+1. Remove the Tendermint voting from `network/rounds.rs`: per-validator lane chains, produced without waiting (D6).
+   Three parts, in this order, because the vote currently hides two problems:
+   a. **Reads carry the version they saw** (§17.232). Today a lane is only accepted on the exact state it was built on,
+      which forces everyone to move together.
+   b. **Lanes name the lanes they depend on.** A certified lane applies as soon as those have been applied, so nobody
+      waits for unrelated validators.
+   c. **Delete the vote.** Simply skipping it now would split the chain: one node could apply a certified lane that others,
+      not having seen it, leave out. A small agreement remains only for validator-set changes, sender assignment and
+      checkpoints (§4), and for the order of calls from different lanes that write the same contract storage.
+2. Report per transaction how many validators have confirmed it, as a level dapps can show (D3). No level in consensus.
 3. Enclave sequence guard and equivocation slashing (§4.2). The software TEE cannot provide the guard, so there it rests on the validator's own key and slashing.
 4. Frontier and corruption audit on the live path (D5).
 5. ~~Platform quorum and certificates on the live path (D8).~~ Done in milestone 120.
