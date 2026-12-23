@@ -186,9 +186,31 @@ signing (it only proves it afterwards).
 - **What a dapp can do:** read the level, get told when it rises, or wait for one before it goes on. A contract cannot read the level, because each node sees its own at a given moment. It can accept a proof (the signed confirmations) as input, which every node checks the same way.
 
 ### 1.11 What is never undone, and what is only dropped
-**Canonical (2026-12-23), checked against the history, the docs and the code.** The first whitepapers (2025) ran transactions on a guess and rolled back on conflict. Commit `7e7c604`
-(March 2026) removed that: conflicts are found before execution and no state is unwound. That stands. The March text gave one means, refusing the second
-transaction, but also said that dependent transactions are ordered. Ordering serves the goal better, so it is the rule:
+**Current rule (2026-12-23). Settled in the final review (CHECKLIST §0.0.2, F-1), not before.**
+
+**What was decided, and why.** The first whitepapers (2025) ran transactions on a guess and rolled back on conflict. Commit `7e7c604` (March 2026) removed that.
+Its reasons, from its text: no work is wasted on transactions that cannot commit, there is never a half-correct state, and a sender gets a clear answer.
+It gives no measurement.
+
+**Does the reason hold with PoU?** Yes, and more strongly than the text says:
+
+| Point | No rollback (now) | Run on a guess, roll back |
+|---|---|---|
+| Evidence | A lane states one result, once | Fine only if every guess is settled *before* the enclave signs. Undoing signed work would make evidence worthless |
+| Between lanes | A refused lane affects only its own producer | Undoing one lane undoes every lane built on it, on every node |
+| Finality | Final means final | An application must handle a result that disappears |
+| Busy objects | Calls run in order | Repeated re-runs, slowest exactly when load is highest |
+| **What the user must supply** | **Every object, in advance** | Nothing. **This is the real advantage of the other side** |
+| Contracts that choose at run time | Fail if they touch something undeclared, and the sender pays | Work |
+
+**So the price of this choice is the declaration, and today the user pays it alone:** there is no way to try a transaction first and learn its objects (R-104). With a
+trial run that fills in the list, no rollback keeps its advantages and loses most of its disadvantage. What remains: the state may change between the trial and the real run,
+so a contract may then touch an object that was not listed.
+
+**One variant to weigh in F-1:** a producer may guess *inside* its enclave, before signing, and re-run what clashed. Nobody outside can see it and nothing signed is undone. It would
+lift the need to declare within one lane, but the home lane (§1.5) must still be known beforehand, so it does not remove declarations between lanes.
+
+**The rule in each case.** The March text refused the second of two clashing transactions, but also said that dependent transactions are ordered. Ordering serves its reasons better:
 
 | Situation | What happens | Is anything undone? |
 |---|---|---|
