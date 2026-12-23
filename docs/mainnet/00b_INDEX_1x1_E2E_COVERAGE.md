@@ -48,7 +48,7 @@
 **Capability e2e**
 - **In-enclave execution → attestation → verification → finality (THE PoU flow, currently absent):** a tx executes inside `aevor-tee::runtime`, produces an attestation, `aevor-tee::attestation` verifies it per-platform, `aevor-consensus` collects attestation to the required weight, and finality proof is produced. This is the flagship e2e that makes "Proof of Uncorruption" real (CHECKLIST §6.4z interconnection #1–#2).
 - Finality: a finalized round produces a real finality proof; an unfinalized round has none; **BLS aggregate finality verifies against the committee key** and does **not degrade as validators join** (distills review §5.4 — promote to a scaling e2e).
-- Security levels: a low-value tx finalizes at Minimal; a high-value tx escalates (Security Level Accelerator) to a higher level requiring more attestation; the finality gadget accepts exactly-or-higher and rejects lower.
+- Security levels are information for dapps: a client sees how many validators have confirmed a transaction, and the level shown never exceeds the real count. They do not affect consensus (`33` D3).
 - Frontier: the Uncorrupted Frontier advances only with attested blocks; corruption detector flags an empty/invalid frontier.
 
 **Security e2e (no loopholes) — the core of PoU**
@@ -56,7 +56,7 @@
 - **Cross-platform inconsistency:** if two platforms report divergent measurements for the same computation, the result is rejected (not accepted on majority-of-one). **neg**
 - **Freshness / replay:** a stale attestation (zero/old nonce) is rejected; a replayed attestation from a prior round cannot finalize a new round. **neg**
 - **Tamper-after-seal:** tampering with the measurement or nonce after sealing is rejected. **neg**
-- **Security-level bypass:** a high-value tx cannot finalize at a lower security level than the accelerator requires; escalation cannot be suppressed by the submitter. **neg**
+- **Misreported level:** a node cannot show a client more confirmations than there are valid signatures for. **neg**
 - **Insufficient weight:** finality is not declared until attestation weight meets the level; a round with insufficient attestations yields no finality proof. **neg**
 - **Corruption path:** injected corruption on the frontier is detected → triggers the corruption→slash path (Feature Area 9). **neg**
 - **Byzantine validators (multi-validator):** finality holds with up to the tolerated fraction of equivocating/withholding validators; equivocation is detected and slashed. **neg**
@@ -390,6 +390,6 @@ The invariants every e2e batch asserts, no matter the feature under test:
 3. **TEE-as-a-Service is NOT absent** — it exists in `aevor-tee::service` (11.02–11.07 have a real implementation behind them, unwired).
 4. Interface layer (Part 4 / Subject 2), validator path (Part 5 / Subject 4), program deployment (3.05 / Subject 6) are the co-creation gates — doc + code + e2e land together.
 
-**Security-first outcome (the point of the pass):** every capability now has explicit adversarial coverage — forgery, replay, tamper, escalation-bypass, starvation/DoS, leakage, double-spend, conservation, fails-closed. The **master invariants (13f)** are asserted on every gate run so a regression that opens a security hole fails the build. The extended gate (all 23 crates, not 11) plus these e2e are the guarantee that **no capability ships without proof that it works and cannot be bypassed**.
+**Security-first outcome (the point of the pass):** every capability now has explicit adversarial coverage — forgery, replay, tamper, starvation/DoS, leakage, double-spend, conservation, fails-closed. The **master invariants (13f)** are asserted on every gate run so a regression that opens a security hole fails the build. The extended gate (all 23 crates, not 11) plus these e2e are the guarantee that **no capability ships without proof that it works and cannot be bypassed**.
 
 **Next in the review sequence:** with the index 1×1 pass complete, the remaining review items are the `docs/review/00`–`28` merge into the canonical set and the WHITEPAPER figure/gap reconciliation — after which the build phase executes the §6.4 items (a–aa), each landing code + its e2e (from this map) + its doc together.

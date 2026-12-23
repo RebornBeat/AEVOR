@@ -9,9 +9,9 @@ DECIDED · DONE (removal, rename, test) · DOC / DOC-PART / DOC-NONE.
 re-demonstrated · M as marked in the original table, not re-checked. **Rule:** the PoU rule in `33` §1 it bears on.
 **Read first:** numbers are `docs/review/NN_*`; WP is the whitepaper; index is `docs/mainnet/00b`.
 
-**Capability rows: 366** — NONE 113 · BUILT 91 · LIVE 69 · DONE 40 · PART 19 · DECIDED 16 · DOC-NONE 13 · DOC-PART 3 · DOC 2.
+**Capability rows: 366** — NONE 113 · BUILT 89 · LIVE 69 · DONE 40 · PART 19 · DECIDED 18 · DOC-NONE 13 · DOC-PART 3 · DOC 2.
 Basis: C 242 · R 124 · M 0.
-**Document rows: 243** — DOC-NONE 200 · DOC 31 · DOC-PART 12.
+**Document rows: 243** — DOC-NONE 199 · DOC 32 · DOC-PART 12.
 
 ## Capabilities
 
@@ -298,24 +298,24 @@ Basis: C 242 · R 124 · M 0.
 | w1 | `engine` + `slashing` wired (single-node e2e) | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w2 | `slashing` is CANONICAL → remove aevor-security::slashing (= i1) | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w3 | Keep aevor-config `SlashingConfig` as params (= i3) | LIVE | R | canonical slasher used by the node | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + | BUILT | C | gate and escalation tested; the network path never consults them | 33; 29 §1-2; guides 02.02c-02.08 | D3,D4 |
-| w5 | Wire multi-validator: attestation verification | BUILT | C | gate and escalation tested; the network path never consults them | 33; 29 §1-2; guides 02.02c-02.08 | D2 |
+| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 33; 29 §1-2; guides 02.02c-02.08 | D3,D4 |
+| w5 | Wire multi-validator: attestation verification | BUILT | C | attestation gate tested; the network path never consults it | 33; 29 §1-2; guides 02.02c-02.08 | D2 |
 | w6 | Wire multi-validator: finality gadget | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 33; 29 §1-2; guides 02.02c-02.08 | D2,D3 |
-| w7 | Wire multi-validator: timing/clock | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w8 | Wire multi-validator: checkpoint + long-range protection | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
-| w9 | Wire multi-validator: byzantine detection/isolation | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
+| w7 | Wire multi-validator: timing/clock | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w8 | Wire multi-validator: checkpoint + long-range protection | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
+| w9 | Wire multi-validator: byzantine detection/isolation | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
 | w10 | Wire multi-validator: validator rotation/selection | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 33; 29 §1-2; guides 02.02c-02.08 | D8 |
-| w11 | Wire multi-validator: consensus economics | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w12 | Overlap: frontier 3-way (core::state=type / dag=advancement / consensus=proof) | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
+| w11 | Wire multi-validator: consensus economics | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w12 | Overlap: frontier 3-way (core::state=type / dag=advancement / consensus=proof) | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
 | w13 | Overlap: attestation (crypto/tee/consensus layered — no re-impl) | LIVE | C | layered and shared | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w14 | Overlap: byzantine (consensus-participation vs aevor-security pattern — comple | NONE | C | neither side is live, so no overlap to settle yet | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w15 | Overlap: validator_set (use core::validator rich model + these set ops) (= r5/ | DONE | R | implemented with equivalence tests (m63) | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w16 | Overlap: economics (config/core/consensus layered) | NONE | C | tidy-up; no behaviour depends on it | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w17 | e2e `multi-validator-attestation-finality` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D2,D3 |
-| w18 | e2e `security-level-escalation` | BUILT | C | gate and escalation tested; the network path never consults them | 33; 29 §1-2; guides 02.02c-02.08 | D4 |
+| w17 | e2e `multi-validator-attestation-finality` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 | D2,D3 |
+| w18 | e2e `security-level-escalation` | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 33; 29 §1-2; guides 02.02c-02.08 | D4 |
 | w19 | e2e `validator-rotation` | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 33; 29 §1-2; guides 02.02c-02.08 |  |
-| w20 | e2e `byzantine-isolation` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
-| w21 | e2e `checkpoint-long-range` | NONE | C | live agreement is two-thirds voting in lockstep; see `33` §2 | 33; 29 §1-2; guides 02.02c-02.08 |  |
+| w20 | e2e `byzantine-isolation` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 | D5 |
+| w21 | e2e `checkpoint-long-range` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `33` §8 | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w22 | e2e `BLS-finality-aggregation` | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 33; 29 §1-2; guides 02.02c-02.08 | D3 |
 | w23 | Index: Part 2 PoU consensus headline doc | DOC-PART | C |  | 33; 29 §1-2; guides 02.02c-02.08 |  |
 | w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | DECIDED | C | a note, not work | 33; 29 §1-2; guides 02.02c-02.08 |  |
@@ -348,7 +348,7 @@ Basis: C 242 · R 124 · M 0.
 | z1 | execution executes VM bytecode INSIDE `aevor-tee::runtime` (deterministic encl | PART | C | runs in the ordinary process; inside hardware only if the whole node runs in a confidential VM | 25; 27; 28 §2; 05; guide 02.02b | D1 |
 | z2 | …and PRODUCES an execution attestation | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
 | z3 | → `aevor-tee::attestation` 5-platform verify | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 25; 27; 28 §2; 05; guide 02.02b | D1 |
-| z4 | → `aevor-consensus` verifies it → finality | BUILT | C | gate and escalation tested; the network path never consults them | 25; 27; 28 §2; 05; guide 02.02b | D2 |
+| z4 | → `aevor-consensus` verifies it → finality | BUILT | C | attestation gate tested; the network path never consults it | 25; 27; 28 §2; 05; guide 02.02b | D2 |
 | z5 | config→tee (TeeConfig) | PART | C | accepted code, platforms and trust roots are set by the `[tee]` config; the consensus gate's own policy is unused | 25; 27; 28 §2; 05; guide 02.02b | D2,D11 |
 | z6 | security↔tee (integrity / cross-platform) | BUILT | C | `aevor-security` is used by no other crate | 25; 27; 28 §2; 05; guide 02.02b | D5,D10 |
 | z7 | move→tee (`tee_extensions`) — as a BYTECODE-level primitive, not language-spec | PART | R | bytecode instructions exist; no language reaches them | 25; 27; 28 §2; 05; guide 02.02b |  |
@@ -502,7 +502,7 @@ Basis: C 242 · R 124 · M 0.
 | 4.17 | Client library reference (language 2) | DOC-NONE |  | 31; guides part04 |
 | 4.18 | Client library reference (language 3) | DOC-NONE |  | 31; guides part04 |
 | 4.19 | gRPC interface — DECISION owed: expose or not | DOC | 4.19-grpc-interface.md | 31; guides part04 |
-| 4.20 | Running your own RPC/archive node | DOC-NONE |  | 31; guides part04 |
+| 4.20 | Running your own RPC/archive node | DOC | 4.20-live-events.md | 31; guides part04 |
 | 4.21 | Deprecation & versioning policy | DOC-NONE |  | 31; guides part04 |
 | 4.22–4.28 | Per-method deep dives / examples (7) | DOC-NONE |  | 31; guides part04 |
 | 5.01 | Node types overview (full / validator / light) | DOC-NONE |  | 30; 05; guides part05 |

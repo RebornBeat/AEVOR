@@ -62,7 +62,7 @@ The mental model. Distilled from `aevor-review/00`, `08`, `12`.
 - P0 · 2.02 Why TEE attestation replaces re-execution (the speed story)
 - P0 · 2.03 The dual-DAG: micro-DAG (conflicts) + macro-DAG (blocks)
 - P0 · 2.04 Deterministic finality: "valid until proven corrupted"
-- P1 · 2.05 Security Level Acceleration explained
+- P1 · 2.05 Security levels explained (information for dapps)
 - P1 · 2.06 Mixed privacy: the FIVE object privacy levels (Public/Protected/Private/Confidential/Secret-Shared — the 5th is native object-level MPC; object privacy is core/Rust, not a bytecode primitive)
 - P1 · 2.07 The five TEE platforms and cross-attestation
 - P1 · 2.08 Uncorrupted frontier & real-time corruption detection
@@ -350,11 +350,11 @@ The review phase is **complete and closed** — all 23 crates body-reviewed 1×1
 - ☑ `docs/guides/part02-concepts/02.02c-attestation-drives-finality.md` — **ADD-1 continued (P0)**: the five conditions an attestation must meet to contribute finality weight, why a round of unverifiable attestations never finalizes, and the rejection-as-evidence table. Ships with `aevor-consensus::pou` + 15 tests.
 - ☑ `docs/guides/part02-concepts/02.01-proof-of-uncorruption.md` — **2.01 (P0)**: PoU in plain terms.
 - ☑ `docs/guides/part02-concepts/02.02-why-attestation-replaces-reexecution.md` — **2.02 (P0)**: the performance argument + honest boundaries.
-- ☑ `docs/guides/part02-concepts/02.05-security-level-acceleration.md` — **2.05 (P1)**: Minimal→Full as verified weight; escalation the submitter cannot suppress.
+- ☑ `docs/guides/part02-concepts/02.05-security-level-acceleration.md` — **2.05 (P1)**: Minimal→Full tell a dapp how many validators have confirmed; never a consensus rule.
 - ☑ `docs/guides/part02-concepts/02.07-five-tee-platforms.md` — **2.07 (P1)**: five families, why five not one, cross-attestation + behavioural consistency.
 - ☑ `docs/guides/part02-concepts/02.08-uncorrupted-frontier.md` — **2.08 (P1)**: the frontier, "valid until proven corrupted", detection → evidence → slashing.
 - ☑ `docs/guides/part02-concepts/02.03-the-dual-dag.md` — **2.03 (P0)**: micro-DAG + macro-DAG, pre-execution rejection, deterministic fork resolution, why throughput scales.
-- ☑ `docs/guides/part02-concepts/02.04-deterministic-finality.md` — **2.04 (P0)**: "valid until proven corrupted", security levels, what finality does not do.
+- ☑ `docs/guides/part02-concepts/02.04-deterministic-finality.md` — **2.04 (P0)**: "valid until proven corrupted", what finality does not do.
 - ☑ `docs/guides/part06-tee/06.08-cross-platform-attestation.md` — **6.08 (P1)**: the two distinct consistency questions (majority over measurements vs **unanimity over results**), why divergence yields no agreed hash, selector honesty, threshold/health/diversity.
 - ☑ `docs/guides/part06-tee/06.09-measurement-svn-production-vs-debug.md` — **6.09 (P1)**: measurement/SVN/production-vs-debug as *enforced* admission rules, platform-preference resolution, and the platform-advisory response (raise `min_svn` → vulnerable enclaves stop contributing finality). Ships with the config wiring + 8 tests.
 - ☑ `docs/guides/part09-security/09.00-master-invariants.md` — **ADD-8 (P0)**: the eight invariants (value conservation, determinism, no-state-on-failure, finality safety, privacy non-leakage, conflict soundness, attestation soundness, fails-closed) asserted every gate run.

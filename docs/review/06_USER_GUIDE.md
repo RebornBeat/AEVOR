@@ -14,7 +14,7 @@ A user-facing orientation to AEVOR for the five audiences the platform serves: *
 
 **Dual-DAG.** Transactions that touch different objects run in parallel; transactions that would conflict are detected and rejected *before* they run, so the network never has to undo work. Blocks are produced by many validators at once (no single leader), and the throughput scales with participation.
 
-**Four security levels.** You choose how much validator confirmation a transaction needs, trading latency for strength:
+**Four security levels.** They tell you how many validators have confirmed a transaction, so you or your app can decide how long to wait. They do not change how the network treats it. (Not reported by the node yet; the times below are targets, not measurements.)
 
 | Level | Confirmation (approx., hardware-dependent) | Use it for |
 |-------|--------------------------------------------|------------|
@@ -63,10 +63,10 @@ A user-facing orientation to AEVOR for the five audiences the platform serves: *
 
 **Design implications to internalize:**
 - Design for **rejection, not rollback.** If two transactions contend for the same object, one is rejected before execution; surface a resubmit path in your app rather than assuming a retry.
-- **Choose a security level per action.** Use Minimal for cheap high-frequency actions and Strong/Full for value settlement.
+- **Decide how many confirmations to wait for.** An app might act at once on a small payment and wait for Strong or Full before releasing goods.
 - **Cross-privacy interactions are allowed but bounded.** Public and private objects can coordinate (selective disclosure, proof of private results for public verification), but boundary violations reject.
 
-**The SDK.** `aevor-client` gives you query, transaction, and subscription clients plus response/attestation verification. You submit transactions, poll for finality at your chosen security level, and subscribe to real-time events. *(Transport wiring — HTTP/gRPC/WebSocket — is the one SDK piece still being connected; see the engineering register. The client interfaces themselves are complete.)*
+**The SDK.** `aevor-client` gives you query, transaction, and subscription clients plus response/attestation verification. You submit transactions, poll for the result, and subscribe to real-time events. *(Transport wiring — HTTP/gRPC/WebSocket — is the one SDK piece still being connected; see the engineering register. The client interfaces themselves are complete.)*
 
 ---
 
@@ -107,7 +107,7 @@ economic_model:
 
 **What "privacy" means for you.** You choose, per object, whether something is public, provable-but-hidden, private, or fully confidential. When you mark something private, the network *enforces* it — there is no path where it gets quietly revealed; an operation that would break your privacy is rejected instead.
 
-**What "finality" means for you.** When your transaction reaches its security level, it is done — it will not be reversed later. If you need maximum assurance for a large transfer, choose a higher security level (a little more latency for maximum certainty).
+**What "finality" means for you.** An applied transaction is not reversed later. For a large transfer you can wait until more validators have confirmed it before acting on it.
 
 **If a transaction is rejected.** That means the network declined to enter an unverified or conflicting state (for example, two actions raced for the same object). Your funds/state were not partially changed. You can resubmit.
 

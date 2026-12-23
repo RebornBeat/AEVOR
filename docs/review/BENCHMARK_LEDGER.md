@@ -1,5 +1,8 @@
 # AEVOR Benchmark Ledger
 
+> **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
+> 2026-08-07. See `33_POU_CONSENSUS_ALIGNMENT.md` §9. New runs wait until the design work there is finished.
+
 **Purpose.** A single append-only record of every benchmark's *median of N≥5 runs*, with per-configuration spread, so a future session comparing a new run against "prior sessions" has a real distribution to compare against — not a single unlabeled number from an unknown configuration.
 
 **Rule this ledger enforces:** a benchmark result is not written down anywhere (changelog, checklist, this ledger) until it has been run **N≥5** (or N≥3 where a benchmark's own internal sweep makes 5 full re-runs prohibitively slow — noted explicitly when this applies), and the entry states the **median**, the **min–max spread**, and the **exact configuration** (lane count, shard count, validator count, transaction count — whatever the benchmark varies).

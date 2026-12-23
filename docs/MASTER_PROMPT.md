@@ -17,16 +17,20 @@ give it access to the repository.
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
 > protocol.** The finalized rules (sources in `docs/review/33_POU_CONSENSUS_ALIGNMENT.md` §1):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
-> - Only verified attestation weight counts; finality level is per transaction (2/10/33/67%), raised
->   automatically with value.
+> - Security levels (2/10/33/67%) only tell dapps and wallets how many validators have confirmed a transaction.
+>   They never decide what is valid, produced or final. Do not put them in consensus.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
 > - Per-lane quorum verification with certificates; drop and continue, never halt.
-> - Votes are for the validator set and checkpoints, never in front of each transaction.
+> - A lane needs two thirds of its own platform group, never of all validators. Votes are only for checkpoints
+>   (validator set, assignment, state root), never in front of a transaction.
+> - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
 > - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`33` §4, CHECKLIST §17.242). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
 >
-> **The running node does not yet match this** (`33` §2): its network path is two-thirds voting in lockstep.
-> Check `33` before adding to it, and say so when something is built but not reachable from a started node.
+> **The running node does not yet match this** (`33` §2): its network path is Tendermint voting in
+> lockstep, added by an earlier model as a patch (`33` §8.1). It is to be removed, not extended. The confirmed design is
+> `33` §8, the order of work §5, tests that enforce the old design §10, languages left §11. Benchmarks are broken and must
+> not be run or quoted until that work is done (§9). Check `33` before changing consensus, and say so when something is built but not reachable from a started node.
 >
 > **Read first, in this order.**
 > 1. `docs/review/33_POU_CONSENSUS_ALIGNMENT.md`, then `29_CANONICAL_DESIGN_RECORD.md`.

@@ -16,7 +16,7 @@
 - **1.04 Get testnet tokens (faucet)** — KEEP · FA1 · aevor-faucet is a standalone binary (built); note it's a separate service, wire for testnet.
 - **1.05 Send your first transaction** — KEEP · FA1 · **gated on Subject 2** (external submit path unwired) — co-create doc+code+e2e.
 - **1.06 Check a transaction & its finality** — KEEP · FA1/FA2 · needs the query RPC (Subject 2) + finality (FA2).
-- **1.07 Security levels (Minimal→Full) as a user** — KEEP · FA2 · Security Level Accelerator exists in aevor-consensus.
+- **1.07 Security levels (Minimal→Full) as a user** — KEEP · FA2 · information for dapps and wallets only (`33` D3); reporting them is CHECKLIST P-2.
 - **1.08 Public vs private transactions (what others see)** — MODIFY · FA4 · update to the **five** privacy levels (was implicitly four); the user-facing view of object privacy.
 - **1.09 Fees: when you pay / feeless subnets** — KEEP · FA9/FA8 · fee models wired (mainnet/feeless/flat/public).
 - **1.10 Wallet security best practices** — KEEP · FA1 · keystore tamper-detection, seed protection.
@@ -31,7 +31,7 @@
 - **2.02 Why TEE attestation replaces re-execution (speed story)** — KEEP · FA2 · the PoU thesis.
 - **2.03 The dual-DAG: micro-DAG + macro-DAG** — KEEP · FA3 · already says "pre-execution rejection" (correct — no speculation).
 - **2.04 Deterministic finality: "valid until proven corrupted"** — KEEP · FA2 · the Uncorrupted Frontier model.
-- **2.05 Security Level Acceleration explained** — KEEP · FA2 · lives in aevor-consensus::security_levels.
+- **2.05 Security levels explained** — KEEP · FA2 · information only, never a consensus rule.
 - **2.06 Mixed privacy: the FIVE object privacy levels** — MODIFY ✅(applied) · FA4 · corrected four→five (+Secret-Shared); note object privacy is core/Rust.
 - **2.07 The five TEE platforms & cross-attestation** — KEEP · FA5 · SGX/SEV/TrustZone/Keystone/Nitro, all real.
 - **2.08 Uncorrupted frontier & real-time corruption detection** — KEEP · FA2/FA3 · aevor-dag::frontier + consensus.

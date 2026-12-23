@@ -39,6 +39,7 @@ amount_nano = 100000000000
 ## Validators going offline
 
 Rounds need **more than two thirds** of the validators: with 4 you can lose 1, with 7 you can lose 2.
+This comes from a temporary voting step that is to be removed (checklist P-3).
 With 2 or 3 validators all of them are needed. A returning node catches up by itself.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.

@@ -29,12 +29,8 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-03 A failed round diverged the node.** `RoundDriver` keeps offering one lane until every
   validator has contributed, journals it across restarts, and never locks the engine while waiting (also
   closes R-13).
-- ☑ **R-23 One offline validator halted the chain.** Rounds are now agreed with Tendermint
-  (`node/src/network/rounds.rs`): more than two thirds must be online, decided rounds are stored and
-  replayed by returning nodes. Checked with four processes on one machine. ☐ Equal weight per genesis
-  validator, not stake-weighted; membership changes are scheduled in every node's config, not
-  decided on chain; decided rounds are never pruned; the
-  implementation has had no independent review or adversarial network testing.
+- ◐ **R-23 One offline validator halted the chain.** Stopped for now by Tendermint voting (`4899a65`), a model's patch that **is
+  not the design** (`33` §8.1): more than two thirds must be online and everyone moves at the slowest pace. ☐ Closed only by P-3.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
 
@@ -112,13 +108,17 @@ They have **not** been reproduced on two real machines yet.
   versions on SGX and SEV-SNP. ☐ No certificate expiry, revocation or firmware (TCB) checks. ☐ Staking and slashing lanes still execute everywhere.
 - ☐ **P-2 Show dapps how many validators have confirmed a transaction** (the security level). Information only: it
   never affects consensus (owner's decision 2026-12-23, `33` D3).
-- ☐ **P-3 Remove the Tendermint voting: independent validator lanes instead of lockstep rounds. NEXT** (steps in `33` §5; `33` §3 step 1; `29` §2.1; `15` §2).
+- ☐ **P-3 Remove the Tendermint voting. NEXT.** Design confirmed in `33` §8, order in `33` §5. No code yet.
+  - ☐ **P-3a** Reads carry the version they saw (§17.232); a lane is refused for a stale read, not a different starting state.
+  - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
+  - ☐ **P-3c** Calls to a contract go to its home lane; hand-over when a call writes contracts with different homes.
+  - ☐ **P-3d** Checkpoints agreed by more than two thirds: validator set, assignment, state root, absent validators.
+  - ☐ **P-3e** Delete the vote, its journal, messages, tests and wording. Needs R-43, P-3a–d and T-5 first.
 - ◐ **P-4 Non-equivocation** (`33` §4). Verifiers certify one lane per producer and height; double signing is
   reported and slashed once; rebuilding a node's state keeps what it signed. ☐ Guard inside the enclave, needed
   before low levels are safe.
 - ◐ **P-5 Lanes are certified by their own TEE platform's validators on the live path** (`29` §2.3; §17.230; R-06).
-  Uncertified and conflicting lanes are left out and the chain goes on. ☐ A round still needs two thirds of all
-  validators online, until P-3.
+  Two thirds of that group, never of all validators. ☐ R-43. ☐ The round itself still needs two thirds of everyone, until P-3.
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
 - ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
   documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `33` §4).
@@ -126,7 +126,21 @@ They have **not** been reproduced on two real machines yet.
   consensus (`33` D4). Supersedes w4, w18 and the escalation entries further down.
 - ◐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5). Double
   signing is slashed automatically. ☐ Frontier, audit, and slashing for bad evidence.
-- ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
+- ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §8.5): share follows certified work since the
+  last checkpoint, with an upper limit. ☐ Choose the limit.
+- ☐ **R-41 Benchmarks time rejected transactions** since `187d654` (2026-08-07), and are `#[ignore]`d so nobody noticed (`33` §9).
+  Fund the real senders, require that every transaction ran, add a small check to the normal tests. A trial repair is in a git stash.
+  **Do not run benchmarks until the rest of `33` §5 is done** (owner's instruction, 2026-12-23).
+- ☐ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
+  do not speed up production. Check once, in parallel, keeping the order. Transfers, staking and deployments also check one at a time.
+- ☐ **R-43 Two separate groups can certify two lanes of one producer** when a platform has more than 65 validators
+  (`Verifiers::are_enough` accepts two thirds of those drawn *or* of the group). Hidden today by the vote. **Fix before P-3e.**
+- ☐ **R-44 Each round copies, hashes and saves whole account tables** (`on_trial`, `ledger_digest`, `persist_state_blob`), so cost
+  grows with the number of accounts, not the number of transactions. Work on changed accounts only.
+- ☐ **T-1–T-5 Tests that enforce the old design** (`33` §10): votes; one shared starting state; levels as a rule; single-process tests
+  cited for consensus; and the missing tests the new design needs. T-5 is written before the vote is deleted.
+- ☐ **L-1–L-6 Contract languages** (`33` §11): Move, Rust, WASM (C, C++, AssemblyScript, Go, Zig), Solidity, optional own language, shared
+  test suite. None exists yet.
 - ☑ **Per-item review.** Verdict, basis and documents for each itemised row: [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md).
 - ☑ **P-11 API authentication** on REST, GraphQL, gRPC and WebSocket (guide 4.19). `--api-keys FILE` holds hashed
   keys with scopes, `--new-api-key` makes one, `--require-api-key` refuses keyless requests. Keyless requests stay
@@ -160,11 +174,11 @@ They have **not** been reproduced on two real machines yet.
   every validator works out the same gas and the same next fee. The fee is stored and part of the ledger digest. A
   transaction's `max_gas_price` is now honoured (0 means any price); the CLI and faucet set twice the current fee.
 > Design refs: `33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
-- ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
+- ☐ rc1′ read-version tracking, then retire the `prior_root` gate: now P-3a (§17.232)
 - ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption
 - ☑ `max_validators` is enforced at start for genesis and scheduled sets (devnet preset now 16) · ☐ rc9 graduated policy (decision)
 - ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
-- ☐ Contract front-ends (Move vs Rust eDSL; decision) · z23–z26 contract↔TEE bridge, usage, billing, mesh
+- ☐ Contract front-ends: L-1–L-6 above · z23–z26 contract↔TEE bridge, usage, billing, mesh
 - ☐ ep3 benchmarks on production hardware · real-hardware TEE attestation runs (no TEE on the dev machine)
 - ☐ C-41 cross-platform TEE gateways (future work, after hardware testing)
 

@@ -145,7 +145,7 @@ regardless of validity. Decide this explicitly at genesis.
 | attestation | **real hardware when present** | simulation only off-hardware |
 | pipeline depth | operator choice | rounds applied but not yet finalized; higher depth hides finality latency |
 | subnet policy | per deployment | fee model, congestion targets, privacy floor |
-| security level | per transaction | minimal → full, trading latency for confirmation breadth |
+| security level | shown to clients | how many validators have confirmed; information only, no effect on consensus (not reported yet) |
 
 Every default is the production-safe choice; the alternative is always explicit.
 
@@ -250,7 +250,7 @@ rather than leaving as "dApp tooling":
    engine accepts `Vec<SignedTransaction>` today; what is missing is the
    externally-reachable submit endpoint plus mempool admission.
 3. **Confirmation** — return the deployed program's object id once the transaction
-   is included and the security level's confirmation threshold is met.
+   is included in an applied lane.
 4. **Invocation** — a `call` path that constructs a transaction against a deployed
    program's object id.
 

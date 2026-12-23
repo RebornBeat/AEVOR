@@ -32,12 +32,12 @@ describes old builds). The whitepaper and the guides were read across several si
 |---|---|---|
 | D1 | **Aligned** (since this review) | One path for every platform, the software TEE included: evidence, accepted code, declared platform, attested transactions. Lanes with staking or slashing are also executed, because the attestation does not carry the registries they change. `[tee] execute_again` adds execution everywhere. Never run on real hardware. |
 | D2 | **Built, not live** | `PouAttestationGate` is wrapped in `node/src/tee.rs` and called only by tests. It works on `aevor-tee` reports, while lanes carry `node::engine::ExecutionAttestation` (two mechanisms, G-20), so wiring needs an adapter. |
-| D3 | **Not built** | Nothing reports to a client how many validators have confirmed a transaction. Separately, `network/rounds.rs` still puts Tendermint voting (more than two thirds) in front of every transaction, which the design does not want (D6). |
+| D3 | **Not built** | Nothing reports to a client how many validators have confirmed a transaction. |
 | D4 | Aligned | The running network never consults a level. The unused escalation code is removed. |
 | D5 | **Partly** | A validator that signs two lanes for one height is reported and slashed automatically. No frontier or corruption audit runs, and a lane with bad evidence is refused and logged, not slashed. |
-| D6 | **Not aligned — the largest speed gap** | Lockstep rounds, one proposer, at most one round per second, waiting up to the collection window for slower validators. |
+| D6 | **Not aligned — the largest speed gap** | Tendermint voting in front of every transaction: lockstep rounds, one proposer, at most one round per second, waiting for slower validators. No design document asks for it (§8.1). |
 | D7 | Aligned | Enforced. |
-| D8 | **Mostly aligned** (milestone 120) | Live: a lane's evidence is checked only by validators on its platform (at most 64 are drawn, the rest step in if those are away); two thirds of them certify it; everyone else accepts the certificate; an uncertified or conflicting lane is left out and the round continues. Still open: the round itself needs two thirds of all validators online (D3, D6). |
+| D8 | **Mostly aligned** (milestone 120) | Live: a lane's evidence is checked only by validators on its platform, two thirds of them certify it, everyone else accepts the certificate, and an uncertified or conflicting lane is left out. Open: the round itself still needs more than two thirds of all validators (P-3), and the certifying group can split in two (R-43, §8.3). |
 | D9 | Not built | One round at a time. |
 | D10 | Built, not live | `MultiTeeCoordinator` has no caller. |
 | D11 | Partly | Platforms declared at genesis, `permitted_platforms` enforced; a lane must carry evidence from its producer's declared platform. Validators on mainnet need a hardware TEE; the software TEE is refused there. Testnet and devnet accept it for now, and are to require hardware later (`MODIFICATION_GUIDE_PART2.md` §10.2). |
@@ -54,16 +54,16 @@ building blocks for most of D2–D5 exist with tests; the live network path was 
 | z1 "executes bytecode inside `aevor-tee::runtime`" | ☑ | `TeeRuntime::execute` checks compliance and calls the closure in the normal process. Execution is inside hardware only if the whole node runs in a confidential VM or enclave. |
 | aa3 sharded mode | ☑ | Lane verification is spread on the live path; state sharding (each validator holding part of the state) is not. |
 
-## 4. Gaps in the design itself (not yet specified)
+## 4. Gaps in the design itself (rules now set in §8)
 
 1. **Faster hardware earns no more work.** Senders are assigned by a uniform hash, so each validator receives
    the same share. Proportional throughput needs capacity-weighted assignment, with capacity measured or
-   declared and agreed. No document specifies this.
-2. **What stops a producer signing two lanes for one position** at low levels. Today a verifier certifies only one
+   declared and agreed. Rule in §8.5.
+2. **What stops a producer signing two lanes for one position.** Today a verifier certifies only one
    lane per producer and height, every lane signs its position, and a double signer is slashed. An in-enclave
-   sequence guard with rollback protection is still needed before Minimal and Basic can confirm on their own.
-3. **Network splits.** Below 67%, two separated groups can each confirm. D7 prevents conflicts only while the
-   sender-to-lane assignment and validator set are agreed; how they are agreed (and changed) needs a rule.
+   sequence guard with rollback protection is still needed (P-4, §8.3).
+3. **Network splits.** Decided in §8.2: validator set and assignments change only at a checkpoint agreed by more than two thirds,
+   so a smaller separated group can never reassign senders to itself.
 4. **Grouping validators by TEE type: decided in the documents, not a gap.** An earlier version of this file
    recommended against grouping and asked the owner to choose. That was wrong; the design already answers it.
 
@@ -92,11 +92,8 @@ validators (§17.245), and more are safer.
 
 ### Where agreement by vote belongs
 
-The design never needs a vote to decide whether work is **correct**; evidence does that. It does expect
-something above the lane exchange: `24` lists round numbers, "a quorum certificate rather than a fixed
-`expected_lanes`", and handling a silent producer. So a vote has a place, but a small one: agreeing the
-validator set, sender assignment and checkpoints. What contradicts the design is putting it in front of
-every transaction.
+Only at checkpoints: the validator set, who is assigned to whom, and closing the lane of a validator that went
+away. Never in front of a transaction, and not for contract calls either (§8.2).
 
 ### Where the speed comes from
 
@@ -106,7 +103,7 @@ verifying a lane by evidence measured about 90 times cheaper than executing it (
 | Lever | Today |
 |---|---|
 | Many lanes at once | Lost to lockstep rounds: every validator waits for the slowest, once a second at most |
-| More cores per validator | Live: independent transactions and signature checks run in parallel |
+| More cores per validator | Partly: contract programs run in parallel, but a producer first checks every signature one at a time (R-42) |
 | Checking evidence instead of executing | Live on every platform, except lanes with staking or slashing |
 | Lanes of about 2,000–10,000 transactions | Not tuned; a lane is limited by size (4 MiB) |
 | Each validator checks only some lanes (needed past about 95) | Built, not live |
@@ -118,21 +115,21 @@ The large projected figures in `15` and `21` are models from single-core measure
 
 ## 5. Order of work
 
-1. Remove the Tendermint voting from `network/rounds.rs`: per-validator lane chains, produced without waiting (D6).
-   Three parts, in this order, because the vote currently hides two problems:
-   a. **Reads carry the version they saw** (§17.232). Today a lane is only accepted on the exact state it was built on,
-      which forces everyone to move together.
-   b. **Lanes name the lanes they depend on.** A certified lane applies as soon as those have been applied, so nobody
-      waits for unrelated validators.
-   c. **Delete the vote.** Simply skipping it now would split the chain: one node could apply a certified lane that others,
-      not having seen it, leave out. A small agreement remains only for validator-set changes, sender assignment and
-      checkpoints (§4), and for the order of calls from different lanes that write the same contract storage.
-2. Report per transaction how many validators have confirmed it, as a level dapps can show (D3). No level in consensus.
-3. Enclave sequence guard and equivocation slashing (§4.2). The software TEE cannot provide the guard, so there it rests on the validator's own key and slashing.
-4. Frontier and corruption audit on the live path (D5).
-5. ~~Platform quorum and certificates on the live path (D8).~~ Done in milestone 120.
-6. Checkpoint agreement for validator set, assignment and state root; then pipelining and rc1′ (D9).
-7. Capacity-weighted assignment (§4.1).
+Nothing here is started. The order matters: each step removes something the next one relies on.
+
+| Step | Work | Item |
+|---|---|---|
+| 1 | One certifying rule, so two separate groups cannot approve two lanes | R-43 |
+| 2 | Reads carry the version they saw (§17.232) | P-3a |
+| 3 | Each validator has its own chain of lanes; a lane names the lanes it depends on | P-3b |
+| 4 | A contract's calls go to the contract's home lane | P-3c |
+| 5 | Checkpoints: validator set, assignment, state root, closing an absent validator's lane | P-3d |
+| 6 | Delete the Tendermint voting, its tests and its wording | P-3e |
+| 7 | Remove what slows a producer: signatures one at a time; whole account tables copied and saved each round | R-42, R-44 |
+| 8 | Restart guard, frontier audit, slashing for bad evidence | P-4, P-9 |
+| 9 | Next lane starts before the last is certified; faster hardware gets more senders | P-6, P-10 |
+| 10 | Tell dapps how many validators have confirmed a transaction | P-2 |
+| 11 | Repair the benchmarks, then measure | R-41 |
 
 ## 6. The rest of the checklist
 
@@ -191,3 +188,137 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
 
 **Stale the other way:** `§7`/`§15.3` still call the CLI, faucet, transport and multi-node consensus
 unwired; `§0` is current. Many `doc` columns show ☐ for guides written since.
+
+## 8. Confirmed target design (2026-12-23)
+
+This is reasoned from the documents and the code. It is **not built and not measured**.
+
+### 8.1 Why Tendermint was there
+
+A lane is accepted only on the exact state it was built on (`prior_root`), so every validator had to move
+together and one offline validator stopped the chain (R-23). Commit `4899a65` (2026-12-22, written by a model)
+answered that with a Tendermint vote on each round. It treated the symptom. The cause is that a lane does not
+say what it depends on; the fix the documents had already named is read versions (§17.232) and parent links
+(`WHITEPAPER` §4.3). R-23 was then marked done, which made the vote look like the design.
+
+### 8.2 The design
+
+| Question | Rule |
+|---|---|
+| Is the work correct? | The TEE evidence says so. Validators on the same platform check it. No vote. |
+| Did the producer show everyone the same lane? | The certificate says so: two thirds of the lane's **own platform group** sign one lane per producer and position. |
+| Do we need 2/3 of all validators for a lane? | **No.** Only for a checkpoint. |
+| Who orders a sender's transactions? | The sender's one lane (`29` §1.4). |
+| Who orders calls to a shared contract? | The contract's **home lane**, assigned the way senders are. The sender's lane signs the call and reserves the fee; the home lane runs it. A call that writes contracts with different homes runs in the home of the lowest object id (the existing `CrossShard::coordinator` rule) after the other homes hand their objects over. |
+| When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
+| Why does every node reach the same state? | Each account and object has one writer lane at a time, reads carry versions, and credits only add. So lanes that do not depend on each other can be applied in any order. |
+| What is agreed by vote? | Checkpoints: how far each lane has got, the state root, the validator set and the assignments. |
+
+This **replaces** the earlier plan of a small vote for calls from different lanes to one contract. The home lane
+orders them without one.
+
+### 8.3 What the security rests on
+
+- **TEE evidence proves the work was done by accepted code.** It does not prove that everybody was shown the same
+  lane, or that its data can be fetched. The certificate covers both, so it stays even with perfect hardware.
+- **The certifying rule must be fixed first (R-43).** Today a lane is certified by two thirds of the 64 validators
+  drawn *or* two thirds of the whole platform group. With more than 65 validators on a platform those two can share
+  no member, so a cheating producer could get two lanes certified with every verifier honest. The round vote hides
+  this today. There must be one group and one threshold per position; absent verifiers are replaced at a checkpoint.
+- **A restarted enclave must not sign an old position again.** It asks its group for its last certified position
+  before producing (P-4).
+- **If a validator goes away,** its senders and contracts wait until a checkpoint moves them. Others carry on. If more
+  than a third of all validators are away, lanes continue but nothing can be moved.
+- **A home lane can delay or reorder calls,** as a sender's lane can today. Moving assignments at checkpoints limits it.
+- **A platform's certificate is as strong as that platform's group.** Small groups are weak (§17.245).
+
+### 8.4 What it costs in throughput
+
+- Certifying adds one small signature per verifier per lane, not per transaction. A producer can keep working while
+  it is collected (P-6), so it adds waiting time for others, not work.
+- Total speed becomes the sum of what each validator can do, instead of the pace of the slowest.
+- **One limit is real:** a single busy contract cannot run faster than one validator. Splitting its storage over
+  several objects spreads it. Any design that keeps calls to the same data in order has this limit.
+
+### 8.5 What hardware does for PoU
+
+Hardware does two separate jobs. The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and
+accelerators** make each lane faster. Consensus should never cap either. Today the code does:
+
+| Hardware | Should give | Today |
+|---|---|---|
+| TEE | No re-execution | Live; never run on real hardware |
+| More cores | Faster lanes | Held back by signatures checked one at a time (R-42) |
+| Faster validator | More work and more fees | Nothing: equal shares and lockstep rounds (P-3, P-10) |
+| GPU | Batches of signature checks, hashing | Interface only (R-12) |
+| CPU crypto instructions | Faster encryption and hashing | The wallet picks its cipher with them; the node's own detection code is not called |
+
+P-10 rule: a validator's share follows the work it had certified since the last checkpoint, with an upper limit so one
+machine cannot take over the network. The limit is still to be chosen.
+
+## 9. Were the benchmarks skewed?
+
+Yes. **No figure published so far measures the finished design,** and none should be quoted as AEVOR's speed.
+
+1. **Machine.** One core, no TEE, no accelerator, one process, no network. "Lanes × rate" was multiplied, not measured.
+2. **Broken since 2026-08-07** (`187d654`, which ties a sender to its key). The benchmarks still fund other addresses, so
+   transactions are dropped for lack of funds. On 2026-12-23, 2 of 21 failed, 1 ran out of time and 18 passed, most of
+   them timing rejected work. They are `#[ignore]`d, so no test run noticed. Figures recorded after that date without a check
+   that every transaction ran are void.
+3. **The code hid the hardware.** With a trial repair on the development laptop (2 cores, 4 threads, 3 runs each, noisy), a
+   producer handled about 3,600 transactions a second on one thread and no more on four. That is R-42, not a limit of PoU.
+
+The trial repair is kept in a git stash and is not part of the code. By the owner's instruction no benchmark runs until steps 1–10
+of §5 are done.
+
+## 10. Do the tests lead toward the skewed design?
+
+Some do. The 2,442 tests were sorted by a **pattern search, not read one by one**; reading each affected test is part of T-1 to T-4.
+
+| Group | Roughly | What to do |
+|---|---|---|
+| Vote and rounds (`node/src/network/rounds.rs`) | 24 | T-1. Drop those that require the vote: `two_of_four_offline_stops_the_chain_without_splitting_it`, `a_decision_without_a_quorum_of_signatures_is_refused`, forged votes. Keep the property and rewrite the setup for the rest (one lane per position, fees, events, platform groups). |
+| Lanes that must share one starting state (`engine`, `end_to_end`) | about 30 | T-2. `lane_not_forking_from_round_base_is_rejected` enforces the lockstep rule itself. It becomes "a lane with a stale read version is refused". |
+| Security levels as a rule (`aevor-consensus`, `aevor-core`, `aevor-dag`) | about 55 | T-3. They test finality gates and "BFT" thresholds. Turn into display tests or remove with the code. |
+| One process playing the whole network (`process_block`, `finalize_block`) | about 45 | T-4. Good tests of execution. They say nothing about consensus and must not be cited for it. |
+| Everything else (VM, crypto, storage, TEE, API, CLI…) | about 2,260 | Independent of consensus as far as the search shows. |
+
+**Missing tests (T-5), to be written before the vote is deleted:** a slow validator does not slow others; lanes applied in any order
+give one state; two lanes at one position can never both be certified, with more than 65 validators; a network split and its repair;
+an absent validator's senders move at a checkpoint; two callers on different lanes use one contract; more cores produce more.
+
+## 11. Contracts: VM and languages
+
+The VM works: its own bytecode, gas, contract storage, arguments, calls between contracts, events, upgrades. **No programming language
+reaches it yet.** `aevor-ir` turns an intermediate form into bytecode, but only by hand.
+
+| Left to build | Item |
+|---|---|
+| Move | L-1 (m5, m12): today's compiler accepts any text and produces nothing |
+| Rust | L-2 |
+| WASM, which brings C, C++, AssemblyScript, Go and Zig | L-3 |
+| Solidity | L-4 |
+| AEVOR's own language (optional) | L-5 |
+| One test suite that every language must pass; compiler guides | L-6 (m12–m27) |
+| Contracts using TEE services, billing and mesh; privacy-preserving joint computation | z23–z26; g1–g3 |
+| Remove the unused `move_runtime`; use or remove the JIT cache and standard library | c2, m4, G-22 |
+
+Order: L-1 to L-3 first.
+
+## 12. Inconsistencies found
+
+| Where | It said | Now |
+|---|---|---|
+| CHECKLIST R-23 | Voting is the finished solution | ◐, replaced by P-3 |
+| `MASTER_PROMPT` | Finality level per transaction, raised with value | Corrected |
+| `WHITEPAPER` §13.2c, README | Bringing security levels onto the network path is a priority | Corrected |
+| `00`, `00b`, `00c` (document index) | A transaction finalizes at a level; escalation cannot be bypassed | Corrected |
+| `06`, `30` | Finality is reached at the chosen level | Corrected |
+| `34`, w4, w18 | Levels are an enforced gate | Corrected |
+| Testing guide 3 | More than two thirds must be online | True today; now says it is temporary |
+| `17` §5.2, `22` §9 | Production is parallel over all cores | Not true of signature checks (R-42); dated documents, noted here |
+| `BENCHMARK_LEDGER` | Figures read as current | Warning added |
+| `aevor-core`, `aevor-consensus` | Code and comments treat levels as BFT finality | **Open: P-2, T-3** |
+| `aevor-dag` macro-DAG, frontier | Described as the live block structure | The node uses lane assignment and the execution DAG only. **Open: P-3b, P-9** |
+| Many library modules | Read as features | Not reached by the node: security, bridge, governance, names, MPC (`34`) |
+

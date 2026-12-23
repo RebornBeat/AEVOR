@@ -65,6 +65,17 @@ protocol; out of scope for the fee-only economy.
 
 ---
 
+### 1.5 Lanes are independent; agreement is only for checkpoints
+**Canonical (2026-12-23; not built yet).** Each validator has its own chain of lanes. A lane carries the versions it read
+and names the lanes it depends on, is certified by two thirds of its own TEE platform's group, and applies once those
+lanes have been applied. A contract's calls are ordered by its home lane. Validators vote only on checkpoints: validator
+set, assignments and state root. Full rules and security reasoning: `33_POU_CONSENSUS_ALIGNMENT.md` §8.
+
+**Supersedes.** The Tendermint voting in `node/src/network/rounds.rs`, and any text that makes security levels a
+consensus rule; they are information for dapps.
+
+---
+
 ## 2. Scaling
 
 ### 2.1 The governing equation
