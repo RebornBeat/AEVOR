@@ -199,6 +199,7 @@ fn verify_quote_from(quote: &[u8], trusted_root_sha256: &[u8; 32], qe_signer: &[
         user_data: parsed.report_data,
         nonce: Vec::new(),
         timestamp_ms: None,
+        security_version: Some(u64::from(parsed.isv_svn)),
     })
 }
 

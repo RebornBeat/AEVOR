@@ -29,7 +29,7 @@ use crate::engine::{LaneBlock, LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
 
 pub mod rounds;
-pub use rounds::{RoundDriver, RoundProgress, RoundTiming, SyncHandle, RESYNC_MARKER};
+pub use rounds::{keep_signatures, RoundDriver, RoundProgress, RoundTiming, SyncHandle, RESYNC_MARKER};
 
 /// Serialize a lane for the wire.
 #[must_use]

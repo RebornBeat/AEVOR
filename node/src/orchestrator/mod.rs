@@ -317,7 +317,22 @@ impl NodeOrchestrator {
                 }
                 changes.push((change.from_height, parse(&change.validators)?));
             }
+            for change in &self.config.validator_changes {
+                engine.declare_validator_platforms(&change.validators)?;
+            }
             if !keys.is_empty() {
+                for set in std::iter::once(&keys).chain(changes.iter().map(|(_, set)| set)) {
+                    let mut on_platform = std::collections::BTreeMap::<&str, usize>::new();
+                    for platform in set.iter().filter_map(|key| engine.declared_platform(key)) {
+                        *on_platform.entry(platform.name()).or_default() += 1;
+                    }
+                    // Validators of a platform check each other (§17.245).
+                    if let (true, Some((name, _))) = (set.len() > 1, on_platform.iter().find(|(_, n)| **n < 2)) {
+                        return Err(invalid(format!(
+                            "only one validator is declared on {name}; a TEE platform needs at least two, because its validators check each other's lanes"
+                        )));
+                    }
+                }
                 let sets = std::iter::once(&keys).chain(changes.iter().map(|(_, set)| set));
                 followers = parse(&self.config.followers)?;
                 let me = signing_key.public_key_bytes();
@@ -535,6 +550,7 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
             std::fs::rename(entry.path(), aside.join(name)).map_err(fail)?;
         }
     }
+    crate::network::keep_signatures(&aside.join(CONSENSUS_DIR), &data_dir.join(CONSENSUS_DIR)).map_err(fail)?;
     tracing::warn!(moved_to = %aside.display(), "rebuilding this node's state from the other validators");
     Ok(())
 }

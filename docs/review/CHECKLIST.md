@@ -69,10 +69,20 @@ They have **not** been reproduced on two real machines yet.
   validator key (`aevor-network/src/gossip/secure.rs`); strangers, other networks and plaintext are
   dropped. Bounded connections, messages, queues and mempool. ☐ No per-client rate limit on the RPC
   port; a stranger can occupy inbound connection slots for 5 s at a time; no independent review.
-- ☐ **R-06 sh1c sharded round is not on the live path.** `run_round` only sends `Block` and calls
-  `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
-  engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
-  comment names `cfg.sharded`.
+- ☑ **R-06 Per-platform verification is on the live path** (`node/src/network/rounds.rs`). The older
+  `certify_assigned_lanes`/`apply_round_sharded` path stays as a library with tests; the node does not use it.
+- ☑ **R-28 An old lane could be applied again.** `state_root` does not cover balances, so two heights can share
+  one, and a repeated lane would have restored old balances. Every lane now signs its network, height and ledger.
+- ☑ **R-29 Honest validators could be slashed.** For the same reason, two consecutive lanes passed as double
+  signing. Evidence now needs the same signed position, and one offence is punished once (before: any number of times).
+- ☑ **R-30 A correctly signed lane with altered changes could stop every node.** The first lane of a proposed
+  round was not checked before voting. All are now.
+- ☑ **R-31 Conflicting transactions could stop the chain.** With too many conflicting lanes no round was large
+  enough. Lanes left out for a visible conflict no longer count against it.
+- ☑ **R-32 Staking took accounts away from validators.** Anyone who staked was counted when dividing accounts, so
+  some accounts had no validator to include their transactions. Only lane producers count now.
+- ☑ **R-33 A verdict could be turned around.** The signature on a lane verdict (older library path) did not cover
+  whether it was positive.
 - ☑ **R-07 Validator platforms are declared at genesis** (`ed25519:<key>@amd-sev`; simulation when
   omitted), so every node holds the same registry. A lane without evidence from its validator's declared platform is refused.
 - ☑ **R-26 Mainnet requires hardware TEEs.** A validator without one is told to use testnet or devnet, and
@@ -98,17 +108,22 @@ They have **not** been reproduced on two real machines yet.
 ### 0.3 Consensus and architecture still open
 - ◐ **P-1 Lanes are verified by attestation, without re-execution, on every platform** (`29` §1.1). Five
   defects in the hardware checks were found and fixed (`33` §7). ☐ Never run on real hardware. ☐ TrustZone
-  and Keystone device calls need confirming on a machine. ☐ No certificate expiry, revocation or firmware
-  version checks. ☐ Staking and slashing lanes still execute everywhere.
+  and Keystone device calls need confirming on a machine. `[tee] minimum_versions` refuses old enclave
+  versions on SGX and SEV-SNP. ☐ No certificate expiry, revocation or firmware (TCB) checks. ☐ Staking and slashing lanes still execute everywhere.
 - ☐ **P-2 Security levels on the live path** instead of two thirds for every round (`33` §2 P2, §3).
 - ☐ **P-3 Independent validator lanes instead of lockstep rounds** (`33` §3 step 1; `29` §2.1; `15` §2).
-- ☐ **P-4 Enclave non-equivocation guard** (`33` §3 step 3); needed before low levels are safe.
-- ☐ **P-5 Quorum verification with certificates on the live path; never halt** (`29` §2.3; §17.230; R-06).
+- ◐ **P-4 Non-equivocation** (`33` §4). Verifiers certify one lane per producer and height; double signing is
+  reported and slashed once; rebuilding a node's state keeps what it signed. ☐ Guard inside the enclave, needed
+  before low levels are safe.
+- ◐ **P-5 Lanes are certified by their own TEE platform's validators on the live path** (`29` §2.3; §17.230; R-06).
+  Uncertified and conflicting lanes are left out and the chain goes on. ☐ A round still needs two thirds of all
+  validators online, until P-2 and P-3.
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
 - ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
   documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `33` §4).
 - ☐ **P-8 PoU attestation gate and security-level escalation on the live path** (`33` §2 D2–D4).
-- ☐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5).
+- ◐ **P-9 Uncorrupted frontier, corruption audit and slashing evidence on the live path** (`33` §2 D5). Double
+  signing is slashed automatically. ☐ Frontier, audit, and slashing for bad evidence.
 - ☐ **P-10 Capacity-weighted sender assignment, so faster hardware does more** (`33` §4.1; design needed).
 - ☑ **Per-item review.** Verdict, basis and documents for each itemised row: [`34_ITEM_REGISTER.md`](34_ITEM_REGISTER.md).
 - ☐ **P-11 API authentication** (gRPC has none at all)**:** let an operator register keys, and decide whether keyless writes are

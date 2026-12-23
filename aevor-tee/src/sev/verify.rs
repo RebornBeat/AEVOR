@@ -185,6 +185,7 @@ pub fn verify_report(report: &[u8], vcek_der: &[u8]) -> TeeResult<VerifiedEnclav
         user_data: parsed.report_data,
         nonce: Vec::new(),
         timestamp_ms: None,
+        security_version: Some(u64::from(parsed.guest_svn)),
     })
 }
 

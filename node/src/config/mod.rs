@@ -19,6 +19,10 @@ pub struct ValidatorChange {
 pub struct TeePolicy {
     /// Accepted enclave builds, `"<platform>:<measurement hex>[,<hex>]"`.
     pub accepted_code: Vec<String>,
+    /// Lowest accepted enclave security version, `"intel-sgx:<number>"` or
+    /// `"amd-sev:<number>"`. Other platforms report none: remove an outdated
+    /// build from `accepted_code` instead.
+    pub minimum_versions: Vec<String>,
     /// Platforms allowed to produce lanes; empty allows every one.
     pub permitted_platforms: Vec<String>,
     /// SHA-256 of the Intel SGX root certificate, hex.
@@ -81,6 +85,17 @@ impl TeePolicy {
             accepted.push(aevor_tee::registry::CodeIdentity::new(platform(name)?, measurements));
         }
         engine.set_accepted_code(accepted);
+        for entry in &self.minimum_versions {
+            let bad = || invalid(&format!("'{entry}' must be 'intel-sgx:<number>' or 'amd-sev:<number>'"));
+            let (name, version) = entry.split_once(':').ok_or_else(bad)?;
+            let version = version.trim().parse().map_err(|_| bad())?;
+            match platform(name)? {
+                p @ (aevor_core::tee::TeePlatform::IntelSgx | aevor_core::tee::TeePlatform::AmdSev) => {
+                    engine.require_enclave_version(p, version);
+                }
+                _ => return Err(bad()),
+            }
+        }
         engine.set_permitted_platforms(
             self.permitted_platforms.iter().map(|p| platform(p)).collect::<crate::NodeResult<_>>()?,
         );
@@ -227,6 +242,7 @@ mod tests {
             r#"
             accepted_code = ["amd-sev:0a0b"]
             permitted_platforms = ["amd-sev"]
+            minimum_versions = ["amd-sev:3"]
             sgx_root_fingerprint = "0707070707070707070707070707070707070707070707070707070707070707"
             "#,
         )
@@ -248,6 +264,10 @@ mod tests {
                 ..TeePolicy::default()
             };
             assert!(policy.apply(&mut engine).is_err(), "{accepted} {permitted}");
+        }
+        for minimum in ["aws-nitro:1", "amd-sev", "amd-sev:x", "abacus:1"] {
+            let policy = TeePolicy { minimum_versions: vec![minimum.to_string()], ..TeePolicy::default() };
+            assert!(policy.apply(&mut engine).is_err(), "{minimum}");
         }
         assert!(toml::from_str::<TeePolicy>("accepted_cod = []").is_err(), "a misspelt setting must not pass silently");
     }

@@ -108,6 +108,7 @@ pub fn verify_report(report: &[u8], trusted_device_key: &[u8; 32]) -> TeeResult<
         user_data: data.to_vec(),
         nonce: Vec::new(),
         timestamp_ms: None,
+        security_version: None,
     })
 }
 

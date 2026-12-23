@@ -95,8 +95,8 @@ fn offender_address(offender: Hash256) -> Address {
 
 fn genuine_equivocation_evidence(offender: Hash256) -> SlashingEvidence {
     let signer = Ed25519KeyPair::from_seed(offender.0);
-    let att_a = ExecutionAttestation::seal(&signer, [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
-    let att_b = ExecutionAttestation::seal(&signer, [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
+    let att_a = ExecutionAttestation::seal_with(&signer, false, [7u8; 32], [1u8; 32], [2u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
+    let att_b = ExecutionAttestation::seal_with(&signer, false, [7u8; 32], [1u8; 32], [9u8; 32], [3u8; 32], [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32]);
     SlashingEvidence {
         offender: att_a.producer,
         evidence_type: SlashingEvidenceType::Equivocation,

@@ -20,6 +20,7 @@ pub struct LaneEffects {
     included: Vec<(Hash256, Address)>,
     new_validators: Vec<Address>,
     slashed: Vec<SlashingRecord>,
+    punished: Vec<([u8; 32], [u8; 32])>,
     /// Fees the producing validator earns.
     reward: u128,
 }
@@ -66,6 +67,7 @@ impl NodeEngine {
         let validator_registry = self.validator_registry.clone();
         let validator_platforms = self.validator_platforms.clone();
         let slashing_history = self.slashing_history.clone();
+        let punished = self.punished.clone();
         let validator_info = self.validator_info.clone();
         let topology = (self.own_validator_index, self.validator_count);
         let event_bus = self.event_bus.take();
@@ -78,6 +80,7 @@ impl NodeEngine {
         (self.own_validator_index, self.validator_count) = topology;
         self.validator_info = validator_info;
         self.slashing_history = slashing_history;
+        self.punished = punished;
         self.validator_platforms = validator_platforms;
         self.validator_registry = validator_registry;
         self.fee_market = fee_market;
@@ -102,9 +105,14 @@ impl NodeEngine {
         let registry = self.validator_registry.clone();
         let recorded = self.slashing_history.records().len();
         let rewarded = self.validator_reward.0;
+        let punished = self.punished.clone();
         let kept = txs.clone();
+        let position = self.lane_position();
         self.on_trial(|engine| {
-            let (_, attestation, delta) = engine.produce_attested_batch(txs)?;
+            engine.building_at = position;
+            let produced = engine.produce_attested_batch(txs);
+            engine.building_at = [0; 32];
+            let (_, attestation, delta) = produced?;
             let effects = LaneEffects {
                 included: kept
                     .iter()
@@ -114,6 +122,7 @@ impl NodeEngine {
                 new_validators: engine.validator_registry.difference(&registry).copied().collect(),
                 slashed: engine.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
                 reward: engine.validator_reward.0.saturating_sub(rewarded),
+                punished: engine.punished.difference(&punished).copied().collect(),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
             let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), events: std::mem::take(&mut engine.last_events) };
@@ -122,14 +131,30 @@ impl NodeEngine {
     }
 
     /// Accept a lane on its attestation: genuine evidence, accepted code, the
-    /// declared platform, and the transactions it commits to. Lanes with
-    /// staking or slashing also change registries the attestation does not
-    /// carry, so they are executed as well.
+    /// declared platform, and the transactions it commits to. This is what the
+    /// validators on the lane's own TEE platform do; others use
+    /// [`Self::admit_lane`].
     ///
     /// # Errors
     /// A transaction for another network, an attestation that does not check
     /// out, or, where the lane is executed again, any different result.
     pub fn verify_lane(&mut self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
+        self.check_evidence(lane)?;
+        self.admit_lane(lane, txs)
+    }
+
+    /// Everything about a lane that needs no knowledge of its TEE platform:
+    /// its producer's signature, declared platform and transactions. The lane
+    /// may be applied only once its platform's validators certified the
+    /// evidence. Lanes with staking or slashing also change registries the
+    /// attestation does not carry, so they are executed as well.
+    ///
+    /// # Errors
+    /// As [`Self::verify_lane`], except for the evidence.
+    pub fn admit_lane(&mut self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
+        if lane.attestation.position != self.lane_position() {
+            return Err(mismatch("the lane was built for another height, network or ledger"));
+        }
         if txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
             return Err(mismatch("the lane carries another network's transaction"));
         }
@@ -164,8 +189,24 @@ impl NodeEngine {
         Ok(VerifiedLane { lane: lane.clone(), ..ours })
     }
 
-    /// Proof of Uncorruption proper. No bytecode runs and no transaction
-    /// signature is checked: the attested code did both.
+    /// Proof of Uncorruption proper: the evidence is genuine, attests exactly
+    /// this lane, and comes from code this network accepts on that platform.
+    ///
+    /// # Errors
+    /// The evidence does not check out.
+    pub fn check_evidence(&self, lane: &LaneBlock) -> NodeResult<()> {
+        // Its age is not judged, so a node that was away can still check it. An
+        // old lane cannot be replayed: it signs its position on the chain.
+        let a = &lane.attestation;
+        if a.verify(&self.trust_roots) && a.check_measurement(&self.code_registry, &self.trust_roots, 0, u64::MAX) {
+            Ok(())
+        } else {
+            Err(mismatch("the lane's evidence or code measurement is not accepted"))
+        }
+    }
+
+    /// No bytecode runs and no transaction signature is checked: the attested
+    /// code did both.
     fn accept_attested(&self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
         let a = &lane.attestation;
         if !self.platform_is_permitted(a.platform()) {
@@ -174,10 +215,8 @@ impl NodeEngine {
         if !self.declared_platform_is_proven(a) {
             return Err(mismatch("the lane has no evidence from the platform its validator declared"));
         }
-        // An old lane cannot be replayed: it names the state it builds on. Its age
-        // is not judged, so a node that was away can still check it.
-        if !a.verify(&self.trust_roots) || !a.check_measurement(&self.code_registry, &self.trust_roots, 0, u64::MAX) {
-            return Err(mismatch("the lane's evidence or code measurement is not accepted"));
+        if lane.producer != a.producer || !a.signed_by_producer() {
+            return Err(mismatch("the lane is not signed by its producer"));
         }
         let mut committed = aevor_crypto::hash::Blake3Hasher::new();
         for hash in &txs.included {
@@ -210,6 +249,8 @@ impl NodeEngine {
     /// As [`Self::apply_decided_round`].
     pub fn commit_round(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
         let outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
+        self.certified_lanes.clear();
+        self.position = None;
         let me = self.attestation_key.public_key_bytes();
         let mut ordered: Vec<_> = lanes.iter().collect();
         ordered.sort_by_key(|v| v.lane.lane_id);
@@ -239,6 +280,10 @@ impl NodeEngine {
                     self.slashing_history.record(record);
                 }
                 Self::persist_state_blob(&mut self.executor, b"slashing_history", &self.slashing_history);
+            }
+            if !effects.punished.is_empty() {
+                self.punished.extend(effects.punished);
+                Self::persist_state_blob(&mut self.executor, b"punished", &self.punished);
             }
         }
         Ok(outcome)

@@ -263,7 +263,8 @@ pub struct LaneVerdict {
     /// valid". False = a NEGATIVE verdict: rejection travels at approval
     /// speed (decision 3), routed to the slashing-evidence path.
     pub verdict: bool,
-    /// Ed25519 signature over [`LaneVerificationCertificate::body`].
+    /// Ed25519 signature over [`LaneVerificationCertificate::body`] and the
+    /// verdict.
     pub signature: Vec<u8>,
 }
 
@@ -305,13 +306,20 @@ impl LaneVerificationCertificate {
         h.finalize().0 .0.to_vec()
     }
 
+    /// The body with the verdict, so nobody can turn a refusal into an approval.
+    fn signed_verdict(&self, verdict: bool) -> Vec<u8> {
+        let mut bytes = self.body();
+        bytes.push(u8::from(verdict));
+        bytes
+    }
+
     /// An assigned verifier records its verdict, signing the certificate
     /// body with its own attestation key. Duplicate verifiers are replaced,
     /// not appended — one key, one verdict (the XOR lesson's multiplicity
     /// rule, applied administratively).
     pub fn record_verdict(&mut self, key: &aevor_crypto::signatures::Ed25519KeyPair, verdict: bool) {
         let verifier = aevor_core::primitives::Hash256(key.public_key_bytes());
-        let signature = key.sign(&self.body()).0 .0.to_vec();
+        let signature = key.sign(&self.signed_verdict(verdict)).0 .0.to_vec();
         self.verdicts.retain(|v| v.verifier != verifier);
         self.verdicts.push(LaneVerdict { verifier, verdict, signature });
     }
@@ -328,7 +336,6 @@ impl LaneVerificationCertificate {
         {
             return false;
         }
-        let body = self.body();
         let mut seen = std::collections::HashSet::new();
         let mut positives = 0usize;
         for v in &self.verdicts {
@@ -339,7 +346,7 @@ impl LaneVerificationCertificate {
                 Ok(sig) => sig,
                 Err(_) => return false,
             };
-            if !aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&v.verifier.0, &body, &sig) {
+            if !aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&v.verifier.0, &self.signed_verdict(v.verdict), &sig) {
                 return false;
             }
             if v.verdict {

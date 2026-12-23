@@ -152,6 +152,7 @@ pub fn verify_token(token: &[u8], iak_public_key: &[u8]) -> TeeResult<VerifiedEn
         user_data: nonce.clone(),
         nonce,
         timestamp_ms: None,
+        security_version: None,
     })
 }
 

@@ -41,6 +41,9 @@ pub struct VerifiedEnclave {
     /// carries one (`None` for formats without a timestamp — freshness then rests
     /// on the nonce).
     pub timestamp_ms: Option<u64>,
+    /// The enclave's security version, on platforms that report one: ISVSVN on
+    /// SGX, the guest SVN on SEV-SNP.
+    pub security_version: Option<u64>,
 }
 
 /// One accepted enclave build: the measurements permitted to produce blocks on a
@@ -73,6 +76,8 @@ impl CodeIdentity {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CodeRegistry {
     accepted: Vec<CodeIdentity>,
+    /// Lowest accepted security version by platform.
+    minimum_versions: Vec<(TeePlatform, u64)>,
 }
 
 impl CodeRegistry {
@@ -87,7 +92,22 @@ impl CodeRegistry {
         self.accepted.push(identity);
     }
 
-    /// Number of permitted builds.
+    /// Refuse enclaves of `platform` below this security version, or that do
+    /// not report one (guide 06.09).
+    pub fn require_version(&mut self, platform: TeePlatform, minimum: u64) {
+        self.minimum_versions.push((platform, minimum));
+    }
+
+    /// Whether `version` meets the minimum set for `platform`.
+    #[must_use]
+    pub fn accepts_version(&self, platform: TeePlatform, version: Option<u64>) -> bool {
+        self.minimum_versions
+            .iter()
+            .filter(|(p, _)| *p == platform)
+            .all(|(_, minimum)| version.is_some_and(|v| v >= *minimum))
+    }
+
+    /// Whether any build is permitted on `platform`.
     #[must_use]
     pub fn lists(&self, platform: TeePlatform) -> bool {
         self.accepted.iter().any(|id| id.platform == platform)
@@ -151,6 +171,11 @@ pub fn check_policy(
             });
         }
     }
+    if !registry.accepts_version(enclave.platform, enclave.security_version) {
+        return Err(TeeError::AttestationFailed {
+            reason: "the enclave's security version is below the network's minimum".to_string(),
+        });
+    }
     if registry.accepts(enclave.platform, &enclave.measurements) {
         Ok(())
     } else {
@@ -171,7 +196,24 @@ mod tests {
             user_data: b"body".to_vec(),
             nonce: vec![1; 32],
             timestamp_ms: Some(1_000),
+            security_version: Some(5),
         }
+    }
+
+    #[test]
+    fn a_minimum_version_shuts_out_older_enclaves_of_that_platform_only() {
+        let e = enclave(TeePlatform::IntelSgx, vec![vec![7; 32]]);
+        let mut r = CodeRegistry::new();
+        r.allow(CodeIdentity::new(TeePlatform::IntelSgx, vec![vec![7; 32]]));
+        r.require_version(TeePlatform::AmdSev, 9);
+        assert!(check_policy(&e, &r, b"body", 1_500, 1_000).is_ok(), "another platform's minimum");
+        r.require_version(TeePlatform::IntelSgx, 5);
+        assert!(check_policy(&e, &r, b"body", 1_500, 1_000).is_ok());
+        let mut unknown = e.clone();
+        unknown.security_version = None;
+        assert!(check_policy(&unknown, &r, b"body", 1_500, 1_000).is_err());
+        r.require_version(TeePlatform::IntelSgx, 6);
+        assert!(check_policy(&e, &r, b"body", 1_500, 1_000).is_err());
     }
 
     #[test]

@@ -9,7 +9,7 @@ DECIDED · DONE (removal, rename, test) · DOC / DOC-PART / DOC-NONE.
 re-demonstrated · M as marked in the original table, not re-checked. **Rule:** the PoU rule in `33` §1 it bears on.
 **Read first:** numbers are `docs/review/NN_*`; WP is the whitepaper; index is `docs/mainnet/00b`.
 
-**Capability rows: 366** — NONE 113 · BUILT 93 · LIVE 69 · DONE 40 · PART 17 · DECIDED 16 · DOC-NONE 13 · DOC-PART 3 · DOC 2.
+**Capability rows: 366** — NONE 113 · BUILT 91 · LIVE 69 · DONE 40 · PART 19 · DECIDED 16 · DOC-NONE 13 · DOC-PART 3 · DOC 2.
 Basis: C 242 · R 124 · M 0.
 **Document rows: 243** — DOC-NONE 200 · DOC 31 · DOC-PART 12.
 
@@ -374,11 +374,11 @@ Basis: C 242 · R 124 · M 0.
 | z27 | `TeeServiceAllocator`'s own restart-persistence (§17.209 → tracked and owned b | LIVE | R | registration and allocation only (§17.209) | 25; 27; 28 §2; 05; guide 02.02b |  |
 | aa1 | Wire the `aevor_tee` edge at the integration point | LIVE | C | one path for every platform: evidence, code list, declared platform (`33` §2 D1); never run on hardware | 26; 30; 24; 33 |  |
 | aa2 | Wire the `aevor_network` edge (pluggable transport per §6.4y) | LIVE | C | rounds run over `aevor-network`'s secure transport | 26; 30; 24; 33 | D6 |
-| aa3 | Wire sharded mode (`sharding` is monolithic today — deterministic object→shard | BUILT | C | sharded rounds, certificates and platform quorum tested; not on the live path (R-06) | 26; 30; 24; 33 | D8 |
+| aa3 | Wire sharded mode (`sharding` is monolithic today — deterministic object→shard | PART | C | lane verification is spread by platform on the live path; state sharding is not | 26; 30; 24; 33 | D8 |
 | aa4 | Benchmark cross-shard cost | NONE | C | needs multi-core hardware | 26; 30; 24; 33 |  |
 | aa5 | Keep the selective MerkleBackend | DECIDED | R | recorded decision | 26; 30; 24; 33 |  |
 | aa6 | Tune `PARALLEL_CONFLICT_THRESHOLD` (= x2) | NONE | C | needs multi-core hardware | 26; 30; 24; 33 |  |
-| aa7 | e2e `sharded-mode-cross-shard` | BUILT | C | sharded rounds, certificates and platform quorum tested; not on the live path (R-06) | 26; 30; 24; 33 | D8 |
+| aa7 | e2e `sharded-mode-cross-shard` | PART | C | lane verification is spread by platform on the live path; state sharding is not | 26; 30; 24; 33 | D8 |
 | aa8 | e2e `light-node-checkpoint-sync` | PART | C | a light node checks a proof against a trusted root; no sync | 26; 30; 24; 33 |  |
 | aa9 | e2e `subnet-fee-models` | BUILT | C | `open_on_subnet` tested; a started node cannot select a subnet | 26; 30; 24; 33 |  |
 | aa10 | e2e `multi-node-consensus` | PART | C | four processes on one machine agree, lose one and recover; not multi-machine | 26; 30; 24; 33 | D3,D6 |

@@ -829,7 +829,7 @@ mod tests {
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> crate::engine::ExecutionAttestation {
         let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
-        crate::engine::ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+        crate::engine::ExecutionAttestation::seal_with(&signer, false, prior, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
     }
 
     /// The address a seed's derived attestation actually resolves to —

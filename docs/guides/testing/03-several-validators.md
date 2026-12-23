@@ -65,9 +65,14 @@ progress at that height.
 
 ## Declaring TEE platforms
 
-A genesis validator key may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
+A validator key, also in `validator_changes`, may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
 `arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way. Lanes
 from that validator are then refused unless they carry evidence from that platform.
+
+**Each platform needs at least two validators.** Validators check the lanes of their own platform and sign the
+result; the others rely on those signatures, so an SGX machine never has to understand SEV evidence. A node
+refuses to start if a platform has only one. If a platform's validators are away, its lanes wait and the rest of
+the network carries on. A machine with a TEE uses it only if its validator is declared on that platform.
 
 **Use `network = "devnet"` or `"testnet"` without a TEE.** Validators on `mainnet` need a hardware TEE and a node
 without one refuses to start.
@@ -82,6 +87,7 @@ A node uses its hardware TEE only if the network accepts code for it. Everyone a
 [tee]
 accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>"]   # "<platform>:<measurement>[,<measurement>]", hex
 permitted_platforms = ["aws-nitro", "simulation"]    # leave out to allow all
+minimum_versions = ["intel-sgx:3", "amd-sev:2"]      # optional: refuse older enclave versions
 execute_again = false                                # true: also run every lane again as an extra check
 ```
 

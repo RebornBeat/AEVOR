@@ -34,16 +34,16 @@ describes old builds). The whitepaper and the guides were read across several si
 | D2 | **Built, not live** | `PouAttestationGate` is wrapped in `node/src/tee.rs` and called only by tests. It works on `aevor-tee` reports, while lanes carry `node::engine::ExecutionAttestation` (two mechanisms, G-20), so wiring needs an adapter. |
 | D3 | **Not aligned** | `network/rounds.rs` is Tendermint voting: every round needs more than two thirds, so every transaction pays Full. |
 | D4 | **Built, not live** | `SecurityLevelPolicy` escalation has no caller on the node's paths. |
-| D5 | **Not live** | No frontier or corruption audit runs. A refused lane is logged, not turned into slashing evidence. |
+| D5 | **Partly** | A validator that signs two lanes for one height is reported and slashed automatically. No frontier or corruption audit runs, and a lane with bad evidence is refused and logged, not slashed. |
 | D6 | **Not aligned — the largest speed gap** | Lockstep rounds, one proposer, at most one round per second, waiting up to the collection window for slower validators. |
 | D7 | Aligned | Enforced. |
-| D8 | **Built, not live** | `apply_lane_round_sharded`, certificates and `lane_assigned_to_self` have no live caller (R-06). Every validator verifies every lane, and the chain halts below two thirds. |
+| D8 | **Mostly aligned** (milestone 120) | Live: a lane's evidence is checked only by validators on its platform (at most 64 are drawn, the rest step in if those are away); two thirds of them certify it; everyone else accepts the certificate; an uncertified or conflicting lane is left out and the round continues. Still open: the round itself needs two thirds of all validators online (D3, D6). |
 | D9 | Not built | One round at a time. |
 | D10 | Built, not live | `MultiTeeCoordinator` has no caller. |
 | D11 | Partly | Platforms declared at genesis, `permitted_platforms` enforced; a lane must carry evidence from its producer's declared platform. Validators on mainnet need a hardware TEE; the software TEE is refused there. Testnet and devnet accept it for now, and are to require hardware later (`MODIFICATION_GUIDE_PART2.md` §10.2). |
 
-**Overall:** 2 of 11 aligned (D1, D7), 1 partly (D11), the rest built but unused, contrary, or absent. The
-building blocks for most of D2–D5 and D8 exist with tests; the live network path was written without them.
+**Overall:** 2 of 11 aligned (D1, D7), 2 mostly or partly (D8, D11), the rest built but unused, contrary, or absent. The
+building blocks for most of D2–D5 exist with tests; the live network path was written without them.
 
 ## 3. Checklist marks that read stronger than the running node
 
@@ -52,15 +52,16 @@ building blocks for most of D2–D5 and D8 exist with tests; the live network pa
 | w4 security levels "wired + enforced" | ☑ | Enforced in the gate library; the networked node never consults a level. |
 | w5 / z4 "consensus verifies it → finality" | ☑ | `finalize_block` takes the whole committee's **private keys** and signs in one process: a single-process model, not network finality. |
 | z1 "executes bytecode inside `aevor-tee::runtime`" | ☑ | `TeeRuntime::execute` checks compliance and calls the closure in the normal process. Execution is inside hardware only if the whole node runs in a confidential VM or enclave. |
-| aa3 sharded mode | ☑ | The sharded round is not on the live path. |
+| aa3 sharded mode | ☑ | Lane verification is spread on the live path; state sharding (each validator holding part of the state) is not. |
 
 ## 4. Gaps in the design itself (not yet specified)
 
 1. **Faster hardware earns no more work.** Senders are assigned by a uniform hash, so each validator receives
    the same share. Proportional throughput needs capacity-weighted assignment, with capacity measured or
    declared and agreed. No document specifies this.
-2. **What stops a producer signing two lanes for one position** at low levels. It needs an in-enclave sequence
-   guard with rollback protection. Without it Minimal and Basic are not safe against a dishonest producer.
+2. **What stops a producer signing two lanes for one position** at low levels. Today a verifier certifies only one
+   lane per producer and height, every lane signs its position, and a double signer is slashed. An in-enclave
+   sequence guard with rollback protection is still needed before Minimal and Basic can confirm on their own.
 3. **Network splits.** Below 67%, two separated groups can each confirm. D7 prevents conflicts only while the
    sender-to-lane assignment and validator set are agreed; how they are agreed (and changed) needs a rule.
 4. **Grouping validators by TEE type: decided in the documents, not a gap.** An earlier version of this file
@@ -121,7 +122,7 @@ The large projected figures in `15` and `21` are models from single-core measure
 2. Verified-weight confirmations through `PouAttestationGate`, with levels and escalation (D2–D4).
 3. Enclave sequence guard and equivocation slashing (§4.2). The software TEE cannot provide the guard, so there it rests on the validator's own key and slashing.
 4. Frontier and corruption audit on the live path (D5).
-5. Platform quorum and certificates on the live path, never halting (D8).
+5. ~~Platform quorum and certificates on the live path (D8).~~ Done in milestone 120.
 6. Checkpoint agreement for validator set, assignment and state root; then pipelining and rc1′ (D9).
 7. Capacity-weighted assignment (§4.1).
 

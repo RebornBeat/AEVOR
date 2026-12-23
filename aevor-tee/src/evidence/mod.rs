@@ -115,6 +115,7 @@ impl AttestationEvidence {
                     user_data: v.user_data,
                     nonce: v.nonce,
                     timestamp_ms: Some(v.timestamp_ms),
+                    security_version: None,
                 })
             }
             Self::Sgx { quote } => {
@@ -174,6 +175,7 @@ impl AttestationEvidence {
                 user_data: Vec::new(),
                 nonce: Vec::new(),
                 timestamp_ms: None,
+                security_version: None,
             }),
         }
     }

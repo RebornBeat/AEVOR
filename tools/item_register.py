@@ -79,7 +79,7 @@ put("LIVE","R","registration and allocation only (§17.209)","z12 z18 z27")
 put("PART","R","bytecode instructions exist; no language reaches them","z7")
 put("LIVE","R","slot limiter and deterministic context on the execution path","z19")
 put("BUILT","R","library tests only","z20")
-put("BUILT","C","sharded rounds, certificates and platform quorum tested; not on the live path (R-06)","aa3 aa7")
+put("PART","C","lane verification is spread by platform on the live path; state sharding is not","aa3 aa7")
 put("PART","C","four processes on one machine agree, lose one and recover; not multi-machine","aa10")
 put("BUILT","C","`open_on_subnet` tested; a started node cannot select a subnet","aa9")
 # Second pass, 2026-12-24: every row that still carried its old mark, checked in code.

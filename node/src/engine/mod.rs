@@ -247,6 +247,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
     b"permitted_platforms",
     b"validator_registry",
     b"validator_platforms",
+    b"punished",
 ];
 
 /// The running node: real subsystems, composed.
@@ -465,6 +466,16 @@ pub struct NodeEngine {
     code_registry: aevor_tee::registry::CodeRegistry,
     /// Execute every lane again as well as checking its attestation.
     execute_again: bool,
+    /// Lanes of the current round whose evidence is already accepted.
+    certified_lanes: std::collections::HashSet<[u8; 32]>,
+    /// The position lanes are being built at; zero outside rounds.
+    building_at: [u8; 32],
+    /// The validators producing lanes in the current round; empty outside rounds.
+    round_validators: Vec<Address>,
+    /// The position of a height, once worked out.
+    position: Option<(u64, [u8; 32])>,
+    /// Double-signed positions already punished, so evidence works once.
+    punished: std::collections::BTreeSet<([u8; 32], [u8; 32])>,
     /// Accepted transactions of the last batch, in commitment order.
     last_included: Vec<Hash256>,
     /// Contract events of the lane last built: transaction, topic, data.
@@ -914,6 +925,19 @@ pub struct LaneBlock {
     pub delta: StateDelta,
 }
 
+impl LaneBlock {
+    /// Identifies this exact lane: its attestation, evidence and changes.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        let bytes = bincode::serialize(self).unwrap_or_default();
+        let mut h = Blake3Hasher::new();
+        h.update(b"aevor-lane");
+        h.update(&(bytes.len() as u64).to_le_bytes());
+        h.update(&bytes);
+        h.finalize().0 .0
+    }
+}
+
 /// The transfers accepted in one batch.
 #[derive(Default)]
 struct Transfers {
@@ -946,7 +970,7 @@ pub struct LaneRoundOutcome {
 /// One source of truth, so a check added to one consumer is added to
 /// both by construction — the C-29 lesson (checks that exist in one
 /// path but not its sibling) made structural.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct RoundConflictSets {
     objects: std::collections::HashSet<ObjectId>,
     reads: std::collections::HashSet<ObjectId>,
@@ -1042,7 +1066,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 8; // 8: every lane carries a code measurement and its producer's signature
+pub const PROTOCOL_RULES_VERSION: u32 = 9; // 9: lanes are certified by the validators of their TEE platform
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -1163,6 +1187,12 @@ pub struct ExecutionAttestation {
     /// anything today produces a nonzero value for it.
     #[serde(default)]
     pub issuance: u128,
+    /// Where on the chain this lane belongs: a digest of the network, the
+    /// height and the ledger it builds on ([`NodeEngine::lane_position`]).
+    /// `prior_root` cannot say so, because balances are not part of it. Zero
+    /// outside rounds.
+    #[serde(default)]
+    pub position: [u8; 32],
 }
 
 impl ExecutionAttestation {
@@ -1182,8 +1212,9 @@ impl ExecutionAttestation {
         settled_fees: u128,
         issuance: u128,
         unbc: &[u8; 32],
+        position: &[u8; 32],
     ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(356);
+        let mut b = Vec::with_capacity(388);
         // Bind WHO produced this transition. Without it, lane attribution is
         // attacker-mutable metadata: a forged lane could name a victim as its
         // producer and the victim would be slashed for it.
@@ -1205,6 +1236,7 @@ impl ExecutionAttestation {
         // C-21: unbonding commitment — added within the same unreleased v6
         // body as the fields above, not a further version bump.
         b.extend_from_slice(unbc);
+        b.extend_from_slice(position);
         // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
         // abuse guard) into the attested body. A validator running a different
         // rule version signs a different body, so verifiers on another version
@@ -1255,7 +1287,7 @@ impl ExecutionAttestation {
         unbonding_commitment: [u8; 32],
     ) -> Self {
         Self::seal_with(
-            signer, true, prior_root, new_root, tx_commitment, balance_commitment, stake_commitment,
+            signer, true, [0; 32], prior_root, new_root, tx_commitment, balance_commitment, stake_commitment,
             delegation_commitment, nonce_commitment, contract_code_commitment, flow_commitment, read_commitment,
             settled_fees, issuance, unbonding_commitment,
         )
@@ -1268,6 +1300,7 @@ impl ExecutionAttestation {
     pub fn seal_with(
         signer: &aevor_crypto::signatures::Ed25519KeyPair,
         hardware: bool,
+        position: [u8; 32],
         prior_root: [u8; 32],
         new_root: [u8; 32],
         tx_commitment: [u8; 32],
@@ -1283,7 +1316,7 @@ impl ExecutionAttestation {
         unbonding_commitment: [u8; 32],
     ) -> Self {
         let producer = aevor_core::primitives::Hash256(signer.public_key_bytes());
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment, &read_commitment, settled_fees, issuance, &unbonding_commitment);
+        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment, &read_commitment, settled_fees, issuance, &unbonding_commitment, &position);
         // Hardware evidence where the machine has it, the software TEE otherwise.
         let tee_evidence = Some(
             hardware
@@ -1312,6 +1345,7 @@ impl ExecutionAttestation {
             unbonding_commitment,
             settled_fees,
             issuance,
+            position,
         }
     }
 
@@ -1340,7 +1374,25 @@ impl ExecutionAttestation {
     /// the same configured roots to both.
     #[must_use]
     pub fn verify(&self, roots: &aevor_tee::evidence::TeeTrustRoots) -> bool {
-        let body = Self::body(
+        let body = self.own_body();
+        self.evidence_binds(&body, roots) && self.signed_over(body)
+    }
+
+    /// Whether the producer signed this attestation. Says nothing about the
+    /// TEE evidence, which the validators of that platform check.
+    #[must_use]
+    pub fn signed_by_producer(&self) -> bool {
+        self.signed_over(self.own_body())
+    }
+
+    fn signed_over(&self, body: Vec<u8>) -> bool {
+        let message = signed_message(body, self.tee_evidence.as_ref());
+        <[u8; 64]>::try_from(self.signature.as_slice())
+            .is_ok_and(|s| aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&self.producer.0, &message, &s))
+    }
+
+    fn own_body(&self) -> Vec<u8> {
+        Self::body(
             &self.producer,
             &self.prior_root,
             &self.new_root,
@@ -1355,13 +1407,8 @@ impl ExecutionAttestation {
             self.settled_fees,
             self.issuance,
             &self.unbonding_commitment,
-        );
-        let Ok(signature) = <[u8; 64]>::try_from(self.signature.as_slice()) else {
-            return false;
-        };
-        let message = signed_message(body.clone(), self.tee_evidence.as_ref());
-        self.evidence_binds(&body, roots)
-            && aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&self.producer.0, &message, &signature)
+            &self.position,
+        )
     }
 
     /// The verified evidence, if it is genuine and attests exactly `body`.
@@ -1405,22 +1452,7 @@ impl ExecutionAttestation {
         now_ms: u64,
         max_age_ms: u64,
     ) -> bool {
-        let body = Self::body(
-            &self.producer,
-            &self.prior_root,
-            &self.new_root,
-            &self.tx_commitment,
-            &self.balance_commitment,
-            &self.stake_commitment,
-            &self.delegation_commitment,
-            &self.nonce_commitment,
-            &self.contract_code_commitment,
-            &self.flow_commitment,
-            &self.read_commitment,
-            self.settled_fees,
-            self.issuance,
-            &self.unbonding_commitment,
-        );
+        let body = self.own_body();
         self.verified_evidence(&body, roots)
             .is_some_and(|v| aevor_tee::registry::check_policy(&v, registry, &report_data(&body), now_ms, max_age_ms).is_ok())
     }
@@ -1819,6 +1851,7 @@ mod code_registry_wiring_tests {
             settled_fees: 0,
             issuance: 0,
             unbonding_commitment: [0u8; 32],
+            position: [0u8; 32],
         }
     }
 
@@ -1867,15 +1900,9 @@ mod code_registry_wiring_tests {
         let monitor = aevor_crypto::signatures::Ed25519KeyPair::from_seed([3; 32]);
         let zero = [0u8; 32];
         let mut lane = ExecutionAttestation::seal_with(
-            &producer, false, zero, [5; 32], zero, zero, zero, zero, zero, zero, zero, zero, 7, 0, zero,
+            &producer, false, zero, zero, [5; 32], zero, zero, zero, zero, zero, zero, zero, zero, 7, 0, zero,
         );
-        let body = |l: &ExecutionAttestation| {
-            ExecutionAttestation::body(
-                &l.producer, &l.prior_root, &l.new_root, &l.tx_commitment, &l.balance_commitment, &l.stake_commitment,
-                &l.delegation_commitment, &l.nonce_commitment, &l.contract_code_commitment, &l.flow_commitment,
-                &l.read_commitment, l.settled_fees, l.issuance, &l.unbonding_commitment,
-            )
-        };
+        let body = ExecutionAttestation::own_body;
         // A Keystone report: the device key signs the monitor, the monitor the enclave.
         let bound = report_data(&body(&lane));
         let (enclave, monitor_hash) = ([0x11u8; 64], [0x22u8; 64]);
@@ -2325,6 +2352,11 @@ impl NodeEngine {
                 registry
             },
             execute_again: false,
+            certified_lanes: std::collections::HashSet::new(),
+            building_at: [0; 32],
+            round_validators: Vec::new(),
+            position: None,
+            punished: Self::load_state_blob(&reserved_blobs, b"punished").unwrap_or_default(),
             last_included: Vec::new(),
             last_events: Vec::new(),
             trust_roots: Self::load_state_blob(&reserved_blobs, b"trust_roots").unwrap_or_default(),
@@ -2517,19 +2549,77 @@ impl NodeEngine {
         Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
     }
 
-    /// Whether this machine's own TEE attests its lanes: it needs one whose
-    /// code this network accepts. Otherwise the software TEE does.
-    #[must_use]
-    pub fn attests_with_hardware(&self) -> bool {
-        aevor_tee::evidence::detect_platform().is_some_and(|p| self.code_registry.lists(p))
+    /// Refuse enclaves of `platform` below a security version (guide 06.09).
+    pub fn require_enclave_version(&mut self, platform: aevor_core::tee::TeePlatform, minimum: u64) {
+        self.code_registry.require_version(platform, minimum);
+        Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
     }
 
-    /// Whether a validator declared to have TEE hardware proved it.
+    /// Whether this machine's own TEE attests its lanes: it needs one whose
+    /// code this network accepts, and this validator must be declared on it,
+    /// because the validators of that platform check the lane. Otherwise the
+    /// software TEE attests.
+    #[must_use]
+    pub fn attests_with_hardware(&self) -> bool {
+        let declared = self.validator_platforms.get(&self.attestation_address());
+        aevor_tee::evidence::detect_platform()
+            .is_some_and(|p| self.code_registry.lists(p) && declared.is_none_or(|d| *d == p))
+    }
+
+    /// Whether the lane was attested on the platform its validator declared.
     fn declared_platform_is_proven(&self, attestation: &ExecutionAttestation) -> bool {
         let address = aevor_core::primitives::PublicKey(attestation.producer.0).to_address();
-        self.validator_platforms.get(&address).is_none_or(|declared| {
-            *declared == aevor_core::tee::TeePlatform::Simulation || *declared == attestation.platform()
-        })
+        self.validator_platforms.get(&address).is_none_or(|declared| *declared == attestation.platform())
+    }
+
+    /// The platform this validator key is declared on; `None` when the network
+    /// declares no platforms at all, so any validator may check any lane.
+    #[must_use]
+    pub fn declared_platform(&self, key: &[u8; 32]) -> Option<aevor_core::tee::TeePlatform> {
+        if self.validator_platforms.is_empty() {
+            return None;
+        }
+        let address = aevor_core::primitives::PublicKey(*key).to_address();
+        Some(self.validator_platforms.get(&address).copied().unwrap_or(aevor_core::tee::TeePlatform::Simulation))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_declared_platforms(
+        &mut self,
+        platforms: impl IntoIterator<Item = ([u8; 32], aevor_core::tee::TeePlatform)>,
+    ) {
+        for (key, platform) in platforms {
+            self.validator_platforms.insert(aevor_core::primitives::PublicKey(key).to_address(), platform);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_accepted_code(&mut self) {
+        self.code_registry = aevor_tee::registry::CodeRegistry::new();
+    }
+
+    /// Declare the platforms of validators that join after genesis, from the
+    /// network's agreed `validator_changes`.
+    ///
+    /// # Errors
+    /// An unknown platform name.
+    pub fn declare_validator_platforms<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>) -> NodeResult<()> {
+        if self.validator_platforms.is_empty() {
+            return Ok(());
+        }
+        for key in keys {
+            let platform = Self::genesis_validator_platform(key);
+            let address = Self::parse_genesis_validator_key(key).map(|k| aevor_crypto::agility::derive_address(&k));
+            let (Some(platform), Some(address)) = (platform, address) else {
+                return Err(NodeError::InvalidConfiguration {
+                    node_type: "validator_changes".to_string(),
+                    reason: format!("'{key}' is not a validator key with a known TEE platform"),
+                });
+            };
+            self.validator_platforms.entry(address).or_insert(platform);
+        }
+        Self::persist_state_blob(&mut self.executor, b"validator_platforms", &self.validator_platforms);
+        Ok(())
     }
 
     /// Configure the minimum stake required to become or remain a validator
@@ -2644,11 +2734,18 @@ impl NodeEngine {
         // A validator fully unstaking to zero STAYS registered — dropping
         // it here would reshuffle every sender assignment mid-flight;
         // formal exit/rotation is rc3's separate epoch-boundary concern.
-        let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
+        // In rounds, only those who produce lanes count: anyone may stake.
+        let mut validators: Vec<Address> = if self.round_validators.is_empty() {
+            self.validator_registry.iter().copied().collect()
+        } else {
+            self.round_validators.clone()
+        };
         validators.sort_by_key(|a| a.0);
         let count = validators.len().max(1);
         let own_addr = self.attestation_address();
-        let index = validators.iter().position(|a| *a == own_addr).unwrap_or(0);
+        // Someone outside the round handles no accounts.
+        let outside = if self.round_validators.is_empty() { 0 } else { usize::MAX };
+        let index = validators.iter().position(|a| *a == own_addr).unwrap_or(outside);
         self.set_validator_topology(index, count);
     }
 
@@ -3472,15 +3569,22 @@ impl NodeEngine {
                 if att_a.producer != evidence.offender || att_b.producer != evidence.offender {
                     return Err("evidence does not name the claimed offender as producer of both attestations".to_string());
                 }
-                if !att_a.verify(&self.trust_roots) || !att_b.verify(&self.trust_roots) {
-                    return Err("one or both attestations failed cryptographic verification against configured trust roots".to_string());
+                // The validator's own signatures prove it, on any platform.
+                if !att_a.signed_by_producer() || !att_b.signed_by_producer() {
+                    return Err("one or both attestations are not signed by their producer".to_string());
                 }
-                if att_a.prior_root != att_b.prior_root {
-                    return Err("attestations are not about the same state-transition context (different prior_root) — not evidence of equivocation".to_string());
+                // Consecutive lanes may share a `prior_root`, so only the signed
+                // position shows that both were made for the same height.
+                if att_a.position != att_b.position || att_a.position == [0; 32] {
+                    return Err("the attestations are not for the same height of the same network, so they are not evidence of equivocation".to_string());
                 }
-                if att_a.new_root == att_b.new_root && att_a.tx_commitment == att_b.tx_commitment {
+                if att_a.own_body() == att_b.own_body() {
                     return Err("attestations do not actually conflict — identical outcome is not equivocation".to_string());
                 }
+                if !self.punished.insert((evidence.offender.0, att_a.position)) {
+                    return Err("this double signing has already been punished".to_string());
+                }
+                Self::persist_state_blob(&mut self.executor, b"punished", &self.punished);
                 Ok(self.apply_slashing_evidence(&[evidence]))
             }
             SlashingEvidenceType::InvalidAttestation | SlashingEvidenceType::Liveness => Err(format!(
@@ -3747,6 +3851,7 @@ impl NodeEngine {
         if self.height != 0 {
             return false;
         }
+        self.position = None;
         let entry = self.balances.entry(account).or_insert(Amount::ZERO);
         *entry = entry.saturating_add(amount);
         Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
@@ -4256,6 +4361,12 @@ impl NodeEngine {
         if self.follower || !self.sender_is_assigned_to_self(&tx.sender()) {
             return false;
         }
+        self.requeue(tx)
+    }
+
+    /// Take back a transaction this node accepted before, for its next lane. Its
+    /// sender may meanwhile belong to another validator.
+    pub(crate) fn requeue(&mut self, tx: SignedTransaction) -> bool {
         // A transaction signed for another network must not be replayed here.
         if tx.transaction.chain_id != self.chain_id || !verify_transaction(&tx) {
             return false;
@@ -4277,6 +4388,43 @@ impl NodeEngine {
         true
     }
 
+    /// Queue proof that `producer` signed two lanes for one height. The report is
+    /// signed with this validator's own key and goes into its own lane, whichever
+    /// validator its account is assigned to.
+    pub fn report_double_signing(&mut self, a: &ExecutionAttestation, b: &ExecutionAttestation) {
+        use aevor_crypto::agility::Signer;
+        let encoded = (bincode::serialize(a), bincode::serialize(b));
+        let (Ok(evidence_a), Ok(evidence_b)) = encoded else { return };
+        let evidence = SlashingEvidence {
+            offender: a.producer,
+            evidence_type: SlashingEvidenceType::Equivocation,
+            evidence_a,
+            evidence_b: Some(evidence_b),
+            timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.height),
+        };
+        let Ok(payload) = bincode::serialize(&evidence) else { return };
+        let me = self.attestation_address();
+        let pending = self.mempool.iter().filter(|tx| tx.sender() == me).map(|tx| tx.transaction.nonce.0).max();
+        let nonce = self.tx_nonces.get(&me).copied().max(pending).map_or(1, |n| n + 1);
+        let mut tx = aevor_core::transaction::Transaction::new_simple(
+            self.attestation_key.public_key_multi(),
+            aevor_core::primitives::Nonce(nonce),
+            &[],
+            &[],
+            payload,
+        );
+        tx.tx_type = aevor_core::transaction::TransactionType::Slash;
+        tx.chain_id = self.chain_id;
+        self.mempool.push(aevor_crypto::agility::sign_transaction(tx, &self.attestation_key.clone()));
+    }
+
+    /// Name the validators producing lanes at this height. Accounts are divided
+    /// among them.
+    pub fn set_round_validators(&mut self, keys: &[[u8; 32]]) {
+        self.round_validators = keys.iter().map(|k| aevor_core::primitives::PublicKey(*k).to_address()).collect();
+        self.refresh_validator_topology();
+    }
+
     /// Mark this engine as producing lanes of multi-validator rounds, so that
     /// end-of-round effects wait for every lane.
     pub fn set_in_rounds(&mut self) {
@@ -4294,6 +4442,7 @@ impl NodeEngine {
     /// Set the network this node accepts transactions for (default mainnet).
     pub fn set_chain_id(&mut self, chain_id: aevor_core::primitives::ChainId) {
         self.chain_id = chain_id;
+        self.position = None;
     }
 
     /// Digest of the account ledger (balances, stakes, delegations, nonces and
@@ -5314,6 +5463,7 @@ impl NodeEngine {
         let attestation = ExecutionAttestation::seal_with(
             &self.attestation_key,
             self.attests_with_hardware(),
+            self.building_at,
             prior_root.0 .0,
             state_root.0 .0,
             tx_commitment.0,
@@ -5651,26 +5801,72 @@ impl NodeEngine {
             // `verify()` would have accepted per lane.
             items.push((
                 att.producer.0,
-                signed_message(ExecutionAttestation::body(
-                    &att.producer,
-                    &att.prior_root,
-                    &att.new_root,
-                    &att.tx_commitment,
-                    &att.balance_commitment,
-                    &att.stake_commitment,
-                    &att.delegation_commitment,
-                    &att.nonce_commitment,
-                    &att.contract_code_commitment,
-                    &att.flow_commitment,
-                    &att.read_commitment,
-                    att.settled_fees,
-                    att.issuance,
-                    &att.unbonding_commitment,
-                ), att.tee_evidence.as_ref()),
+                signed_message(att.own_body(), att.tee_evidence.as_ref()),
                 sig,
             ));
         }
         aevor_crypto::signatures::Ed25519KeyPair::verify_batch(&items)
+    }
+
+    /// Refuse a lane whose evidence is not accepted: neither certified by the
+    /// validators of its platform ([`Self::accept_certified`]) nor checked here.
+    /// `batch_signatures_ok` says that one batch equation already covered every
+    /// software TEE signature of the round; hardware evidence never skips.
+    fn require_accepted_evidence(&self, lane: &LaneBlock, batch_signatures_ok: bool, max_age_ms: u64) -> NodeResult<()> {
+        if !self.certified_lanes.is_empty() && self.certified_lanes.contains(&lane.digest()) {
+            return Ok(());
+        }
+        let refused = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
+        let hardware = lane.attestation.platform() != aevor_core::tee::TeePlatform::Simulation;
+        if (hardware || !batch_signatures_ok) && !lane.attestation.verify(&self.trust_roots) {
+            return Err(refused(format!("lane {} attestation failed verification", lane.lane_id)));
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        if !lane.attestation.check_measurement(&self.code_registry, &self.trust_roots, now_ms, max_age_ms) {
+            return Err(refused(format!(
+                "lane {} attesting enclave's measured code is not in this validator's accepted registry",
+                lane.lane_id
+            )));
+        }
+        Ok(())
+    }
+
+    /// Where on the chain a lane built now belongs. Worked out once per height,
+    /// because it covers every balance.
+    pub fn lane_position(&mut self) -> [u8; 32] {
+        if let Some((_, position)) = self.position.filter(|(height, _)| *height == self.height) {
+            return position;
+        }
+        let mut h = Blake3Hasher::new();
+        h.update(b"aevor-lane-position");
+        h.update(&self.chain_id.0.to_le_bytes());
+        h.update(&self.height.to_le_bytes());
+        h.update(&self.ledger_digest());
+        let position = h.finalize().0 .0;
+        self.position = Some((self.height, position));
+        position
+    }
+
+    /// Take the lane with this [`LaneBlock::digest`] as checked, because this
+    /// node or a certificate from its platform's validators accepted its
+    /// evidence. Forgotten when the round is committed.
+    pub(crate) fn accept_certified(&mut self, digest: [u8; 32]) {
+        self.certified_lanes.insert(digest);
+    }
+
+    /// The conflict and commitment checks of a whole round, applying nothing.
+    ///
+    /// # Errors
+    /// The first lane that cannot be applied together with the others.
+    pub fn check_round(&self, lanes: &[LaneBlock]) -> NodeResult<()> {
+        let mut sets = RoundConflictSets::default();
+        let base = self.state.root().0 .0;
+        let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
+        ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
+        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, batch_signatures_ok, &mut sets))
     }
 
     /// Apply a round the network has already decided, when catching up. The
@@ -5759,40 +5955,7 @@ impl NodeEngine {
                     ),
                 });
             }
-            // sh5: skip the per-lane signature work only when the batch
-            // pre-pass above accepted EVERY Simulation/None signature in this
-            // round AND this lane is one of those (hardware evidence always
-            // re-verifies per lane). On any batch failure every lane takes
-            // the full path, so the error below still names the offender.
-            let hardware_evidence = matches!(
-                &lane.attestation.tee_evidence,
-                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
-            );
-            if (hardware_evidence || !batch_signatures_ok) && !lane.attestation.verify(&self.trust_roots) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "attestation".to_string(),
-                    reason: format!("lane {} attestation failed verification", lane.lane_id),
-                });
-            }
-            // C-36: code-identity enforcement is the SAME policy on every
-            // lane-application path — a foreign lane is exactly as much an
-            // untrusted-producer attestation as a full batch is, and
-            // apply_attested_batch already enforced this. No-op off-hardware
-            // and for Simulation (check_measurement early-returns true).
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            if !lane.attestation.check_measurement(
-                &self.code_registry,
-                &self.trust_roots,
-                now_ms,
-                self.attestation_max_age_ms(),
-            ) {
-                return Err(NodeError::SubsystemCrash {
-                    subsystem: "attestation".to_string(),
-                    reason: format!("lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
-                });
-            }
+            self.require_accepted_evidence(lane, batch_signatures_ok, self.attestation_max_age_ms())?;
             // The lane's claimed producer must be the one bound into the signed
             // attestation. Otherwise producer is attacker-mutable metadata and a
             // forged lane could be attributed to a victim validator (who would
@@ -6148,39 +6311,7 @@ impl NodeEngine {
                 ),
             });
         }
-        // sh5: same batch short-circuit as `apply_lane_round` — hardware
-        // evidence and batch failures always take the full per-lane path.
-        let hardware_evidence = matches!(
-            &lane.attestation.tee_evidence,
-            Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
-        );
-        if (hardware_evidence || !batch_signatures_ok)
-            && !lane.attestation.verify(&self.trust_roots)
-        {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "attestation".to_string(),
-                reason: format!("foreign lane {} attestation failed verification", lane.lane_id),
-            });
-        }
-        // C-36: code-identity enforcement is the SAME policy on every
-        // lane-application path — a foreign lane is exactly as much an
-        // untrusted-producer attestation as a full batch is, and
-        // apply_attested_batch already enforced this. No-op off-hardware
-        // and for Simulation (check_measurement early-returns true).
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        if !lane.attestation.check_measurement(
-            &self.code_registry,
-            &self.trust_roots,
-            now_ms,
-            aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
-        ) {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "attestation".to_string(),
-                reason: format!("foreign lane {} attesting enclave's measured code is not in this validator's accepted registry", lane.lane_id),
-            });
-        }
+        self.require_accepted_evidence(lane, batch_signatures_ok, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
         if lane.producer != lane.attestation.producer {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
@@ -8526,7 +8657,7 @@ mod slashing_transaction_tests {
     // simulation-signed attestations genuinely pass `.verify()` off-hardware.
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
         let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
-        ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+        ExecutionAttestation::seal_with(&signer, false, prior, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
     }
 
     /// The address a seed's derived attestation actually resolves to (the
@@ -9217,7 +9348,7 @@ mod verified_slashing_evidence_tests {
 
     fn attestation(producer: Hash256, prior: [u8; 32], new: [u8; 32], tx_commitment: [u8; 32]) -> ExecutionAttestation {
         let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed(producer.0);
-        ExecutionAttestation::seal(&signer, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
+        ExecutionAttestation::seal_with(&signer, false, prior, prior, new, tx_commitment, [40u8; 32], [45u8; 32], [48u8; 32], [51u8; 32], [55u8; 32], [50u8; 32], [0u8; 32], 0, 0, [0u8; 32])
     }
 
     /// See the identical helper in `slashing_transaction_tests` for the full
