@@ -68,9 +68,8 @@ They have **not** been reproduced on two real machines yet.
   `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
   engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
   comment names `cfg.sharded`.
-- ☐ **R-07 Validator platform registry is local, not agreed.** `register_validator` records *this*
-  machine's detected platform for every validator, so mixed-hardware testers compute different quorums.
-  Genesis needs to declare each validator's platform.
+- ☑ **R-07 Validator platforms are declared at genesis** (`ed25519:<key>@amd-sev`; simulation when
+  omitted), so every node holds the same registry. Declarations are not checked against evidence.
 - ☑ **R-08 CLI and faucet default endpoint** is now `http://127.0.0.1:26658`, the node's own default.
 - ☑ **R-09 CLI stubs.** `config`, `node start|status`, `network status`, `status *`, `tee
   detect|status|attest` work. ☐ Unimplemented and hidden: `governance` (no on-chain governance exists),
@@ -89,7 +88,7 @@ They have **not** been reproduced on two real machines yet.
 ### 0.3 Consensus and architecture still open
 - ☐ rc1′ read-version tracking (`PROTOCOL_RULES_VERSION` v7), then retire the `prior_root` gate (§17.232)
 - ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption (decision)
-- ☐ `max_validators`: enforce or remove (decision) · rc9 graduated policy (decision)
+- ☑ `max_validators` is enforced at start for genesis and scheduled sets (devnet preset now 16) · ☐ rc9 graduated policy (decision)
 - ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
 - ☐ Contract front-ends (Move vs Rust eDSL; decision) · z23–z26 contract↔TEE bridge, usage, billing, mesh
 - ☐ ep3 benchmarks on production hardware · real-hardware TEE attestation runs (no TEE on the dev machine)
@@ -113,7 +112,7 @@ They have **not** been reproduced on two real machines yet.
 - ☐ Guides for full, archive, light, REST/gRPC users and macOS/Windows, once each path is verified
 - ☑ `test_aevor.sh` passes all 80 gates (2026-12-23)
 - ◐ CI runs the workspace tests, not `test_aevor.sh`, and has not been observed running; `CHECKSUMS.txt` is from 2026-09-08 and predates MILESTONE 112–113
-- ☐ Older docs claim "no known bugs" (§17.234) and predate R-01…R-16; reconcile with this list
+- ☑ The "no known bugs" claim is marked superseded. ☐ Other older sections predate R-01…R-25; §0 wins where they differ.
 
 ---
 
@@ -3826,7 +3825,7 @@ The §17.227 findings are closed, each exactly per its spec:
 
 **e2e is now 53/53** (was 51/51 — the two new tests added). node --lib remains 270/270 (sh1c certificates + pa2 + batch verification + all prior work). Workspace total: 2,490 tests across 56 binaries.
 
-**What this means for the roadmap:** the consensus-security stack is now FULLY TESTED — every decision has been implemented, every property has been proven by a real test, and every finding has been either fixed or precisely scoped. The remaining work is all additive: pa1–5 capability declarations, D-6/T-E transfer objects, WU-29 ABI specification, frontends, z23–26 TEE bridge, ep3 production benchmarks, and Claude-MCP two-node testing. No known bugs, no known gaps, no known undefined behaviour.
+**What this means for the roadmap:** the consensus-security stack is now FULLY TESTED — every decision has been implemented, every property has been proven by a real test, and every finding has been either fixed or precisely scoped. The remaining work is all additive: pa1–5 capability declarations, D-6/T-E transfer objects, WU-29 ABI specification, frontends, z23–26 TEE bridge, ep3 production benchmarks, and Claude-MCP two-node testing. No known bugs, no known gaps, no known undefined behaviour. *(Superseded: the 2026-12 review found real defects; see §0.)*
 
 
 ## §17.235 — C-41 (owner insight, FUTURE WORK): cross-platform TEE gateways/relays

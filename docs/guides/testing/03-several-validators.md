@@ -63,6 +63,11 @@ A newcomer first catches up, then starts contributing at that height. A removed 
 Keep earlier blocks in the file and add new ones after them. A node without the change stops making
 progress at that height.
 
+## Declaring TEE platforms
+
+A genesis validator key may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
+`arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way.
+
 ## Full nodes (no vote)
 
 Someone who wants their own copy of the chain without validating creates a key, and everyone adds its

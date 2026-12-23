@@ -74,7 +74,7 @@ pub fn devnet_defaults() -> AevorConfig {
     config.network.chain_id = ChainId::DEVNET;
     config.network.network_type = NetworkType::Devnet;
     config.consensus.min_validator_stake = 1_000_000_000u128; // 1 AEVOR
-    config.consensus.max_validators = 4;
+    config.consensus.max_validators = 16;
     config.consensus.blocks_per_epoch = 100;
     config.deployment.mode = DeploymentMode::PublicDevnet;
     config
@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(devnet.network.chain_id, ChainId::DEVNET);
         assert_eq!(devnet.deployment.mode, DeploymentMode::PublicDevnet);
         assert!(devnet.consensus.min_validator_stake < testnet.consensus.min_validator_stake);
-        assert_eq!(devnet.consensus.max_validators, 4);
+        assert_eq!(devnet.consensus.max_validators, 16);
         assert_eq!(devnet.consensus.blocks_per_epoch, 100);
     }
 

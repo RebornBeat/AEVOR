@@ -308,6 +308,12 @@ impl NodeOrchestrator {
                     return Err(invalid("this node's key is in no validator set and not in followers".to_string()));
                 }
                 let largest = sets.map(Vec::len).max().unwrap_or(1);
+                if largest > consensus.max_validators {
+                    return Err(invalid(format!(
+                        "{largest} validators, but this network allows {}",
+                        consensus.max_validators
+                    )));
+                }
                 if self.config.peers.len() + 1 < largest {
                     return Err(invalid(format!(
                         "{largest} validators need {} peers, {} configured",
@@ -867,8 +873,13 @@ mod tests {
         assert!(handle_a.is_syncing(), "a node with gossip_addr and peers configured must report itself as syncing");
         assert!(handle_b.is_syncing());
 
-        // Real wall-clock wait for real rounds over real sockets.
-        std::thread::sleep(std::time::Duration::from_millis(7000));
+        // Wait for real rounds over real sockets; a loaded machine is slow.
+        let height = |h: &NodeHandle| h.engine().unwrap().read().unwrap().height();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while height(&handle_a).min(height(&handle_b)) < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
 
         let root_a = handle_a.engine().unwrap().write().unwrap().state_root();
         let root_b = handle_b.engine().unwrap().write().unwrap().state_root();

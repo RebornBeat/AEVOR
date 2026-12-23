@@ -3903,6 +3903,14 @@ impl NodeEngine {
                 let addr = aevor_crypto::agility::derive_address(&pubkey);
                 engine.fund(addr, min_stake);
                 engine.register_validator(addr, min_stake)?;
+                // What the network declares, not what this machine happens to
+                // have, so every node holds the same registry.
+                let platform = Self::genesis_validator_platform(key_str).ok_or_else(|| NodeError::InitializationFailed {
+                    subsystem: "genesis".to_string(),
+                    reason: format!("unknown TEE platform in genesis validator '{key_str}'"),
+                })?;
+                engine.validator_platforms.insert(addr, platform);
+                Self::persist_state_blob(&mut engine.executor, b"validator_platforms", &engine.validator_platforms);
             }
             // ep5.8: genesis validation AFTER registration — a permitted-
             // platform set that no registered validator can satisfy means
@@ -3926,6 +3934,16 @@ impl NodeEngine {
             engine.persist_height();
         }
         Ok(engine)
+    }
+
+    /// The platform declared after `@` in a genesis validator key, such as
+    /// `ed25519:<hex>@amd-sev`; simulation when none is given.
+    fn genesis_validator_platform(key: &str) -> Option<aevor_core::tee::TeePlatform> {
+        use aevor_core::tee::TeePlatform as P;
+        let Some((_, name)) = key.split_once('@') else { return Some(P::Simulation) };
+        [P::IntelSgx, P::AmdSev, P::ArmTrustZone, P::RiscvKeystone, P::AwsNitro, P::Simulation]
+            .into_iter()
+            .find(|p| p.name().eq_ignore_ascii_case(name))
     }
 
     /// Parse a genesis validator key string into its real `MultiPublicKey`
@@ -3960,6 +3978,7 @@ impl NodeEngine {
     /// new match arm and an expected-length entry, not a redesign, once
     /// there's a concrete reason to.
     pub(crate) fn parse_genesis_validator_key(s: &str) -> Option<aevor_core::crypto::MultiPublicKey> {
+        let s = s.split_once('@').map_or(s, |(key, _platform)| key);
         let (scheme, hex_part) = match s.split_once(':') {
             Some((prefix, rest)) => {
                 let lower = prefix.to_lowercase();
@@ -9651,6 +9670,25 @@ mod extended_engine_state_persistence_tests {
             "a provider registered before a restart must still be genuinely allocatable after it -- losing registrations would force every real provider to re-register"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod genesis_platform_tests {
+    use super::NodeEngine;
+    use aevor_core::tee::TeePlatform;
+
+    #[test]
+    fn a_genesis_key_declares_its_platform() {
+        let key = "11".repeat(32);
+        let declared = format!("ed25519:{key}@AMD-SEV");
+        assert_eq!(NodeEngine::genesis_validator_platform(&declared), Some(TeePlatform::AmdSev));
+        assert_eq!(NodeEngine::genesis_validator_platform(&key), Some(TeePlatform::Simulation));
+        assert_eq!(NodeEngine::genesis_validator_platform(&format!("{key}@abacus")), None);
+        assert_eq!(
+            NodeEngine::parse_genesis_validator_key(&declared),
+            NodeEngine::parse_genesis_validator_key(&format!("ed25519:{key}"))
+        );
     }
 }
 
