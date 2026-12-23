@@ -483,13 +483,25 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata read failed: {e}")))
     }
 
-    /// Enumerate all committed objects as `(id, data)`.
-    ///
-    /// Used to rebuild the authenticated state tree on node startup, and for
-    /// state sync when a validator joins.
+    /// Keep later writes in memory only, until [`Self::end_trial`].
+    pub fn begin_trial(&mut self) {
+        self.store.begin_trial();
+    }
+
+    /// Discard the writes of a trial.
+    pub fn end_trial(&mut self) {
+        self.store.end_trial();
+    }
+
+    /// The owner recorded on objects written from now on.
+    pub fn set_owner(&mut self, owner: Address) {
+        self.owner = owner;
+    }
+
+    /// Committed objects, for rebuilding the state tree.
     ///
     /// # Errors
-    /// Returns an error if the storage scan fails.
+    /// Returns an error if the backend scan fails.
     pub fn committed_objects(&self) -> crate::ExecutionResult<Vec<(ObjectId, Vec<u8>)>> {
         let records = self
             .store

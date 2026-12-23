@@ -20,12 +20,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
+use aevor_core::transaction::SignedTransaction;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
 use aevor_network::gossip::{MessageTransport, NetworkMessage};
 use serde::{Deserialize, Serialize};
 
-use crate::engine::{LaneBlock, LaneRoundOutcome, NodeEngine, StateDelta};
+use crate::engine::{LaneBlock, LaneRoundOutcome, NodeEngine, VerifiedLane};
 use crate::{NodeError, NodeResult};
 
 /// File in the data directory telling the next start to rebuild the state.
@@ -111,6 +112,8 @@ struct LaneMessage {
     /// The producer's ledger digest before it built the lane.
     ledger: Hash,
     lane: LaneBlock,
+    /// What the lane claims to have executed; the receiver executes it too.
+    txs: Vec<SignedTransaction>,
 }
 
 /// A decided round, self-certifying.
@@ -119,7 +122,7 @@ struct Decision {
     height: u64,
     round: u32,
     value: Value,
-    lanes: Vec<LaneBlock>,
+    lanes: Vec<(LaneBlock, Vec<SignedTransaction>)>,
     precommits: Vec<Vote>,
 }
 
@@ -142,23 +145,34 @@ enum Step {
     Precommit,
 }
 
-/// What must survive a restart: an applied lane has to reach the peers, and a
-/// validator must never vote twice for one step.
+/// What must survive a restart: a validator must never offer two lanes for one
+/// height or vote twice for one step.
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     height: u64,
-    /// Set while a lane is being produced; a restart that finds it without
-    /// `own` cannot tell whether the lane was applied.
-    producing: bool,
-    /// This node's lane for `height`, the root it forked from and the ledger
-    /// digest before it.
-    own: Option<(LaneBlock, Hash, Hash)>,
+    /// This node's lane for `height`, its transactions and the ledger digest
+    /// it was built on.
+    own: Option<(LaneBlock, Vec<SignedTransaction>, Hash)>,
     round: u32,
     step: Step,
     locked: Option<(u32, Value)>,
     valid: Option<(u32, Value)>,
     votes: Vec<Vote>,
     proposals: Vec<Proposal>,
+}
+
+/// A lane of the current height that this node has executed itself.
+struct Held {
+    verified: VerifiedLane,
+    /// The ledger digest its producer built it on.
+    ledger: Hash,
+}
+
+impl Held {
+    fn message(&self, height: u64) -> Message {
+        let (lane, txs) = (self.verified.lane.clone(), self.verified.txs.clone());
+        Message::Lane(Box::new(LaneMessage { height, ledger: self.ledger, lane, txs }))
+    }
 }
 
 /// What one [`RoundDriver::tick`] did.
@@ -183,8 +197,8 @@ pub struct RoundDriver<T: MessageTransport> {
     timing: RoundTiming,
     dir: Option<PathBuf>,
     journal: Journal,
-    /// Lanes of the current height by hash, and each one's ledger digest.
-    lanes: HashMap<Hash, (LaneBlock, Hash)>,
+    /// Verified lanes of the current height by hash.
+    lanes: HashMap<Hash, Held>,
     proposals: BTreeMap<u32, Proposal>,
     votes: BTreeMap<(u32, VoteKind), HashMap<Hash, Vote>>,
     /// Messages for the next height, replayed once this one is decided.
@@ -345,9 +359,6 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn restore(&mut self) {
-        if let Some((lane, _, ledger)) = self.journal.own.clone() {
-            self.lanes.insert(lane_hash(&lane), (lane, ledger));
-        }
         for vote in self.journal.votes.clone() {
             self.votes.entry((vote.round, vote.kind)).or_default().insert(vote.voter, vote);
         }
@@ -419,19 +430,19 @@ impl<T: MessageTransport> RoundDriver<T> {
             .filter(|v| self.set_at(decision.height).contains(&v.voter) && signed_by(&v.voter, &message, &v.signature))
             .map(|v| v.voter)
             .collect();
-        let lanes: Value = sorted_value(decision.lanes.iter());
+        let lanes: Value = sorted_value(decision.lanes.iter().map(|(l, _)| l));
         voters.len() > self.set_at(decision.height).len() * 2 / 3 && lanes == decision.value
     }
 
-    fn receive(&mut self, roots: &aevor_tee::evidence::TeeTrustRoots) {
+    fn receive(&mut self, engine: &RwLock<NodeEngine>, roots: &aevor_tee::evidence::TeeTrustRoots) {
         for msg in self.transport.drain_inbound() {
             let NetworkMessage::Block(bytes) = msg else { continue };
             let Ok(message) = bincode::deserialize::<Message>(&bytes) else { continue };
-            self.handle(message, roots);
+            self.handle(message, engine, roots);
         }
     }
 
-    fn handle(&mut self, message: Message, roots: &aevor_tee::evidence::TeeTrustRoots) {
+    fn handle(&mut self, message: Message, engine: &RwLock<NodeEngine>, roots: &aevor_tee::evidence::TeeTrustRoots) {
         let height = self.journal.height;
         let at = match &message {
             Message::Lane(m) => m.height,
@@ -447,8 +458,8 @@ impl<T: MessageTransport> RoundDriver<T> {
             }
             Message::WantLane(h, hash) => {
                 if *h == height {
-                    if let Some((lane, ledger)) = self.lanes.get(hash) {
-                        self.send(&Message::Lane(Box::new(LaneMessage { height, ledger: *ledger, lane: lane.clone() })));
+                    if let Some(held) = self.lanes.get(hash) {
+                        self.send(&held.message(height));
                     }
                 }
                 return;
@@ -495,11 +506,21 @@ impl<T: MessageTransport> RoundDriver<T> {
                     tracing::warn!(producer = %hex::encode(producer), "ignored a lane from a key that is not a validator");
                     return;
                 }
-                // Signed by its producer, and at most two versions of each, so
-                // nobody can fill the table.
-                let held = self.lanes.values().filter(|(l, _)| l.attestation.producer.0 == producer).count();
-                if held < 2 && m.lane.attestation.verify(roots) {
-                    self.lanes.insert(lane_hash(&m.lane), (m.lane, m.ledger));
+                // Signed by its producer, at most two versions of each so nobody
+                // can fill the table, and only what executing it here confirms.
+                let hash = lane_hash(&m.lane);
+                let held = self.lanes.values().filter(|h| h.verified.lane.attestation.producer.0 == producer).count();
+                if held < 2 && !self.lanes.contains_key(&hash) && m.lane.attestation.verify(roots) {
+                    let verified = write_lock(engine).verify_lane(&m.lane, m.txs);
+                    match verified {
+                        Ok(verified) => {
+                            self.lanes.insert(hash, Held { verified, ledger: m.ledger });
+                        }
+                        Err(error) => tracing::warn!(
+                            validator = %hex::encode(producer), %error,
+                            "refused a lane; if this repeats, check that genesis and chain settings are identical"
+                        ),
+                    }
                 }
             }
             Message::Proposal(p) => {
@@ -562,38 +583,28 @@ impl<T: MessageTransport> RoundDriver<T> {
         self.polka_seen = false;
     }
 
-    /// Whether `value` is a round this node can apply on top of its own lane.
+    /// Whether the lanes apply together on the current state.
+    fn apply_together(engine: &RwLock<NodeEngine>, lanes: &[LaneBlock]) -> NodeResult<()> {
+        let engine = read_lock(engine);
+        let Some((first, rest)) = lanes.split_first() else { return Ok(()) };
+        engine.check_foreign_lanes_against_own(first, rest, engine.state_root().0 .0)
+    }
+
+    /// Whether `value` is a round this node can apply.
     fn valid(&self, engine: &RwLock<NodeEngine>, value: &Value) -> bool {
-        let Some((own, base, ledger)) = &self.journal.own else { return false };
-        let own_entry = (own.attestation.producer.0, lane_hash(own));
+        let Some((_, _, ledger)) = &self.journal.own else { return false };
         if value.len() < self.quorum() || !value.windows(2).all(|w| w[0].0 < w[1].0) {
             return false;
         }
-        // Without its own lane a node can only accept the round if that lane
-        // changed nothing.
-        if !value.contains(&own_entry) && own.delta != StateDelta::default() {
-            return false;
-        }
-        let mut foreign = Vec::with_capacity(value.len());
+        let mut lanes = Vec::with_capacity(value.len());
         for (producer, hash) in value {
-            if (*producer, *hash) == own_entry {
-                continue;
-            }
-            let Some((lane, theirs)) = self.lanes.get(hash) else { return false };
-            if lane.attestation.producer.0 != *producer || *producer == own_entry.0 && own.delta != StateDelta::default()
-            {
+            let Some(held) = self.lanes.get(hash) else { return false };
+            if held.verified.lane.attestation.producer.0 != *producer || held.ledger != *ledger {
                 return false;
             }
-            if theirs != ledger {
-                tracing::warn!(
-                    validator = %hex::encode(producer),
-                    "that validator's ledger differs from this node's: check that genesis_validators and genesis_allocations are identical"
-                );
-                return false;
-            }
-            foreign.push(lane.clone());
+            lanes.push(held.verified.lane.clone());
         }
-        let checked = read_lock(engine).check_foreign_lanes_against_own(own, &foreign, *base);
+        let checked = Self::apply_together(engine, &lanes);
         if let Err(error) = &checked {
             tracing::warn!(%error, "a proposed round does not apply");
         }
@@ -603,26 +614,26 @@ impl<T: MessageTransport> RoundDriver<T> {
     /// The proposer's choice: its own lane and every held lane that applies
     /// with those already chosen.
     fn compose(&self, engine: &RwLock<NodeEngine>) -> Option<Value> {
-        let (own, base, ledger) = self.journal.own.as_ref()?;
+        let (own, _, ledger) = self.journal.own.as_ref()?;
         let me = self.me();
-        let mut candidates: Vec<&(LaneBlock, Hash)> = self
+        let mut candidates: Vec<&Held> = self
             .lanes
             .values()
-            .filter(|(l, theirs)| l.attestation.producer.0 != me && theirs == ledger)
+            .filter(|h| h.verified.lane.attestation.producer.0 != me && h.ledger == *ledger)
             .collect();
-        candidates.sort_by_key(|(l, _)| l.attestation.producer.0);
-        let mut chosen: Vec<LaneBlock> = Vec::new();
-        for (lane, _) in candidates {
+        candidates.sort_by_key(|h| h.verified.lane.attestation.producer.0);
+        let mut chosen = vec![own.clone()];
+        for held in candidates {
+            let lane = &held.verified.lane;
             if chosen.iter().any(|c| c.attestation.producer == lane.attestation.producer) {
                 continue;
             }
             chosen.push(lane.clone());
-            if let Err(error) = read_lock(engine).check_foreign_lanes_against_own(own, &chosen, *base) {
+            if let Err(error) = Self::apply_together(engine, &chosen) {
                 tracing::warn!(%error, "left a lane out of the round");
                 chosen.pop();
             }
         }
-        chosen.push(own.clone());
         (chosen.len() >= self.quorum()).then(|| sorted_value(chosen.iter()))
     }
 
@@ -632,7 +643,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             return Ok(());
         }
         let (value, valid_round) = if let Some((r, v)) = &self.journal.valid { (v.clone(), Some(*r)) } else {
-            let producers: BTreeSet<Hash> = self.lanes.values().map(|(l, _)| l.attestation.producer.0).collect();
+            let producers = self.producers();
             if producers.len() < self.validators.len() && self.started.elapsed() < self.timing.collect {
                 return Ok(());
             }
@@ -646,6 +657,11 @@ impl<T: MessageTransport> RoundDriver<T> {
         self.proposals.insert(round, proposal.clone());
         self.send(&Message::Proposal(proposal));
         Ok(())
+    }
+
+    /// The validators whose lane for this height is held.
+    fn producers(&self) -> BTreeSet<Hash> {
+        self.lanes.values().map(|h| h.verified.lane.attestation.producer.0).collect()
     }
 
     /// Ask for any lane a proposal names that this node does not hold.
@@ -757,7 +773,11 @@ impl<T: MessageTransport> RoundDriver<T> {
                 self.want_missing(&p.value);
                 continue;
             }
-            let lanes = p.value.iter().filter_map(|(_, h)| self.lanes.get(h).map(|(l, _)| l.clone())).collect();
+            let lanes = p
+                .value
+                .iter()
+                .filter_map(|(_, h)| self.lanes.get(h).map(|x| (x.verified.lane.clone(), x.verified.txs.clone())))
+                .collect();
             let precommits = self
                 .votes
                 .get(&(*round, VoteKind::Precommit))?
@@ -781,22 +801,31 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn apply(&mut self, engine: &RwLock<NodeEngine>, decision: &Decision) -> NodeResult<LaneRoundOutcome> {
-        let outcome = match self.journal.own.clone() {
-            None => write_lock(engine).apply_decided_round(decision.lanes.clone())?,
-            Some((own, base, _)) => {
-                let me = self.me();
-                let included = decision.lanes.iter().any(|l| lane_hash(l) == lane_hash(&own));
-                if !included && own.delta != StateDelta::default() {
-                    return Err(self.require_resync("the network decided a round without this node's transactions"));
-                }
-                let foreign: Vec<LaneBlock> =
-                    decision.lanes.iter().filter(|l| l.attestation.producer.0 != me).cloned().collect();
-                write_lock(engine).apply_foreign_lanes(base, &own, &foreign).map_err(|error| {
-                    self.require_resync(&format!("a decided round does not apply here ({error})"))
+        let mut lanes = Vec::with_capacity(decision.lanes.len());
+        for (lane, txs) in &decision.lanes {
+            let verified = if let Some(held) = self.lanes.get(&lane_hash(lane)) {
+                held.verified.clone()
+            } else {
+                let checked = write_lock(engine).verify_lane(lane, txs.clone());
+                checked.map_err(|error| {
+                    self.require_resync(&format!("a decided round does not check out here ({error})"))
                 })?
-            }
-        };
+            };
+            lanes.push(verified);
+        }
         self.store(decision)?;
+        let committed = write_lock(engine).commit_round(lanes);
+        let outcome = committed
+            .map_err(|error| self.require_resync(&format!("a decided round does not apply here ({error})")))?;
+        // Transactions in a lane the round left out wait for the next one.
+        if let Some((own, txs, _)) = &self.journal.own {
+            if !decision.lanes.iter().any(|(l, _)| lane_hash(l) == lane_hash(own)) {
+                let mut engine = write_lock(engine);
+                for tx in txs {
+                    let _ = engine.submit(tx.clone());
+                }
+            }
+        }
         self.advance(decision.height + 1)?;
         Ok(outcome)
     }
@@ -817,32 +846,29 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn produce(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
-        self.journal.producing = true;
-        self.save()?;
-        let (lane, base, ledger) = {
+        let (verified, ledger) = {
             let mut e = write_lock(engine);
-            let base = e.state_root().0 .0;
             let ledger = e.ledger_digest();
             e.set_attestation_key(self.keys.clone());
-            e.set_in_rounds();
             let txs = e.drain_mempool();
-            let (_, attestation, delta) = e.produce_attested_batch(txs)?;
-            (LaneBlock { lane_id: self.lane_id, producer: attestation.producer, attestation, delta }, base, ledger)
+            (e.build_lane(self.lane_id, txs)?, ledger)
         };
-        self.journal.producing = false;
-        self.journal.own = Some((lane.clone(), base, ledger));
+        self.journal.own = Some((verified.lane.clone(), verified.txs.clone(), ledger));
+        // Saved before it leaves, so a restart cannot offer a different one.
         self.save()?;
-        self.lanes.insert(lane_hash(&lane), (lane.clone(), ledger));
-        self.send(&Message::Lane(Box::new(LaneMessage { height: self.journal.height, ledger, lane })));
+        let held = Held { verified, ledger };
+        self.send(&held.message(self.journal.height));
+        self.lanes.insert(lane_hash(&held.verified.lane), held);
         self.start_round(self.journal.round);
         Ok(())
     }
 
     /// Repeat this node's messages, since peers may have been unreachable.
     fn repeat(&self) {
-        if let Some((lane, _, ledger)) = &self.journal.own {
-            let height = self.journal.height;
-            self.send(&Message::Lane(Box::new(LaneMessage { height, ledger: *ledger, lane: lane.clone() })));
+        if let Some((own, _, _)) = &self.journal.own {
+            if let Some(held) = self.lanes.get(&lane_hash(own)) {
+                self.send(&held.message(self.journal.height));
+            }
         }
         let round = self.journal.round;
         for p in self.journal.proposals.iter().filter(|p| p.round == round) {
@@ -869,22 +895,29 @@ impl<T: MessageTransport> RoundDriver<T> {
             return Ok(RoundProgress::Waiting(self.validators.len()));
         }
         let (height, roots) = {
-            let e = read_lock(engine);
+            let mut e = write_lock(engine);
+            e.set_in_rounds();
             (e.height(), e.trust_roots().clone())
         };
-        if self.journal.own.is_none() {
-            if self.journal.producing {
-                return Err(self.require_resync("the node stopped while producing a lane"));
-            }
-            if self.journal.height != height {
-                self.advance(height)?;
+        if self.journal.height != height {
+            self.advance(height)?;
+        }
+        // After a restart, this node's lane is in the journal only.
+        if let Some((own, txs, ledger)) = self.journal.own.clone() {
+            let hash = lane_hash(&own);
+            if !self.lanes.contains_key(&hash) {
+                let checked = write_lock(engine).verify_lane(&own, txs);
+                let verified = checked.map_err(|error| {
+                    self.require_resync(&format!("this node's own lane no longer checks out ({error})"))
+                })?;
+                self.lanes.insert(hash, Held { verified, ledger });
             }
         }
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks.is_multiple_of(REPEAT_TICKS) {
             self.served.clear();
         }
-        self.receive(&roots);
+        self.receive(engine, &roots);
 
         if let Some(decision) = self.decided.remove(&self.journal.height) {
             return self.apply(engine, &decision).map(RoundProgress::Completed);
@@ -916,9 +949,9 @@ impl<T: MessageTransport> RoundDriver<T> {
             }
             self.produce(engine)?;
             for message in std::mem::take(&mut self.early) {
-                self.handle(message, &roots);
+                self.handle(message, engine, &roots);
             }
-            self.receive(&roots);
+            self.receive(engine, &roots);
         }
 
         self.step_rules(engine)?;
@@ -931,8 +964,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                 self.send(&Message::WantDecision(self.journal.height));
             }
         }
-        let have: BTreeSet<Hash> = self.lanes.values().map(|(l, _)| l.attestation.producer.0).collect();
-        Ok(RoundProgress::Waiting(self.validators.len().saturating_sub(have.len())))
+        Ok(RoundProgress::Waiting(self.validators.len().saturating_sub(self.producers().len())))
     }
 }
 
@@ -1161,30 +1193,116 @@ mod tests {
     }
 
     #[test]
-    fn a_node_whose_transactions_were_left_out_asks_to_be_rebuilt() {
+    fn a_validator_that_missed_rounds_applies_them_and_resends_its_transactions() {
         let (_net, mut nodes) = network("excluded", 4, 4);
-        // Node 3 produces a lane with a transfer while its messages are lost.
-        let decisions = {
-            let mut others: Vec<Node> = nodes.drain(..3).collect();
-            let lonely = &mut nodes[0];
-            assert!(write_lock(&lonely.engine).submit(transfer(7, 3, 1)));
-            lonely.driver.tick(&lonely.engine).unwrap();
-            lonely.driver.transport.drain_inbound();
-            for _ in 0..5 {
-                for node in &mut others {
-                    node.driver.transport.drain_inbound();
-                }
-            }
-            run(&mut others, 2);
-            others[0].driver.stored(0).or_else(|| others[0].driver.stored(1)).expect("a decided round")
-        };
-        let lonely = &mut nodes[0];
+        let mut lonely = nodes.pop().unwrap();
+        // Its lane carries a transfer, but nobody receives anything from it.
+        assert!(write_lock(&lonely.engine).submit(transfer(7, 3, 1)));
+        lonely.driver.tick(&lonely.engine).unwrap();
+        for node in &mut nodes {
+            node.driver.transport.drain_inbound();
+        }
+        run(&mut nodes, 2);
         lonely.driver.transport.drain_inbound();
-        let mut decision = decisions;
-        decision.height = lonely.driver.journal.height;
-        assert!(!decision.lanes.iter().any(|l| l.attestation.producer.0 == lonely.driver.me()));
-        let error = lonely.driver.apply(&lonely.engine, &decision).unwrap_err();
-        assert!(error.to_string().contains("restart this node"), "{error}");
-        assert!(lonely.driver.halted);
+        nodes.push(lonely);
+        run(&mut nodes, 6);
+        for node in &nodes {
+            assert_eq!(read_lock(&node.engine).balance_of(Address::from_bytes([7; 32])), Amount::from_nano(3));
+        }
     }
+
+    #[test]
+    fn object_writes_and_staking_execute_identically_everywhere() {
+        use aevor_core::primitives::{Hash256, ObjectId};
+        use aevor_core::transaction::{Transaction, TransactionType};
+        use aevor_crypto::agility::{sign_transaction, Signer};
+        let (_net, mut nodes) = network("mixed", 4, 4);
+        let (key, sender) = funded();
+        let object = ObjectId(Hash256([5; 32]));
+        let signed = |nonce: u64, writes: &[ObjectId], payload: &[u8], kind: TransactionType, value: u128| {
+            let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), &[], writes, payload.to_vec());
+            tx.tx_type = kind;
+            tx.value = Amount::from_nano(value);
+            sign_transaction(tx, &key)
+        };
+        let kind = Transaction::new_simple(key.public_key_multi(), Nonce(0), &[], &[], Vec::new()).tx_type;
+        // An empty program writing one object, and a payload that is no program.
+        let write = signed(1, &[object], &[], kind, 0);
+        let garbage = signed(2, &[], b"data", kind, 0);
+        let holder = |nodes: &[Node]| {
+            nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender)).unwrap_or(0)
+        };
+        run(&mut nodes, 1);
+        let at = holder(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(write));
+        assert!(write_lock(&nodes[at].engine).submit(garbage));
+        run(&mut nodes, 3);
+        let at = holder(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(signed(3, &[], &[], TransactionType::Stake, 500)));
+        run(&mut nodes, 5);
+        let at = holder(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(signed(4, &[], &[], TransactionType::Unstake, 200)));
+        run(&mut nodes, 8);
+        let first = read_lock(&nodes[0].engine);
+        assert_eq!(first.stake_of(sender), Amount::from_nano(300));
+        for node in &nodes[1..] {
+            let e = read_lock(&node.engine);
+            assert_eq!(e.ledger_digest(), first.ledger_digest());
+            assert_eq!(e.state_root(), first.state_root());
+        }
+    }
+
+    #[test]
+    fn a_lane_that_says_more_than_its_transactions_is_refused() {
+        let honest = engine("forger");
+        let checker = engine("checker");
+        let forger = keys(1);
+        let built = {
+            let mut e = write_lock(&honest);
+            e.set_attestation_key(forger.clone());
+            e.set_in_rounds();
+            e.build_lane(1, vec![transfer(9, 4, 1)]).unwrap()
+        };
+        let mut checker = write_lock(&checker);
+        checker.set_in_rounds();
+        let root = checker.state_root();
+        assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_ok());
+
+        // The producer signs a lane that gives its own account a fortune.
+        let mut lane = built.lane.clone();
+        lane.delta.balances.push((Address::from_bytes([66; 32]), 1_000_000));
+        let a = &lane.attestation;
+        lane.attestation = crate::engine::ExecutionAttestation::seal(
+            &forger,
+            a.prior_root,
+            a.new_root,
+            a.tx_commitment,
+            crate::engine::StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits),
+            a.stake_commitment,
+            a.delegation_commitment,
+            a.nonce_commitment,
+            a.contract_code_commitment,
+            a.flow_commitment,
+            a.read_commitment,
+            a.settled_fees,
+            a.issuance,
+            a.unbonding_commitment,
+        );
+        assert!(lane.attestation.verify(checker.trust_roots()), "the forgery is validly signed");
+        let error = checker.verify_lane(&lane, built.txs.clone()).unwrap_err();
+        assert!(error.to_string().contains("different result"), "{error}");
+        // Changing state without changing what was signed is caught too.
+        let mut lane = built.lane.clone();
+        lane.delta.credits[0].1 += 1;
+        assert!(checker.verify_lane(&lane, built.txs.clone()).is_err());
+        // So are transactions that were never signed like that.
+        let mut txs = built.txs.clone();
+        txs[0].transaction.value = Amount::from_nano(900);
+        assert!(checker.verify_lane(&built.lane, txs).is_err());
+        // Checking commits nothing.
+        assert_eq!(checker.state_root(), root);
+        assert_eq!(checker.balance_of(funded().1), Amount::from_nano(1_000_000_000));
+        assert_eq!(checker.height(), 0);
+    }
+
 }

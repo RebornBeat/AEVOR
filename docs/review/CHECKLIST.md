@@ -50,6 +50,12 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-18 Transaction signatures omitted type, amount and other fields.** Fixed; rules version 7.
 - ☑ **R-19 `chain_id` was never enforced.** Nodes admit only their network's chain ID; the CLI signs for
   `--network`.
+- ☑ **R-24 Validators re-execute each other's lanes.** Rounds carry the signed transactions; a lane is
+  accepted only if executing them on the same state gives exactly the claimed result, so a false balance
+  is refused even without TEE hardware. ☐ Costs one execution per validator per lane plus a copy of the
+  in-memory state per execution; not measured. ☐ The pre-voting `apply_attested_batch` path still trusts
+  attestations (the node does not use it). ☐ A dishonest validator can still censor its senders.
+- ☑ **R-25 One undecodable program aborted the whole batch.** It is now dropped on its own.
 - ☑ **R-20 Slash transactions could stall a round.** The proposer now leaves a conflicting lane out; its
   node rebuilds its state if that lane had changes.
 

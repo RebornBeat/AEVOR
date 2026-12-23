@@ -115,12 +115,43 @@ pub struct ObjectUpdateResult {
 /// Key-value object store backed by the configured `StorageBackend`.
 pub struct ObjectStore {
     backend: Box<dyn crate::backend::StorageBackend>,
+    /// Writes made during a trial, held in memory and never stored.
+    trial: Option<std::collections::HashMap<Vec<u8>, Option<aevor_core::storage::StorageValue>>>,
 }
 
 impl ObjectStore {
     /// Create a new object store using the given backend.
     pub fn new(backend: Box<dyn crate::backend::StorageBackend>) -> Self {
-        Self { backend }
+        Self { backend, trial: None }
+    }
+
+    /// Start a trial: later reads see later writes, but nothing reaches the
+    /// backend until [`Self::end_trial`] discards them. Scans ignore trial
+    /// writes.
+    pub fn begin_trial(&mut self) {
+        self.trial = Some(std::collections::HashMap::new());
+    }
+
+    /// Discard every write made since [`Self::begin_trial`].
+    pub fn end_trial(&mut self) {
+        self.trial = None;
+    }
+
+    fn read(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
+        match self.trial.as_ref().and_then(|t| t.get(&key.0)) {
+            Some(written) => Ok(written.clone()),
+            None => self.backend.get(key),
+        }
+    }
+
+    fn write(&mut self, key: StorageKey, value: aevor_core::storage::StorageValue) -> StorageResult<()> {
+        match &mut self.trial {
+            Some(trial) => {
+                trial.insert(key.0, Some(value));
+                Ok(())
+            }
+            None => self.backend.put(key, value),
+        }
     }
 
     /// Retrieve an object by its identifier.
@@ -131,7 +162,7 @@ impl ObjectStore {
     /// Returns an error if the backend read fails or the stored bytes cannot be deserialized.
     pub fn get(&self, id: &ObjectId) -> StorageResult<Option<ObjectRecord>> {
         let key = object_key(id);
-        let value = self.backend.get(&key)?;
+        let value = self.read(&key)?;
         match value {
             None => Ok(None),
             Some(v) => {
@@ -159,7 +190,7 @@ impl ObjectStore {
             .map_err(|e| StorageError::SerializationError(
                 format!("serialization failed for {id:?}: {e}")
             ))?;
-        self.backend.put(key, aevor_core::storage::StorageValue::from_bytes(data))?;
+        self.write(key, aevor_core::storage::StorageValue::from_bytes(data))?;
         Ok(ObjectUpdateResult { id, new_version, new_hash })
     }
 
@@ -171,7 +202,13 @@ impl ObjectStore {
     /// Returns an error if the backend delete operation fails.
     pub fn delete(&mut self, id: &ObjectId) -> StorageResult<()> {
         let key = object_key(id);
-        self.backend.delete(&key)
+        match &mut self.trial {
+            Some(trial) => {
+                trial.insert(key.0, None);
+                Ok(())
+            }
+            None => self.backend.delete(&key),
+        }
     }
 
     /// Enumerate every stored object record.
@@ -203,7 +240,7 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend write fails.
     pub fn put_meta(&mut self, purpose: &[u8], data: &[u8]) -> StorageResult<()> {
-        self.backend.put(meta_key(purpose), aevor_core::storage::StorageValue::from_bytes(data.to_vec()))
+        self.write(meta_key(purpose), aevor_core::storage::StorageValue::from_bytes(data.to_vec()))
     }
 
     /// Read an engine-metadata blob written via [`Self::put_meta`].
@@ -211,7 +248,7 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend read fails.
     pub fn get_meta(&self, purpose: &[u8]) -> StorageResult<Option<Vec<u8>>> {
-        Ok(self.backend.get(&meta_key(purpose))?.map(|v| v.0))
+        Ok(self.read(&meta_key(purpose))?.map(|v| v.0))
     }
 
     /// Enumerate every stored engine-metadata blob as `(key_bytes, data)`.
@@ -236,7 +273,7 @@ impl ObjectStore {
     /// Returns an error if the backend read fails.
     pub fn exists(&self, id: &ObjectId) -> StorageResult<bool> {
         let key = object_key(id);
-        Ok(self.backend.get(&key)?.is_some())
+        Ok(self.read(&key)?.is_some())
     }
 }
 
@@ -258,6 +295,19 @@ mod tests {
             },
             data: vec![id_byte; 64],
         }
+    }
+
+    #[test]
+    fn a_trial_is_read_back_and_then_discarded() {
+        let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
+        store.put_meta(b"kept", b"1").unwrap();
+        store.begin_trial();
+        store.put_meta(b"kept", b"2").unwrap();
+        store.put_meta(b"new", b"3").unwrap();
+        assert_eq!(store.get_meta(b"kept").unwrap(), Some(b"2".to_vec()));
+        store.end_trial();
+        assert_eq!(store.get_meta(b"kept").unwrap(), Some(b"1".to_vec()));
+        assert_eq!(store.get_meta(b"new").unwrap(), None);
     }
 
     #[test]

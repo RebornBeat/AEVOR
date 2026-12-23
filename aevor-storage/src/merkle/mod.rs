@@ -46,6 +46,13 @@ pub struct MerkleProver {
     cached_root: std::sync::RwLock<Option<MerkleRoot>>,
 }
 
+impl Clone for MerkleProver {
+    fn clone(&self) -> Self {
+        let root = *self.cached_root.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self { entries: self.entries.clone(), leaf_hashes: self.leaf_hashes.clone(), cached_root: std::sync::RwLock::new(root) }
+    }
+}
+
 impl MerkleProver {
     /// Create a new empty Merkle prover.
     #[must_use]

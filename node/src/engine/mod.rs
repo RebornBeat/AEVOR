@@ -42,6 +42,9 @@ use aevor_storage::merkle::MerkleProver;
 
 use crate::{NodeError, NodeResult};
 
+mod replay;
+pub use replay::{LaneEffects, VerifiedLane};
+
 // The agility-aware transaction type is shared with clients via aevor-client
 // (so any wallet scheme — Ed25519, ML-DSA, Hybrid — can submit). Re-exported
 // here for the engine and its tests.
@@ -135,6 +138,7 @@ pub enum MerkleBackend {
 /// Pluggable authenticated state tree. Both variants expose the same
 /// insert / root / prove / verify surface, so the engine is agnostic to which
 /// is in use; benchmarks select the backend to measure the tradeoff directly.
+#[derive(Clone)]
 enum StateTree {
     Sorted(MerkleProver),
     Sparse(aevor_crypto::merkle::SparseMerkleTree),
@@ -1496,12 +1500,9 @@ mod tee_runtime_wiring_tests {
     // --- SECURITY / NEGATIVE: the new two-layer error propagation ---
 
     #[test]
-    fn a_workload_decode_error_propagates_cleanly_not_a_panic() {
-        // Exercises the SECOND `?` in the new nested unwrapping
-        // (`.map_err(...)? .map_err(...)?`) — a genuine failure from
-        // INSIDE the workload (malformed bytecode the codec cannot decode)
-        // must surface as a clean `Err`, not panic and not be silently
-        // absorbed by the runtime-refusal layer's own error mapping.
+    fn an_undecodable_program_is_dropped_without_failing_the_batch() {
+        // One user's undecodable program must not take the rest of the batch
+        // with it: it is dropped and the batch still succeeds.
         let mut node = open("malformed");
         let wallet = Ed25519KeyPair::from_seed([43u8; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
@@ -1517,11 +1518,9 @@ mod tee_runtime_wiring_tests {
             ),
             &wallet,
         );
-        let result = node.produce_attested_batch(vec![tx]);
-        assert!(
-            result.is_err(),
-            "malformed bytecode must surface as a clean error through the new two-layer unwrapping"
-        );
+        let (outcome, _, delta) = node.produce_attested_batch(vec![tx]).unwrap();
+        assert_eq!(outcome.accepted, 0);
+        assert!(delta.objects.is_empty());
     }
 
     #[test]
@@ -3621,6 +3620,12 @@ impl NodeEngine {
         let mut affordable = Vec::with_capacity(txs.len());
         let mut insufficient_funds = 0usize;
         for tx in txs {
+            // A payload is run as a program. One that does not decode is dropped
+            // here: the executor would fail the whole batch over it.
+            let payload = &tx.transaction.payload;
+            if !payload.is_empty() && aevor_vm::bytecode::BytecodeCodec::decode(payload).is_err() {
+                continue;
+            }
             let sender = tx.sender();
             let intrinsic = Self::tx_intrinsic_gas(&tx);
             if base_fee > 0 {
@@ -4070,6 +4075,8 @@ impl NodeEngine {
     /// end-of-round effects wait for every lane.
     pub fn set_in_rounds(&mut self) {
         self.in_rounds = true;
+        // The same on every node, so re-executing a lane writes identical records.
+        self.executor.set_owner(Address::from_bytes([0; 32]));
     }
 
     /// Make this a full node: it follows the chain and answers queries, and

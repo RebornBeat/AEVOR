@@ -92,6 +92,7 @@ impl MerkleTree {
 /// structure for incremental and proof-heavy workloads (contrast the
 /// sorted-leaf `MerkleProver`, which is O(n) to rebuild but optimal for a
 /// single large batch commit).
+#[derive(Clone)]
 pub struct SparseMerkleTree {
     values: std::collections::BTreeMap<Vec<u8>, StorageValue>,
     /// Occupied node hashes keyed by (depth, 256-bit prefix with lower bits 0).
