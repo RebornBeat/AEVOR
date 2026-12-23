@@ -3,7 +3,8 @@
 Verified with two and four validators on one machine. Several machines have not been tried yet: that is what this
 test is for.
 
-**Use only a private network or VPN.** Node-to-node traffic is not authenticated or encrypted.
+Node-to-node links are encrypted and only accept the listed validators' keys. The command port
+(`listen_addr`) is not protected: keep it on `127.0.0.1`. A private network or VPN is still advised.
 
 1. Each operator creates a key ([2](02-run-a-node.md)) and shares **only the `public_key`**.
 2. Everyone adds the **same** `genesis_validators` list, and their own addresses:
@@ -24,7 +25,7 @@ amount_nano = 100000000000
    peers, and your own key must be in the list. Validators start with no spendable tokens unless
    allocated some.
 3. Delete your data folder, then start. The order and timing don't matter.
-4. Watch the log. `round is waiting` while too few validators are up is expected. With `-l debug`
+4. Watch the log. `slow round` while validators are away is expected. With `-l debug`
    you see `empty round converged`. Report any `round failed`.
 
 ## What to check

@@ -8,6 +8,9 @@
 //! production. Keeping the seam here means the node logic never depends on the
 //! concrete transport.
 
+mod secure;
+pub use secure::SecureTransport;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -212,6 +215,16 @@ fn decode_message(bytes: &[u8]) -> Option<NetworkMessage> {
         1 => Some(NetworkMessage::Block(payload.to_vec())),
         2 => Some(NetworkMessage::Certificate(payload.to_vec())),
         _ => None,
+    }
+}
+
+impl<T: MessageTransport + ?Sized> MessageTransport for Box<T> {
+    fn broadcast(&self, message: NetworkMessage) {
+        (**self).broadcast(message);
+    }
+
+    fn drain_inbound(&self) -> Vec<NetworkMessage> {
+        (**self).drain_inbound()
     }
 }
 

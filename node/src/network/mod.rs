@@ -146,7 +146,8 @@ pub fn run_round<T: MessageTransport>(
 /// [`aevor_network::gossip::LocalNetwork`] and call [`run_round`] directly with an
 /// endpoint instead; production uses this.
 pub struct ValidatorNetwork {
-    transport: aevor_network::gossip::TcpTransport,
+    transport: Box<dyn aevor_network::gossip::MessageTransport + Send>,
+    local_addr: std::net::SocketAddr,
 }
 
 impl ValidatorNetwork {
@@ -165,13 +166,36 @@ impl ValidatorNetwork {
                 reason: format!("failed to bind transport: {e}"),
             }
         })?;
-        Ok(Self { transport })
+        let local_addr = transport.local_addr();
+        Ok(Self { transport: Box::new(transport), local_addr })
+    }
+
+    /// As [`Self::bind`], with every connection encrypted and limited to the
+    /// holders of `validators` keys on `chain_id`. This is what a node uses.
+    ///
+    /// # Errors
+    /// Returns an error if the listener cannot bind.
+    pub fn bind_secure(
+        bind_addr: std::net::SocketAddr,
+        peers: Vec<std::net::SocketAddr>,
+        keys: aevor_crypto::signatures::Ed25519KeyPair,
+        validators: &[[u8; 32]],
+        chain_id: u64,
+    ) -> NodeResult<Self> {
+        let transport =
+            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, validators.iter().copied(), chain_id)
+                .map_err(|e| NodeError::SubsystemCrash {
+                    subsystem: "network".to_string(),
+                    reason: format!("failed to bind transport: {e}"),
+                })?;
+        let local_addr = transport.local_addr();
+        Ok(Self { transport: Box::new(transport), local_addr })
     }
 
     /// The bound local address (useful when binding to port 0).
     #[must_use]
     pub fn local_addr(&self) -> std::net::SocketAddr {
-        self.transport.local_addr()
+        self.local_addr
     }
 
     /// Run one macro-DAG round over the real network.
@@ -219,7 +243,7 @@ impl ValidatorNetwork {
                     Ok(RoundProgress::Waiting(missing)) => {
                         if quiet_since.elapsed() > timing.idle_interval + std::time::Duration::from_secs(10) {
                             quiet_since = std::time::Instant::now();
-                            tracing::warn!(missing, "round is waiting: more than two thirds of the validators must be online");
+                            tracing::warn!(missing, "slow round: waiting for absent validators (more than two thirds must be online)");
                         }
                     }
                     Err(error) => tracing::error!(%error, "round failed"),

@@ -111,6 +111,7 @@ merlin           = { version = "3" }
 rayon            = { version = "1" }
 hickory-resolver = { version = "0.24" }
 x25519-dalek    = { version = "2" }
+snow            = { version = "0.9" }
 blst          = { version = "0.3" }
 # Post-quantum signatures (ML-DSA / FIPS 204) — pure Rust, expert-implemented
 fips204       = { version = "0.4.6" }

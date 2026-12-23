@@ -265,7 +265,7 @@ impl NodeOrchestrator {
 
         // Who may contribute lanes. With gossip and a validator list, this
         // node must be on it and be given every other member as a peer:
-        // a round needs all of them.
+        // rounds need messages between every pair.
         let validators: Vec<[u8; 32]> = if self.config.gossip_addr.is_some() {
             let invalid = |reason: String| NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
@@ -381,7 +381,20 @@ impl NodeOrchestrator {
                         })
                     })
                     .collect::<NodeResult<_>>()?;
-                let network = crate::network::ValidatorNetwork::bind(bind_addr, peer_addrs.clone())
+                let chain_id = aevor_core::primitives::ChainId::for_network(&self.config.network).map_or(0, |c| c.0);
+                // Without a validator list this node is its own network.
+                let trusted = if validators.is_empty() {
+                    vec![signing_key.public_key_bytes()]
+                } else {
+                    validators.clone()
+                };
+                let network = crate::network::ValidatorNetwork::bind_secure(
+                    bind_addr,
+                    peer_addrs.clone(),
+                    signing_key.clone(),
+                    &trusted,
+                    chain_id,
+                )
                     .map_err(|e| NodeError::InitializationFailed {
                         subsystem: "gossip".to_string(),
                         reason: e.to_string(),

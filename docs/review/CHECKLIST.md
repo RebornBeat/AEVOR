@@ -52,9 +52,10 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-20 Slash transactions can make two lanes touch one account** and stall a round.
 
 ### 0.2 High
-- ☑ **R-05 Transport hardening.** One thread per inbound connection (cap 64), peer IP allowlist, 32 MiB
-  message cap, bounded queue and mempool, verified transaction hashes. ☐ Still no transport encryption or
-  peer authentication beyond source IP, and no per-client rate limit on the RPC port.
+- ☑ **R-05 Transport hardening.** Validator links use Noise `XX` with each side's Noise key signed by its
+  validator key (`aevor-network/src/gossip/secure.rs`); strangers, other networks and plaintext are
+  dropped. Bounded connections, messages, queues and mempool. ☐ No per-client rate limit on the RPC
+  port; a stranger can occupy inbound connection slots for 5 s at a time; no independent review.
 - ☐ **R-06 sh1c sharded round is not on the live path.** `run_round` only sends `Block` and calls
   `apply_foreign_lanes`. `certify_assigned_lanes` and `apply_round_sharded` have no caller outside the
   engine, `Certificate` messages are ignored, and `RoundConfig` has no `sharded` switch although a doc
