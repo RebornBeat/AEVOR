@@ -78,7 +78,7 @@ async fn rest_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let (engine, node_addr, identity) = real_tls_node("rest-tls-correct");
     let wallet = Ed25519KeyPair::from_seed([61u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let config = RestConfig {
         listen_addr: node_addr,
@@ -143,7 +143,7 @@ async fn grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
     let (engine, node_addr, identity) = real_tls_node("grpc-tls-correct");
     let wallet = Ed25519KeyPair::from_seed([63u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let cfg = GrpcConfig {
         listen_addr: node_addr,

@@ -115,7 +115,7 @@ async fn rest_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-stake");
     let wallet = Ed25519KeyPair::from_seed([31u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
     let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 4_000, 0);
@@ -148,7 +148,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("rest-delegate");
     let wallet = Ed25519KeyPair::from_seed([32u8; 32]);
     let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(delegator, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(delegator, Amount::from_nano(1_000_000_000));
     let validator = Address::from_bytes([44u8; 32]);
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
@@ -183,7 +183,7 @@ async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let reporter = Ed25519KeyPair::from_seed([33u8; 32]);
     {
         let mut eng = engine.write().unwrap();
-        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000));
+        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000_000));
     }
     let evidence = genuine_equivocation_evidence(offender);
     let payload = bincode::serialize(&evidence).unwrap();
@@ -222,7 +222,7 @@ async fn grpc_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("grpc-stake");
     let wallet = Ed25519KeyPair::from_seed([34u8; 32]);
     let staker = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(staker, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let svc = grpc_service_over(node_addr);
     let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 3_000, 0);
@@ -246,7 +246,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let (engine, node_addr) = real_node("grpc-delegate");
     let wallet = Ed25519KeyPair::from_seed([35u8; 32]);
     let delegator = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    engine.write().unwrap().fund(delegator, Amount::from_nano(10_000));
+    engine.write().unwrap().fund(delegator, Amount::from_nano(1_000_000_000));
     let validator = Address::from_bytes([55u8; 32]);
 
     let svc = grpc_service_over(node_addr);
@@ -279,7 +279,7 @@ async fn grpc_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let reporter = Ed25519KeyPair::from_seed([36u8; 32]);
     {
         let mut eng = engine.write().unwrap();
-        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000));
+        eng.fund(aevor_crypto::agility::derive_address(&reporter.public_key_multi()), Amount::from_nano(1_000_000_000));
     }
     let evidence = genuine_equivocation_evidence(offender);
     let payload = bincode::serialize(&evidence).unwrap();

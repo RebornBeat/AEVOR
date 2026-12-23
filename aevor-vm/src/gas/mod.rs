@@ -93,10 +93,9 @@ impl GasMeter {
                 limit: self.limit.as_u64(),
             })?;
         if self.consumed > self.limit {
-            return Err(crate::VmError::OutOfGas {
-                used: self.consumed.as_u64(),
-                limit: self.limit.as_u64(),
-            });
+            let used = self.consumed.as_u64();
+            self.consumed = self.limit;
+            return Err(crate::VmError::OutOfGas { used, limit: self.limit.as_u64() });
         }
         Ok(())
     }

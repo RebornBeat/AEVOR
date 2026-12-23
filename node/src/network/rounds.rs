@@ -1529,6 +1529,11 @@ mod tests {
         assert!(fee > 0, "the default policy charges for a transfer");
         let rewards: Vec<u128> = nodes.iter().map(|n| read_lock(&n.engine).validator_reward().as_nano()).collect();
         assert_eq!(rewards.iter().sum::<u128>(), fee, "{rewards:?}");
+        // Not only counted: every node has the money in the producer's account.
+        let account = read_lock(&nodes[at].engine).attestation_address();
+        for node in &nodes {
+            assert_eq!(read_lock(&node.engine).balance_of(account).as_nano(), fee);
+        }
     }
 
     #[test]
@@ -1625,7 +1630,7 @@ mod tests {
                 let engine = read_lock(&node.engine);
                 let outcome = engine.transaction_outcome(hash).expect("the network processed it");
                 assert_eq!(outcome.succeeded, succeeds, "{:?}", tx.transaction.tx_type);
-                assert_eq!(engine.balance_of(funded().1) < before, succeeds, "only what takes effect is paid for");
+                assert!(engine.balance_of(funded().1) < before, "every transaction pays, failed ones too");
             }
         }
         let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
@@ -1873,6 +1878,10 @@ mod tests {
             let mut e = write_lock(&node.engine);
             e.fund(address, stake);
             e.stake(address, stake).unwrap();
+            // Reporting costs a fee like any transaction.
+            for i in 0..4 {
+                e.fund(aevor_core::primitives::PublicKey(keys(i).public_key_bytes()).to_address(), Amount::from_nano(crate::engine::FEES));
+            }
         }
         // Everyone's lane for height 0, then a rival from validator 1.
         for node in &mut nodes {

@@ -222,16 +222,12 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☑ **R-46 A contract serves one call per lane.** Two transactions in a lane that touch the same object, one writing: the second is dropped as
   failed and its nonce is spent (`process_program_batch_and_trace`, PASS 1). Users of a busy contract see random failures. Run them one after
   the other in the lane's order, and keep running unrelated ones in parallel.
-- ☐ **R-48 Programs can run without being paid for.** Found 2026-12-23 while fixing R-46. A program that fails pays
+- ☑ **R-48 Programs can run without being paid for.** Found 2026-12-23 while fixing R-46. A program that fails pays
   nothing; a sender who can cover only the base cost runs a full program and pays nothing, because `settle_and_advance`
   skips a debit that fails; the gas limit the sender signed is ignored (every program gets 1,000,000). Fix: a program gets
   the smallest of the signed limit, the node's limit and what the sender can pay; that much is reserved; failed runs
   pay for the gas they used.
-  **Worked out 2026-12-23, NEXT (do R-48, R-49, R-55, R-59, R-105 to R-107 together in `engine/mod.rs`; no code written yet):** one admission step before nonces takes the basic fee from every transaction of any type and refuses, without using its nonce, one that
-  cannot pay it, has unsigned extra fields, an unknown type, a privacy level other than Public, or a value on a program call. The signed `gas_limit` covers basic plus execution gas; a program gets the smallest of that, the node's limit and what the sender can still pay (a limit per program in `composed`,
-  with the gas of failed runs reported: the interpreter needs a `gas_used()`). Transfers and staking then take only their amount; a stake of zero is refused; `register_validator` stops writing the platform (R-56). The producer's fees become a credit to `attestation_address()` in the lane, so
-  `conservation_report` drops its fee term. Only successful programs count as included. Rules version 14.
-- ☐ **R-49 Failed programs look confirmed.** `BatchApplied::tx_hashes` lists every valid transaction, so a call that
+- ☑ **R-49 Failed programs look confirmed.** `BatchApplied::tx_hashes` lists every valid transaction, so a call that
   failed is attested and reported as included. Fix: only successful ones; the others go to `failed`.
 - ☐ **R-50 A contract can read `TxValue` but the money is never moved to it.** To check: whether anything debits it; a contract that
   trusts it can be cheated.
@@ -246,17 +242,17 @@ A second pass found three faults in the new text itself, also corrected: checker
   give the same hash; `conservation_holds` uses the rounded `total` instead of the exact `holds()`.
 - ☐ **R-54 The engine still carries a security level and a finality committee** (`security_level`, `ConsensusEngine`, `CommitteeMember`, `finalize_block`),
   from `6d0eb1d`. Levels are information only (D3). Remove with P-9 and T-3.
-- ☐ **R-55 Staking, unstaking and slashing reports are free.** `apply_staking_transactions` charges no fee, and with no minimum stake set (the default) a
+- ☑ **R-55 Staking, unstaking and slashing reports are free.** `apply_staking_transactions` charges no fee, and with no minimum stake set (the default) a
   stake of zero succeeds. Accounts with no money can add themselves to `validator_registry` without limit, and every lane with a staking transaction is executed again
   by every node. Charge the normal fee and refuse a stake of zero.
-- ☐ **R-56 A staking transaction records the wrong TEE platform.** `register_validator` writes the platform of the machine that runs it, not the staker's, and
+- ☑ **R-56 A staking transaction records the wrong TEE platform.** `register_validator` writes the platform of the machine that runs it, not the staker's, and
   overwrites the declared one. `on_trial` undoes it in networked rounds; it stays on a solo node and through `process_stake`. Remove it: platforms are declared (R-07).
 - ☐ **R-57 Delegated stake counts twice.** `total_backing` counts a delegator's stake for the validator it backs and again as the delegator's own.
   Unstaking everything keeps the delegation, and delegating again moves all earlier stake as well. No effect while each validator has one vote; fix before stake decides anything (P-3d, P-10).
 - ☐ **R-58 A crash while saving can leave a mixed state, and a damaged record is read as empty.** Height, balances, stakes and nonces are saved one
   by one, not together, and failures are only logged. `load_state_blob` turns an unreadable record into an empty one, so all balances could start at zero without an
   error. Save a height's changes as one unit and refuse to start on an unreadable record. To check: what `LogBackend` guarantees.
-- ☐ **R-59 Validators are never paid.** Fees leave the sender and are added to `validator_reward`, a counter that nothing pays out to an account
+- ☑ **R-59 Validators are never paid.** Fees leave the sender and are added to `validator_reward`, a counter that nothing pays out to an account
   (`settle_and_advance`, `produce_attested_batch`, `replay.rs` 282). The fees are lost to everyone. Credit them to the producer's account in the lane.
 - ☐ **R-60 The cost of a transaction grows with the number of accounts, and the data file grows without end.** `debit` saves the whole balance table
   for every transaction; every lane also copies all balances and stakes, and every height hashes the whole ledger (`ledger_digest`). Saving appends the
@@ -372,9 +368,9 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **R-96 Faults in the live executor (`composed`).** Every failure is stored as "execution failed", so a user cannot tell out-of-gas from a contract's own refusal. `rejections` grows in memory forever. `store_writes` ignores storage errors for program writes.
   `TeeSlotLimiter` is fixed at 4 whatever the machine, which caps speed. A producer can influence `Entropy` by choosing transactions. `deploy_contract_code` overwrites without asking who owns it; check every caller.
 - ☑ **R-97 A static call can be switched off by the contract it calls.** The called contract starts read-only but may run `ExitStatic`, which clears it, and then write. Guide 3.06 promises the restriction reaches everything called. Let `ExitStatic` undo only an `EnterStatic` of the same frame. No test covers it. **Reproduced 2026-12-23:** the write went through.
-- ☐ **R-98 Private objects are readable by anyone.** `TeeEnter` only sets a flag, on any machine. After it, any program that declares a private object can read it, whoever owns it, and write the value to a public object or an event. `TeeAttest` also only sets a flag. No program is even needed: a node returns the value of any object to anyone who asks (`prove_object`), and stores and sends all objects unencrypted.
+- ◐ **R-98 Private objects are readable by anyone.** (private transactions are refused; ☐ private objects) `TeeEnter` only sets a flag, on any machine. After it, any program that declares a private object can read it, whoever owns it, and write the value to a public object or an event. `TeeAttest` also only sets a flag. No program is even needed: a node returns the value of any object to anyone who asks (`prove_object`), and stores and sends all objects unencrypted.
   Only the owner, or a contract acting for itself, may read; and what is read must not reach a less private place. Until that exists, do not call these objects private. Test: `a_confidential_object_is_readable…` never tries another reader. **Reproduced 2026-12-23:** a stranger read the value 77.
-- ☐ **R-99 A contract is told about payments that never happen.** `TxValue` gives a program the amount the sender wrote in the transaction; for a program call that amount is neither checked nor moved, and a contract has no balance. A shop contract would hand over goods for nothing. Contracts cannot hold or send
+- ◐ **R-99 A contract is told about payments that never happen.** (a value on a call is refused; ☐ P-16) `TxValue` gives a program the amount the sender wrote in the transaction; for a program call that amount is neither checked nor moved, and a contract has no balance. A shop contract would hand over goods for nothing. Contracts cannot hold or send
   AVR at all. Move the value to the contract before it runs, give contracts a balance and a transfer instruction, and refuse a call that cannot pay. `SelfBalance` is the signer's balance, not the contract's, despite its name.
 - ☐ **R-100 Some work in the VM is nearly free.** `Nop` costs 0. Storing at index 1,000,000 costs 3 gas and fills 8 MB, passes the heap limit that `Alloc` obeys, and works again in every nested call (up to 64 deep, about 512 MB). A call costs 800 whatever the size of the code, which is read and decoded again each time; the step
   limit counts per frame, not per transaction. **Reproduced 2026-12-23:** one transaction within the 1,000,000 gas limit (890,709 used) kept a core busy for 9.4 s (debug build; a release build is faster). Charge by size, limit memory and steps per transaction, keep decoded code. `MAX_MODULE_SIZE_BYTES` is not enforced.
@@ -386,10 +382,10 @@ A second pass found three faults in the new text itself, also corrected: checker
   `VmConfig::default_security_level`, `enable_jit`, `enable_tee` are read by nothing. A real standard library and JIT are needed (L-items).
 - ☐ **R-104 Nobody can find out which objects a transaction needs.** Every object must be declared in advance, including those of contracts called by contracts, yet no call tries a transaction without sending it; not in the API, client, CLI or wallet. Add a trial run that returns the objects,
   the gas and the result, and let the client fill in the declaration. The no-rollback design depends on it (F-1). `on_trial` shows it can be done.
-- ☐ **R-105 Somebody else can raise a sender's fee.** The fee counts the bytes of the whole `SignedTransaction`, but the signature covers only `transaction`. `multi_signatures` and `privacy_proof` are neither signed, checked nor used, so a relay or the producer can add up to 256 KB of them and the sender pays for it.
+- ☑ **R-105 Somebody else can raise a sender's fee.** The fee counts the bytes of the whole `SignedTransaction`, but the signature covers only `transaction`. `multi_signatures` and `privacy_proof` are neither signed, checked nor used, so a relay or the producer can add up to 256 KB of them and the sender pays for it.
   Refuse a transaction that has them until they mean something, and charge only for signed bytes plus the signature.
-- ☐ **R-106 Fields a sender signs but nobody obeys.** `privacy_level` (a "Private" transaction is executed and published like any other), `required_security_level`, `outputs`, `expected_version`, `content_hash`, `metadata`, `gas_limit` (R-48), and `value` in a program call (R-99). Obey each or remove it; refuse a privacy level that is not enforced.
-- ☐ **R-107 Transaction types without function.** `Governance`, `Bridge`, `NameService`, `Batch` and `Move` are accepted and run as plain bytecode. Refuse them until they exist.
+- ◐ **R-106 Fields a sender signs but nobody obeys.** (the harmful ones are refused; ☐ remove `required_security_level`, `outputs`, `expected_version`, `content_hash`, `metadata`) `privacy_level` (a "Private" transaction is executed and published like any other), `required_security_level`, `outputs`, `expected_version`, `content_hash`, `metadata`, `gas_limit` (R-48), and `value` in a program call (R-99). Obey each or remove it; refuse a privacy level that is not enforced.
+- ☑ **R-107 Transaction types without function.** (refused) `Governance`, `Bridge`, `NameService`, `Batch` and `Move` are accepted and run as plain bytecode. Refuse them until they exist.
 - ☐ **R-108 Names without function in `aevor-core`** (whole crate read). No use outside: all of `traits` except `Parallelizable`, most of `coordination`, `state`, `privacy` (policies, disclosure, inheritance), `validator`, `protocol`, `economics` (scores, rewards, subnets), `AevorError`.
   Doubles: security level shares as constants and as code; three kinds of attestation; three `ExecutionAttestation`-like types; two validator models. `MAX_TRANSACTION_SIZE_BYTES` (1 MiB) contradicts the real 256 KB; `MAX_PRIVACY_LEVELS` says 4, there are 5. `ConsensusTimestamp` sorts differently with `<` than with `precedes`.
 - ☐ **R-109 `MerkleProof::verify_against` accepts proofs without checking them.** It compares the root the proof itself names and the number of steps, and never computes anything. The light client (`light_client` 75) and `verification` rely on it, so a server can prove anything to them. Use `verify` against a trusted root.
@@ -523,7 +519,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   transaction's `max_gas_price` is now honoured (0 means any price); the CLI and faucet set twice the current fee.
 > Design refs: `29_CANONICAL_DESIGN_RECORD.md`, `04_REVIEW_NOTES_BY_CRATE.md`
 - ☐ rc1′ read-version tracking, then retire the `prior_root` gate: now P-3a (§17.232)
-- ☐ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption
+- ☑ C-26 feeless staking/delegation/slash transactions: charge, or document the exemption
 - ☑ `max_validators` is enforced at start for genesis and scheduled sets (devnet preset now 16) · ☐ rc9 graduated policy (decision)
 - ☐ `apply_attested_batch` / RPC slashing-evidence accounting (rc1a/sh2 remainder)
 - ☐ Contract front-ends: L-1–L-6 above · z23–z26 contract↔TEE bridge, usage, billing, mesh
@@ -1912,3 +1908,4 @@ Newest last. A test is reviewed when its body was read and compared with `29`.
 | Item | Changed | Tests reviewed | Tests corrected, removed or added |
 |---|---|---|---|
 | R-97, part of R-102 | `aevor-vm` interpreter: `ExitStatic` cannot lift a caller's read-only mode; a program may end with a call | Those on static mode and calls (`aevor-vm/src/interpreter`) | Added `a_called_program_cannot_leave_its_callers_static_mode`, `a_program_may_end_with_a_call`. All 222 of the crate pass; the rest of the workspace was not run |
+| R-48, R-49, R-55, R-56, R-59, R-105, R-107, parts of R-98, R-99, R-106 | One admission step in `engine/mod.rs`: every transaction pays its basic fee, whatever its type; failed programs pay for their gas; a sender's money is shared among its programs; the producer receives the fees and every node checks that; unsigned extras, unknown types, private transactions and a value on a call are refused. Rules version 14 | The 31 tests this broke, each read: staking, delegation, slashing, nonces, transfers, rounds, both API suites | Most staked from accounts that could not pay a fee: funded, and the exact fee is now checked. `sh1c_verdict_pass_continues…` called two consecutive lanes independent: rewritten. `the_stake_effect_converges…` asked for the wrong identity: corrected. Added `fee_tests` (5). All of `node`, `aevor-execution` and `aevor-vm` pass |

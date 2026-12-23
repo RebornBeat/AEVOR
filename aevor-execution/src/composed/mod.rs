@@ -51,6 +51,8 @@ pub struct ProgramOutcome {
     /// the caller settle fees against each sender individually rather than only
     /// in aggregate.
     pub accepted_tx_gas: Vec<(aevor_core::primitives::Hash256, u64)>,
+    /// What failed transactions used before they failed. They pay for it.
+    pub failed_tx_gas: Vec<(aevor_core::primitives::Hash256, u64)>,
     /// `(topic, data)` events genuinely emitted via `Instruction::Emit`
     /// across all accepted transactions, each entry keyed by the
     /// transaction hash that emitted it (§17.214/WU-26 `ea3`) — the same
@@ -544,6 +546,21 @@ impl ComposedExecutor {
         block_context: &BlockContext,
         seed: [u8; 32],
     ) -> crate::ExecutionResult<(ProgramOutcome, aevor_vm::cross_contract::CrossContractTracer)> {
+        self.process_with_limits(txs, &vec![gas_limit_per_tx; txs.len()], block_context, seed)
+    }
+
+    /// Same, with a gas limit for each transaction, in the order of `txs`. One
+    /// without a limit gets none and fails if it has a program.
+    ///
+    /// # Errors
+    /// Same as [`Self::process_program_batch`].
+    pub fn process_with_limits(
+        &mut self,
+        txs: &[Program],
+        gas_limits: &[GasAmount],
+        block_context: &BlockContext,
+        seed: [u8; 32],
+    ) -> crate::ExecutionResult<(ProgramOutcome, aevor_vm::cross_contract::CrossContractTracer)> {
         use rayon::prelude::*;
 
         // The order is fixed before anything runs, from the declared objects
@@ -554,7 +571,7 @@ impl ComposedExecutor {
             // Nothing in a wave touches what another of the wave writes.
             let ran: Vec<Ran> = wave
                 .par_iter()
-                .map(|&at| self.run_program(&txs[at], gas_limit_per_tx, block_context, seed))
+                .map(|&at| self.run_program(&txs[at], gas_limits.get(at).copied().unwrap_or(GasAmount::ZERO), block_context, seed))
                 .collect();
             // Stored before the next wave starts, which may read it.
             for (at, mut ran) in wave.into_iter().zip(ran) {
@@ -571,6 +588,7 @@ impl ComposedExecutor {
             programs_executed: 0,
             written_object_ids: Vec::new(),
             accepted_tx_gas: Vec::new(),
+            failed_tx_gas: Vec::new(),
             emitted_events: Vec::new(),
         };
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
@@ -580,6 +598,7 @@ impl ComposedExecutor {
             batch_tracer.merge(&ran.tracer);
             if !ran.ok {
                 outcome.rejected += 1;
+                outcome.failed_tx_gas.push((rw.transaction, ran.gas_used));
                 self.rejections.record(RejectionRecord::new(
                     rw.transaction,
                     RejectionReason::ExecutionFailed,
@@ -652,7 +671,8 @@ impl ComposedExecutor {
             next_call_index: &mut next_call_index,
             tracer: Some(&mut tracer),
         };
-        match aevor_vm::interpreter::Interpreter::new(gas_limit, vm_config.max_call_depth)
+        let mut interpreter = aevor_vm::interpreter::Interpreter::new(gas_limit, vm_config.max_call_depth);
+        match interpreter
             .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
         {
             Ok(done) => Ran {
@@ -664,7 +684,7 @@ impl ComposedExecutor {
                 events: done.events,
                 buffered: gate.into_writes(),
             },
-            Err(_) => nothing(false),
+            Err(_) => Ran { gas_used: interpreter.gas_used().0, ..nothing(false) },
         }
     }
 

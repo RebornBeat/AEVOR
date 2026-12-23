@@ -167,7 +167,10 @@ impl NodeEngine {
         if !self.execute_again && !changes_registries {
             return Ok(attested);
         }
-        let ours = self.build_lane(lane.lane_id, attested.txs.all)?;
+        self.running_lane_of = Some(super::account_of(lane.producer));
+        let ours = self.build_lane(lane.lane_id, attested.txs.all);
+        self.running_lane_of = None;
+        let ours = ours?;
         let (a, b) = (&ours.lane.attestation, &lane.attestation);
         let same = a.prior_root == b.prior_root
             && a.new_root == b.new_root
@@ -219,6 +222,9 @@ impl NodeEngine {
         }
         if lane.producer != a.producer || !a.signed_by_producer() {
             return Err(mismatch("the lane is not signed by its producer"));
+        }
+        if a.settled_fees > 0 && !lane.delta.credits.contains(&(super::account_of(lane.producer), a.settled_fees)) {
+            return Err(mismatch("the lane's fees do not go to its producer"));
         }
         let committed = super::transactions_commitment(&txs.included, &txs.failed, &txs.events);
         let senders: std::collections::HashMap<Hash256, Address> = txs

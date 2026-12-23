@@ -345,8 +345,8 @@ mod tests {
         // would provide in a real deployment.
         let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-        engine_a.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
-        engine_b.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(1_000));
+        engine_a.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(crate::engine::FEES));
+        engine_b.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(crate::engine::FEES));
 
         let timing = RoundTiming { idle_interval: std::time::Duration::from_millis(50), ..RoundTiming::fast() };
         let cfg_a = RoundConfig {

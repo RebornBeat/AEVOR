@@ -136,6 +136,12 @@ impl Interpreter {
         self
     }
 
+    /// Gas used so far, also after a failed run. Never above the limit.
+    #[must_use]
+    pub fn gas_used(&self) -> GasAmount {
+        self.meter.consumed()
+    }
+
     fn pop(&mut self) -> VmResult<u64> {
         self.stack.pop().ok_or(VmError::ContractAbort {
             code: 1,
