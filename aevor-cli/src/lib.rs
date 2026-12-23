@@ -51,6 +51,8 @@ pub mod node;
 /// Validator commands: register, deregister, stake, unstake, monitor.
 pub mod validator;
 pub mod contract;
+/// Sending tokens.
+pub mod transfer;
 
 /// Network commands: subnet creation, bridge management, peer management.
 pub mod network;

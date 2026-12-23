@@ -96,6 +96,8 @@ enum Commands {
         #[command(subcommand)]
         cmd: ValidatorCommand,
     },
+    /// Send tokens to another account.
+    Transfer(aevor_cli::transfer::TransferArgs),
     /// Contract deployment and invocation (Subject 6 / WU-23).
     Contract {
         /// Contract subcommand.
@@ -204,6 +206,7 @@ fn dispatch(
         match command {
             Commands::Node { cmd } => cmd.run(&ctx, &output),
             Commands::Validator { cmd } => cmd.run(&ctx, &output),
+            Commands::Transfer(args) => args.run(&ctx, &output),
             Commands::Contract { cmd } => cmd.run(&ctx, &output),
             Commands::Network { cmd } => cmd.run(&ctx, &output),
             Commands::Governance { cmd } => cmd.run(&ctx, &output),
