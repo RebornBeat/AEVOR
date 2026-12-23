@@ -5315,7 +5315,7 @@ impl NodeEngine {
         //    set (their tx_commitments must be distinct).
         let mut seen = std::collections::HashSet::new();
         for lane in &lanes {
-            if !seen.insert(lane.attestation.tx_commitment) {
+            if !Self::claim_tx_set(&mut seen, lane.attestation.tx_commitment) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "macro_dag".to_string(),
                     reason: "two lanes claim the same transaction set".to_string(),
@@ -5707,7 +5707,7 @@ impl NodeEngine {
                 reason: format!("foreign lane {} did not fork from the round base", lane.lane_id),
             });
         }
-        if !sets.tx_sets.insert(lane.attestation.tx_commitment) {
+        if !Self::claim_tx_set(&mut sets.tx_sets, lane.attestation.tx_commitment) {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
                 reason: "two lanes claim the same transaction set".to_string(),
@@ -5881,7 +5881,7 @@ impl NodeEngine {
 #[must_use]
     pub fn verify_lane_verdicts(&self, lanes: &[LaneBlock], round_base: [u8; 32]) -> Vec<LaneVerdictReport> {
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
-        ordered.sort_by_key(|l| l.attestation.tx_commitment);
+        ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
         let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
 
         let mut reports = Vec::with_capacity(ordered.len());
@@ -6119,7 +6119,7 @@ impl NodeEngine {
             tx_sets: std::iter::once(own.attestation.tx_commitment).collect(),
         };
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
-        ordered.sort_by_key(|l| l.attestation.tx_commitment);
+        ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
         let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
         for lane in ordered {
             self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
@@ -6144,7 +6144,7 @@ impl NodeEngine {
         };
 
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
-        ordered.sort_by_key(|l| l.attestation.tx_commitment);
+        ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
 
         // sh5: batch pre-pass — one equation for every Simulation/None
         // signature among the foreign lanes (own was already verified by its
@@ -6172,6 +6172,14 @@ impl NodeEngine {
             lanes_applied: foreign.len() + 1,
             objects_applied,
         })
+    }
+
+    /// Claim a lane's transaction set for this round; `false` if another lane
+    /// already claimed it. Lanes with no transactions all share one
+    /// commitment and claim nothing, otherwise two idle validators could
+    /// never complete a round.
+    fn claim_tx_set(claimed: &mut std::collections::HashSet<[u8; 32]>, tx_commitment: [u8; 32]) -> bool {
+        tx_commitment == Blake3Hasher::new().finalize().0 .0 || claimed.insert(tx_commitment)
     }
 
     /// Commitment to a round's exact lane set, so a conflict certificate cannot be
@@ -6282,7 +6290,7 @@ impl NodeEngine {
         for lane in lanes {
             // Cheap and global (one entry per lane), so every shard runs it —
             // duplicate lanes are caught everywhere.
-            if !tx_sets.insert(lane.attestation.tx_commitment) {
+            if !Self::claim_tx_set(&mut tx_sets, lane.attestation.tx_commitment) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "macro_dag".to_string(),
                     reason: "two lanes claim the same transaction set".to_string(),

@@ -101,10 +101,15 @@ pub fn run_round<T: MessageTransport>(
             // so it cannot be spoofed to impersonate our own echo. Two
             // lanes with identical content but different producers are two
             // real lanes; only our own id means our own broadcast.
-            if lane.attestation.producer != own.attestation.producer
-                && foreign.insert(lane.attestation.tx_commitment, lane).is_none()
-            {
-                progressed = true;
+            // Filed by producer: idle validators all carry the same
+            // `tx_commitment`, and a round takes one lane per producer.
+            if lane.attestation.producer != own.attestation.producer {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    foreign.entry(lane.attestation.producer.0)
+                {
+                    slot.insert(lane);
+                    progressed = true;
+                }
             }
         }
         if !progressed {
@@ -394,7 +399,39 @@ mod tests {
         let root_a = engine_a.write().unwrap().state_root();
         let root_b = engine_b.write().unwrap().state_root();
         assert_eq!(root_a, root_b, "two validators driven purely by run_continuous over real TCP must converge to the same state root");
-        assert_eq!(engine_a.write().unwrap().height(), engine_b.write().unwrap().height(), "and the same height");
+        // The two loops are stopped one after the other, so one node can run a
+        // last round alone and keep its own lane (CHECKLIST R-03).
+        let height_a = engine_a.write().unwrap().height();
+        let height_b = engine_b.write().unwrap().height();
+        assert!(height_a.abs_diff(height_b) <= 1, "heights {height_a} and {height_b} diverged");
+    }
+
+    #[test]
+    fn idle_validators_complete_every_round() {
+        let net = aevor_network::gossip::LocalNetwork::new();
+        let endpoints = [net.connect(), net.connect(), net.connect()];
+        let workers: Vec<_> = endpoints
+            .into_iter()
+            .enumerate()
+            .map(|(i, endpoint)| {
+                std::thread::spawn(move || {
+                    let mut engine = temp_engine(&format!("idle-{i}"));
+                    let cfg = RoundConfig {
+                        lane_id: u32::try_from(i).unwrap(),
+                        producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([40 + i as u8; 32]),
+                        expected_lanes: 3,
+                        poll: std::time::Duration::from_millis(20),
+                        max_polls: 100,
+                    };
+                    run_round(&mut engine, &endpoint, &cfg, Vec::new())
+                        .expect("a round with no transactions must still converge")
+                        .lanes_applied
+                })
+            })
+            .collect();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), 3);
+        }
     }
 
     #[test]

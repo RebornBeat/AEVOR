@@ -32,6 +32,14 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
 
+- ☑ **R-14 Two validators never converged.** Every round with two empty lanes failed ("two lanes claim
+  the same transaction set"); the TCP test passed vacuously. Fixed, with
+  `idle_validators_complete_every_round`. Checked on one machine with two processes: 11/11 rounds and a
+  stake applied on both.
+- ⚠ Observed for R-03: a validator started 20 s late leaves the first node 3 heights ahead for good.
+- ☐ **R-15 The state root does not cover balances or stakes**, so equal roots are not proof of
+  agreement. Expose an account-ledger digest for operators and tests.
+
 ### 0.2 High
 - ◐ **R-05 Gossip listener.** A 5 s read timeout is in place. ☐ Still: one connection at a time, 64 MiB
   frames, no peer authentication.
