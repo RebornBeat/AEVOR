@@ -70,7 +70,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
-| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–7450, `orchestrator` 1–620, `server` 1–560, `network/mod.rs` |
+| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–8810, `orchestrator` 1–620, `server` 1–560, `network/mod.rs` |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
@@ -261,6 +261,10 @@ Languages (L-1 to L-6) do not depend on these steps.
   never sees one, because the platforms are set afterwards; `genesis_hash` is never compared; `ListValidators` lists every staker, delegators included;
   write errors are ignored with `let _ =` when another lane's objects are applied; a proven double signer stays in the validator set (only its own
   node marks it); comments sit on the wrong functions (`check_foreign_lane`, `check_and_apply_nonces`, `apply_owned_delta`); several test comments say hardware evidence is always absent.
+- ☐ **R-67 What the engine tests do not prove** (`engine/mod.rs` 7370–8800, each read). All "converges", "is rejected" and nonce, delegation and conflict tests
+  go through `apply_attested_batch` or `apply_foreign_lanes`, not the path a running node uses (R-47). The staking tests stake from accounts holding a few nano
+  and pay nothing, so they enforce R-55. `total_backing` tests cover no delegator with its own weight (R-57).
+  `pa2_platform_aware_draw…` computes its expected answer with the function under test. The engine tests leave their directories in the temp folder.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
