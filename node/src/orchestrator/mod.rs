@@ -244,6 +244,7 @@ impl NodeOrchestrator {
             reason: "the operator keystore must hold an ed25519 key".to_string(),
         })?;
 
+        set_aside_excluded_state(&self.config.data_dir)?;
         let mut engine = crate::engine::NodeEngine::open_from_genesis(
             self.config.data_dir.clone(),
             owner,
@@ -404,9 +405,9 @@ impl NodeOrchestrator {
                 Some(network.run_continuous(
                     engine.clone(),
                     round_cfg,
-                    std::time::Duration::from_secs(2),
+                    crate::network::RoundTiming::live(std::time::Duration::from_secs(1)),
                     validators,
-                    Some(self.config.data_dir.join("round-journal.bin")),
+                    Some(self.config.data_dir.join(CONSENSUS_DIR)),
                 ))
             }
             _ => None,
@@ -427,6 +428,40 @@ impl NodeOrchestrator {
     }
     pub fn state(&self) -> OrchestratorState { self.state }
     pub fn config(&self) -> &OrchestratorConfig { &self.config }
+}
+
+/// Directory of the round journal and decided rounds, inside the data directory.
+const CONSENSUS_DIR: &str = "consensus";
+
+/// If the network left this node's transactions out of a round, move its state
+/// aside so it is rebuilt from the other validators' decided rounds. Nothing is
+/// deleted.
+fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
+    let marker = data_dir.join(CONSENSUS_DIR).join(crate::network::RESYNC_MARKER);
+    if !marker.exists() {
+        return Ok(());
+    }
+    let fail = |e: std::io::Error| NodeError::InitializationFailed {
+        subsystem: "resync".to_string(),
+        reason: format!("cannot move the old state aside: {e}"),
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let aside = data_dir.join(format!("set-aside-{stamp}"));
+    std::fs::create_dir_all(&aside).map_err(fail)?;
+    for entry in std::fs::read_dir(data_dir).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let name = entry.file_name();
+        // Keys and earlier copies stay where they are.
+        let keep = name.to_string_lossy().starts_with("set-aside-")
+            || name.to_string_lossy().ends_with(".json");
+        if !keep {
+            std::fs::rename(entry.path(), aside.join(name)).map_err(fail)?;
+        }
+    }
+    tracing::warn!(moved_to = %aside.display(), "rebuilding this node's state from the other validators");
+    Ok(())
 }
 
 /// Resolve real genesis/consensus configuration for a named network —

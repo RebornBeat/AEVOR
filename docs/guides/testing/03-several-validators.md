@@ -1,6 +1,6 @@
 # 3. Several validators
 
-Verified with two validators on one machine. Several machines have not been tried yet: that is what this
+Verified with two and four validators on one machine. Several machines have not been tried yet: that is what this
 test is for.
 
 **Use only a private network or VPN.** Node-to-node traffic is not authenticated or encrypted.
@@ -23,9 +23,9 @@ amount_nano = 100000000000
    allocation lists must be identical for everyone, every listed validator needs all the others as
    peers, and your own key must be in the list. Validators start with no spendable tokens unless
    allocated some.
-3. Delete your data folder, then start. The order and timing don't matter: nodes wait for each other.
-4. Watch the log. `round is waiting for validators` while others are not up is expected. With `-l debug`
-   you see `empty round converged lanes=2`. Report any `round failed`.
+3. Delete your data folder, then start. The order and timing don't matter.
+4. Watch the log. `round is waiting` while too few validators are up is expected. With `-l debug`
+   you see `empty round converged`. Report any `round failed`.
 
 ## What to check
 
@@ -35,16 +35,24 @@ amount_nano = 100000000000
   Matching `state_root` values alone prove nothing about balances.
 - Each node shows only itself as `Full`/`Active` in `aevor validator list`. That is a known limitation.
 
+## Validators going offline
+
+Rounds need **more than two thirds** of the validators: with 4 you can lose 1, with 7 you can lose 2.
+With 2 or 3 validators all of them are needed. A returning node catches up by itself.
+
+Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
+
+If a node logs `restart this node and it will rebuild its state`, restart it. It moves its old data into a
+`set-aside-<time>` folder and rebuilds from the others. Please report it; a transaction it had accepted
+may need sending again.
+
 ## Known limits
 
-- `the ledger of validator ... differs`: the nodes do not share the same history. Check that the
-  validator and allocation lists are identical, then everyone deletes data and restarts.
-
-- **Every validator must be online.** If one stops, the chain waits for it and resumes when it returns.
-  There is no way to remove a validator from a running network.
-- A round that contains a lane the others reject stays stuck. Report it; to recover, everyone stops,
-  deletes data and restarts.
-- Each account is handled by one validator. If a command answers that the node did not admit the
-  transaction, send it to another validator with `-e`.
-- Local two-process test: copy the config, give each node its own `data_dir`, `listen_addr`,
-  `gossip_addr` and key, and list each other in `peers`.
+- `that validator's ledger differs`: the nodes do not share the same history. Check that the validator
+  and allocation lists are identical, then everyone deletes data and restarts.
+- There is no way to add or remove a validator in a running network.
+- An account is handled by one validator. While that validator is offline its transactions wait, and if a
+  command answers that the node did not admit the transaction, send it to another validator with `-e`.
+- Each node keeps every decided round on disk; watch disk space on long runs.
+- Local test on one machine: give each node its own `data_dir`, `listen_addr`, `gossip_addr` and key, and
+  list all the others in `peers`.

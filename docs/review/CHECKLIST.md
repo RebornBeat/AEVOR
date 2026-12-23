@@ -24,8 +24,12 @@ They have **not** been reproduced on two real machines yet.
   `genesis_allocations` list, identical on every node. Differing ledgers are detected before the first round is applied.
 - ☑ **R-03 A failed round diverged the node.** `RoundDriver` keeps offering one lane until every
   validator has contributed, journals it across restarts, and never locks the engine while waiting (also
-  closes R-13). ☐ Consequences still open: one offline validator halts the chain (needs quorum rounds,
-  validator exclusion and catch-up sync); a lane the others reject leaves the round stuck.
+  closes R-13).
+- ☑ **R-23 One offline validator halted the chain.** Rounds are now agreed with Tendermint
+  (`node/src/network/rounds.rs`): more than two thirds must be online, decided rounds are stored and
+  replayed by returning nodes. Checked with four processes on one machine. ☐ Equal weight per genesis
+  validator, not stake-weighted; no membership changes; decided rounds are never pruned; the
+  implementation has had no independent review or adversarial network testing.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
 

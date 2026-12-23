@@ -245,6 +245,7 @@ const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
 ];
 
 /// The running node: real subsystems, composed.
+#[allow(clippy::struct_excessive_bools)] // independent mode flags
 pub struct NodeEngine {
     executor: ComposedExecutor,
     state: StateTree,
@@ -398,6 +399,9 @@ pub struct NodeEngine {
     /// Set when this node runs rounds with other validators; state may then
     /// change only through the rounds themselves.
     networked: bool,
+    replaying: bool,
+    /// Lanes are applied round by round with other validators'.
+    in_rounds: bool,
     chain_id: aevor_core::primitives::ChainId,
     /// How this validator's state is partitioned. `Monolithic` by default (full
     /// state, the proven mode); `Sharded` for extreme scale, where this validator
@@ -2140,6 +2144,8 @@ impl NodeEngine {
             delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
             networked: false,
+            replaying: false,
+            in_rounds: false,
             chain_id: aevor_core::primitives::ChainId::MAINNET,
             sharding: crate::sharding::ShardingMode::Monolithic,
             // D-9 invariant (see the fields' own docs): validator_id is
@@ -4057,6 +4063,12 @@ impl NodeEngine {
         true
     }
 
+    /// Mark this engine as producing lanes of multi-validator rounds, so that
+    /// end-of-round effects wait for every lane.
+    pub fn set_in_rounds(&mut self) {
+        self.in_rounds = true;
+    }
+
     /// Set the network this node accepts transactions for (default mainnet).
     pub fn set_chain_id(&mut self, chain_id: aevor_core::primitives::ChainId) {
         self.chain_id = chain_id;
@@ -4943,7 +4955,11 @@ impl NodeEngine {
 
         self.height += 1;
         self.persist_height();
-        self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
+        // In a networked round this waits until every lane is applied: a
+        // peer's balances were computed before maturity and would erase it.
+        if !self.in_rounds {
+            self.process_matured_unbonding();
+        }
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
         self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
@@ -5423,6 +5439,26 @@ impl NodeEngine {
         aevor_crypto::signatures::Ed25519KeyPair::verify_batch(&items)
     }
 
+    /// Apply a round the network has already decided, when catching up. The
+    /// quorum that signed it judged the attestations' freshness at the time.
+    ///
+    /// # Errors
+    /// As [`Self::apply_lane_round`].
+    pub fn apply_decided_round(&mut self, lanes: Vec<LaneBlock>) -> NodeResult<LaneRoundOutcome> {
+        self.replaying = true;
+        let outcome = self.apply_lane_round(lanes);
+        self.replaying = false;
+        outcome
+    }
+
+    fn attestation_max_age_ms(&self) -> u64 {
+        if self.replaying {
+            u64::MAX
+        } else {
+            aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000
+        }
+    }
+
     /// Apply a **multi-lane round**: the outputs of several validators that
     /// produced blocks *concurrently* in the same round (the macro-DAG). Each
     /// lane is PoU-attested; the lanes are ordered deterministically (leaderless
@@ -5516,7 +5552,7 @@ impl NodeEngine {
                 &self.code_registry,
                 &self.trust_roots,
                 now_ms,
-                aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
+                self.attestation_max_age_ms(),
             ) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "attestation".to_string(),
@@ -6396,6 +6432,10 @@ impl NodeEngine {
         self.apply_credits(&own.delta.credits);
         for lane in foreign {
             self.apply_credits(&lane.delta.credits);
+        }
+
+        if self.in_rounds {
+            self.process_matured_unbonding();
         }
 
         let mut all: Vec<([u8; 32], u32)> = foreign

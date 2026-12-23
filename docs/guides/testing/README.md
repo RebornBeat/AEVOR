@@ -2,7 +2,8 @@
 
 This is a **developer preview for private test networks**. It is not ready for real value or for the
 public internet. **Without TEE hardware, every validator has to trust every other one completely**: a
-dishonest validator can sign false balances. Only run a network with people you trust. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
+dishonest validator can sign false balances. Use at least four validators if you want the network to
+survive one being offline. Only run a network with people you trust. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
 
 ## Pick your path
 
