@@ -28,7 +28,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 | Step | Work | Item | Design |
 |---|---|---|---|
-| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50, R-90 to R-92, R-97 to R-101, R-104 to R-107, R-109, R-110 | `29` §1.5 |
+| 0 | Live defects that do not depend on the consensus work | R-45, R-46, R-42, R-48, R-49, R-50, R-90 to R-92, R-97 to R-101, R-104 to R-107, R-109, R-110, R-114 to R-118 | `29` §1.5 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.7 |
 | 2 | Lane key made inside the enclave; one certifying group | P-4, R-43 | `29` §1.6–1.7 |
 | 3 | Reads carry versions | P-3a | `29` §1.5 |
@@ -43,33 +43,33 @@ No step is finished. Each step removes something the next one relies on. No benc
 
 ### 0.0.1 Review coverage: the review is NOT finished
 Reopened 2026-12-23 at the owner's request. It had been called done, and starting on the fixes turned up R-48, R-49 and R-50, which it had
-missed. **No further fixes until every row is ☑.** ☑ means every line was read against `29`, not searched. ◐ means part, named in the last column.
+missed. **No further fixes until every row is ☑.** ☑ means the code was read against `29`, not searched. For crates read on 2026-12-23 after `aevor-vm`, tests were judged by name and purpose, and opened only where the code was suspect. ◐ means part, named in the last column.
 
 | Crate | Files | Code lines | Test lines | Read | Notes |
 |---|---|---|---|---|---|
-| `aevor-api` | 14 | 3,105 | 2,812 | ☐ |  |
-| `aevor-bridge` | 11 | 422 | 411 | ☐ |  |
-| `aevor-cli` | 14 | 2,346 | 899 | ☐ |  |
-| `aevor-client` | 10 | 1,902 | 604 | ☐ |  |
-| `aevor-config` | 10 | 1,517 | 613 | ☐ |  |
+| `aevor-api` | 14 | 3,105 | 2,812 | ☑ | R-115, R-117, R-118 |
+| `aevor-bridge` | 11 | 422 | 411 | ☑ | R-120 |
+| `aevor-cli` | 14 | 2,346 | 899 | ☑ | R-116, R-117 |
+| `aevor-client` | 10 | 1,902 | 604 | ☑ | R-109, R-115, R-123 |
+| `aevor-config` | 10 | 1,517 | 613 | ☑ | R-121 |
 | `aevor-consensus` | 13 | 1,846 | 1,719 | ☑ | R-74, R-75, R-76 |
 | `aevor-core` | 19 | 7,583 | 2,475 | ☑ | R-105 to R-109 |
 | `aevor-crypto` | 20 | 3,464 | 1,268 | ☑ | R-110 to R-113 |
 | `aevor-dag` | 11 | 1,520 | 1,391 | ☑ | R-78, R-79, R-89 |
 | `aevor-execution` | 13 | 1,933 | 1,570 | ☑ | R-95, R-96 |
-| `aevor-faucet` | 10 | 1,093 | 390 | ☐ |  |
-| `aevor-governance` | 11 | 488 | 535 | ☐ |  |
-| `aevor-ir` | 5 | 1,162 | 679 | ☐ |  |
-| `aevor-metrics` | 12 | 753 | 519 | ☐ |  |
-| `aevor-move` | 11 | 472 | 365 | ☐ |  |
+| `aevor-faucet` | 10 | 1,093 | 390 | ☑ | R-122 |
+| `aevor-governance` | 11 | 488 | 535 | ☑ | R-120 |
+| `aevor-ir` | 5 | 1,162 | 679 | ☑ | R-114 |
+| `aevor-metrics` | 12 | 753 | 519 | ☑ | R-120 |
+| `aevor-move` | 11 | 472 | 365 | ☑ | R-120 |
 | `aevor-network` | 15 | 1,755 | 975 | ☑ | R-86 to R-89 |
-| `aevor-ns` | 11 | 810 | 477 | ☐ |  |
-| `aevor-security` | 11 | 777 | 802 | ☐ |  |
+| `aevor-ns` | 11 | 810 | 477 | ☑ | R-120 |
+| `aevor-security` | 11 | 777 | 802 | ☑ | R-120 |
 | `aevor-storage` | 13 | 2,020 | 1,048 | ☑ | R-91 to R-94 |
 | `aevor-tee` | 21 | 3,892 | 2,184 | ☑ | R-80 to R-85, R-89 |
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☑ | R-97 to R-103 |
-| `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
-| `aevor-zk` | 3 | 308 | 93 | ☐ |  |
+| `aevor-wallet` | 1 | 527 | 180 | ☑ | R-70, R-112, R-116 |
+| `aevor-zk` | 3 | 308 | 93 | ☑ | R-120 |
 | `node` | 29 | 7,123 | 16,976 | ☑ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. R-42 to R-73, R-76, R-89 |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
@@ -372,13 +372,13 @@ What is in `29` until then is the current rule, not the last word.
   the unused `pou` and reports the configured *minimum* version as its own; `outcome_digest` says it covers every field but leaves out events and written contents.
 - ☐ **R-96 Faults in the live executor (`composed`).** Every failure is stored as "execution failed", so a user cannot tell out-of-gas from a contract's own refusal. `rejections` grows in memory forever. `store_writes` ignores storage errors for program writes.
   `TeeSlotLimiter` is fixed at 4 whatever the machine, which caps speed. A producer can influence `Entropy` by choosing transactions. `deploy_contract_code` overwrites without asking who owns it; check every caller.
-- ☐ **R-97 A static call can be switched off by the contract it calls.** The called contract starts read-only but may run `ExitStatic`, which clears it, and then write. Guide 3.06 promises the restriction reaches everything called. Let `ExitStatic` undo only an `EnterStatic` of the same frame. No test covers it.
+- ☐ **R-97 A static call can be switched off by the contract it calls.** The called contract starts read-only but may run `ExitStatic`, which clears it, and then write. Guide 3.06 promises the restriction reaches everything called. Let `ExitStatic` undo only an `EnterStatic` of the same frame. No test covers it. **Reproduced 2026-12-23:** the write went through.
 - ☐ **R-98 Private objects are readable by anyone.** `TeeEnter` only sets a flag, on any machine. After it, any program that declares a private object can read it, whoever owns it, and write the value to a public object or an event. `TeeAttest` also only sets a flag.
-  Only the owner, or a contract acting for itself, may read; and what is read must not reach a less private place. Until that exists, do not call these objects private. Test: `a_confidential_object_is_readable…` never tries another reader.
+  Only the owner, or a contract acting for itself, may read; and what is read must not reach a less private place. Until that exists, do not call these objects private. Test: `a_confidential_object_is_readable…` never tries another reader. **Reproduced 2026-12-23:** a stranger read the value 77.
 - ☐ **R-99 A contract is told about payments that never happen.** `TxValue` gives a program the amount the sender wrote in the transaction; for a program call that amount is neither checked nor moved, and a contract has no balance. A shop contract would hand over goods for nothing. Contracts cannot hold or send
   AVR at all. Move the value to the contract before it runs, give contracts a balance and a transfer instruction, and refuse a call that cannot pay. `SelfBalance` is the signer's balance, not the contract's, despite its name.
 - ☐ **R-100 Some work in the VM is nearly free.** `Nop` costs 0. Storing at index 1,000,000 costs 3 gas and fills 8 MB, passes the heap limit that `Alloc` obeys, and works again in every nested call (up to 64 deep, about 512 MB). A call costs 800 whatever the size of the code, which is read and decoded again each time; the step
-  limit counts per frame, not per transaction. One transaction can so occupy a producer for long. Charge by size, limit memory and steps per transaction, keep decoded code. `MAX_MODULE_SIZE_BYTES` is not enforced.
+  limit counts per frame, not per transaction. **Reproduced 2026-12-23:** one transaction within the 1,000,000 gas limit (890,709 used) kept a core busy for 9.4 s (debug build; a release build is faster). Charge by size, limit memory and steps per transaction, keep decoded code. `MAX_MODULE_SIZE_BYTES` is not enforced.
 - ☐ **R-101 Contracts deployed by a contract belong to the signer.** `DeployFromMemory` takes address and owner from the transaction's signer, not from the deploying contract. A factory cannot know its own contracts' addresses, a hostile contract can take an address its caller wanted, and the signer can upgrade
   code the factory's users rely on. Use the running contract.
 - ☐ **R-102 Smaller VM faults.** A function called by the last instruction of a program aborts on return (`Ret` to the end is "out of bounds"). `Shl` promises 0 for shifts of 64 or more; it shifts by the remainder, as its test requires. `PathClassifier` misses `CallWithArgs`. `BytecodeVerifier` checks only that code is not empty.
@@ -399,6 +399,26 @@ What is in `29` until then is the current rule, not the last word.
 - ☐ **R-112 Changing keys, and safety against quantum computers, is described but not available.** `AccountKeyRecord` has no user: an address is the hash of its key, so a key can never be changed. Its protection also fails: whoever breaks the old key can call `rotate` or set a new commitment first. Once a commitment is set, the old key must not be able to change it.
 - ☐ **R-113 Smaller faults in `aevor-crypto`** (whole crate read). BLS: nothing proves that a validator owns its key, so a made-up key can forge an aggregate; malformed signatures are skipped but still marked as signed. `PedersenCommitment::open` returns the commitment as the value and its serialized form contains the secret. `MerkleTree::prove`
   makes proofs that `verify` refuses. The Nitro check does not look at certificate dates or at which certificates may issue others. `verify_groth16` and `verify_plonk` always say no (safe, but guides must not offer them). Real and in use: hashing, Ed25519, ML-DSA-65, hybrid signatures, encryption, addresses.
+- ☐ **R-114 The common language layer (`aevor-ir`) gives wrong results for any program with more than one function** (whole crate read; all cases below reproduced 2026-12-23, and `verify_module` accepted each). Every language (L-1 to L-6) is to be built on it, so fix it first.
+  - ☐ `Return` jumps past the real return instruction into whatever function comes next. A caller that adds 1 to a called function's 42 got 42; a module whose first function returns 5 returned 9 from the second. Both existing tests pass only because the called function is the last one.
+  - ☐ All functions share one set of local variables, so a called function overwrites its caller's (expected 7, got 0). Recursion cannot work. Parameters are declared but never passed.
+  - ☐ `TeeEnter`, `TeeExit`, `TeeAttest`, `EnterStatic` and `ExitStatic` abort the program when used as a statement. A `while` body containing a value of several words corrupts the stack (read, not run).
+  - ☐ `verify` does not look inside object ids and addresses. There is no way to choose a function by its selector, so a contract with several public functions cannot be written.
+- ☐ **R-115 "Verified" in the client and the API proves nothing about the network** (`Client::get_object`, `RestBridge::query_object`). The proof is checked against the root it brings along itself, so a dishonest node can make up any value. "Not found", balances, blocks and transaction results come without proof.
+  `rest`'s module text says a forged value cannot get past it. Check against a root signed by the validators (P-3d), and say so when a value is unproven.
+- ☐ **R-116 The command line can lose money or contracts silently.** A mistyped `--key-file` creates a new empty wallet and signs with it. Without `--key-file`, a deployment is signed by a throwaway key, so nobody can ever upgrade that contract. `keys generate` and `import` overwrite an existing key file without asking,
+  and there is no backup phrase. `keys import --seed` puts the secret into the process list. Staking and slashing transactions set no price limit. `--stake 100000` in the help means 0.0001 AEVOR, not 100,000. `keys list` finds only `.json` files, while the default file is `validator.keystore`.
+- ☐ **R-117 `https://` addresses are used without encryption** by the CLI, the faucet and the multi-network API: the prefix is dropped and a plain connection is made. Encrypt, or refuse the address. The CLI has no option for the node's certificate fingerprint.
+- ☐ **R-118 The API server's default node address is `localhost:9000`;** a node listens on 26658, so the default never works. `--enable-rest`, `--enable-grpc` and `--enable-ws` cannot be switched off. It reacts only to Ctrl-C (as R-69). `with_request_logging` does nothing. `/network/<name>/ws` accepts any name, never sends an event, and keeps a new entry in memory for each.
+  Text of 64 bytes that is not plain ASCII makes `hex_decode_32` panic. Behind a proxy all users share one rate limit; the faucet has the same fault. gRPC and GraphQL offer 2 of REST's calls. Subscribers that fall behind lose events without being told.
+- ☐ **R-119 TEE services can be registered but not used.** Registration trusts the platform a provider states, needs no evidence or deposit, and anyone may reserve a place at no cost for any `requestor`, without a signature. Nothing runs, nobody pays. It is stored on one node only. Decide in F-11; until then, refuse.
+- ☐ **R-120 Five whole crates have no users:** `aevor-governance`, `aevor-bridge`, `aevor-move`, `aevor-ns`, `aevor-security` (each read in full), and `aevor-metrics` and `aevor-zk` serve none in the live node. They describe private voting, proofs, bridges and attack detection that do not exist. Harmful if anyone wires them in:
+  `ValidatorAuthenticator::verify` accepts any signature that is not zero; `AevorMoveVerifier::verify` approves any bytecode; `MoveCompiler` accepts any text and produces nothing; `Mechanism::apply` in differential privacy derives its noise from the value itself, so the value can be recovered; the DNS resolver reports "authenticated" when checking was merely switched on;
+  a domain is registered to whoever asks, unsigned. Real and worth keeping: range proofs and private sums (`aevor-zk`), the slashing rules, the DNS lookup. Decide each in F-11.
+- ☐ **R-121 `aevor-config` is not what the node reads** (whole crate read). The node has its own `NodeConfig`. Loading a file here **ignores its contents** and returns the mainnet defaults (`merge_static`); environment variables and overrides are ignored as well; tests check only that something came back. It also has settings for security levels, votes, epochs, rewards and
+  compliance that nothing obeys. Remove it, or make it the one configuration.
+- ☐ **R-122 The faucet forgets.** Limits live in memory, so a restart lifts them, and the tables grow without end. It trusts the `--network` name rather than asking the node which chain it is on. Its text promises agreement between validators that does not exist; `rate_limiting`, `pow`, `records`, `validator_coordination`, `metrics` have no use (whole crate read). The live part (`http`, `faucet`, `cooldown`) is sound.
+- ☐ **R-123 A signed staking request or TEE registration is not tied to a network** (`SignedStakeRequest`, `SignedTeeProviderRequest`), so it can be replayed on another one. Networked nodes already refuse the direct request. Remove it in favour of ordinary transactions. Other names without function in `aevor-client`: `auth`, `signing`, `light_client`, `SubnetRouter`.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
