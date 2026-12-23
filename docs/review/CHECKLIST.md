@@ -66,9 +66,9 @@ They have **not** been reproduced on two real machines yet.
   machine's detected platform for every validator, so mixed-hardware testers compute different quorums.
   Genesis needs to declare each validator's platform.
 - ☑ **R-08 CLI and faucet default endpoint** is now `http://127.0.0.1:26658`, the node's own default.
-- ☑ **R-09 CLI stubs.** `status node|network|validators|consensus` and `tee detect|status` work.
-  ☐ Still to build (hidden from help, report "not implemented"): `node`, `network`, `governance`,
-  `config`, `tee attest|configure`.
+- ☑ **R-09 CLI stubs.** `config`, `node start|status`, `network status`, `status *`, `tee
+  detect|status|attest` work. ☐ Unimplemented and hidden: `governance` (no on-chain governance exists),
+  `network subnet-create|bridge|peers`; `node stop|restart|upgrade` and `tee configure` say why not.
 - ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
 - ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. The faucet was a stub that served
   nothing; it now sends transfers (tested against a solo node).

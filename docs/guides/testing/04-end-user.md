@@ -50,3 +50,6 @@ On a solo devnet your own account holds the whole initial supply. With a validat
 accounts in `genesis_allocations` hold tokens ([3](03-several-validators.md)).
 
 The command talks to `127.0.0.1:26658`. For another port add `-e 127.0.0.1:<port>`.
+
+To save typing, store your defaults once: `aevor config set network devnet` and
+`aevor config set endpoint 127.0.0.1:26658` (kept in `~/.aevor/cli.toml`).

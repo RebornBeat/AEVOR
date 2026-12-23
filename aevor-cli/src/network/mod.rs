@@ -13,14 +13,28 @@ pub struct PeerArgs { #[arg(long)] pub address: Option<String> }
 pub struct NetworkAdminConfig { pub max_peers: usize, pub bootstrap: Vec<String> }
 
 #[derive(Debug, Subcommand)]
-pub enum NetworkCommand { SubnetCreate(SubnetCreateArgs), Bridge(BridgeArgs), Peers(PeerArgs), Status }
+pub enum NetworkCommand { 
+    #[command(hide = true)]
+    SubnetCreate(SubnetCreateArgs),
+    #[command(hide = true)]
+    Bridge(BridgeArgs),
+    #[command(hide = true)]
+    Peers(PeerArgs),
+    /// The node's chain, height and ledger.
+    Status,
+}
 impl NetworkCommand {
     /// Execute this network command.
     ///
     /// # Errors
     /// Returns an error if the underlying network operation fails.
-    pub fn run(&self, _ctx: &CliContext, _output: &OutputWriter) -> CliResult<()> {
-        Err(crate::CliError::NotImplemented { command: "network".to_string() })
+    pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
+        match self {
+            Self::Status => crate::status::StatusCommand::Network.run(ctx, output),
+            Self::SubnetCreate(_) | Self::Bridge(_) | Self::Peers(_) => Err(crate::CliError::NotImplemented {
+                command: "network subnet-create/bridge/peers".to_string(),
+            }),
+        }
     }
 }
 

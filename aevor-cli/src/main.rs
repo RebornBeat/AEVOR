@@ -10,7 +10,6 @@ use tracing::{error};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 use aevor_cli::{
-    args::GlobalArgs,
     config::CliConfig as ConfigCmd,
     context::{CliContext, NetworkContext},
     governance::GovernanceCommand,
@@ -53,8 +52,8 @@ struct Cli {
     endpoint: Option<String>,
 
     /// Network to operate on (mainnet, testnet, devnet, or subnet ID).
-    #[arg(short, long, value_name = "NETWORK", global = true, default_value = "mainnet")]
-    network: String,
+    #[arg(short, long, value_name = "NETWORK", global = true)]
+    network: Option<String>,
 
     /// Output format (human, json, table).
     #[arg(short = 'f', long, value_name = "FORMAT", global = true, default_value = "human")]
@@ -85,7 +84,6 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Node lifecycle: start, stop, restart, status, upgrade.
-    #[command(hide = true)]
     Node {
         /// Node subcommand.
         #[command(subcommand)]
@@ -106,7 +104,6 @@ enum Commands {
         cmd: aevor_cli::contract::ContractCommand,
     },
     /// Network administration: subnets, bridges, peers.
-    #[command(hide = true)]
     Network {
         /// Network subcommand.
         #[command(subcommand)]
@@ -133,7 +130,6 @@ enum Commands {
         cmd: KeysCommand,
     },
     /// Configuration management: view, set, validate, export.
-    #[command(hide = true)]
     Config {
         /// Config subcommand.
         #[command(subcommand)]
@@ -227,32 +223,26 @@ fn dispatch(
 // ============================================================
 
 fn build_context(cli: &Cli) -> CliResult<CliContext> {
+    let config_path = cli.config.clone().unwrap_or_else(|| {
+        let mut p = dirs::home_dir().unwrap_or_default();
+        p.push(".aevor");
+        p.push("cli.toml");
+        p
+    });
+    // Flags win over the settings file, which wins over the defaults. A broken
+    // file is reported by `config validate` rather than blocking every command.
+    let settings = aevor_cli::config::CliSettings::load(&config_path).unwrap_or_else(|e| {
+        eprintln!("Warning: ignoring the settings file: {e}");
+        aevor_cli::config::CliSettings::default()
+    });
     let endpoint = cli
         .endpoint
         .clone()
+        .or(settings.endpoint)
         .unwrap_or_else(|| "http://127.0.0.1:26658".to_string());
+    let network = cli.network.clone().or(settings.network).unwrap_or_else(|| "mainnet".to_string());
 
-    let network_ctx = NetworkContext::new(&cli.network, &endpoint)?;
-
-    // Build a GlobalArgs snapshot that command handlers can use to access
-    // the top-level options (endpoint, network, no-confirm) without the full Cli.
-    let _global_args = GlobalArgs {
-        endpoint: cli.endpoint.clone(),
-        network: cli.network.clone(),
-        no_confirm: cli.no_confirm,
-    };
-
-    let config_path = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| {
-            let mut p = dirs::home_dir().unwrap_or_default();
-            p.push(".aevor");
-            p.push("cli.toml");
-            p
-        });
-
-    CliContext::new(network_ctx, config_path, cli.no_confirm)
+    CliContext::new(NetworkContext::new(&network, &endpoint)?, config_path, cli.no_confirm)
 }
 
 // ============================================================
@@ -330,7 +320,7 @@ mod tests {
     fn cli_defaults_to_mainnet() {
         let args = vec!["aevor", "status", "node"];
         let cli = Cli::parse_from(args);
-        assert_eq!(cli.network, "mainnet");
+        assert_eq!(cli.network, None);
     }
 
     #[test]

@@ -27,8 +27,8 @@ Everyone can take part. No TEE and no GPU are needed.
 
 ## Not available in this preview
 
-- `aevor node`, `network`, `governance`, `config` and `tee attest/configure`. They are hidden from help
-  and report "not implemented".
+- On-chain governance, subnet creation and bridges. Those commands are hidden and report "not
+  implemented", as do `node stop/restart/upgrade` (stop a node with Ctrl-C or your service manager).
 - Full, archive and light node modes, the REST/gRPC server, Windows and macOS: not covered by this test
   round and not verified for it.
 

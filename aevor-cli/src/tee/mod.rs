@@ -94,7 +94,6 @@ struct RegisterReport {
 #[derive(Debug, Subcommand)]
 pub enum TeeCommand {
     Detect(DetectArgs),
-    #[command(hide = true)]
     Attest(AttestArgs),
     #[command(hide = true)]
     Configure(ConfigureArgs),
@@ -162,9 +161,23 @@ impl TeeCommand {
                 });
                 Ok(())
             }
-            Self::Attest(_) | Self::Configure(_) => {
-                Err(crate::CliError::NotImplemented { command: "tee attest/configure".to_string() })
+            Self::Attest(_) => {
+                // Real evidence from this machine's hardware, or a clear no.
+                let evidence = aevor_tee::evidence::produce(b"aevor-cli-attest")
+                    .map_err(|e| CliError::IoError(format!("the TEE could not produce evidence: {e}")))?;
+                output.print(&TeeStatusDisplay {
+                    platform: evidence
+                        .as_ref()
+                        .map_or_else(|| "none: this machine has no TEE to attest with".to_string(), |e| format!("{:?}", e.platform())),
+                    available: evidence.is_some(),
+                    is_production: evidence.is_some(),
+                });
+                Ok(())
             }
+            // The platform is detected, not chosen.
+            Self::Configure(_) => Err(crate::CliError::NotImplemented {
+                command: "tee configure (the node uses whatever TEE it detects)".to_string(),
+            }),
         }
     }
 }
