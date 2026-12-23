@@ -4,7 +4,7 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, all open decisions (F-1 to F-13) were weighed together. The result is in this text;
+**Final review, 2026-12-23.** After every crate and document had been read, the known decisions (F-1 to F-14) were weighed together. The result is in this text. **Not everything is settled:** §9.1 lists what is open.
 §9 lists each decision with what was rejected. Most of it is not built yet: `CHECKLIST.md` §0.0 has the order.
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
@@ -50,7 +50,7 @@ attestation.
 
 ### 1.4 Everything has one home
 **Canonical (final review).** Every account and object belongs to one of 65,536 **partitions**, given by the first two bytes of its address or id. Each partition is assigned
-to one validator, whose lane is its **home**. Only the home lane may change what is in it. What a contract stores gets ids in the contract's own partition, so a contract and its
+to one validator, whose lane is its **home**. Only the home lane may change what is in it. **One exception:** any lane may add a payment to a balance anywhere, because additions can be applied in any order. What a contract stores gets ids in the contract's own partition, so a contract and its
 storage are always together. The table of assignments is part of each checkpoint.
 
 **Every node checks this for every lane** (§1.7). Today only the producer itself looks at it, when it takes a transaction in (R-125).
@@ -179,11 +179,14 @@ a proposer can only give up its turn.
 **A platform takes part** when a checkpoint has admitted it: at least 4 validators on mainnet, so that one may be away; test networks set their own minimum, 1 included. One rule for
 every size: a single validator is a group of one. There is no upper limit on validators.
 
-**What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions; that old versions match;
+**What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions, apart from payments added elsewhere; that old versions match;
 that no money is created; that the changes match the signed commitments; that price and fees are right.
 
 ### 1.8 Checkpoints, and why the Tendermint voting goes
 **A checkpoint records:** how far each lane has got, the state root, validators with their stake and lane keys, the partition table, accepted code and settings, slashing, and the random value.
+
+**The network's clock.** With independent lanes there is no common block height. Contracts, waiting periods for stake, penalties and prices that need a time use the number and time of the newest checkpoint the lane
+names, which never goes backwards within a lane. `CurrentHeight` means that number, `BlockHashAt` the checkpoint's hash. A person sees a transaction by its lane and position, and which checkpoint covers it.
 
 **How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
 proven, and it is harmless here: **no transaction ever waits for it.** Starting value: about every 10 seconds. By stake, because votes per validator could be bought by splitting into many small
@@ -435,7 +438,7 @@ chain cannot afford. First candidate: `redb`. Check its licence and crash behavi
 | Limit | The gas limit and highest price the sender signed. That much is set aside before anything runs |
 | Failed | Pays for what it used |
 | Who pays | Every transaction, staking and slashing reports included. No free kind |
-| Who gets it | 90% the producer that did the work, 10% the checkers in the certificate, credited in the lane itself |
+| Who gets it | 90% the producer that did the work, credited in the lane itself. 10% the checkers, credited in the producer's **next** lane, which carries the certificate: when a lane is signed, nobody has checked it yet |
 
 With all fees going to the producer, nobody would have a reason to check. Order within a full lane: highest signed price first, then arrival.
 
@@ -529,6 +532,24 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
 | F-12 Validators' income | Fees and a fixed reserve, no new coins (§5.3) | Inflation: against `Tokenomics` |
 | F-13 Splitting the state | Later, by partition (§2.2) | The present sharded mode |
+| F-14 Time | The checkpoint is the clock (§1.8) | A block height, which needs all lanes in step |
+
+### 9.1 What is still open
+A direction is given for some of these, but none is worked out. They are not settled, and nothing should be built that assumes an answer.
+
+| | Question | Needed before |
+|---|---|---|
+| O-1 | **Delay and favouritism.** The operator of a home lane sees transactions before its enclave does and can hold them back or put its own in front. Possible answer: users encrypt to the enclave. How is holding back noticed and punished? | Mainnet |
+| O-2 | **One owner can stop a small platform.** Whoever holds more than a third of one platform's stake can keep silent, and no lane of that platform is certified. No money can be taken, but its accounts wait until they are moved | Step 4 |
+| O-3 | **Hand-over between homes and moving partitions** in detail, with absent validators. Not covered by the model | Step 3 |
+| O-4 | **How a new or returning node catches up,** and who keeps old transactions when most nodes receive only the changes (P-17) | Step 6 |
+| O-5 | **How lanes travel** between hundreds of validators: today everyone sends to everyone (R-87) | Step 10 |
+| O-6 | **Splitting the state:** who stores and checks a part, how many copies. Until then one node's capacity limits the whole network | After step 11 |
+| O-7 | **Subnets:** how they use mainnet's checkpoints, lanes and fees, and how money moves between them | Step 13 |
+| O-8 | **Can a paused or copied enclave keep its lane key?** Needs real machines, per platform. If yes, §1.6 does not hold there | Mainnet |
+| O-9 | **Private keys of objects:** the exact protocol for passing on and splitting them. Confidential and Secret-shared have no design beyond their promise | Step 13 |
+| O-10 | **Governance:** who may propose, how long the wait, what may never be changed | Step 13 |
+| O-11 | **Checkpoint votes safe against quantum computers** | Not known today |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.

@@ -31,7 +31,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 0a | Defects that lose money, data or secrets now | R-48, R-49, R-59, R-91, R-92, R-97, R-98 (refuse the levels), R-99 (refuse a value in a call), R-100, R-101, R-105 to R-107, R-109, R-110, R-114 to R-119, R-125 | `29` §5, §6 |
 | 0b | Smaller defects a tester would meet | R-51, R-53, R-55, R-56, R-61 to R-66, R-68 to R-70, R-72, R-73, R-79, R-96, R-102, R-113, R-122, R-123 | |
 | 0c | Remove what only imitates protection, then what is only a name | first R-85, R-74, `aevor-security` (R-120); then R-54, R-71, R-77, R-78, R-88, R-94, R-95, R-103, R-108, R-120, R-121 | `29` §7 |
-| 1 | Tests the new design must pass, written first; tests that prove nothing replaced as their part is reached | T-5, R-67, R-76, R-89 | `29` §1.5–1.8 |
+| 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.8 |
 | 2 | Storage: one record per account, one write per lane, one root per checkpoint | R-44, R-58, R-60, R-90, R-93, R-111 | `29` §4 |
 | 3 | Partitions and home lanes; changes instead of totals | P-3a, P-3c, R-125 | `29` §1.2, §1.4, §1.5 |
 | 4 | Lane key made inside the enclave; verdicts signed there; one group drawn by stake; repair the evidence checks | P-4, P-5, R-43, R-52, R-57, R-80 to R-84 | `29` §1.6–1.7 |
@@ -42,13 +42,15 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
 | 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, T-3, R-12, R-87 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
-| 12 | Rewrite the documents once | R-124 | `29` |
+| 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
 | 13 | Private objects, services, names, bridge, governance | P-15, P-18 to P-20 | `29` §6, §7 |
+
+**Existing tests come last** (R-67, R-76, R-89, R-126): after each part is built, its old tests are checked against `29` and corrected or removed. A test is never the reason to keep a behaviour.
 
 At any time: R-22 (needs a push), L-1 to L-6 (after R-114). Needs machines this project does not have here: P-1 on real TEE hardware.
 
 ### 0.0.1 Review coverage: finished 2026-12-23
-Reopened at the owner's request after it had been called done too early. ☑ means the code was read against `29`, not searched. For crates read on 2026-12-23 after `aevor-vm`, tests were judged by name and purpose, and opened only where the code was suspect. ◐ means part, named in the last column.
+Reopened at the owner's request after it had been called done too early. ☑ means the code was read against `29`, not searched. Tests of all crates were read (R-67, R-76, R-89, R-126). ◐ means part, named in the last column.
 
 | Crate | Files | Code lines | Test lines | Read | Notes |
 |---|---|---|---|---|---|
@@ -80,8 +82,9 @@ Reopened at the owner's request after it had been called done too early. ☑ mea
 
 
 ### 0.0.2 Final review: done 2026-12-23
-All 13 decisions are in `29` §9 with what was rejected and why. Four things in the design were wrong and are corrected there: stale reads between lanes may not be refused (nodes would disagree, shown with `models/lane_order.py`);
+The decisions F-1 to F-14 are in `29` §9 with what was rejected and why; **what is still open is in `29` §9.1 (O-1 to O-11).** Four things in the design were wrong and are corrected there: stale reads between lanes may not be refused (nodes would disagree, shown with `models/lane_order.py`);
 67% confirmations are not protection against broken hardware, a checkpoint is; one home per contract would have sent every payment of a popular token through one validator; a lane may not state new totals.
+A second pass found three faults in the new text itself, also corrected: checkers were to be paid in a lane signed before anyone had checked it; payments into another home were forbidden by the home rule; contracts had no clock once lanes are independent.
 ☐ For the owner to confirm before mainnet: the pace at which the validators' reserve is paid out (`29` §5.3).
 
 ### 0.1 Critical — fix before any external tester runs a networked node
@@ -446,6 +449,15 @@ All 13 decisions are in `29` §9 with what was rejected and why. Four things in 
 - ☐ **P-19 Privacy levels one after another** (`29` §6): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
 - ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
 - ☐ **P-21 The validators' reserve** (`29` §5.3): 40% of the supply at genesis, paid out by checkpoint; remove the 5% inflation from `aevor-config`.
+- ☐ **R-126 Tests that demand the wrong thing** (found while reading the tests of the smaller crates in full, 2026-12-23). **Handled last, each checked against `29`** (owner's instruction); listed here so they are not lost. All in code no running node uses, but a passing test makes it look safe.
+  - Demand unsafe behaviour: `verify_state_accepts_nonempty_proof` (bridge: the three bytes 1, 2, 3 count as proof from Ethereum), `authenticator_accepts_nonzero_signature` (security), `verifier_accepts_nonempty_bytecode` (move), `verifier_accepts_solution_with_enough_leading_zeros` (faucet: the solution is never recomputed),
+    `checkpoint_full_security_check` (core: a checkpoint without a single signature is "fully secure"), `attestation_verifier_non_empty_report…` (client: a made-up SGX report passes).
+  - Demand the old design: `transaction_status_finality_progression` ("final" at 2%), `security_level_bft_threshold` (one third called fault tolerant), `uncorrupted_frontier_multiple_blocks_not_canonical` (several lane tips are normal in a double DAG), `cross_platform_consistency…`, `enclave_identity…`, `all_five…` and most of `tee_integrity` (equal measurements on different platforms),
+    `economics_default_supply…` (5% inflation), `reward_shares…` (70/20/10), `mainnet_defaults_…` (`max_validators` 256).
+  - Demand a fault already listed: `parse_endpoint_accepts_https…` (R-117), `no_path_at_all_generates…` and `a_nonexistent_path_generates…` (R-116), `lower_module_…` (R-114).
+  - Contradict each other: `MAX_PRIVACY_LEVELS` is 4 in one test, there are 5 levels in another.
+  - Miss the attack: key change tests never let the *old* key act first (R-112); batch signature tests have no small-order keys (R-110).
+  - Prove nothing: most of the 306 tests in `governance`, `move`, `bridge`, `ns`, `security` and `metrics` store a value and read it back. The workspace's 2,438 tests are therefore no measure of how finished it is.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older

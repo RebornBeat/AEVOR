@@ -8,6 +8,10 @@
 
 > **How to read this document.** Sections 1 and 2 are written for everyone — investors, operators, and newcomers — and require no technical background. Sections 3 through 12 go progressively deeper into the technology, economics, and security for readers who want the full picture. Section 13 is a candid account of what is built today versus what is on the roadmap. A plain-language glossary is included as Appendix B.
 
+> **What is not true yet** (review of 2026-12-23; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
+> private objects are **not** private (anyone can read them); no lane has run on real TEE hardware; validators still vote on every round, so lanes do not yet run independently; validators are not paid; contracts cannot hold money;
+> accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler. Two transactions that touch the same object run one after the other; they are not rejected, as some passages say. No speed figure has been measured on a network.
+
 ---
 
 ## Table of Contents
