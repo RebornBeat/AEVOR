@@ -118,6 +118,9 @@ pub mod context;
 /// Instruction set: complete AevorVM instruction definitions and semantics.
 pub mod instructions;
 
+/// Contract ABI: selectors, argument encoding and structured calls.
+pub mod abi;
+
 /// Fast-path/slow-path classification for ReadWriteSet construction cost
 /// (§6.4v20 refinement, §17.116). Classifies bytecode by call-instruction
 /// presence, cheaply and statically, ahead of any transitive-closure work.

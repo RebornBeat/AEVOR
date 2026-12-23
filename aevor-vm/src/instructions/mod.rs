@@ -114,6 +114,25 @@ pub enum Instruction {
     /// enforces — an undeclared callee fails the same way an undeclared
     /// object read already does, not silently.
     CallContract,
+    /// `CallContract` with arguments. Pops the target (4 words, last word on
+    /// top), then a count, then that many argument words, last one on top. The
+    /// callee reads them with [`Self::Arg`]. By convention word 0 is the
+    /// function selector (guide 10.30). Pushes the callee's top word.
+    CallWithArgs,
+    /// Pop an index and push that argument word of the current call. Aborts
+    /// when there is no such word.
+    Arg,
+    /// Push how many argument words the current call has.
+    ArgCount,
+    /// Pop an index and push that word of what the last call left on its stack,
+    /// 0 being the top. Aborts when there is no such word.
+    ReturnWord,
+    /// Like [`Self::ObjRead`], but the 4 words are a key in the running
+    /// contract's own storage ([`crate::cross_contract::slot_object_id`]). Zero
+    /// when the contract has not written it.
+    SlotRead,
+    /// Like [`Self::ObjWrite`], for a key in the running contract's own storage.
+    SlotWrite,
     // ── Block context (§6.4c7/block) ──────────────────────────
     /// Push the current block height onto the stack. Real time-based
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
@@ -303,10 +322,11 @@ impl Instruction {
             Self::Dup | Self::Swap             =>   2,
             Self::Call | Self::Ret             =>  20,
             Self::Jmp | Self::Jz              =>   4,
+            Self::Arg | Self::ArgCount | Self::ReturnWord => 3,
             Self::Alloc                        => 300,
             Self::Free                         => 100,
-            Self::ObjRead | Self::CallContract        => 800,
-            Self::ObjWrite                     => 5000,
+            Self::ObjRead | Self::SlotRead | Self::CallContract | Self::CallWithArgs => 800,
+            Self::ObjWrite | Self::SlotWrite   => 5000,
             Self::CurrentHeight                =>  50,
             // Environment reads are cheap (comparable to CurrentHeight) --
             // Caller and TxValue read a wider value (4 words / 2 words)
@@ -336,7 +356,7 @@ impl Instruction {
 
     /// Returns `true` if this instruction modifies control flow.
     pub fn is_branch(&self) -> bool {
-        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret | Self::CallContract | Self::Revert)
+        matches!(self, Self::Jmp | Self::Jz | Self::Call | Self::Ret | Self::CallContract | Self::CallWithArgs | Self::Revert)
     }
 
     /// Returns `true` if this instruction requires TEE context.

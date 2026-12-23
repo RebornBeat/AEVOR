@@ -24,7 +24,6 @@ use aevor_dag::dependency::{ConflictDetector, ReadWriteSet};
 use aevor_dag::pre_execution::{PreExecutionBatch, PreExecutionDecision};
 use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
-use aevor_vm::bytecode::BytecodeCodec;
 use aevor_vm::context::{BlockContext, TransactionContext};
 use aevor_vm::memory::PrivateHeap;
 use aevor_vm::objects::GatedObjectStore;
@@ -172,7 +171,7 @@ impl ComposedExecutor {
                 batch.push(PreExecutionDecision::accept(tx.transaction));
                 accepted.push(tx);
                 for object_id in &tx.writes {
-                    self.write_object(*object_id, tx.transaction)?;
+                    self.write_object(*object_id, tx.transaction, self.owner)?;
                     objects_written += 1;
                 }
             }
@@ -190,6 +189,7 @@ impl ComposedExecutor {
         &mut self,
         id: ObjectId,
         tx: aevor_core::primitives::TransactionHash,
+        owner: Address,
     ) -> crate::ExecutionResult<()> {
         // Next version = previous version + 1 (or 0 for a new object).
         let previous = self
@@ -209,7 +209,7 @@ impl ComposedExecutor {
         let record = ObjectRecord {
             metadata: ObjectMetadata {
                 id,
-                owner: self.owner,
+                owner,
                 privacy_level: self.privacy,
                 version,
                 content_hash,
@@ -261,10 +261,11 @@ impl ComposedExecutor {
     pub fn deploy_contract_code(
         &mut self,
         address: Address,
-        bytecode: Vec<u8>,
+        bytecode: &[u8],
         deployer: Address,
     ) -> crate::ExecutionResult<()> {
         let id = aevor_vm::cross_contract::contract_code_object_id(&address);
+        let bytecode = aevor_vm::cross_contract::stored_code(bytecode);
         let mut hasher = Blake3Hasher::new();
         hasher.update(&bytecode);
         let content_hash = hasher.finalize().0;
@@ -313,7 +314,7 @@ impl ComposedExecutor {
     pub fn upgrade_contract_code(
         &mut self,
         address: Address,
-        new_bytecode: Vec<u8>,
+        new_bytecode: &[u8],
         upgrader: Address,
     ) -> crate::ExecutionResult<()> {
         let id = aevor_vm::cross_contract::contract_code_object_id(&address);
@@ -331,6 +332,10 @@ impl ComposedExecutor {
                 "cannot upgrade: {upgrader:?} is not the recorded owner of the contract at {address:?}"
             )));
         }
+        if aevor_vm::cross_contract::code_in(&previous.data).is_none() {
+            return Err(crate::ExecutionError::VmFailed(format!("cannot upgrade: {address:?} is not a contract")));
+        }
+        let new_bytecode = aevor_vm::cross_contract::stored_code(new_bytecode);
         let mut hasher = Blake3Hasher::new();
         hasher.update(&new_bytecode);
         let content_hash = hasher.finalize().0;
@@ -633,7 +638,7 @@ impl ComposedExecutor {
                 if bytecode.is_empty() {
                     Ok(None)
                 } else {
-                    BytecodeCodec::decode(bytecode)
+                    aevor_vm::abi::program_of(bytecode)
                         .map(Some)
                         .map_err(|e| crate::ExecutionError::VmFailed(format!("bytecode decode: {e}")))
                 }
@@ -749,7 +754,7 @@ impl ComposedExecutor {
         };
 
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec) {
+        for ((rw, _, sender, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec) {
             batch_tracer.merge(&tracer);
             if ok {
                 // Apply this transaction's buffered writes (ep1) — the gate
@@ -774,23 +779,22 @@ impl ComposedExecutor {
                     outcome.programs_executed += 1;
                 }
                 for object_id in &rw.writes {
-                    // Real bug, found while testing Subject 6 / WU-23, not
-                    // caused by it: this object must not have its value
-                    // clobbered here with the transaction-hash placeholder
-                    // `write_object` writes if the VM itself *specifically*
-                    // already persisted it via `Instruction::ObjWrite`
-                    // (`vm_written.contains(object_id)`) — that placeholder
-                    // is only the right fallback for a declared write the
-                    // bytecode never actually touched (e.g. a program that
-                    // only computes a return value and declares an
-                    // unrelated write as a "this ran" marker, a real,
-                    // separately-tested pattern) or for a bytecode-less
-                    // "pure state-write" transaction entirely. Checking
-                    // per-object here, not the whole-transaction `executed`
-                    // flag, is what keeps both patterns working correctly
-                    // at once.
+                    // A declared object the program did not write stays as it
+                    // is. Without a program, declaring the write is the write:
+                    // it stores the transaction's hash, in the sender's own
+                    // object or a new one.
                     if !vm_written.contains(object_id) {
-                        self.write_object(*object_id, rw.transaction)?;
+                        if executed {
+                            continue;
+                        }
+                        let previous = self
+                            .store
+                            .get(object_id)
+                            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
+                        if previous.is_some_and(|record| record.metadata.owner != *sender) {
+                            continue;
+                        }
+                        self.write_object(*object_id, rw.transaction, *sender)?;
                     }
                     outcome.objects_written += 1;
                     outcome.written_object_ids.push(*object_id);
@@ -920,13 +924,16 @@ mod tests {
     #[test]
     fn program_batch_executes_bytecode_and_persists() {
         use aevor_vm::bytecode::BytecodeCodec;
-        use aevor_vm::instructions::Instruction::{Add, Ld};
+        use aevor_vm::instructions::Instruction::{Add, Ld, ObjWrite};
         let mut exec = executor();
-        // A valid program: (2 + 3). Two disjoint transactions.
-        let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+        // Each program stores 2 + 3 in its own object.
+        let store_sum = |n: u8| {
+            let word = u64::from_be_bytes([n; 8]);
+            BytecodeCodec::encode(&[Ld(2), Ld(3), Add, Ld(word), Ld(word), Ld(word), Ld(word), ObjWrite])
+        };
         let batch = vec![
-            (rw(1, &[], &[10]), prog.clone(), Address([0xD1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-            (rw(2, &[], &[20]), prog.clone(), Address([0xD2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(1, &[], &[10]), store_sum(10), Address([0xD1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            (rw(2, &[], &[20]), store_sum(20), Address([0xD2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ];
         let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
         assert_eq!(out.accepted, 2);
@@ -934,7 +941,48 @@ mod tests {
         assert_eq!(out.programs_executed, 2);
         assert_eq!(out.objects_written, 2);
         assert!(out.total_gas_used > 0);
-        assert!(exec.object(&obj(10)).unwrap().is_some());
+        assert_eq!(exec.object(&obj(10)).unwrap().unwrap().data, 5u64.to_be_bytes());
+
+    }
+
+    /// Declaring a write must not change an object that belongs to someone
+    /// else, nor one the program did not write.
+    #[test]
+    fn a_declared_write_cannot_touch_another_accounts_object() {
+        let mut exec = executor();
+        let (owner, attacker) = (Address([0xD1; 32]), Address([0xD2; 32]));
+        let zero = aevor_core::primitives::Amount::ZERO;
+        let mut run = |t: u8, code: Vec<u8>, who: Address, target: ObjectId| {
+            let set = ReadWriteSet { transaction: tx(t), reads: vec![], writes: vec![target] };
+            exec.process_program_batch(&[(set, code, who, zero, zero)], GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
+            exec.object(&target).unwrap()
+        };
+        let mine = run(1, vec![], owner, obj(10)).unwrap();
+        assert_eq!(mine.metadata.owner, owner);
+        assert_eq!(run(2, vec![], attacker, obj(10)).unwrap().data, mine.data);
+        let idle = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(1)]);
+        assert_eq!(run(3, idle.clone(), owner, obj(10)).unwrap().data, mine.data);
+        assert!(run(4, idle, owner, obj(11)).is_none());
+        assert_ne!(run(5, vec![], owner, obj(10)).unwrap().data, mine.data);
+
+        let contract = Address([0xC0; 32]);
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&contract);
+        exec.deploy_contract_code(contract, &[1, 2, 3], owner).unwrap();
+        let set = ReadWriteSet { transaction: tx(6), reads: vec![], writes: vec![code_id] };
+        exec.process_program_batch(&[(set, vec![], attacker, zero, zero)], GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
+        let stored = exec.object(&code_id).unwrap().unwrap().data;
+        assert_eq!(aevor_vm::cross_contract::code_in(&stored), Some(&[1, 2, 3][..]));
+    }
+
+    /// An object someone placed at the code id of an address they do not own
+    /// must neither run nor be upgraded into a contract.
+    #[test]
+    fn a_planted_object_never_becomes_a_contract() {
+        let mut exec = executor();
+        let (victim, attacker) = (Address([0xE1; 32]), Address([0xE2; 32]));
+        let code_id = aevor_vm::cross_contract::contract_code_object_id(&victim);
+        exec.write_object_by_id(code_id, vec![0; 8], attacker, PrivacyLevel::Public, 0).unwrap();
+        assert!(exec.upgrade_contract_code(victim, &[0], attacker).is_err());
     }
 
     #[test]
@@ -994,15 +1042,15 @@ mod tests {
         let address = Address([0xC1; 32]);
         let deployer = Address([0xD1; 32]);
 
-        exec.deploy_contract_code(address, vec![1, 2, 3], deployer).unwrap();
+        exec.deploy_contract_code(address, &[1, 2, 3], deployer).unwrap();
         let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
         let first = exec.object(&code_id).unwrap().unwrap();
-        assert_eq!(first.data, vec![1, 2, 3]);
+        assert_eq!(first.data, aevor_vm::cross_contract::stored_code(&[1, 2, 3]));
         assert_eq!(first.metadata.version, 0, "the first deploy is version 0, exactly like any other new object");
 
-        exec.deploy_contract_code(address, vec![9, 9, 9, 9], deployer).unwrap();
+        exec.deploy_contract_code(address, &[9, 9, 9, 9], deployer).unwrap();
         let second = exec.object(&code_id).unwrap().unwrap();
-        assert_eq!(second.data, vec![9, 9, 9, 9], "a redeploy must genuinely overwrite the previous bytecode, not append or reject");
+        assert_eq!(second.data, aevor_vm::cross_contract::stored_code(&[9, 9, 9, 9]), "a redeploy must genuinely overwrite the previous bytecode, not append or reject");
         assert_ne!(second.data, first.data);
         assert_eq!(second.metadata.version, 1, "a redeploy must genuinely increment version like any other object write does (WU-08 v6, §17.186 finding B — this was previously hardcoded to 0 unconditionally)");
     }
@@ -1014,12 +1062,12 @@ mod tests {
         let mut exec = executor();
         let address = Address([0xE1; 32]);
         let owner = Address([0xF1; 32]);
-        exec.deploy_contract_code(address, vec![1, 2, 3], owner).unwrap();
+        exec.deploy_contract_code(address, &[1, 2, 3], owner).unwrap();
 
-        exec.upgrade_contract_code(address, vec![9, 9], owner).unwrap();
+        exec.upgrade_contract_code(address, &[9, 9], owner).unwrap();
         let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
         let record = exec.object(&code_id).unwrap().unwrap();
-        assert_eq!(record.data, vec![9, 9], "the upgrade must genuinely replace the bytecode");
+        assert_eq!(record.data, aevor_vm::cross_contract::stored_code(&[9, 9]), "the upgrade must genuinely replace the bytecode");
         assert_eq!(record.metadata.version, 1, "an upgrade increments version exactly like any other write");
         assert_eq!(record.metadata.owner, owner, "the owner must be preserved across a genuine upgrade, not reset");
     }
@@ -1033,14 +1081,14 @@ mod tests {
         let address = Address([0xE2; 32]);
         let real_owner = Address([0xF2; 32]);
         let attacker = Address([0xBA; 32]);
-        exec.deploy_contract_code(address, vec![1, 2, 3], real_owner).unwrap();
+        exec.deploy_contract_code(address, &[1, 2, 3], real_owner).unwrap();
 
-        let result = exec.upgrade_contract_code(address, vec![0xFF; 4], attacker);
+        let result = exec.upgrade_contract_code(address, &[0xFF; 4], attacker);
         assert!(result.is_err(), "an upgrade attempt from a non-owner must be rejected, not silently allowed");
 
         let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
         let record = exec.object(&code_id).unwrap().unwrap();
-        assert_eq!(record.data, vec![1, 2, 3], "a rejected upgrade must leave the original bytecode genuinely untouched");
+        assert_eq!(record.data, aevor_vm::cross_contract::stored_code(&[1, 2, 3]), "a rejected upgrade must leave the original bytecode genuinely untouched");
         assert_eq!(record.metadata.version, 0, "a rejected upgrade must not have incremented the version either");
     }
 
@@ -1049,7 +1097,7 @@ mod tests {
         let mut exec = executor();
         let never_deployed = Address([0xE3; 32]);
         let someone = Address([0xF3; 32]);
-        let result = exec.upgrade_contract_code(never_deployed, vec![1], someone);
+        let result = exec.upgrade_contract_code(never_deployed, &[1], someone);
         assert!(result.is_err(), "upgrading an address nothing was ever deployed to must fail -- there is nothing to upgrade");
     }
 
@@ -1058,13 +1106,13 @@ mod tests {
         let mut exec = executor();
         let address = Address([0xE4; 32]);
         let owner = Address([0xF4; 32]);
-        exec.deploy_contract_code(address, vec![1], owner).unwrap();
-        exec.upgrade_contract_code(address, vec![2], owner).unwrap();
-        exec.upgrade_contract_code(address, vec![3], owner).unwrap();
+        exec.deploy_contract_code(address, &[1], owner).unwrap();
+        exec.upgrade_contract_code(address, &[2], owner).unwrap();
+        exec.upgrade_contract_code(address, &[3], owner).unwrap();
 
         let code_id = aevor_vm::cross_contract::contract_code_object_id(&address);
         let record = exec.object(&code_id).unwrap().unwrap();
-        assert_eq!(record.data, vec![3], "the second upgrade must genuinely win, not the first");
+        assert_eq!(record.data, aevor_vm::cross_contract::stored_code(&[3]), "the second upgrade must genuinely win, not the first");
         assert_eq!(record.metadata.version, 2, "two real upgrades after the initial deploy must reach version 2 (0 -> 1 -> 2)");
     }
 }

@@ -41,6 +41,23 @@ fn genesis_fund(node: &mut NodeEngine) {
     }
 }
 
+/// `program`, then a write of 1 to each of `objects`. Declaring a write does
+/// nothing unless the program performs it. Empty programs, and those that write
+/// for themselves, stay as they are.
+fn storing(mut program: Vec<u8>, objects: &[ObjectId]) -> Vec<u8> {
+    let writes = BytecodeCodec::decode(&program)
+        .is_ok_and(|p| p.contains(&aevor_vm::instructions::Instruction::ObjWrite));
+    if !program.is_empty() && !writes {
+        for object in objects {
+            let mut write = vec![Ld(1)];
+            write.extend(words_be(object.0 .0).map(Ld));
+            write.push(aevor_vm::instructions::Instruction::ObjWrite);
+            program.extend(BytecodeCodec::encode(&write));
+        }
+    }
+    program
+}
+
 /// Build a wallet-signed transaction (the "create a wallet + sign" path).
 /// Generic over any agility `Signer` — Ed25519 or post-quantum ML-DSA.
 fn signed_tx(
@@ -59,7 +76,7 @@ fn signed_tx(
         aevor_core::primitives::Nonce(u64::from(tx_id)),
         &reads,
         &writes,
-        bytecode,
+        storing(bytecode, &writes),
     );
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
@@ -436,7 +453,7 @@ fn client_submits_and_queries_verified_state() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, EngineConnection::new(&mut node));
-        let resp = client.submit(&[], &[obj(10)], prog).unwrap();
+        let resp = client.submit(&[], &[obj(10)], storing(prog, &[obj(10)])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction");
     }
 
@@ -541,7 +558,7 @@ fn client_submits_and_queries_over_real_socket() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, TcpNodeConnection::connect(server_addr));
-        let resp = client.submit(&[], &[obj(10)], prog).unwrap();
+        let resp = client.submit(&[], &[obj(10)], storing(prog, &[obj(10)])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction over TCP");
     }
 
@@ -999,7 +1016,7 @@ fn signed_tx_from_id(
         aevor_core::primitives::Nonce(u64::from(nonce)),
         &[],
         &[write],
-        bytecode,
+        storing(bytecode, &[write]),
     );
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
@@ -1133,8 +1150,8 @@ fn fee_market_simulation_congestion_pq_price_rewards() {
     let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
     let ed = Ed25519KeyPair::from_seed([7u8; 32]);
 
-    // --- Congestion: a small-budget subnet (2000 gas/block, target 1000). ---
-    let subnet = SubnetPolicy::public_with_congestion(1_000, 2_000, 5_000, 1_250, 100);
+    // --- Congestion: a small-budget subnet (20000 gas/block, target 10000). ---
+    let subnet = SubnetPolicy::public_with_congestion(1_000, 20_000, 5_000, 1_250, 100);
     let mut node = NodeEngine::open_on_subnet(
         temp_dir("sim-congestion"),
         owner,
@@ -1147,11 +1164,11 @@ fn fee_market_simulation_congestion_pq_price_rewards() {
     let base0 = node.current_base_fee();
     assert_eq!(base0, 1_000, "starts at the configured base fee");
 
-    // A congested block (5 txs, well over the 1000-gas target) raises the fee.
+    // A congested block (5 txs, well over the target) raises the fee.
     let congested: Vec<_> =
         (0..5u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
     let cong_out = node.process_block(congested).unwrap();
-    assert!(cong_out.gas_used > 1_000, "the block was over target");
+    assert!(cong_out.gas_used > 10_000, "the block was over target");
     let base_hot = node.current_base_fee();
     assert!(base_hot > base0, "congestion raised the base fee ({base0} -> {base_hot})");
 
@@ -1542,7 +1559,7 @@ fn multi_node_round_over_transport_converges_with_settlement() {
 
 fn attack_engine(tag: &str, funded: &[Address]) -> NodeEngine {
     use node::subnet::SubnetPolicy;
-    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
+    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000_000);
     let mut e = NodeEngine::open_on_subnet(
         temp_dir(tag),
         Address::from_bytes([1u8; 32]),
@@ -2511,6 +2528,80 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
         u64::from_be_bytes(value_bytes), 66,
         "the callee's own bytecode must have genuinely run on the verifier's own executor, proving its code was truly synced, not just a state-tree entry proving existence"
     );
+}
+
+/// A contract keeps a total in its own storage. Two validators run structured
+/// calls to it in turn, and an outsider cannot change its storage or code.
+#[test]
+fn a_contract_takes_arguments_and_only_it_can_change_its_storage() {
+    use aevor_vm::abi::{encode_call, Value};
+    use aevor_vm::instructions::Instruction::{Add, Arg, ObjWrite, SlotRead, SlotWrite};
+    let money = aevor_core::primitives::Amount::from_nano(1_000_000_000);
+    let (user, outsider) = (Ed25519KeyPair::from_seed([211u8; 32]), Ed25519KeyPair::from_seed([212u8; 32]));
+    let address_of = |w: &Ed25519KeyPair| aevor_crypto::agility::derive_address(&w.public_key_multi());
+    let mut first = open_node(&temp_dir("abi-first"));
+    let mut second = open_node(&temp_dir("abi-second"));
+    for node in [&mut first, &mut second] {
+        assert!(node.fund(address_of(&user), money) && node.fund(address_of(&outsider), money));
+    }
+
+    // add(u64): total += argument 1
+    let key = [Ld(0), Ld(0), Ld(0), Ld(1)];
+    let mut contract = key.to_vec();
+    contract.extend([SlotRead, Ld(1), Arg, Add]);
+    contract.extend(key);
+    contract.push(SlotWrite);
+    let address = deployed_address(address_of(&user), 1);
+    let code = aevor_vm::cross_contract::contract_code_object_id(&address);
+    let mut key_bytes = [0u8; 32];
+    key_bytes[31] = 1;
+    let slot = aevor_vm::cross_contract::slot_object_id(&address, &key_bytes);
+
+    let send = |from: &Ed25519KeyPair, nonce: u64, reads: &[ObjectId], writes: &[ObjectId], payload: Vec<u8>| {
+        aevor_core::transaction::Transaction::new_simple(
+            from.public_key_multi(),
+            aevor_core::primitives::Nonce(nonce),
+            reads,
+            writes,
+            payload,
+        )
+    };
+    let mut deploy = send(&user, 1, &[], &[], BytecodeCodec::encode(&contract));
+    deploy.tx_type = aevor_core::transaction::TransactionType::Deploy;
+    let deploy = aevor_crypto::agility::sign_transaction(deploy, &user);
+    let add = |nonce: u64, n: u64| {
+        let call = encode_call(&address, "add(u64)", &[Value::U64(n)]);
+        aevor_crypto::agility::sign_transaction(send(&user, nonce, &[code], &[slot], call), &user)
+    };
+    let total = |node: &NodeEngine| {
+        let proof = node.prove_object(&slot).unwrap().unwrap();
+        assert!(proof.is_inclusion);
+        u64::from_be_bytes(proof.value.0[..8].try_into().unwrap())
+    };
+
+    let (outcome, attestation, delta) = first.produce_attested_batch(vec![deploy, add(2, 5)]).unwrap();
+    assert_eq!(outcome.rejected, 0, "{outcome:?}");
+    second.apply_attested_batch(&attestation, &delta).unwrap();
+    assert_eq!((total(&first), total(&second)), (5, 5));
+    let (outcome, attestation, delta) = second.produce_attested_batch(vec![add(3, 7)]).unwrap();
+    assert_eq!(outcome.rejected, 0, "{outcome:?}");
+    first.apply_attested_batch(&attestation, &delta).unwrap();
+    assert_eq!((total(&first), total(&second)), (12, 12));
+
+    // The outsider writes the slot directly, then by only declaring the write;
+    // then declares a write to the code. None of it may change anything.
+    let mut overwrite = vec![Ld(999)];
+    overwrite.extend(words_be(slot.0 .0).map(Ld));
+    overwrite.push(ObjWrite);
+    let attacks = [(slot, BytecodeCodec::encode(&overwrite)), (slot, vec![]), (code, vec![])];
+    for (nonce, (target, payload)) in (1..).zip(attacks) {
+        let tx = aevor_crypto::agility::sign_transaction(send(&outsider, nonce, &[], &[target], payload), &outsider);
+        first.produce_attested_batch(vec![tx]).unwrap();
+        assert_eq!(total(&first), 12);
+    }
+    let (outcome, ..) = first.produce_attested_batch(vec![add(4, 1)]).unwrap();
+    assert_eq!(outcome.rejected, 0, "the contract still runs: {outcome:?}");
+    assert_eq!(total(&first), 13);
 }
 
 // ===== WU-08 v6.1/v6.2: real contract upgrades through the actual node =====

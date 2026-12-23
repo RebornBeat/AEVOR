@@ -12,10 +12,8 @@
 use aevor_core::primitives::Hash256;
 use aevor_ir::{IrBinOp, IrFunction, IrModule, IrNode, IrObjectId};
 
-/// The counter's fixed, known object id — four 64-bit words, matching
-/// exactly how `ObjRead`/`ObjWrite`/`CallContract` already encode a
-/// 256-bit id as four stack words.
-fn counter_object_id() -> IrObjectId {
+/// The counter's key in the contract's own storage.
+fn counter_key() -> IrObjectId {
     IrObjectId {
         words: [
             Box::new(IrNode::IntLiteral(0)),
@@ -33,18 +31,18 @@ fn build_counter_module() -> IrModule {
         param_count: 0,
         required_privacy: aevor_core::privacy::PrivacyLevel::Public,
         body: vec![
-            // local[0] = ObjectRead(counter_id) + 1
+            // local[0] = SlotRead(key) + 1
             IrNode::Discard(Box::new(IrNode::LocalSet(
                 0,
                 Box::new(IrNode::BinOp(
                     IrBinOp::Add,
-                    Box::new(IrNode::ObjectRead(counter_object_id())),
+                    Box::new(IrNode::SlotRead(counter_key())),
                     Box::new(IrNode::IntLiteral(1)),
                 )),
             ))),
-            // ObjectWrite(counter_id, local[0])
-            IrNode::Discard(Box::new(IrNode::ObjectWrite {
-                id: counter_object_id(),
+            // SlotWrite(key, local[0])
+            IrNode::Discard(Box::new(IrNode::SlotWrite {
+                key: counter_key(),
                 value: Box::new(IrNode::LocalGet(0)),
             })),
             // return local[0]
@@ -78,13 +76,11 @@ fn main() {
     });
     eprintln!("Wrote {} bytes to {output_path}", encoded.len());
 
-    // Also print the object id in the hex format the CLI's status/object
-    // query commands expect, so it's easy to check the counter's value
-    // after invoking.
+    // The key in the form the CLI expects.
     let id_bytes: [u8; 32] = {
         let mut b = [0u8; 32];
         b[24..32].copy_from_slice(&42u64.to_be_bytes());
         b
     };
-    eprintln!("Counter object id (hex): {}", hex::encode(Hash256(id_bytes).0));
+    eprintln!("Counter storage key (hex): {}", hex::encode(Hash256(id_bytes).0));
 }

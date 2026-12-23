@@ -85,6 +85,10 @@ pub struct Interpreter {
     /// path needs. Defaults to `false`, so every existing caller is
     /// genuinely unaffected.
     read_only: bool,
+    /// Argument words of the current call.
+    call_data: Vec<u64>,
+    /// What the last call left on its stack.
+    returned: Vec<u64>,
 }
 
 impl Interpreter {
@@ -106,6 +110,8 @@ impl Interpreter {
             // Backstop against jump loops that never exhaust gas in tests.
             max_steps: 1_000_000,
             read_only: false,
+            call_data: Vec::new(),
+            returned: Vec::new(),
         }
     }
 
@@ -116,6 +122,13 @@ impl Interpreter {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Set the argument words the program reads with `Arg`.
+    #[must_use]
+    pub fn with_call_data(mut self, words: Vec<u64>) -> Self {
+        self.call_data = words;
         self
     }
 
@@ -368,7 +381,7 @@ impl Interpreter {
                 Instruction::Free => {
                     self.pop()?;
                 }
-                Instruction::ObjRead | Instruction::ObjWrite => {
+                Instruction::ObjRead | Instruction::ObjWrite | Instruction::SlotRead | Instruction::SlotWrite => {
                     return Err(VmError::ContractAbort {
                         code: 5,
                         message: "object access requires execute_with_objects".into(),
@@ -401,7 +414,7 @@ impl Interpreter {
                     let topic = self.pop()?;
                     events.push((topic, data));
                 }
-                Instruction::Caller | Instruction::ImmediateCaller | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
+                Instruction::Caller | Instruction::ImmediateCaller | Instruction::CallWithArgs | Instruction::Arg | Instruction::ArgCount | Instruction::ReturnWord | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
                     return Err(VmError::ContractAbort {
                         code: 10,
                         message: "environment accessor requires execute_with_objects".into(),
@@ -771,13 +784,19 @@ impl Interpreter {
                 Instruction::Free => {
                     self.pop()?;
                 }
-                Instruction::ObjRead => {
+                Instruction::ObjRead | Instruction::SlotRead => {
                     let w3 = self.pop()?;
                     let w2 = self.pop()?;
                     let w1 = self.pop()?;
                     let w0 = self.pop()?;
-                    let id = Self::words_to_object_id(w0, w1, w2, w3);
-                    let value = match objects.read(&id)? {
+                    let mut id = Self::words_to_object_id(w0, w1, w2, w3);
+                    let slot = instr == Instruction::SlotRead;
+                    let me = cross_call.as_ref().and_then(|c| c.current_contract).unwrap_or(tx_context.sender);
+                    if slot {
+                        id = crate::cross_contract::slot_object_id(&me, &id.0 .0);
+                    }
+                    let found = objects.read(&id)?.filter(|record| !slot || record.metadata.owner == me);
+                    let value = match found {
                         Some(record) => {
                             Self::check_privacy_gate(&record, self.state.tee_active)?;
                             Self::leading_u64(&record.data)
@@ -913,6 +932,7 @@ impl Interpreter {
                         return Err(VmError::DeploymentCollision { address: format!("{new_address:?}") });
                     }
 
+                    let bytecode = crate::cross_contract::stored_code(&bytecode);
                     let content_hash = {
                         let mut h = aevor_crypto::hash::Blake3Hasher::new();
                         h.update(&bytecode);
@@ -940,7 +960,7 @@ impl Interpreter {
                     self.stack.push(u64::from_be_bytes(addr_bytes[16..24].try_into().unwrap_or_default()));
                     self.stack.push(u64::from_be_bytes(addr_bytes[24..32].try_into().unwrap_or_default()));
                 }
-                Instruction::ObjWrite => {
+                Instruction::ObjWrite | Instruction::SlotWrite => {
                     if self.read_only {
                         return Err(VmError::ReadOnlyViolation);
                     }
@@ -949,12 +969,25 @@ impl Interpreter {
                     let w1 = self.pop()?;
                     let w0 = self.pop()?;
                     let value = self.pop()?;
-                    let id = Self::words_to_object_id(w0, w1, w2, w3);
+                    let mut id = Self::words_to_object_id(w0, w1, w2, w3);
+                    // A contract acts for itself, a transaction for its signer.
+                    // Calling a contract gives it no power over the caller's
+                    // objects.
+                    let me = cross_call.as_ref().and_then(|c| c.current_contract).unwrap_or(tx_context.sender);
+                    let slot = instr == Instruction::SlotWrite;
+                    if slot {
+                        id = crate::cross_contract::slot_object_id(&me, &id.0 .0);
+                    }
                     // Preserve real owner/privacy/version if the object
                     // already exists (see the "known limitation" doc above) —
                     // reading here is covered by the same declared-reads gate
                     // ObjRead itself uses, via `objects.read`.
                     let existing = objects.read(&id)?;
+                    if !slot && existing.as_ref().is_some_and(|prev| prev.metadata.owner != me) {
+                        return Err(VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
+                    }
+                    // Someone else's object in this slot does not count.
+                    let existing = existing.filter(|prev| prev.metadata.owner == me);
                     if let Some(prev) = &existing {
                         Self::check_privacy_gate(prev, self.state.tee_active)?;
                     }
@@ -973,9 +1006,7 @@ impl Interpreter {
                         },
                         None => aevor_storage::objects::ObjectMetadata {
                             id,
-                            // The real transaction sender (§6.4c7) — no
-                            // longer a placeholder.
-                            owner: tx_context.sender,
+                            owner: me,
                             privacy_level: aevor_core::privacy::PrivacyLevel::Public,
                             version: 0,
                             content_hash,
@@ -986,13 +1017,37 @@ impl Interpreter {
                     written_objects.push(id);
                     self.stack.push(1);
                 }
-                Instruction::CallContract => {
+                Instruction::Arg | Instruction::ReturnWord => {
+                    let index = usize::try_from(self.pop()?).unwrap_or(usize::MAX);
+                    let word = if instr == Instruction::Arg {
+                        self.call_data.get(index)
+                    } else {
+                        self.returned.iter().rev().nth(index)
+                    };
+                    let word = *word.ok_or_else(|| VmError::ContractAbort {
+                        code: 11,
+                        message: "no argument or return word at that index".into(),
+                    })?;
+                    self.stack.push(word);
+                }
+                Instruction::ArgCount => self.stack.push(self.call_data.len() as u64),
+                Instruction::CallContract | Instruction::CallWithArgs => {
                     let w3 = self.pop()?;
                     let w2 = self.pop()?;
                     let w1 = self.pop()?;
                     let w0 = self.pop()?;
                     let callee_id = Self::words_to_object_id(w0, w1, w2, w3);
                     let callee = aevor_core::primitives::Address(callee_id.0 .0);
+                    let call_data = if instr == Instruction::CallWithArgs {
+                        let count = usize::try_from(self.pop()?).unwrap_or(usize::MAX);
+                        let start = self.stack.len().checked_sub(count).ok_or(VmError::ContractAbort {
+                            code: 1,
+                            message: "stack underflow".into(),
+                        })?;
+                        self.stack.split_off(start)
+                    } else {
+                        Vec::new()
+                    };
 
                     let Some(state) = cross_call.as_mut() else {
                         // No cross-call state at all -- CallContract needs
@@ -1032,7 +1087,9 @@ impl Interpreter {
                             module_id: format!("{callee:?}"),
                         });
                     };
-                    let callee_program = match crate::bytecode::BytecodeCodec::decode(&record.data) {
+                    let code = crate::cross_contract::code_in(&record.data)
+                        .ok_or_else(|| VmError::ModuleNotFound { module_id: format!("{callee:?}") });
+                    let callee_program = match code.and_then(crate::bytecode::BytecodeCodec::decode) {
                         Ok(p) => p,
                         Err(e) => {
                             state.depth_guard.exit();
@@ -1063,7 +1120,9 @@ impl Interpreter {
                     // same way `Entropy`'s seed or gas metering itself
                     // carries through a call chain rather than resetting
                     // per frame.
-                    let mut nested = Self::new(remaining_gas, self.max_call_depth).with_read_only(self.read_only);
+                    let mut nested = Self::new(remaining_gas, self.max_call_depth)
+                        .with_read_only(self.read_only)
+                        .with_call_data(call_data);
                     let nested_result = {
                         // The callee's own recursive record_call chain
                         // treats *this* call's hash as its parent, and its
@@ -1102,6 +1161,7 @@ impl Interpreter {
                     }
                     written_objects.extend(outcome.written_objects);
                     events.extend(outcome.events);
+                    self.returned = nested.stack;
                     self.stack.push(outcome.return_value);
                 }
                 Instruction::CurrentHeight => {
@@ -1272,7 +1332,7 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, And, BlockHashAt, BlockRound, Call, CallContract, Caller, ChainId, CurrentHeight, ImmediateCaller,
+        Add, Alloc, And, BlockHashAt, BlockRound, Call, Arg, ArgCount, CallContract, CallWithArgs, Caller, ChainId, CurrentHeight, ImmediateCaller, ReturnWord,
         DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
         Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
         Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
@@ -1654,7 +1714,7 @@ mod tests {
         aevor_storage::objects::ObjectRecord {
             metadata: aevor_storage::objects::ObjectMetadata {
                 id,
-                owner: aevor_core::primitives::Address([9u8; 32]),
+                owner: aevor_core::primitives::Address([0xAA; 32]),
                 privacy_level: aevor_core::privacy::PrivacyLevel::Confidential,
                 version: 0,
                 content_hash: aevor_core::primitives::Hash256(
@@ -1670,7 +1730,7 @@ mod tests {
         aevor_storage::objects::ObjectRecord {
             metadata: aevor_storage::objects::ObjectMetadata {
                 id,
-                owner: aevor_core::primitives::Address([9u8; 32]),
+                owner: aevor_core::primitives::Address([0xAA; 32]),
                 privacy_level: aevor_core::privacy::PrivacyLevel::SecretShared,
                 version: 0,
                 content_hash: aevor_core::primitives::Hash256(
@@ -3147,16 +3207,18 @@ mod tests {
         }
         let first_owner = store.get(&oid(3)).unwrap().unwrap().metadata.owner;
 
-        // Second write to the SAME object — owner must be preserved, not reset.
-        // Written by a DIFFERENT real sender (0xBB) — proves a re-writer does
-        // not silently become the owner, now that ownership is real rather
-        // than a shared placeholder.
-        let mut gate2 = fresh_gated(&mut store, &declared);
+        // Another account cannot write it at all; its owner can.
         let mut prog2 = vec![Ld(20)];
         prog2.extend(oid_words(3));
         prog2.push(ObjWrite);
+        let mut refused = fresh_gated(&mut store, &declared);
+        let result = Interpreter::new(GasAmount(1_000_000), 16)
+            .execute_with_objects(&prog2, &mut refused, &sender_ctx(0xBB), &generous_heap(), &block_ctx(100));
+        assert!(matches!(result, Err(VmError::UnauthorizedAccess { .. })), "{result:?}");
+        assert!(refused.into_writes().is_empty());
+        let mut gate2 = fresh_gated(&mut store, &declared);
         Interpreter::new(GasAmount(1_000_000), 16)
-            .execute_with_objects(&prog2, &mut gate2, &sender_ctx(0xBB), &generous_heap(), &block_ctx(100))
+            .execute_with_objects(&prog2, &mut gate2, &sender_ctx(0xAA), &generous_heap(), &block_ctx(100))
             .unwrap();
         // ep1: writes are buffered in the gate — apply them (the executor's
         // PASS 3) before anything inspects the store.
@@ -3280,7 +3342,7 @@ mod tests {
 
     fn deploy_bytecode(store: &mut ObjectStore, address: aevor_core::primitives::Address, program: &[Instruction]) {
         let code_id = crate::cross_contract::contract_code_object_id(&address);
-        let data = crate::bytecode::BytecodeCodec::encode(program);
+        let data = crate::cross_contract::stored_code(&crate::bytecode::BytecodeCodec::encode(program));
         store.put(&aevor_storage::objects::ObjectRecord {
             metadata: aevor_storage::objects::ObjectMetadata {
                 id: code_id,
@@ -3323,6 +3385,50 @@ mod tests {
             .execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
             .unwrap();
         assert_eq!(out.return_value, 42, "the callee's own bytecode must have genuinely run and pushed its own value");
+    }
+
+    #[test]
+    fn a_called_contract_reads_its_arguments_and_returns_several_words() {
+        let callee = aevor_core::primitives::Address([7u8; 32]);
+        let run_script = |body: &[Instruction], script: &[Instruction]| {
+            let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+            deploy_bytecode(&mut store, callee, body);
+            let code = vec![crate::cross_contract::contract_code_object_id(&callee)];
+            let declared = ReadWriteSet { reads: code, ..rw(vec![], vec![]) };
+            let mut gate = fresh_gated(&mut store, &declared);
+            let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+            let mut next_call_index = 0u64;
+            let cross_call = crate::cross_contract::CrossCallState {
+                current_contract: None,
+                caller: None,
+                depth_guard: &mut depth_guard,
+                parent: aevor_core::primitives::Hash256([1u8; 32]),
+                next_call_index: &mut next_call_index,
+                tracer: None,
+            };
+            Interpreter::new(aevor_core::primitives::GasAmount::from_u64(1_000_000), 64)
+                .execute_with_objects_and_tracing(script, &mut gate, &sender_ctx(1), &generous_heap(), &block_ctx(1), Some(cross_call))
+                .map(|out| out.return_value)
+        };
+        use crate::abi::{encode_call, program_of, selector, Value};
+        // Returns [argument 1 - argument 2, argument count].
+        let body = [Ld(1), Arg, Ld(2), Arg, Sub, ArgCount];
+        let script = program_of(&encode_call(&callee, "f(u64,u64)", &[Value::U64(50), Value::U64(8)])).unwrap();
+        assert_eq!(run_script(&body, &script).unwrap(), 3, "the selector and two arguments");
+        let mut second = script.clone();
+        second.extend([Ld(1), ReturnWord]);
+        assert_eq!(run_script(&body, &second).unwrap(), 42, "the word below the top");
+        let expected = u64::from(u32::from_be_bytes(selector("f(u64,u64)")));
+        assert_eq!(run_script(&[Ld(0), Arg], &script).unwrap(), expected);
+        // Missing arguments abort; a plain call has none; a false count aborts.
+        assert!(run_script(&[Ld(3), Arg], &script).is_err());
+        let mut plain = addr_words(7).to_vec();
+        plain.push(CallContract);
+        assert_eq!(run_script(&[ArgCount], &plain).unwrap(), 0);
+        let mut short = vec![Ld(9)];
+        short.extend(addr_words(7));
+        short.push(CallWithArgs);
+        assert!(run_script(&[ArgCount], &short).is_err());
     }
 
     #[test]

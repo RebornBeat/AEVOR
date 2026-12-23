@@ -13,11 +13,10 @@ Copy `deployed_address_hex`, wait a few seconds, then:
 
 ```bash
 ADDR=<deployed_address_hex>
-OBJ=000000000000000000000000000000000000000000000000000000000000002a
-cargo run -p aevor-ir --example invoke_contract -- $ADDR /tmp/invoke.bytecode
-$A contract invoke $ADDR /tmp/invoke.bytecode --read $OBJ --write $OBJ --key-file ~/aevor-test/key.json
+KEY=000000000000000000000000000000000000000000000000000000000000002a
+$A contract call $ADDR "increment()" --write-slot $KEY --key-file ~/aevor-test/key.json
 sleep 7
-$A status object $OBJ              # found: true, value_hex: 0000000000000001
+$A status object $KEY --contract $ADDR              # found: true, value_hex: 0000000000000001
 ```
 
 To write your own: start from `aevor-ir/examples/`, the

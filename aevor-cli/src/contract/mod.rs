@@ -40,6 +40,33 @@ pub struct InvokeArgs {
     pub key_file: Option<std::path::PathBuf>,
 }
 
+#[derive(Debug, Args)]
+pub struct CallArgs {
+    /// The deployed contract's address (64 hex chars).
+    pub address: String,
+    /// The function's signature, for example `transfer(address,u64)`.
+    pub signature: String,
+    /// One value per parameter: numbers in decimal, `true`/`false`, and
+    /// addresses and bytes in hex.
+    pub args: Vec<String>,
+    /// Object ids (64 hex chars each) the call reads, beyond the contract's
+    /// own code.
+    #[arg(long = "read")]
+    pub reads: Vec<String>,
+    /// Object ids (64 hex chars each) the call writes.
+    #[arg(long = "write")]
+    pub writes: Vec<String>,
+    /// Keys (64 hex chars each) the call reads in the contract's own storage.
+    #[arg(long = "read-slot")]
+    pub read_slots: Vec<String>,
+    /// Keys (64 hex chars each) the call writes in the contract's own storage.
+    #[arg(long = "write-slot")]
+    pub write_slots: Vec<String>,
+    /// The caller identity's key-file path.
+    #[arg(long)]
+    pub key_file: Option<std::path::PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ContractCommand {
     /// Deploy a contract as a real, gossiped `Deploy` transaction (§17.109/
@@ -55,6 +82,8 @@ pub enum ContractCommand {
     /// object as a read, so you don't have to compute
     /// `contract_code_object_id` yourself.
     Invoke(InvokeArgs),
+    /// Call a function of a deployed contract with arguments.
+    Call(CallArgs),
 }
 
 /// The real, deterministically-derivable output of a deploy submission.
@@ -118,25 +147,55 @@ impl ContractCommand {
                     arg: "bytecode_file".to_string(),
                     reason: format!("does not decode: {e}"),
                 })?;
+                send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, args.key_file.as_ref())
+            }
+            Self::Call(args) => {
                 let target = aevor_core::primitives::Address(crate::parse_hex32("address", &args.address)?);
-                let code_id = aevor_vm::cross_contract::contract_code_object_id(&target);
-
-                let mut reads = vec![code_id];
-                for (i, r) in args.reads.iter().enumerate() {
-                    reads.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(crate::parse_hex32(&format!("--read[{i}]"), r)?)));
-                }
-                let mut writes = Vec::new();
-                for (i, w) in args.writes.iter().enumerate() {
-                    writes.push(aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(crate::parse_hex32(&format!("--write[{i}]"), w)?)));
-                }
-
-                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-                submit_invoke_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, bytecode, &reads, &writes)
+                let values = aevor_vm::abi::parse_arguments(&args.signature, &args.args)
+                    .map_err(|reason| CliError::InvalidArgument { arg: "signature".to_string(), reason })?;
+                let payload = aevor_vm::abi::encode_call(&target, &args.signature, &values);
+                let slots = |flag: &str, keys: &[String], ids: &[String]| -> CliResult<Vec<String>> {
+                    let mut ids = ids.to_vec();
+                    for (i, key) in keys.iter().enumerate() {
+                        let key = crate::parse_hex32(&format!("{flag}[{i}]"), key)?;
+                        ids.push(hex::encode(aevor_vm::cross_contract::slot_object_id(&target, &key).0 .0));
+                    }
+                    Ok(ids)
+                };
+                let reads = slots("--read-slot", &args.read_slots, &args.reads)?;
+                let writes = slots("--write-slot", &args.write_slots, &args.writes)?;
+                send_call(ctx, output, &args.address, payload, &reads, &writes, args.key_file.as_ref())
             }
         }
     }
+}
+
+/// Sign and submit `payload`, declaring the contract's code and the given
+/// objects.
+fn send_call(
+    ctx: &CliContext,
+    output: &OutputWriter,
+    address: &str,
+    payload: Vec<u8>,
+    reads: &[String],
+    writes: &[String],
+    key_file: Option<&std::path::PathBuf>,
+) -> CliResult<()> {
+    use aevor_core::primitives::{Address, Hash256, ObjectId};
+    let ids = |flag: &str, given: &[String]| -> CliResult<Vec<ObjectId>> {
+        given
+            .iter()
+            .enumerate()
+            .map(|(i, id)| Ok(ObjectId(Hash256(crate::parse_hex32(&format!("{flag}[{i}]"), id)?))))
+            .collect()
+    };
+    let target = Address(crate::parse_hex32("address", address)?);
+    let mut declared = vec![aevor_vm::cross_contract::contract_code_object_id(&target)];
+    declared.extend(ids("--read", reads)?);
+    let writes = ids("--write", writes)?;
+    let wallet = crate::validator::load_or_generate_wallet(key_file)?;
+    let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
+    submit_invoke_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, payload, &declared, &writes)
 }
 
 /// Build the signed `Deploy` transaction [`submit_deploy_transaction`]

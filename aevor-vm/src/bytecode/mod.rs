@@ -87,6 +87,12 @@ impl BytecodeCodec {
     const OP_EXIT_STATIC: u8 = 0x2D;
     const OP_DEPLOY_FROM_MEMORY: u8 = 0x2E;
     const OP_IMMEDIATE_CALLER: u8 = 0x2F;
+    const OP_CALL_WITH_ARGS: u8 = 0x30;
+    const OP_ARG: u8 = 0x31;
+    const OP_ARG_COUNT: u8 = 0x32;
+    const OP_RETURN_WORD: u8 = 0x33;
+    const OP_SLOT_READ: u8 = 0x34;
+    const OP_SLOT_WRITE: u8 = 0x35;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -133,6 +139,12 @@ impl BytecodeCodec {
                 Instruction::Ldm => out.push(Self::OP_LDM),
                 Instruction::Caller => out.push(Self::OP_CALLER),
                 Instruction::ImmediateCaller => out.push(Self::OP_IMMEDIATE_CALLER),
+                Instruction::CallWithArgs => out.push(Self::OP_CALL_WITH_ARGS),
+                Instruction::Arg => out.push(Self::OP_ARG),
+                Instruction::ArgCount => out.push(Self::OP_ARG_COUNT),
+                Instruction::ReturnWord => out.push(Self::OP_RETURN_WORD),
+                Instruction::SlotRead => out.push(Self::OP_SLOT_READ),
+                Instruction::SlotWrite => out.push(Self::OP_SLOT_WRITE),
                 Instruction::Revert => out.push(Self::OP_REVERT),
                 Instruction::BlockRound => out.push(Self::OP_BLOCK_ROUND),
                 Instruction::ChainId => out.push(Self::OP_CHAIN_ID),
@@ -207,6 +219,12 @@ impl BytecodeCodec {
                 Self::OP_LDM => Instruction::Ldm,
                 Self::OP_CALLER => Instruction::Caller,
                 Self::OP_IMMEDIATE_CALLER => Instruction::ImmediateCaller,
+                Self::OP_CALL_WITH_ARGS => Instruction::CallWithArgs,
+                Self::OP_ARG => Instruction::Arg,
+                Self::OP_ARG_COUNT => Instruction::ArgCount,
+                Self::OP_RETURN_WORD => Instruction::ReturnWord,
+                Self::OP_SLOT_READ => Instruction::SlotRead,
+                Self::OP_SLOT_WRITE => Instruction::SlotWrite,
                 Self::OP_REVERT => Instruction::Revert,
                 Self::OP_BLOCK_ROUND => Instruction::BlockRound,
                 Self::OP_CHAIN_ID => Instruction::ChainId,
@@ -328,6 +346,12 @@ mod tests {
             // §17.214, WU-26 — the environment-accessor expansion.
             Instruction::Caller,
             Instruction::ImmediateCaller,
+            Instruction::CallWithArgs,
+            Instruction::Arg,
+            Instruction::ArgCount,
+            Instruction::ReturnWord,
+            Instruction::SlotRead,
+            Instruction::SlotWrite,
             Instruction::Revert,
             Instruction::BlockRound,
             Instruction::ChainId,

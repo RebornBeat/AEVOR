@@ -111,11 +111,24 @@ pub enum IrNode {
     ObjectRead(IrObjectId),
     /// Write `value` to a persisted object (`m7`).
     ObjectWrite { id: IrObjectId, value: Box<IrNode> },
+    /// Read a key of the running contract's own storage; 0 if never written.
+    SlotRead(IrObjectId),
+    /// Write a key of the running contract's own storage.
+    SlotWrite { key: IrObjectId, value: Box<IrNode> },
     /// Call another deployed contract by address, recursively executing
     /// its bytecode (Subject 6 / WU-23's `CallContract`, reused here
     /// rather than re-invented — every frontend gets real,
     /// already-proven cross-contract calls for free).
     CallContract(IrObjectId),
+    /// Call another contract with arguments: every word the `args` leave on the
+    /// stack, in order. The first is the function selector by convention.
+    CallWithArgs { address: IrObjectId, args: Vec<IrNode> },
+    /// An argument word of the current call, by index.
+    Arg(Box<IrNode>),
+    /// How many argument words the current call has.
+    ArgCount,
+    /// A word of what the last call left on its stack, 0 being the top.
+    ReturnWord(Box<IrNode>),
     /// Call a same-module function by index (`aevor-vm`'s own `Call`).
     Call(FunctionIndex),
     /// Push the current block height (real time-based contract logic —

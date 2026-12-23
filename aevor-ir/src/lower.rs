@@ -260,6 +260,15 @@ impl LowerCtx {
                 // structurally for the lowering logic itself.
                 self.out.push(Instruction::Ld(0));
             }
+            IrNode::SlotRead(key) => {
+                self.lower_object_id(key);
+                self.out.push(Instruction::SlotRead);
+            }
+            IrNode::SlotWrite { key, value } => {
+                self.lower_node(value);
+                self.lower_object_id(key);
+                self.out.push(Instruction::SlotWrite);
+            }
             IrNode::ObjectRead(id) => {
                 self.lower_object_id(id);
                 self.out.push(Instruction::ObjRead);
@@ -280,6 +289,19 @@ impl LowerCtx {
                 self.lower_object_id(address);
                 self.out.push(Instruction::CallContract);
             }
+            IrNode::CallWithArgs { address, args } => {
+                for arg in args {
+                    self.lower_node(arg);
+                }
+                self.out.push(Instruction::Ld(args.iter().map(net_stack_effect).sum::<usize>() as u64));
+                self.lower_object_id(address);
+                self.out.push(Instruction::CallWithArgs);
+            }
+            IrNode::Arg(index) | IrNode::ReturnWord(index) => {
+                self.lower_node(index);
+                self.out.push(if matches!(node, IrNode::Arg(_)) { Instruction::Arg } else { Instruction::ReturnWord });
+            }
+            IrNode::ArgCount => self.out.push(Instruction::ArgCount),
             IrNode::Call(index) => {
                 // Call pops an absolute bytecode position, not a
                 // function index — the real value is patched in by

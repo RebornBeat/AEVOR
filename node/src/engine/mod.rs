@@ -1067,7 +1067,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 10; // 10: the base fee follows demand; ImmediateCaller
+pub const PROTOCOL_RULES_VERSION: u32 = 11; // 11: only an object's owner may write it; contract calls take arguments
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecutionAttestation {
@@ -3935,7 +3935,7 @@ impl NodeEngine {
             // A payload is run as a program. One that does not decode is dropped
             // here: the executor would fail the whole batch over it.
             let payload = &tx.transaction.payload;
-            if !payload.is_empty() && aevor_vm::bytecode::BytecodeCodec::decode(payload).is_err() {
+            if !payload.is_empty() && aevor_vm::abi::program_of(payload).is_err() {
                 continue;
             }
             if self.costs_too_much(&tx) {
@@ -4874,7 +4874,7 @@ impl NodeEngine {
             hasher.update(&sender.0);
             hasher.update(&tx.transaction.nonce.0.to_be_bytes());
             let address = Address(hasher.finalize().0 .0);
-            match self.executor.deploy_contract_code(address, tx.transaction.payload.clone(), sender) {
+            match self.executor.deploy_contract_code(address, &tx.transaction.payload, sender) {
                 Ok(()) => deploy_results.push((hash, DeployTxResult::Accepted { address })),
                 Err(_) => deploy_results.push((hash, DeployTxResult::Rejected)),
             }
@@ -4929,7 +4929,7 @@ impl NodeEngine {
                 upgrade_results.push((hash, UpgradeTxResult::Rejected));
                 continue;
             }
-            match self.executor.upgrade_contract_code(target_address, new_bytecode, sender) {
+            match self.executor.upgrade_contract_code(target_address, &new_bytecode, sender) {
                 Ok(()) => upgrade_results.push((hash, UpgradeTxResult::Accepted { address: target_address })),
                 Err(_) => upgrade_results.push((hash, UpgradeTxResult::Rejected)),
             }

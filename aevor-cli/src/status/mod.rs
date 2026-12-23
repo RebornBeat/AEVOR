@@ -29,6 +29,10 @@ pub struct ObjectArgs {
     /// contract's `ObjectRead`/`ObjectWrite` addresses, encoded big-endian
     /// and concatenated.
     pub id: String,
+    /// Take `id` as a key in this contract's own storage (its address, 64 hex
+    /// characters).
+    #[arg(long)]
+    pub contract: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -123,7 +127,13 @@ impl StatusCommand {
             }
             Self::Object(args) => {
                 let id_bytes = crate::parse_hex32("id", &args.id)?;
-                let id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id_bytes));
+                let id = match &args.contract {
+                    Some(address) => {
+                        let address = aevor_core::primitives::Address(crate::parse_hex32("contract", address)?);
+                        aevor_vm::cross_contract::slot_object_id(&address, &id_bytes)
+                    }
+                    None => aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id_bytes)),
+                };
                 let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
                 let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
                 let proof = conn.query_object(id).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;

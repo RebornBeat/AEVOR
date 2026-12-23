@@ -62,12 +62,16 @@ fn node_uses_tee(node: &IrNode) -> bool {
         }
         IrNode::While { cond, body } => node_uses_tee(cond) || uses_tee(body),
         IrNode::Return(Some(inner)) => node_uses_tee(inner),
-        IrNode::ObjectWrite { value, .. } => node_uses_tee(value),
+        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => node_uses_tee(value),
+        IrNode::CallWithArgs { args, .. } => uses_tee(args),
+        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => node_uses_tee(inner),
+        IrNode::ArgCount => false,
         IrNode::DeployFromMemory { start_index, word_count, .. } => node_uses_tee(start_index) || node_uses_tee(word_count),
         IrNode::IntLiteral(_)
         | IrNode::LocalGet(_)
         | IrNode::Return(None)
         | IrNode::ObjectRead(_)
+        | IrNode::SlotRead(_)
         | IrNode::CallContract(_)
         | IrNode::Call(_)
         | IrNode::CurrentHeight
@@ -134,7 +138,10 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
             Ok(())
         }
         IrNode::Return(Some(inner)) => check_locals_in_node(inner, local_count, function_name),
-        IrNode::ObjectWrite { value, .. } => check_locals_in_node(value, local_count, function_name),
+        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => check_locals_in_node(value, local_count, function_name),
+        IrNode::CallWithArgs { args, .. } => args.iter().try_for_each(|n| check_locals_in_node(n, local_count, function_name)),
+        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => check_locals_in_node(inner, local_count, function_name),
+        IrNode::ArgCount => Ok(()),
         IrNode::DeployFromMemory { start_index, word_count, .. } => {
             check_locals_in_node(start_index, local_count, function_name)?;
             check_locals_in_node(word_count, local_count, function_name)
@@ -142,6 +149,7 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
         IrNode::IntLiteral(_)
         | IrNode::Return(None)
         | IrNode::ObjectRead(_)
+        | IrNode::SlotRead(_)
         | IrNode::CallContract(_)
         | IrNode::Call(_)
         | IrNode::CurrentHeight
@@ -208,7 +216,10 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
             Ok(())
         }
         IrNode::Return(Some(inner)) => check_calls_in_node(inner, total_functions, function_name),
-        IrNode::ObjectWrite { value, .. } => check_calls_in_node(value, total_functions, function_name),
+        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => check_calls_in_node(value, total_functions, function_name),
+        IrNode::CallWithArgs { args, .. } => args.iter().try_for_each(|n| check_calls_in_node(n, total_functions, function_name)),
+        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => check_calls_in_node(inner, total_functions, function_name),
+        IrNode::ArgCount => Ok(()),
         IrNode::DeployFromMemory { start_index, word_count, .. } => {
             check_calls_in_node(start_index, total_functions, function_name)?;
             check_calls_in_node(word_count, total_functions, function_name)
@@ -217,6 +228,7 @@ fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &st
         | IrNode::LocalGet(_)
         | IrNode::Return(None)
         | IrNode::ObjectRead(_)
+        | IrNode::SlotRead(_)
         | IrNode::CallContract(_)
         | IrNode::CurrentHeight
         | IrNode::Caller

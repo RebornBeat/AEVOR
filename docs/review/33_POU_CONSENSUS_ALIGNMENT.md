@@ -175,7 +175,9 @@ no multi-party enforcement on any path); TEE and execution metrics collectors; `
   slashing and subnet selection remain library features. Its Part VI says Confidential objects rest on zero-knowledge proofs; the code and
   guide 2.06 say TEE. Owner's document, not edited.
 - Guide 10.30 said `Caller` returns the immediate caller and that the node lowers structured calls. The code
-  returned the transaction's signer, and no lowering exists. `ImmediateCaller` added (P-13); lowering is P-14.
+  returned the transaction's signer, and no lowering exists. `ImmediateCaller` and the lowering were added (P-13, P-14).
+- Guide 3.06 said every object is guarded by the transaction's declared set, which only orders transactions and says
+  nothing about who may write. Ownership was recorded and never checked. Fixed (R-34).
 - Guides 3.02, 3.06, 5.04, 5.08, 4.13, 10.02b, 10.11c, 10.21 and 02.xx described finished features as missing
   (networking, upgrades, call tracing) or old rules. Corrected.
 

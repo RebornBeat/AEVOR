@@ -87,6 +87,33 @@ pub fn contract_code_object_id(address: &Address) -> aevor_core::primitives::Obj
     aevor_core::primitives::ObjectId(Hash256(*hasher.finalize().as_bytes()))
 }
 
+/// Precedes stored contract code. Only a deployment or upgrade writes it, so
+/// an object that a program wrote at a code id is never run as a contract.
+const CODE_MARK: &[u8] = b"aevor-contract\0\x01";
+
+/// `bytecode` as it is stored.
+#[must_use]
+pub fn stored_code(bytecode: &[u8]) -> Vec<u8> {
+    [CODE_MARK, bytecode].concat()
+}
+
+/// The bytecode in a stored object, or `None` if it is not contract code.
+#[must_use]
+pub fn code_in(data: &[u8]) -> Option<&[u8]> {
+    data.strip_prefix(CODE_MARK)
+}
+
+/// The object behind slot `key` of `owner`'s own storage. No other account or
+/// contract can put a value there that `owner` would read.
+#[must_use]
+pub fn slot_object_id(owner: &Address, key: &[u8; 32]) -> aevor_core::primitives::ObjectId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"aevor-storage-slot-v1");
+    hasher.update(&owner.0);
+    hasher.update(key);
+    aevor_core::primitives::ObjectId(Hash256(*hasher.finalize().as_bytes()))
+}
+
 /// Everything a nested cross-contract call needs to carry forward through
 /// [`crate::interpreter::Interpreter::execute_with_objects_and_tracing`],
 /// bundled so the method's signature doesn't grow a new parameter every

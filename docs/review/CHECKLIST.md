@@ -131,7 +131,12 @@ They have **not** been reproduced on two real machines yet.
   allowed by default, because every transaction is signed by its sender. ☐ Changing the file needs a restart.
 - ☑ **P-13 Contracts can see which contract called them:** `ImmediateCaller` (opcode 0x2F; guides 3.06, 10.30).
   `Caller` stays the transaction's signer.
-- ☐ **P-14 Structured contract calls** (guide 10.30: selectors, payload, lowering) are specified, not built.
+- ☑ **P-14 Structured contract calls** (guide 10.30): selectors, encoding, payload and lowering, `aevor contract call`.
+  Contracts could not receive arguments at all before; now `CallWithArgs`, `Arg`, `ArgCount`, `ReturnWord`.
+- ☑ **R-34 Object ownership was never enforced.** Any account could overwrite any object, including another contract's
+  code, just by declaring the write. Only the owner can write now; a contract owns what it creates; `SlotRead` and
+  `SlotWrite` give each contract storage nobody else can plant values in; stored code carries a mark only a
+  deployment writes (guide 3.06).
 - ☑ **P-12 Congestion pricing on a networked node.** Each lane signs the fees it settled at the shared base fee, so
   every validator works out the same gas and the same next fee. The fee is stored and part of the ledger digest. A
   transaction's `max_gas_price` is now honoured (0 means any price); the CLI and faucet set twice the current fee.
