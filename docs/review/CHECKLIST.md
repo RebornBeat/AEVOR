@@ -40,6 +40,10 @@ They have **not** been reproduced on two real machines yet.
 - ☐ **R-15 The state root does not cover balances or stakes**, so equal roots are not proof of
   agreement. Expose an account-ledger digest for operators and tests.
 
+- ☐ **R-16 Staking transactions never report an inclusion height** (`record_tx_heights` only sees
+  executed transactions), although they take effect.
+- Verified on one node: stake, restart (state persists), contract deploy and invoke (counter reads 1).
+
 ### 0.2 High
 - ◐ **R-05 Gossip listener.** A 5 s read timeout is in place. ☐ Still: one connection at a time, 64 MiB
   frames, no peer authentication.
@@ -81,57 +85,14 @@ They have **not** been reproduced on two real machines yet.
 - ☑ Closed: WU-08, WU-23, WU-24, WU-25, WU-26, WU-29
 
 ### 0.5 Release, testing and documentation
-- ☐ Guides per user type (end user, developer, node operator, validator, tester by hardware)
-- ☐ Tester log collection and return instructions
-- ☐ Master onboarding prompt for a model with no project knowledge
-- ☐ Two-machine and mixed-hardware network test
+- ☑ Developer-preview guides per user type: `docs/guides/testing/`
+- ☑ Log collection and return instructions: `tools/collect_report.sh`, guide 6
+- ☑ Master onboarding prompt: `docs/MASTER_PROMPT.md`
+- ☐ Two-machine and mixed-hardware network test (testers)
+- ☐ Guides for full, archive, light, REST/gRPC users and macOS/Windows, once each path is verified
+- ☐ `cargo clippy` and `test_aevor.sh` not run since these fixes
 - ☐ CI that runs `test_aevor.sh`; `CHECKSUMS.txt` is from 2026-09-08 and predates MILESTONE 112–113
-
-**WORKING CADENCE (agreed).** A **full `cat` of all four working files every ~5 milestones**, not every
-milestone. At each full-cat point we extract an explicit **NEXT-STEPS QUEUE of 5–10 items** (§11) and then
-execute those items over the following milestones *without* re-catting — re-catting only when the queue is
-exhausted. This keeps the rule's intent (progress verified against real current state) while leaving the
-session budget for actual work. **Benchmarks still run at the END of every milestone** to verify scaling.
-
-**Standing rules** (paste at the top of each working turn): check-never-assume;
-verify end-to-end against the real binary; connect to what already exists (if it's
-in e2e/benchmarks it's finalized at that layer — wire into it, don't rebuild);
-measure before claiming performance; **run the benchmark suite at the END of every
-milestone and verify scaling has not degraded** (record the numbers in the changelog —
-a milestone is not complete until scaling is re-verified). **METHODOLOGY (corrected m50 after a false
-alarm): a SINGLE run cannot distinguish a regression from container noise.** Measured noise floor on this
-container: per-lane samples span **8,393–13,667 tx/s within one run (~63% spread)**, and run-to-run means
-vary ±2% with occasional outliers ~15% low. → **Run each scaling benchmark N=3 and compare the MEDIAN of
-the run means against the recorded baseline band. Investigate only if the median falls outside the band —
-and when it does, first confirm the changed code is actually on the benchmarked hot path before treating it
-as a regression.** **⚠ CORRECTED AGAIN (m52): an ABSOLUTE baseline band is INVALID across sessions.** The same unchanged
-code measured **12,500–13,000 tx/s** on a contended container and **~16,800 tx/s** on a quiet one
-(load avg 0.59, minimums rising uniformly 9,285 → 15,454) — a ~30% swing from container state alone.
-**→ The PRIMARY gate is the WITHIN-RUN RATIO** (`first-half mean ÷ second-half mean` ≈ 1.0 = FLAT = per-lane
-cost does not grow with lane index), because it is an A/B inside one run and is immune to container load.
-**Absolute tx/s is session-relative**: re-baseline it at the start of each session and only compare
-within-session numbers; a *rise* is investigated exactly like a fall (an unexplained speedup can mean the
-benchmark stopped doing work — confirm the workload constants are unchanged and the changed code is on the
-path). Ratio gates: lane-independence **0.95–1.05**; PoU verify-vs-reexecute **≥50×**; BLS finality verify
-**flat to 50k validators** (ratio of largest:smallest set ≈ 1); object-level privacy is uniform across all
-objects (transactions *and* dApp state); consolidate, don't branch; review before
-modifying; "finalized" means nothing material is missing.
-
-**Check 0 — checklist before corpus (added §17.218's own retrospective, and placed first because it governs which of the others even get consulted correctly).** Before asserting any finding about project state — from a conversation, an external synthesis document, a prior session's memory, or one's own recollection — grep this file's §17 for it first. This file is the ledger; anything else describing project state is commentary, however carefully reasoned. An entire session's worth of rediscovery (the Execution-DAG wiring question, `AttestationMode`'s disposition, `max_validators`) traced to consulting commentary before the ledger — §17.212, §17.205 already held the answers, correctly, before that session's document lineage began.
-
-**Check 5 — declare the group and exponent for any order-independent accumulator before trusting it.** "Mergeable" and "order-independent" are necessary but not sufficient — a combiner with a small group exponent (e.g. XOR, exponent 2) makes a legitimate repeated element cancel to zero, indistinguishable from absent. Before trusting any such scheme, state its group and exponent explicitly in a comment beside it, and confirm the exponent is unreachable under any real repetition bound the workload permits. (Confirmed sound for the Execution DAG's own commitment, §17.218: `add_in` is genuine 256-bit addition with carry propagation across all 32 bytes, group Z/2²⁵⁶, cancellation requiring ~2²⁵⁶ repeats — unreachable under any gas bound.)
-
-**Checksum recipe, recorded alongside every hash, not just the hash.** A hash without the exact command and file-set that produced it cannot be audited if a later session gets a different value for what should be identical content — record `find <pattern> | sort | xargs cat | sha256sum` (or whatever the actual invocation was) verbatim next to the digest, every time, in `CHECKSUMS.txt` and in this file's own milestone entries.
-
-**Phasing & philosophy — nothing is blocked, everything gets created.** The review
-phase exists to guarantee *every* capability exists with no gaps, loopholes, or
-security holes. Where a capability, test, or doc is missing, it is **built**, not
-dropped. Code modifications are the **last** phase: for each subject we create the
-**functionality + its e2e tests + its doc together** (exactly as Subject 1's wallet
-code, e2e, and doc 32 were created together), all landing in the finalized codebase.
-Every item is tracked as a triple — **code / e2e / doc** (§7) — and an item is "done"
-only when all three are ☑. "Blocked on Subject X" anywhere means "co-created in
-Subject X", never "deferred or dropped".
+- ☐ Older docs claim "no known bugs" (§17.234) and predate R-01…R-16; reconcile with this list
 
 ---
 

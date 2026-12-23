@@ -1,5 +1,7 @@
 # AEVOR Guides
 
+**Testing the developer preview? Start at [`testing/`](testing/README.md).**
+
 The finalized documentation set, produced in the build phase alongside the code and e2e tests it describes.
 
 **Organization** mirrors the master index (`docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`):

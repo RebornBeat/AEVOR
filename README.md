@@ -10,6 +10,8 @@
 
 ---
 
+> **Testers:** see the [developer-preview guides](docs/guides/testing/README.md). Not ready for real value or public networks.
+
 ## What is AEVOR?
 
 AEVOR is a next-generation blockchain designed to deliver capabilities that are usually mutually exclusive — strong security, high throughput, decentralization, privacy, and interoperability — by rethinking the two bottlenecks that constrain most chains: sequential execution and probabilistic finality.
