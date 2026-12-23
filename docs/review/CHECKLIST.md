@@ -71,7 +71,7 @@ missed. **No further fixes until every row is ☑.** ☑ means the code was read
 | `aevor-wallet` | 1 | 527 | 180 | ☑ | R-70, R-112, R-116 |
 | `aevor-zk` | 3 | 308 | 93 | ☑ | R-120 |
 | `node` | 29 | 7,123 | 16,976 | ☑ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. R-42 to R-73, R-76, R-89 |
-| Documents (`*.md`) | 97 | 31,800 | | ◐ | R-124. Read: this file, the archive, `29`, `WHITEPAPER`, `README`, all guides, `docs/mainnet/00` and `00b`, `15`, `21`, `23`–`25`, `27`. `Tokenomics` read, `LAUNCH_GUIDE` read in part. **Still to read:** the rest of `LAUNCH_GUIDE`, `MODIFICATION_GUIDE` 1–2, `CHANGELOG`, `01`–`07`, `09`–`12`, `14`, `16`–`20`, `22`, `26`, `28`, `30`–`32`, `PROMPTS`, `BENCHMARK_LEDGER`, `docs/mainnet/00c`, the update tracker |
+| Documents (`*.md`) | 97 | 31,800 | | ☑ | R-124. All read. In `MODIFICATION_GUIDE` 1–2 the text was read; the pasted code patches were not compared with today's code |
 
 Languages (L-1 to L-6) do not depend on these steps.
 
@@ -434,6 +434,20 @@ What is in `29` until then is the current rule, not the last word.
   - ☐ **Guide 6.5b:** lists `aevor-security`, `aevor-governance` and others as owners of working functions (R-120). **Guide README:** six folders that do not exist.
   - ☐ **Numbers:** `15`, `16`, `21`, `22`, `23`, `26` call multiplied figures (up to 117–122 million/s) a result of "measured independence". They come from one core and one process, with transactions of one sender (R-41, R-89). Mark all of them as superseded by `29` §2.
   - ☐ **Old plans** still written as current: `00`, `03`, `08`, `16`, `docs/mainnet/00*`, `ISSUE_TRACKER.md` (a build log of early versions). Mark as history or remove.
+  - ☐ **Guides for operators, `30`, `05`, `06`:** `30` lists `aevor tee`, `network subnet-create`, `bridge`, `node upgrade` as working (compare R-85, R-116, R-120) and says that a program cannot be deployed (it can); it says the node "falls back" to the simulation without a TEE.
+    `05` still says that attestation is only simulated and shows `todo!()` as an example; `06` still promises "transport being connected" and that funds are never partly changed (R-90).
+  - ☐ **`28` §2.1, `30` §1.2:** any validator can check any platform's evidence. True for the signature alone; not enough to judge which code ran and how current it is. The design has the same platform check it (`29` §3.6). Say it once, in `29`.
+  - ☐ **`26`, `28` §3.1, `30` §1.4:** splitting the state "finalized". It is only used by tests, the certificates that a part has no conflicts are not signed, and one honest group per part is assumed. Belongs to F-9 of the final review, not to today's features.
+  - ☐ **`17`, `12` §3:** the reasoning is right and agrees with `29`: work once inside the TEE, others check the evidence, speed grows with lanes and cores. The numbers are not (R-41).
+    `17` §5 already said that the gain from several cores was never measured, and that the network total was a projection.
+  - ☐ **`19`:** prices as measured then (a simple transaction 5 gas); `20` and `Tokenomics` say 485; today's fee also counts unsigned bytes (R-105). One table, made new after the fixes.
+  - ☐ **`09` §4:** no signature that can be combined is known to be safe against quantum computers, so checkpoints would not be. Still open; put it in the whitepaper as a stated limit.
+  - ☐ **`README_WHITEPAPER_UPDATE_TRACKER`:** 20 corrections "owed" to `README` and `WHITEPAPER`; most never applied, some outdated (A12, payments work now). Use it as input when both are rewritten, then remove it.
+  - ☐ **`01`–`04`, `07`, `10`, `14`, `31`, `32`, `PROMPTS`, `BENCHMARK_LEDGER`:** logs of earlier states. Nothing in them is still a rule except `31` §2 (check the behaviour, not the name), which the master prompt already has.
+  - ☐ **`MODIFICATION_GUIDE` 1 and 2 (root folder, 280 KB):** patches typed from memory after a crash; long since applied or replaced. Remove both once the instructions of the owner that stand only there are in `29`:
+    test networks may accept the software TEE for now but must move to real evidence too (Part 10.2); no special rule for a single validator, the same rule must hold for one and for many (7.4); no limit on the number of validators (10.1).
+    Also still open from there: a contract cannot use a TEE service (Part 15), and registered TEE providers may be lost on restart (14.4).
+  - ☐ **`CHANGELOG`:** history, keep. Its figures up to milestone 113 are from one core (R-41). Two of its warnings still count: calls between contracts must declare every object they reach (milestone 70, see R-104), and a test on a part nobody uses proves nothing (milestone 46).
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
