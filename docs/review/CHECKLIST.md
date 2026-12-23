@@ -70,7 +70,7 @@ missed. **No further fixes until every row is ☑.** ☑ means every line was re
 | `aevor-vm` | 16 | 3,775 | 3,625 | ☐ |  |
 | `aevor-wallet` | 1 | 527 | 180 | ☐ |  |
 | `aevor-zk` | 3 | 308 | 93 | ☐ |  |
-| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–1660 and 2200–3640, `network/mod.rs` |
+| `node` | 29 | 7,123 | 16,976 | ◐ | Test code sits between the code in `engine/mod.rs`, so these two counts are approximate. Read: `network/rounds.rs` 1–1294, `engine/replay.rs`, `engine/mod.rs` 1–7450, `orchestrator` 1–620, `server` 1–560, `network/mod.rs` |
 | Documents (`*.md`) | 97 | 31,800 | | ◐ | Read: this file, the archive, `29`. Each of the others is to be read in full |
 
 Languages (L-1 to L-6) do not depend on these steps.
@@ -237,8 +237,35 @@ Languages (L-1 to L-6) do not depend on these steps.
 - ☐ **R-58 A crash while saving can leave a mixed state, and a damaged record is read as empty.** Height, balances, stakes and nonces are saved one
   by one, not together, and failures are only logged. `load_state_blob` turns an unreadable record into an empty one, so all balances could start at zero without an
   error. Save a height's changes as one unit and refuse to start on an unreadable record. To check: what `LogBackend` guarantees.
+- ☐ **R-59 Validators are never paid.** Fees leave the sender and are added to `validator_reward`, a counter that nothing pays out to an account
+  (`settle_and_advance`, `produce_attested_batch`, `replay.rs` 282). The fees are lost to everyone. Credit them to the producer's account in the lane.
+- ☐ **R-60 The cost of a transaction grows with the number of accounts, and the data file grows without end.** `debit` saves the whole balance table
+  for every transaction; every lane also copies all balances and stakes, and every height hashes the whole ledger (`ledger_digest`). Saving appends the
+  whole table to the log. `LogBackend::compact` (reclaims space) and `flush` (forces data to disk) are called only by tests, so the
+  file never shrinks and a power cut can lose heights the node already reported. Store each account by itself, write a height as one `commit_batch`,
+  flush it, compact in the background, and keep a running digest. This caps throughput whatever the hardware. Fix with R-58.
+- ☐ **R-61 A submitted transaction's signature is checked while the whole engine is locked** (`NodeServer::process_write` → `submit` → `requeue`), so
+  submissions use one core and stop queries and lane building. Check it before taking the lock.
+- ☐ **R-62 The waiting list can be filled for free.** `submit` does not check that the sender can pay, there is no limit per sender and
+  nothing is replaced by a better-paying transaction: 5,000 worthless ones shut everyone else out of that validator. The same limit also caps a validator
+  at 5,000 transactions per round. Check the balance, limit each sender, make the size a setting.
+- ☐ **R-63 Transactions of one sender that arrive out of order are lost.** The waiting list keeps arrival order, so nonce 2 before nonce 1 makes nonce 1
+  a replay; it is dropped without an outcome and its sender sees it as pending forever. Order each sender's transactions by nonce and record the drop.
+- ☐ **R-64 Rebuilding a node's state moves its keys away.** `set_aside_excluded_state` keeps only `*.json` files. `tls-cert.der` and `tls-key.der` are moved, so
+  the fingerprint clients pinned changes; an operator key file in the data directory with another ending is moved too, and the next start makes a new
+  identity. Move the state files by name instead of everything else.
+- ☐ **R-65 The TEE service registry is local, free and unlimited.** Registering costs nothing and has no limit, allocation needs no signature, holds nothing and never expires
+  (`max_concurrent` is ignored), it reports made-up quality figures, and each node has its own list. Anyone can make a node save a growing list on every request.
+  Belongs with the service work (z12); until then limit or switch off both requests on a networked node.
+- ☐ **R-66 Smaller things found in `engine`, `orchestrator` and `server`.** The genesis check that each permitted platform has two validators
+  never sees one, because the platforms are set afterwards; `genesis_hash` is never compared; `ListValidators` lists every staker, delegators included;
+  write errors are ignored with `let _ =` when another lane's objects are applied; a proven double signer stays in the validator set (only its own
+  node marks it); comments sit on the wrong functions (`check_foreign_lane`, `check_and_apply_nonces`, `apply_owned_delta`); several test comments say hardware evidence is always absent.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
+  `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
+  sharded path (`apply_round_sharded`, `certify_assigned_lanes`, `apply_lane_round_certified`, `apply_lane_round_sharded`) goes too; `merge_lane_certificates`
+  keeps the first verdict per key without checking its signature.
 - ☐ **T-1–T-5 Tests that enforce the old design** (Part D). T-1 votes. T-2 one shared starting state (`lane_not_forking_from_round_base_is_rejected`
   becomes "a stale read is refused"). T-3 security levels as a rule. T-4 single-process tests, good for execution but no proof of consensus.
   **T-5 missing tests, written first:** a slow validator does not slow others; any order gives one state; a second enclave with the same operator key
