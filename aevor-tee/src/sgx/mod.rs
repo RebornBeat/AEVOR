@@ -101,7 +101,7 @@ mod tests {
                 TeeError::PlatformUnavailable { platform } => {
                     assert_eq!(platform, "sgx");
                 }
-                other => panic!("Expected PlatformUnavailable, got {:?}", other),
+                other => panic!("Expected PlatformUnavailable, got {other:?}"),
             }
         }
     }

@@ -247,7 +247,7 @@ impl ShardConflictCertificate {
 ///
 /// Deliberately NOT BLS: BLS aggregation in this codebase serves the
 /// STATUS/VIEWING layer — the compact per-round update signal a frontend,
-/// explorer, or dApp viewer checks (consensus FinalityProof, the pipeline's
+/// explorer, or dApp viewer checks (consensus `FinalityProof`, the pipeline's
 /// O(1) aggregation) — never validator lane-verdict identity, and never
 /// something core consensus validity may depend on (5.08's own canonical
 /// statement). Lane verdicts are Ed25519 because their trust root is the
@@ -374,8 +374,8 @@ pub fn quorum_for_lane_from_capable(
     let mut chosen = std::collections::BTreeSet::new();
     let mut s = seed;
     while chosen.len() < count {
-        chosen.insert(capable[(s as usize) % capable.len()]);
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        chosen.insert(capable[usize::try_from(s % capable.len() as u64).unwrap_or(0)]);
+        s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         if s == seed {
             break; // full-cycle safety: set exhausted
         }
@@ -396,7 +396,7 @@ mod tests {
                 lane_set_commitment: lane_set, lane_id: 1, tx_commitment: tx,
                 platform: aevor_core::tee::TeePlatform::AwsNitro, verdicts: Vec::new(),
             };
-            for &seed in keys { c.record_verdict(&Ed25519KeyPair::from_seed([seed as u8; 32]), true); }
+            for &seed in keys { c.record_verdict(&Ed25519KeyPair::from_seed([seed; 32]), true); }
             c
         }
 

@@ -64,13 +64,11 @@ impl TeePlatform {
     pub fn max_enclave_memory_bytes(&self) -> usize {
         match self {
             // IntelSgx and RiscvKeystone both support up to 256 MiB enclave memory
-            Self::IntelSgx | Self::RiscvKeystone => 256 * 1024 * 1024,
+            // Simulation has no enclave; its figure is nominal, not a measured limit.
+            Self::IntelSgx | Self::RiscvKeystone | Self::Simulation => 256 * 1024 * 1024,
             Self::AmdSev => 128 * 1024 * 1024 * 1024, // 128 GiB (VM memory)
             Self::ArmTrustZone => 64 * 1024 * 1024,   // 64 MiB (typical)
             Self::AwsNitro => 4 * 1024 * 1024 * 1024, // 4 GiB (configurable)
-            // No real hardware ceiling — this is a nominal value only, not a
-            // measured limit, since Simulation has no enclave at all.
-            Self::Simulation => 256 * 1024 * 1024,
         }
     }
 }

@@ -243,20 +243,16 @@ mod tests {
     #[test]
     fn all_four_standards_independently_required() {
         // Each standard is a hard requirement — if any is false, all_met() returns false.
-        let mut s = EnvironmentStandards::default();
-        s.deterministic_execution = false;
+        let s = EnvironmentStandards { deterministic_execution: false, ..EnvironmentStandards::default() };
         assert!(!s.all_met());
 
-        let mut s = EnvironmentStandards::default();
-        s.cross_platform_consistent = false;
+        let s = EnvironmentStandards { cross_platform_consistent: false, ..EnvironmentStandards::default() };
         assert!(!s.all_met());
 
-        let mut s = EnvironmentStandards::default();
-        s.sealed_storage = false;
+        let s = EnvironmentStandards { sealed_storage: false, ..EnvironmentStandards::default() };
         assert!(!s.all_met());
 
-        let mut s = EnvironmentStandards::default();
-        s.secure_channels = false;
+        let s = EnvironmentStandards { secure_channels: false, ..EnvironmentStandards::default() };
         assert!(!s.all_met());
     }
 

@@ -290,6 +290,7 @@ pub enum Instruction {
 
 impl Instruction {
     /// Base gas cost of this instruction.
+    #[allow(clippy::match_same_arms)] // one row per case
     pub fn base_gas(&self) -> u64 {
         match self {
             Self::Nop                          =>   0,

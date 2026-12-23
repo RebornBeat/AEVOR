@@ -191,7 +191,8 @@ pub struct RoundDriver<T: MessageTransport> {
     peers: std::collections::HashSet<[u8; 32]>,
     journal: RoundJournal,
     journal_path: Option<std::path::PathBuf>,
-    /// Peer lanes by round, then producer.
+    /// Peer lanes and ledger digests by round, then producer.
+    #[allow(clippy::type_complexity)]
     inbox: std::collections::BTreeMap<u64, std::collections::HashMap<[u8; 32], (LaneBlock, [u8; 32])>>,
     ticks: u32,
 }
@@ -676,7 +677,7 @@ mod tests {
                     let mut engine = temp_engine(&format!("idle-{i}"));
                     let cfg = RoundConfig {
                         lane_id: u32::try_from(i).unwrap(),
-                        producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([40 + i as u8; 32]),
+                        producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([40 + u8::try_from(i).unwrap(); 32]),
                         expected_lanes: 3,
                         poll: std::time::Duration::from_millis(20),
                         max_polls: 100,

@@ -173,7 +173,7 @@ mod tests {
             // Either succeeds (hardware present) or returns PlatformUnavailable.
             match result {
                 Ok(_) | Err(crate::TeeError::PlatformUnavailable { .. }) => {}
-                Err(e) => panic!("unexpected error for {:?}: {:?}", platform, e),
+                Err(e) => panic!("unexpected error for {platform:?}: {e:?}"),
             }
         }
     }

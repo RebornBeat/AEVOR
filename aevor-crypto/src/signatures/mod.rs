@@ -110,6 +110,8 @@ impl Ed25519KeyPair {
     /// Signatures that fail to decompress (malformed keys or signatures)
     /// are counted as invalid, also causing the batch to fail.
     pub fn verify_batch(items: &[( [u8; 32], Vec<u8>, [u8; 64] )]) -> bool {
+        use curve25519_dalek::traits::Identity;
+
         use curve25519_dalek::edwards::CompressedEdwardsY;
         use curve25519_dalek::scalar::Scalar;
         use sha2::Digest;
@@ -137,7 +139,6 @@ impl Ed25519KeyPair {
             Scalar::from_hash(hasher)
         };
 
-        use curve25519_dalek::traits::Identity;
         let mut lhs = curve25519_dalek::edwards::EdwardsPoint::identity();
         let mut rhs = curve25519_dalek::edwards::EdwardsPoint::identity();
 
@@ -147,18 +148,16 @@ impl Ed25519KeyPair {
                 Ok(bytes) => CompressedEdwardsY(bytes),
                 Err(_) => return false,
             };
-            let a = match compressed_a.decompress() {
-                Some(a) => a,
-                None => return false,
+            let Some(a) = compressed_a.decompress() else {
+                return false;
             };
             // Decompress the commitment R from the signature's first 32 bytes.
             let compressed_r = match <[u8; 32]>::try_from(&signature[..32]) {
                 Ok(bytes) => CompressedEdwardsY(bytes),
                 Err(_) => return false,
             };
-            let r = match compressed_r.decompress() {
-                Some(r) => r,
-                None => return false,
+            let Some(r) = compressed_r.decompress() else {
+                return false;
             };
             // Parse the scalar s from the signature's last 32 bytes.
             let scalar_bytes: [u8; 32] = match signature[32..64].try_into() {
@@ -182,10 +181,10 @@ impl Ed25519KeyPair {
             let coeff = next_coeff(i as u64);
 
             // LHS += (a·s)·B  — the scalar-half of the verification equation.
-            lhs = lhs + coeff * scalar * curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
+            lhs += coeff * scalar * curve25519_dalek::constants::ED25519_BASEPOINT_POINT;
 
             // RHS += a·R + (a·h)·A — the commitment and public-key halves.
-            rhs = rhs + coeff * r + (coeff * h) * a;
+            rhs += coeff * r + (coeff * h) * a;
         }
 
         lhs == rhs

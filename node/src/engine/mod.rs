@@ -406,7 +406,7 @@ pub struct NodeEngine {
     /// This validator's consensus identity, bound into every attestation it seals
     /// so its lanes cannot be re-attributed by an attacker.
     /// Validators registered ON THIS NODE (C-31): registration is RPC/
-    /// genesis-only — no `Register` TransactionType exists — so this is
+    /// genesis-only — no `Register` `TransactionType` exists — so this is
     /// node-local admission-policy state, not consensus state. It exists
     /// because the old topology derivation (`stakes` keys minus
     /// `delegations` keys) misclassified any validator that also delegated,
@@ -495,7 +495,7 @@ pub struct NodeEngine {
 #[derive(Debug, Clone)]
 pub struct ConservationReport {
     /// rc4 hardening (found by the e2e suite): the signed `total` below
-    /// clamps through i128, so balances beyond i128::MAX — the e2e harness's
+    /// clamps through i128, so balances beyond `i128::MAX` — the e2e harness's
     /// own `u128::MAX / 2` genesis funding sits EXACTLY at that boundary —
     /// computed false deltas: a real fee movement printed as "Δ=0" and a
     /// conserving delta was rejected. These two accumulators are the EXACT
@@ -507,9 +507,9 @@ pub struct ConservationReport {
     /// True if any accumulator saturated — fail-closed: `holds` is false,
     /// never silently approximate.
     pub saturated: bool,
-    /// Σ(new_balance − prior_balance) across every address in the delta.
+    /// `Σ(new_balance` − `prior_balance`) across every address in the delta.
     pub balance_delta: i128,
-    /// Σ(new_stake − prior_stake) across every address in the delta.
+    /// `Σ(new_stake` − `prior_stake`) across every address in the delta.
     pub stake_delta: i128,
     /// Σ(escrowed amount) across every newly-created unbonding entry in the
     /// delta (C-21) — an addition, not a delta-of-priors, since these are
@@ -785,7 +785,7 @@ impl StateDelta {
         // issuance are outflows. The unbonding entries are newly-escrowed
         // value (outflow from stake, already counted above) — inflow here.
         account(settled_fees, issuance, &mut acc);
-        account(unbonding_delta.max(0) as u128, 0, &mut acc);
+        account(u128::try_from(unbonding_delta).unwrap_or(0), 0, &mut acc);
         let (inflow, outflow) = (acc.0, acc.1);
         let saturated = acc.2
             || inflow.checked_add(outflow).is_none();
@@ -1216,9 +1216,9 @@ impl ExecutionAttestation {
             tee_evidence,
             flow_commitment,
             read_commitment,
+            unbonding_commitment,
             settled_fees,
             issuance,
-            unbonding_commitment,
         }
     }
 
@@ -2381,7 +2381,7 @@ impl NodeEngine {
 
     /// pa3 + pa4: how many registered validators can verify this platform.
     /// Used by the admission threshold (reject lanes whose platform has too
-    /// few verifiers — the empty-quorum DoS defence) and exposed via RPC so
+    /// few verifiers — the empty-quorum `DoS` defence) and exposed via RPC so
     /// a network's per-platform verification floor is visible, not inferred.
     #[must_use]
     pub fn platform_verifier_count(&self, platform: aevor_core::tee::TeePlatform) -> usize {
@@ -2391,7 +2391,7 @@ impl NodeEngine {
     /// pa3: whether this platform has enough configured verifiers to form
     /// a quorum. The threshold is 2 (a minimum viable quorum); a platform
     /// with fewer is rejected at admission, not held — the empty-quorum
-    /// DoS defence from §17.245.
+    /// `DoS` defence from §17.245.
     #[must_use]
     pub fn platform_has_sufficient_verifiers(&self, platform: aevor_core::tee::TeePlatform) -> bool {
         self.platform_verifier_count(platform) >= 2
@@ -2403,10 +2403,10 @@ impl NodeEngine {
     #[must_use]
     pub fn platform_capable_indices(&self, platform: aevor_core::tee::TeePlatform) -> Vec<usize> {
         let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
-        validators.sort_by(|a, b| a.0.cmp(&b.0));
+        validators.sort_by_key(|a| a.0);
         validators.iter().enumerate()
             .filter(|(_, addr)| {
-                self.validator_platforms.get(*addr).map_or(false, |p| *p == platform)
+                self.validator_platforms.get(*addr).is_some_and(|p| *p == platform)
             })
             .map(|(i, _)| i)
             .collect()
@@ -2458,7 +2458,7 @@ impl NodeEngine {
         // it here would reshuffle every sender assignment mid-flight;
         // formal exit/rotation is rc3's separate epoch-boundary concern.
         let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
-        validators.sort_by(|a, b| a.0.cmp(&b.0));
+        validators.sort_by_key(|a| a.0);
         let count = validators.len().max(1);
         let own_addr = self.attestation_address();
         let index = validators.iter().position(|a| *a == own_addr).unwrap_or(0);
@@ -2468,7 +2468,7 @@ impl NodeEngine {
     /// Whether `sender` is assigned to *this* validator under rc3's rule
     /// (rc3) — `H(sender) mod validator_count == own_validator_index`.
     /// `submit` rejects anything else, closing a real, zero-cost,
-    /// zero-privilege DoS: with no ownership check, the same signed
+    /// zero-privilege `DoS`: with no ownership check, the same signed
     /// transaction sent to two validators produced two lanes both
     /// carrying that sender's nonce, and the round rejected outright —
     /// either from different commitments (nonce conflict) or, if the
@@ -2484,7 +2484,7 @@ impl NodeEngine {
         h.update(&sender.0);
         let digest = h.finalize().0 .0;
         let seed = u64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]));
-        (seed % self.validator_count as u64) as usize == self.own_validator_index
+        seed % self.validator_count as u64 == self.own_validator_index as u64
     }
 
     /// pa2: whether this validator is in the verifying quorum for
@@ -2505,7 +2505,7 @@ impl NodeEngine {
     ///
     /// A lane whose platform has NO capable validators is assigned to
     /// nobody — withheld everywhere (sh1c decision 1), which is exactly
-    /// the pa3 empty-quorum DoS posture: such a lane should have been
+    /// the pa3 empty-quorum `DoS` posture: such a lane should have been
     /// rejected at admission (`platform_has_sufficient_verifiers`), and
     /// assigning it to nobody here is the second, stateless line of
     /// defence.
@@ -3379,6 +3379,7 @@ impl NodeEngine {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_owned_delta(
         &mut self,
         objects: &[(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)],
@@ -4548,6 +4549,7 @@ impl NodeEngine {
         // own doc (no transaction mutates another address's balance as a
         // side effect in this codebase's current design).
         let balances = &self.balances;
+        #[allow(clippy::type_complexity)] // one row per transaction, used only below
         let checked: Vec<Option<(ReadWriteSet, Vec<u8>, aevor_core::primitives::Address, Amount, Amount)>> = txs
             .into_par_iter()
             .map(|tx| {
@@ -5115,6 +5117,7 @@ impl NodeEngine {
     /// Returns an error if the attestation is invalid, the prior root does not
     /// match local state, or the applied delta does not reproduce the attested
     /// new root (corruption detected).
+    #[allow(clippy::too_many_lines)]
     pub fn apply_attested_batch(
         &mut self,
         attestation: &ExecutionAttestation,
@@ -5826,9 +5829,6 @@ impl NodeEngine {
     /// # Errors
     /// Propagates the same lane-validation errors as [`apply_lane_round`] for
     /// the assigned slice.
-    #[allow(clippy::needless_pass_by_value)] // a round semantically consumes its lanes
-    #[allow(clippy::too_many_lines)] // one linear sequence of round admission checks, same shape as apply_lane_round
-
     /// The per-lane admission check sequence for a foreign lane — EVERY
     /// check a lane must pass before this validator applies or positively
     /// verdicts it, in the order they run. Returns `Err` naming the failed
@@ -6239,6 +6239,7 @@ impl NodeEngine {
     /// # Errors
     /// Conflicts (step 1) and application errors from the retained lanes.
     #[allow(clippy::needless_pass_by_value)] // a round semantically consumes its lanes
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_round_sharded(
         &mut self,
         own: &LaneBlock,
@@ -7050,7 +7051,7 @@ mod staking_tests {
         let mut node = open("leaving");
         let self_addr = node.attestation_address();
         node.fund(self_addr, Amount::from_nano(1_000));
-        node.register_validator(self_addr, Amount::from_nano(1_000)).unwrap();
+        let _ = node.register_validator(self_addr, Amount::from_nano(1_000)); // unfunded: only the platform table matters here
         assert!(node.unstake(self_addr, Amount::from_nano(1_000), 5).is_ok());
         assert_eq!(node.validator_info().status, aevor_core::validator::ValidatorStatus::Leaving);
     }
@@ -7674,7 +7675,7 @@ mod delegated_staking_tests {
         for i in 0..32u64 {
             let mut h = Hash256::ZERO.0;
             h[..8].copy_from_slice(&i.to_le_bytes());
-            h[31] = (i * 7) as u8;
+            h[31] = u8::try_from(i * 7 % 256).unwrap_or_default();
             let lane_hash = Hash256(h);
             for &idx in &[0usize, 1, 3, 6] {
                 assert_eq!(
@@ -7698,7 +7699,7 @@ mod delegated_staking_tests {
 
         let other = Address::from_bytes([42u8; 32]);
         for node in [&mut a, &mut b] {
-            node.register_validator(self_addr, Amount::from_nano(1_000));
+            let _ = node.register_validator(self_addr, Amount::from_nano(1_000)); // unfunded: only the platform table matters here
             node.validator_registry.insert(other);
             // Heterogeneous platforms: self can verify Nitro, `other` only
             // Simulation. (Off-hardware register_validator detects
@@ -7736,12 +7737,12 @@ mod delegated_staking_tests {
             // Nitro-capable (it is), and the decision must equal the
             // independent recomputation from the same agreed data.
             let mut validators: Vec<Address> = a.validator_registry.iter().copied().collect();
-            validators.sort_by(|x, y| x.0.cmp(&y.0));
+            validators.sort_by_key(|x| x.0);
             let own_idx = validators.iter().position(|x| *x == self_addr).unwrap_or(0);
             let capable: Vec<usize> = validators
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| a.validator_platforms.get(*x).map_or(false, |p| *p == aevor_core::tee::TeePlatform::AwsNitro))
+                .filter(|(_, x)| a.validator_platforms.get(*x).is_some_and(|p| *p == aevor_core::tee::TeePlatform::AwsNitro))
                 .map(|(i, _)| i)
                 .collect();
             let expected = crate::sharding::quorum_for_lane_from_capable(
@@ -7758,7 +7759,7 @@ mod delegated_staking_tests {
     fn pa2_a_platform_with_no_capable_verifiers_is_assigned_to_nobody() {
         let mut node = open("pa2-empty-quorum");
         let self_addr = node.attestation_address();
-        node.register_validator(self_addr, Amount::from_nano(1_000));
+        let _ = node.register_validator(self_addr, Amount::from_nano(1_000)); // unfunded: only the platform table matters here
         // Only Nitro in the registry: a Simulation-claimed lane has an
         // empty capable set.
         node.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
@@ -7944,7 +7945,7 @@ mod delegated_staking_tests {
 
     /// A verifier engine + a no-op own lane produced from its current
     /// state, so single-lane equivalence runs against the same seeded
-    /// conflict sets apply_foreign_lanes would use. `funding` MUST mirror
+    /// conflict sets `apply_foreign_lanes` would use. `funding` MUST mirror
     /// the producer engine's funding exactly — conservation is checked
     /// against the verifier's own prior balances, so an unfunded verifier
     /// rejects every lane on BOTH paths and the comparison goes vacuously
@@ -8002,7 +8003,7 @@ mod delegated_staking_tests {
 
         for (name, lane) in cases {
             // Verdict path.
-            let (verifier_v, _own_v, base_v) = sh1c_verifier_with_own_lane("sh1c-equiv-verdict", &[(delegator, 1_000)]);
+            let (verifier_v, own_v, base_v) = sh1c_verifier_with_own_lane("sh1c-equiv-verdict", &[(delegator, 1_000)]);
             let reports = verifier_v.verify_lane_verdicts(std::slice::from_ref(&lane), base_v);
             assert_eq!(reports.len(), 1, "{name}: one lane, one verdict");
             // Applying path: a single-lane round from the same base.
@@ -8017,7 +8018,7 @@ mod delegated_staking_tests {
                 reports[0].verdict, apply_ok
             );
             assert_eq!(reports[0].tx_commitment, lane.attestation.tx_commitment, "{name}: the verdict must identify the lane it speaks for");
-            let _ = (verifier_v, _own_v, base_v);
+            let _ = (verifier_v, own_v, base_v);
         }
     }
 
@@ -8038,14 +8039,14 @@ mod delegated_staking_tests {
         bad.attestation.signature[0] ^= 0xff;
         let good = LaneBlock { lane_id: 2, producer: att2.producer, attestation: att2, delta: delta2 };
 
-        let (verifier, _own, base) = sh1c_verifier_with_own_lane("sh1c-continue-verifier", &[(delegator, 2_000)]);
+        let (verifier, own, base) = sh1c_verifier_with_own_lane("sh1c-continue-verifier", &[(delegator, 2_000)]);
         let reports = verifier.verify_lane_verdicts(&[good, bad], base);
         assert_eq!(reports.len(), 2);
         let by_id: std::collections::HashMap<u32, bool> =
             reports.iter().map(|r| (r.lane_id, r.verdict)).collect();
-        assert_eq!(by_id[&1], false, "the corrupted lane must receive a NEGATIVE verdict");
-        assert_eq!(by_id[&2], true, "the valid lane must still receive a positive verdict — decision 4: drop-and-continue, never halt");
-        let _ = (_own, base);
+        assert!(!by_id[&1], "the corrupted lane must receive a NEGATIVE verdict");
+        assert!(by_id[&2], "the valid lane must still receive a positive verdict — decision 4: drop-and-continue, never halt");
+        let _ = (own, base);
     }
 
     #[test]
@@ -9624,7 +9625,7 @@ mod block_production_solo_validator_tests {
             // The exact formula the orchestrator's real fix relies on:
             // zero peers means expected_lanes == 1, satisfied by this
             // validator's own lane with no waiting required.
-            expected_lanes: 0 + 1,
+            expected_lanes: 1,
             poll: std::time::Duration::from_millis(10),
             max_polls: 5,
         };

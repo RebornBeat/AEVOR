@@ -255,7 +255,7 @@ mod tests {
                 4096,
                 AntiSnoopingLevel::None,
             ).unwrap();
-            assert!(b.is_active(), "Isolation must be active for platform {:?}", platform);
+            assert!(b.is_active(), "Isolation must be active for platform {platform:?}");
             assert!(b.level.is_hardware_enforced());
         }
     }

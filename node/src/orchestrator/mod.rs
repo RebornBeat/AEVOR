@@ -212,6 +212,7 @@ impl NodeOrchestrator {
     /// Returns an error if the network name isn't recognized, the keystore
     /// cannot be loaded/generated, the engine fails to open, or the RPC
     /// listener cannot bind (e.g. the port is already in use).
+    #[allow(clippy::too_many_lines)] // one linear start-up sequence
     pub fn start(mut self) -> NodeResult<NodeHandle> {
         let (mut genesis, consensus) = network_defaults(&self.config.network)?;
         // Real, previously-missing configuration surface: every network
@@ -223,7 +224,7 @@ impl NodeOrchestrator {
         // operator actually configured at least one; an empty override
         // leaves whatever the network preset already specified.
         if !self.config.genesis_validators.is_empty() {
-            genesis.genesis_validators = self.config.genesis_validators.clone();
+            genesis.genesis_validators.clone_from(&self.config.genesis_validators);
         }
         if !self.config.genesis_allocations.is_empty() {
             genesis.allocations.clone_from(&self.config.genesis_allocations);

@@ -109,7 +109,7 @@ impl RequestHandler {
         now: u64,
     ) -> FaucetResult<()> {
         let refuse = |reason: &str| Err(FaucetError::InvalidProofOfWork { reason: reason.into() });
-        if self.challenges.remove(&challenge).map_or(true, |expires| expires <= now) {
+        if self.challenges.remove(&challenge).is_none_or(|expires| expires <= now) {
             return refuse("unknown or expired challenge");
         }
         if work_bits(&challenge, &recipient.0, nonce) < self.difficulty {

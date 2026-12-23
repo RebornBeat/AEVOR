@@ -267,7 +267,6 @@ mod tests {
         // DEFAULT_TEE_INSTANCES_PER_NODE is a per-node resource budget.
         // It is NOT a network-wide ceiling — validators with more TEE capacity
         // can configure higher values. The whitepaper mandates no artificial ceilings.
-        assert!(DEFAULT_TEE_INSTANCES_PER_NODE > 0);
         // Verify it is the renamed constant (was MAX_TEE_INSTANCES_PER_NODE)
         assert_eq!(DEFAULT_TEE_INSTANCES_PER_NODE, 64);
     }
@@ -275,7 +274,6 @@ mod tests {
     #[test]
     fn nitro_attestation_max_size_is_security_limit_not_throughput_ceiling() {
         // Message size limits are security/protocol constants, not throughput ceilings.
-        assert!(NITRO_ATTESTATION_MAX_SIZE > 0);
         assert_eq!(NITRO_ATTESTATION_MAX_SIZE, 16_384); // 16 KiB — CBOR-encoded NSM document
     }
 

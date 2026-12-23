@@ -1709,7 +1709,7 @@ fn apply_foreign_lanes_producer_flow_converges() {
     // Produce three lanes on disjoint senders/objects, each from a fresh (genesis) base.
     let mut lanes = Vec::new();
     let mut producer_a: Option<NodeEngine> = None;
-    for (i, &s) in senders.iter().enumerate() {
+    for (i, &_s) in senders.iter().enumerate() {
         // C-37: validator A (engine 0) applies ALL lanes, so it must hold
         // every sender's pre-state, not only its own lane's sender.
         let mut e = attack_engine(&format!("afl-{i}"), &senders);
@@ -1773,7 +1773,7 @@ fn run_round_over_real_transport_converges() {
         .into_iter()
         .enumerate()
         .map(|(i, endpoint)| {
-            let sender = senders[i];
+            let _sender = senders[i];
             let seed = sender_seeds[i];
             // C-37: this engine applies ALL three lanes via run_round, so it
             // needs every sender's pre-state, not just its own.

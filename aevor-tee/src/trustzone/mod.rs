@@ -96,7 +96,7 @@ mod tests {
             let err = detect_capabilities().unwrap_err();
             match err {
                 TeeError::PlatformUnavailable { platform } => assert_eq!(platform, "trustzone"),
-                other => panic!("Expected PlatformUnavailable, got {:?}", other),
+                other => panic!("Expected PlatformUnavailable, got {other:?}"),
             }
         }
     }

@@ -207,7 +207,7 @@ mod tests {
             let r = report(platform, true);
             assert!(
                 AttestationVerifier::verify(&r).unwrap(),
-                "Platform {:?} should verify with non-empty report", platform
+                "Platform {platform:?} should verify with non-empty report"
             );
         }
     }
@@ -224,7 +224,7 @@ mod tests {
             let r = report(platform, false);
             assert!(
                 !AttestationVerifier::verify(&r).unwrap(),
-                "Platform {:?} should reject empty report", platform
+                "Platform {platform:?} should reject empty report"
             );
         }
     }

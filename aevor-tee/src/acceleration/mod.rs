@@ -11,6 +11,7 @@ use aevor_core::tee::TeePlatform;
 ///
 /// This performs a runtime CPU feature check. For SGX on `x86_64` it checks
 /// for AES-NI; for `TrustZone` on `AArch64` it checks for ARM Crypto Extensions.
+#[allow(clippy::match_same_arms)] // one row per case
 pub fn has_crypto_acceleration(platform: TeePlatform) -> bool {
     match platform {
         TeePlatform::IntelSgx => {

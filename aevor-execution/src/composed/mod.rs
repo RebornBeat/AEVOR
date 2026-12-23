@@ -651,6 +651,7 @@ impl ComposedExecutor {
         let vm_config = VmConfig::default();
         let store = &self.store;
         let tee_slots = &self.tee_slots;
+        #[allow(clippy::type_complexity)] // one row per program, unpacked just below
         let exec: Vec<(bool, bool, u64, aevor_vm::cross_contract::CrossContractTracer, Vec<ObjectId>, Vec<(u64, u64)>, Vec<aevor_storage::objects::ObjectRecord>)> = programs
             .par_iter()
             .zip(accepted.par_iter())
@@ -736,7 +737,7 @@ impl ComposedExecutor {
         };
 
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
-        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec.into_iter()) {
+        for ((rw, _, _, _, _), (ok, executed, gas_used, tracer, vm_written, events, buffered)) in accepted.iter().zip(exec) {
             batch_tracer.merge(&tracer);
             if ok {
                 // Apply this transaction's buffered writes (ep1) — the gate
