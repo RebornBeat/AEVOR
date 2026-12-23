@@ -211,6 +211,30 @@ pub struct ValidatorStatusReply {
 /// Maximum frame size accepted on the wire (guards against absurd allocations).
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 
+/// What a node reports about itself. Nodes that agree on history report the
+/// same `chain_id`, `height`, `state_root` and `ledger_digest`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NodeStatusReply {
+    /// The network the node accepts transactions for.
+    pub chain_id: u64,
+    /// Rounds completed.
+    pub height: u64,
+    /// Object state root, hex.
+    pub state_root: String,
+    /// Account ledger digest (balances, stakes, delegations, nonces), hex.
+    pub ledger_digest: String,
+    /// Transactions waiting for a round.
+    pub pending_transactions: u64,
+    /// Accounts with stake.
+    pub staked_accounts: u64,
+    /// Execution rules version; validators must match.
+    pub rules_version: u32,
+    /// Whether the node runs rounds with peers.
+    pub networked: bool,
+    /// The TEE detected on the node's machine, if any.
+    pub tee_platform: Option<String>,
+}
+
 /// A request from a client to a node.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(clippy::large_enum_variant)]
@@ -251,6 +275,8 @@ pub enum NodeRequest {
     ValidatorStatus(aevor_core::primitives::Address),
     /// Every address with a currently nonzero stake.
     ListValidators,
+    /// The node's own view of the chain.
+    NodeStatus,
     /// Real, verified slashing evidence submission (§17.156) — the wire
     /// protocol on top of `NodeEngine::submit_verified_slashing_evidence`
     /// (§17.155). Reuses `aevor_consensus::slashing::SlashingEvidence`
@@ -290,6 +316,8 @@ pub enum NodeResponse {
     ValidatorStatus(Option<ValidatorStatusReply>),
     /// Every currently-staked validator.
     ListValidators(Vec<ValidatorStatusReply>),
+    /// The node's own view of the chain.
+    NodeStatus(NodeStatusReply),
     /// Result of a slash report — the real, applied penalties, only present
     /// when the evidence genuinely verified.
     SlashReport(Vec<aevor_consensus::slashing::SlashingPenalty>),
@@ -575,6 +603,18 @@ impl TcpNodeConnection {
             other => Err(ClientError::InvalidResponse {
                 reason: format!("unexpected {other:?} response to validator status"),
             }),
+        }
+    }
+
+    /// The node's own view of the chain.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    pub fn node_status(&self) -> ClientResult<NodeStatusReply> {
+        match self.round_trip(&NodeRequest::NodeStatus)? {
+            NodeResponse::NodeStatus(status) => Ok(status),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to node status") }),
         }
     }
 

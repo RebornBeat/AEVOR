@@ -29,6 +29,8 @@ amount_nano = 100000000000
 
 ## What to check
 
+- Compare `aevor status node` on every node: `height`, `state_root` and `ledger_digest` must match (run
+  it at the same moment; an idle network keeps advancing).
 - Compare `aevor status balance <address>` for every validator **on every node**: the numbers must match.
   Matching `state_root` values alone prove nothing about balances.
 - Each node shows only itself as `Full`/`Active` in `aevor validator list`. That is a known limitation.

@@ -33,9 +33,13 @@ pub struct ObjectArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum StatusCommand {
+    /// Height, state root, ledger digest and TEE of the node.
     Node,
+    /// The same report as `node`.
     Network,
+    /// Every staked validator.
     Validators,
+    /// The same report as `node`.
     Consensus,
     /// An account's current real balance (Subject 2, §17.196) — the
     /// external CLI wiring the checklist itself named as the missing
@@ -142,8 +146,17 @@ impl StatusCommand {
                 output.print(&EventsReport { hash_hex: hex::encode(hash.0), events });
                 Ok(())
             }
-            Self::Node | Self::Network | Self::Validators | Self::Consensus => {
-                Err(crate::CliError::NotImplemented { command: "status node/network/validators/consensus".to_string() })
+            Self::Node | Self::Network | Self::Consensus => {
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                output.print(&conn.node_status().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?);
+                Ok(())
+            }
+            Self::Validators => {
+                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
+                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                output.print(&conn.list_validators().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?);
+                Ok(())
             }
         }
     }

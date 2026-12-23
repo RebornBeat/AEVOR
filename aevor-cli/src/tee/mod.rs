@@ -94,7 +94,9 @@ struct RegisterReport {
 #[derive(Debug, Subcommand)]
 pub enum TeeCommand {
     Detect(DetectArgs),
+    #[command(hide = true)]
     Attest(AttestArgs),
+    #[command(hide = true)]
     Configure(ConfigureArgs),
     Status,
     /// Register a real, signature-verified TEE service provider
@@ -150,8 +152,18 @@ impl TeeCommand {
                 output.print(&response);
                 Ok(())
             }
-            Self::Detect(_) | Self::Attest(_) | Self::Configure(_) | Self::Status => {
-                Err(crate::CliError::NotImplemented { command: "tee detect/attest/configure/status".to_string() })
+            Self::Detect(_) | Self::Status => {
+                // The hardware of the machine running this command.
+                let platform = aevor_tee::evidence::detect_platform();
+                output.print(&TeeStatusDisplay {
+                    platform: platform.map_or_else(|| "none (simulation)".to_string(), |p| format!("{p:?}")),
+                    available: platform.is_some(),
+                    is_production: platform.is_some(),
+                });
+                Ok(())
+            }
+            Self::Attest(_) | Self::Configure(_) => {
+                Err(crate::CliError::NotImplemented { command: "tee attest/configure".to_string() })
             }
         }
     }

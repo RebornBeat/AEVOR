@@ -42,6 +42,7 @@ cli="$repo/target/debug/aevor"
 if [ -x "$cli" ]; then
     port=$(sed -n 's/^listen_addr *= *"[^"]*:\([0-9]*\)".*/\1/p' "${config:-/dev/null}")
     "$cli" -e "127.0.0.1:${port:-26658}" -f json validator list 2>&1 | redact > "$name/validators.txt" || true
+    "$cli" -e "127.0.0.1:${port:-26658}" -f json status node 2>&1 | redact > "$name/status.txt" || true
 fi
 
 {

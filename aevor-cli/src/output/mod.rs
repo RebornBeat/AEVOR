@@ -22,14 +22,46 @@ impl OutputWriter {
         if self.quiet { return; }
         match self.format {
             OutputFormat::Json => println!("{}", serde_json::to_string_pretty(data).unwrap_or_default()),
-            _ => println!("{:?}", serde_json::to_value(data).unwrap_or_default()),
+            _ => print!("{}", human(&serde_json::to_value(data).unwrap_or_default(), 0)),
         }
+    }
+}
+
+/// `key: value` lines, nested values indented.
+fn human(value: &serde_json::Value, indent: usize) -> String {
+    use serde_json::Value;
+    let pad = " ".repeat(indent);
+    let scalar = |v: &Value| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Null => Some("-".to_string()),
+        Value::Bool(b) => Some(if *b { "yes" } else { "no" }.to_string()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Array(a) if a.is_empty() => Some("none".to_string()),
+        Value::Array(_) | Value::Object(_) => None,
+    };
+    if let Some(text) = scalar(value) {
+        return format!("{pad}{text}\n");
+    }
+    let entry = |label: String, v: &Value| match scalar(v) {
+        Some(text) => format!("{pad}{label} {text}\n"),
+        None => format!("{pad}{label}\n{}", human(v, indent + 2)),
+    };
+    match value {
+        Value::Object(map) => map.iter().map(|(k, v)| entry(format!("{k}:"), v)).collect(),
+        Value::Array(items) => items.iter().map(|v| entry("-".to_string(), v)).collect(),
+        _ => String::new(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_output_is_plain_lines() {
+        let value = serde_json::json!({"a": 1, "b": null, "c": [{"d": "x"}], "e": []});
+        assert_eq!(human(&value, 0), "a: 1\nb: -\nc:\n  -\n    d: x\ne: none\n");
+    }
 
     #[test]
     fn output_format_from_str() {

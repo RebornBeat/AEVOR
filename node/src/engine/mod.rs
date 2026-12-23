@@ -4095,6 +4095,22 @@ impl NodeEngine {
         h.finalize().0 .0
     }
 
+    /// What this node reports about itself to clients.
+    #[must_use]
+    pub fn status_reply(&self) -> aevor_client::transport::NodeStatusReply {
+        aevor_client::transport::NodeStatusReply {
+            chain_id: self.chain_id.0,
+            height: self.height,
+            state_root: hex::encode(self.state.root().0 .0),
+            ledger_digest: hex::encode(self.ledger_digest()),
+            pending_transactions: self.mempool.len() as u64,
+            staked_accounts: self.staked_addresses().len() as u64,
+            rules_version: PROTOCOL_RULES_VERSION,
+            networked: self.networked,
+            tee_platform: aevor_tee::evidence::detect_platform().map(|p| format!("{p:?}")),
+        }
+    }
+
     /// Number of transactions currently pending in the mempool.
     #[must_use]
     pub fn pending_count(&self) -> usize {

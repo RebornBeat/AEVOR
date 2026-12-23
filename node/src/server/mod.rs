@@ -336,7 +336,7 @@ impl NodeServer {
     fn is_read_only(request: &NodeRequest) -> bool {
         matches!(
             request,
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_)
+            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_)
         )
     }
 
@@ -354,6 +354,7 @@ impl NodeServer {
                 Err(e) => NodeResponse::Error(e.to_string()),
             }),
             NodeRequest::ValidatorStatus(addr) => Some(NodeResponse::ValidatorStatus(Self::validator_status_reply(engine, *addr))),
+            NodeRequest::NodeStatus => Some(NodeResponse::NodeStatus(engine.status_reply())),
             NodeRequest::ListValidators => {
                 let list = engine
                     .staked_addresses()
@@ -400,7 +401,7 @@ impl NodeServer {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
-            NodeRequest::Query(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) => {
+            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) => {
                 unreachable!("read-only requests are routed to process_read by is_read_only, never here")
             }
         }

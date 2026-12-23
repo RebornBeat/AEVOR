@@ -85,6 +85,7 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     /// Node lifecycle: start, stop, restart, status, upgrade.
+    #[command(hide = true)]
     Node {
         /// Node subcommand.
         #[command(subcommand)]
@@ -105,12 +106,14 @@ enum Commands {
         cmd: aevor_cli::contract::ContractCommand,
     },
     /// Network administration: subnets, bridges, peers.
+    #[command(hide = true)]
     Network {
         /// Network subcommand.
         #[command(subcommand)]
         cmd: NetworkCommand,
     },
     /// Governance: proposals, voting, delegation.
+    #[command(hide = true)]
     #[command(alias = "gov")]
     Governance {
         /// Governance subcommand.
@@ -130,6 +133,7 @@ enum Commands {
         cmd: KeysCommand,
     },
     /// Configuration management: view, set, validate, export.
+    #[command(hide = true)]
     Config {
         /// Config subcommand.
         #[command(subcommand)]

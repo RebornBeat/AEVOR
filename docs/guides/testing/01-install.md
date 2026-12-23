@@ -15,3 +15,11 @@ You now have `target/debug/aevor-node` (the node) and `target/debug/aevor` (the 
 commands in these guides are run from the repository folder. `cargo clean` frees the disk space afterwards.
 
 Updating to newer code: `git pull`, build again, and delete your node's data folder before restarting.
+
+## What does your machine have?
+
+```bash
+target/debug/aevor tee detect     # which TEE the node would use
+```
+
+`none (simulation)` is fine for testing. A GPU is not used by this version; nothing to set up.
