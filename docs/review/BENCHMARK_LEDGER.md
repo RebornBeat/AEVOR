@@ -1,7 +1,7 @@
 # AEVOR Benchmark Ledger
 
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
-> 2026-08-07. See `33_POU_CONSENSUS_ALIGNMENT.md` §9. New runs wait until the design work there is finished.
+> 2026-08-07. See R-41 in `CHECKLIST.md`. New runs wait for step 11 of its §0.0.
 
 **Purpose.** A single append-only record of every benchmark's *median of N≥5 runs*, with per-configuration spread, so a future session comparing a new run against "prior sessions" has a real distribution to compare against — not a single unlabeled number from an unknown configuration.
 

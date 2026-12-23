@@ -48,7 +48,7 @@
 **Capability e2e**
 - **In-enclave execution → attestation → verification → finality (THE PoU flow, currently absent):** a tx executes inside `aevor-tee::runtime`, produces an attestation, `aevor-tee::attestation` verifies it per-platform, `aevor-consensus` collects attestation to the required weight, and finality proof is produced. This is the flagship e2e that makes "Proof of Uncorruption" real (CHECKLIST §6.4z interconnection #1–#2).
 - Finality: a finalized round produces a real finality proof; an unfinalized round has none; **BLS aggregate finality verifies against the committee key** and does **not degrade as validators join** (distills review §5.4 — promote to a scaling e2e).
-- Security levels are information for dapps: a client sees how many validators have confirmed a transaction, and the level shown never exceeds the real count. They do not affect consensus (`33` D3).
+- Security levels are information for dapps: a client sees how many validators have confirmed a transaction, and the level shown never exceeds the real count. They do not affect consensus (`29` §1.9 D3).
 - Frontier: the Uncorrupted Frontier advances only with attested blocks; corruption detector flags an empty/invalid frontier.
 
 **Security e2e (no loopholes) — the core of PoU**

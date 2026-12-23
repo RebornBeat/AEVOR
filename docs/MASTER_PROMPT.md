@@ -15,29 +15,30 @@ give it access to the repository.
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (sources in `docs/review/33_POU_CONSENSUS_ALIGNMENT.md` §1):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D11 in §1.9):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how many validators have confirmed a transaction.
 >   They never decide what is valid, produced or final. Do not put them in consensus.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
 > - Per-lane quorum verification with certificates; drop and continue, never halt.
-> - A lane needs two thirds of its own platform group, never of all validators. Votes are only for checkpoints
+> - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
+> - A lane needs two thirds of the verifiers drawn from its own platform, never of all validators. Votes are only for checkpoints
 >   (validator set, assignment, state root), never in front of a transaction.
 > - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
-> - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`33` §4, CHECKLIST §17.242). Never compare measurements across platforms.
+> - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
 >
-> **The running node does not yet match this** (`33` §2): its network path is Tendermint voting in
-> lockstep, added by an earlier model as a patch (`33` §8.1). It is to be removed, not extended. The confirmed design is
-> `33` §8, the order of work §5, tests that enforce the old design §10, languages left §11. Benchmarks are broken and must
-> not be run or quoted until that work is done (§9). Check `33` before changing consensus, and say so when something is built but not reachable from a started node.
+> **The running node does not yet match this** (CHECKLIST Part A): its network path is Tendermint voting in
+> lockstep, added by an earlier model as a patch (`29` §1.8). It is to be removed, not extended. The design is `29` §1.5–1.7
+> and the order of work is CHECKLIST §0.0. Benchmarks are broken and must not be run or quoted before step 11 there.
+> Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
 > **Read first, in this order.**
-> 1. `docs/review/33_POU_CONSENSUS_ALIGNMENT.md`, then `29_CANONICAL_DESIGN_RECORD.md`.
-> 2. `docs/review/CHECKLIST.md` §0 — the current list of remaining work. The rest of that file is the dated
->    ledger: search it by identifier (`§17.x`, `WU-nn`, `R-nn`, `C-nn`); do not read it end to end.
-> 3. Your item in `docs/review/34_ITEM_REGISTER.md` and the documents it names. Update its verdict in
->    `tools/item_register.py` when you finish, and rebuild the file.
+> 1. `docs/review/29_CANONICAL_DESIGN_RECORD.md` — the one design document. The code follows it, not the reverse.
+> 2. `docs/review/CHECKLIST.md` §0 — the current list of remaining work, in order. History is in
+>    `CHECKLIST_REVIEW_ARCHIVE.md`: search it by identifier (`§17.x`, `WU-nn`, `C-nn`).
+> 3. Your item in CHECKLIST Part B, the documents it names, and its tests in Part D. Update those rows when you finish.
+>    Do not create another design, status or review document.
 > 4. `README.md`, then the parts of `WHITEPAPER.md` that concern your task.
 > 5. `docs/review/CHANGELOG.md`, newest `MILESTONE` entries first.
 >
@@ -77,9 +78,9 @@ crate and hides the rest. `target/` grows past 15 GB; run `cargo clean` when dis
 
 | Purpose | Files |
 |---|---|
-| Remaining work and history | `docs/review/CHECKLIST.md`, `34_ITEM_REGISTER.md` (status per item), `CHECKLIST_REVIEW_ARCHIVE.md`, `CHANGELOG.md` |
-| Working method | `docs/review/PROMPTS.md`, `31_REVIEW_METHOD_AND_INTERFACE_GAP.md` |
-| Design record | `docs/review/33_POU_CONSENSUS_ALIGNMENT.md`, `29_CANONICAL_DESIGN_RECORD.md`, `WHITEPAPER.md`, `README.md` |
+| Remaining work and history | `docs/review/CHECKLIST.md`; history in `CHECKLIST_REVIEW_ARCHIVE.md` and `CHANGELOG.md` |
+| Working method | this file, `docs/review/31_REVIEW_METHOD_AND_INTERFACE_GAP.md` |
+| Design | `docs/review/29_CANONICAL_DESIGN_RECORD.md`; background in `WHITEPAPER.md`, `README.md` |
 | Document catalogue and coverage | `docs/mainnet/00_…INDEX.md`, `00b_…E2E_COVERAGE.md`, `00c_…ITEM_AUDIT.md` |
 | Invariants and threat model | `docs/guides/part09-security/09.00`, `09.07`, `09.xx` |
 | Consensus and DAGs | `docs/guides/part02-concepts/` (2.01–2.08 are the clearest statement of PoU), `part10-protocol/`, `docs/review/22`–`27` |
@@ -90,4 +91,5 @@ crate and hides the rest. `target/` grows past 15 GB; run `cargo clean` when dis
 | Economics | `Tokenomics.md`, `docs/review/19`–`21` |
 | Benchmarks | `docs/review/10`, `14`–`17`, `23`, `BENCHMARK_LEDGER.md`, `guides/part09-security/ADD10-…` |
 
-Documents in `docs/review/00`–`28` are dated snapshots. Where one disagrees with the code, the code wins.
+Documents in `docs/review/00`–`28` are dated snapshots. Where one disagrees with `29`, `29` wins. Where the code disagrees with `29`,
+the code is wrong and belongs in the checklist.

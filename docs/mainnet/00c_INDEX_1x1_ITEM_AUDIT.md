@@ -16,7 +16,7 @@
 - **1.04 Get testnet tokens (faucet)** — KEEP · FA1 · aevor-faucet is a standalone binary (built); note it's a separate service, wire for testnet.
 - **1.05 Send your first transaction** — KEEP · FA1 · **gated on Subject 2** (external submit path unwired) — co-create doc+code+e2e.
 - **1.06 Check a transaction & its finality** — KEEP · FA1/FA2 · needs the query RPC (Subject 2) + finality (FA2).
-- **1.07 Security levels (Minimal→Full) as a user** — KEEP · FA2 · information for dapps and wallets only (`33` D3); reporting them is CHECKLIST P-2.
+- **1.07 Security levels (Minimal→Full) as a user** — KEEP · FA2 · information for dapps and wallets only (`29` §1.9 D3); reporting them is CHECKLIST P-2.
 - **1.08 Public vs private transactions (what others see)** — MODIFY · FA4 · update to the **five** privacy levels (was implicitly four); the user-facing view of object privacy.
 - **1.09 Fees: when you pay / feeless subnets** — KEEP · FA9/FA8 · fee models wired (mainnet/feeless/flat/public).
 - **1.10 Wallet security best practices** — KEEP · FA1 · keystore tamper-detection, seed protection.

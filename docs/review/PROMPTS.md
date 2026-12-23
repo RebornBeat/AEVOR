@@ -1,5 +1,7 @@
 # AEVOR — The Two Standing Prompts
 
+> **Replaced by [`../MASTER_PROMPT.md`](../MASTER_PROMPT.md).** Kept as history; do not follow the prompts below.
+
 Two prompts, used at different moments. **Prompt A** starts a batch (full `cat`, build the queue).
 **Prompt B** works a single queue item (grep-scoped, no full `cat`).
 

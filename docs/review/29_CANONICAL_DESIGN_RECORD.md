@@ -1,13 +1,10 @@
 # 29 — Canonical Design Record
 
-**The code is the canonical design.** This document states, authoritatively, what
-the finalized implementation establishes — and, explicitly, which earlier design
-statements it **supersedes**. It is the single source to reconcile `README.md`
-(1,370 lines, March) and `WHITEPAPER.md` (~1 MB, March) against, since both predate
-this work and describe decisions since revised by measurement.
+**This is the one design document.** It says what AEVOR is meant to be. Code that differs from it is a task in
+[`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
+the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-Each entry gives the canonical statement, the evidence, and what it replaces.
-Anything not listed here is unchanged from the whitepaper.
+Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
 ---
 
@@ -40,10 +37,9 @@ enforcement at ~zero throughput cost.
 client balance *proofs* remain an opt-in capability at that cost.
 
 ### 1.3 The attestation body binds the producer
-**Canonical.** The signed body is
-`producer ‖ prior_root ‖ new_root ‖ tx_commitment ‖ balance_commitment ‖ rules_version`.
-A lane's claimed producer must equal the attested one, and slashing attributes only
-to the attested producer.
+**Canonical.** The signed body binds the producer, the lane's position (network, height, ledger), the state change, and
+commitments to its transactions, reads, balances, stakes, nonces, contract code, call flow and settled fees. A lane's
+claimed producer must equal the attested one, and slashing attributes only to the attested producer.
 
 **Evidence.** Without this binding, `LaneBlock.producer` was attacker-mutable
 metadata used as the slashing offender: an attacker could submit a deliberately
@@ -60,23 +56,113 @@ per-lane absolute balance deltas apply without contention.
 
 **Defended structurally.** The apply path rejects same-object and same-account
 writes across lanes, so a routing violation becomes a rejected round rather than a
-double-spend. Transfers (payer + payee in different shards) will need a cross-shard
-protocol; out of scope for the fee-only economy.
+double-spend. Transfers work across lanes because the payer's lane debits and the payee is only credited, and
+credits add up in any order (R-11).
 
 ---
 
 ### 1.5 Lanes are independent; agreement is only for checkpoints
-**Canonical (2026-12-23; not built yet).** Each validator has its own chain of lanes. A lane carries the versions it read
-and names the lanes it depends on, is certified by two thirds of its own TEE platform's group, and applies once those
-lanes have been applied. A contract's calls are ordered by its home lane. Validators vote only on checkpoints: validator
-set, assignments and state root. Full rules and security reasoning: `33_POU_CONSENSUS_ALIGNMENT.md` §8.
+**Canonical (2026-12-23). Not built yet.**
 
-**Supersedes.** The Tendermint voting in `node/src/network/rounds.rs`, and any text that makes security levels a
-consensus rule; they are information for dapps.
+| Question | Rule |
+|---|---|
+| Is the work correct? | The TEE evidence says so. No re-execution, no vote. |
+| Could the producer sign two versions of a lane? | Not without breaking its TEE (§1.6). |
+| Who checks the evidence? | Validators on the same TEE platform (§3.6). They also confirm they hold the lane's data (§1.7). |
+| Is 2/3 of all validators needed for a lane? | **No.** Only for a checkpoint. |
+| Who orders a sender's transactions? | The sender's one lane (§1.4). |
+| Who orders calls to a shared contract? | The contract's **home lane**. The sender's lane signs the call and reserves the fee; the home lane runs it. If a call writes contracts with different homes, it runs in the home of the lowest object id (the existing `CrossShard::coordinator` rule) after the others hand their objects over. |
+| When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
+| Why does every node reach the same state? | Each account and object has one writer lane at a time, reads carry versions, credits only add. Lanes that do not depend on each other apply in any order. |
+| What is voted on? | Checkpoints: how far each lane has got, the state root, the validator set, assignments, and each validator's lane key. |
+
+**Cost.** Certifying takes one small signature per verifier per lane, not per transaction, and a producer keeps working
+meanwhile. Total speed is the sum of the validators, not the pace of the slowest. One real limit: a single busy contract
+runs no faster than one validator, unless its storage is split over several objects.
+
+**If a validator goes away,** its senders and contracts wait until a checkpoint moves them; others carry on. If more than a
+third of all validators are away, lanes continue but nothing can be moved. A home lane can delay or reorder calls, as a
+sender's lane can; moving assignments at checkpoints limits it.
+
+### 1.6 One lane per position: the enclave's lane key
+**Canonical (2026-12-23). Not built yet.** This is what makes the consensus hardware-based.
+
+**The problem.** TEE evidence proves the accepted code did the work. It does not prove the producer did it only once. Today a lane is
+signed with the operator's key file, which lives outside the TEE. An operator can start the accepted code twice and get two
+genuine lanes for one position. A search of the older documents found nothing that addresses this.
+
+**The rule.** The enclave creates a **lane key** inside itself when it starts. It never leaves the enclave and is never saved. The
+evidence ties it to the validator and the accepted code. A checkpoint accepts exactly one lane key per validator. The
+enclave remembers its position in memory and signs each position once. A restart or a second copy has a different key,
+so its lanes are refused until a checkpoint accepts that key.
+
+**Changing the key takes two checkpoints.** The first marks the old key as closing, and verifiers approve no more of its lanes. The
+second records the old key's last certified position and accepts the new key from there. With one step, a lane certified just before
+the change could be left out and undone. Moving an absent validator's senders works the same way. T-5 must test lanes certified while
+the first checkpoint is still spreading.
+
+**Why a vote is the wrong tool for this.** Verifiers are drawn, at most 64 per lane, so that checking does not grow with the network.
+A draw cannot also guarantee uniqueness, because two lanes need only some of the drawn verifiers to cheat:
+
+| Share of a platform's validators that cheat | Chance that one draw of 64 can approve two lanes | Chance that every approval of a lane is from a cheater |
+|---|---|---|
+| 20% | up to 0.4% | none in practice |
+| 30% | 15–25% | below 1 in a billion |
+| 33% | about 45% | about 1 in 130 million at worst |
+
+(Calculated for platforms of 100–1,000 validators, 43 approvals of 64.) There is a new draw for every lane, so the first
+column of odds is not acceptable and the second is. With uniqueness in the hardware, the draw only has to contain honest checkers, which
+it does. The number 64 or 65 is not special: it is a constant (`VERIFIERS_PER_LANE`) where one symptom became visible. The present code
+makes it worse by also accepting two thirds of the whole group, which can share no member with the draw. Very small
+groups are weak too: with three verifiers, one cheat is enough (§3.6).
+
+**If a vendor's TEE is broken,** two signed lanes for one position are proof. The lane is frozen, the validator slashed, and the next
+checkpoint settles which one counts; nodes that applied the other rebuild. A dapp that must not trust any hardware waits until 67%
+of validators have confirmed. That is what the security levels are for: the dapp's choice, not a consensus rule.
+
+**The software TEE cannot give this guarantee,** because its operator controls the memory. It follows the same path and rules, and there
+double lanes are only detected and punished. That is why mainnet needs hardware.
+
+**To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
+
+### 1.7 What a certificate means
+Two thirds of the **one** drawn group say: the evidence is valid, and I hold this lane's data. The group is drawn from the producer's
+platform by a seed the producer cannot influence. If drawn validators are away, a further draw replaces them; that is safe once
+§1.6 is in place, and not before.
+
+### 1.8 Why the code has Tendermint voting
+A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
+offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a Tendermint vote on every
+round. That treats the symptom. The causes are that reads carry no versions, lanes do not name what they depend on, and nothing but
+the vote prevents double lanes. §1.5 and §1.6 remove the causes; then the vote goes. **It must not be extended.**
+
+### 1.9 The rules by number
+D1–D11 are quoted by checklist items.
+
+| # | Principle | Source |
+|---|---|---|
+| D1 | Correctness comes from verifying the producer's TEE attestation and code measurement, not from re-execution. Sampled re-execution is an optional backstop. | §1.1; `22` §2–5, §8; guide 02.02 |
+| D2 | A validator's weight counts only if its attestation is for this block, not a repeat, fresh, with a real measurement, and binds the outcome. No verified weight, no finality. | guide 02.02c; `aevor-consensus::pou` |
+| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how many validators have confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
+| D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
+| D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted. | guides 02.04, 02.08 |
+| D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
+| D7 | Each sender belongs to one lane; conflicts are rejected before execution. | §1.4; `22` §7 |
+| D8 | Verification is spread: verifiers drawn from the lane's own platform, two thirds of them certify, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
+| D9 | Pipelining; `prior_root` stops gating admission once reads carry versions. | §2.5; §17.232 |
+| D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
+| D11 | A network is as strong as the weakest platform it accepts. | §3.4 |
+
+
+**Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
+signing (it only proves it afterwards).
 
 ---
 
 ## 2. Scaling
+
+**All figures in this section** come from one core, a software TEE and no accelerator, before the benchmarks broke (R-41). They show
+proportions. They are not AEVOR's speed.
 
 ### 2.1 The governing equation
 ```
@@ -185,6 +271,30 @@ Applied state advances at production rate; finality trails by the pipeline depth
 
 ---
 
+### 2.6 Hardware makes it faster; consensus must not cap it
+The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and accelerators** make each lane faster.
+
+| Hardware | Should give | Today |
+|---|---|---|
+| TEE | No re-execution | Live; never run on real hardware |
+| More cores | Faster lanes | Held back by signatures checked one at a time (R-42) |
+| Faster validator | More work and more fees | Nothing: equal shares and lockstep rounds (P-3, P-10) |
+| GPU | Batches of signature checks, hashing | Interface only (R-12) |
+| CPU crypto instructions | Faster encryption and hashing | The wallet uses them; the node's detection code is not called |
+
+| Other lever | Today |
+|---|---|
+| Many lanes at once | Lost to lockstep: everyone waits for the slowest, at most one round a second (P-3) |
+| Evidence instead of execution | Live, except for lanes with staking or slashing |
+| Next lane before the last is certified | Built (`node/src/pipeline`), not live (P-6) |
+| Each validator checks only some lanes | Live by platform group |
+| Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
+
+**Share of work (P-10):** a validator's share follows the work it had certified since the last checkpoint, up to a limit so that one
+machine cannot take over. The limit is still to be chosen.
+
+---
+
 ## 3. TEE model
 
 ### 3.1 One validator, one TEE, five supported platforms
@@ -196,16 +306,14 @@ the VCEK); TrustZone PSA token (ES256 `COSE_Sign1` + PSA claims); Keystone
 (device→SM→enclave Ed25519 chain, `verify_strict`).
 
 ### 3.2 Producing requires hardware; verifying requires only public keys
-**Canonical.** This asymmetry is deliberate and is what lets any validator — even
-one with no TEE — verify any platform's evidence in O(1). Forgery is prevented
+**Canonical.** This asymmetry is deliberate: checking evidence takes only public keys and is O(1). In the
+network, checking a lane is still *assigned* only to validators on the lane's own platform (§3.6). Forgery is prevented
 because each format chains to a vendor root the network **pins as configuration**
 (`TeeTrustRoots`), never carried inside the evidence. Platforms whose root is
 configuration (TrustZone, Keystone) **fail closed** when it is absent.
 
 ### 3.3 Replay is prevented by binding
-**Canonical.** Evidence binds the attestation body as its `user_data`, and every
-block has a different body; `prior_root` must equal the round base. Old evidence
-cannot validate a new block.
+**Canonical.** Evidence binds the attestation body, which includes the lane's position on the chain. An old lane cannot be used again.
 
 ### 3.4 Mixed-platform networks are a genesis policy choice
 **Canonical.** `CodeRegistry` is platform-scoped, so a network chooses its exposure
@@ -217,104 +325,37 @@ platform it accepts. This should be an explicit genesis decision, not a default.
 economic rules, so under real TEE it subsumes `PROTOCOL_RULES_VERSION` (retained as
 a coarse interim pin and a human-readable tag).
 
+### 3.6 How one TEE type accepts another's work
+
+A validator never has to understand a different vendor's TEE.
+
+1. **Same platform checks same platform.** A lane is checked only by validators declared on the lane's own
+   platform (§17.242), against that vendor's root keys and that platform's accepted code.
+2. **They sign the verdict.** Enough matching signatures from that group form a certificate: two thirds of those
+   drawn (§17.230).
+3. **Everyone else checks the certificate.** It is ordinary signatures, the same for every platform. This is the
+   bridge between platforms (§17.235).
+
+**Versions need not align.** Measurements of different platforms are never compared. Each platform has its own
+list of accepted code, which may hold several versions during an upgrade (§17.138 part 4), and a minimum
+security version shuts out vulnerable ones (guide 06.09). What must match everywhere is the *result*, and it
+does because every platform runs the same canonical bytecode (guide 02.07).
+
+`12`, `27`, `28` §2.1 and `29` §3.2 say anyone *can* check any platform's evidence with public keys. That is
+true of the mathematics. §17.242 decides who *is assigned* to: otherwise every validator would have to carry
+and update every vendor's roots, code lists and version rules.
+
+**The cost:** the certificate is only as strong as the platform's group, so a platform needs at least two
+validators (§17.245), and more are safer.
+
+The software TEE is one of these platforms, for machines without hardware. It takes exactly the same path.
+
 ---
 
-## 4. Engine modes (production-first defaults)
+## 4. Engine modes
 
 | axis | default | alternative |
 |---|---|---|
-| state | **Monolithic** (full state — proven) | `Sharded { shard_id, assignment }` |
-| transport | **`ValidatorNetwork::bind`** (real TCP) | `LocalNetwork` (tests only) |
-| attestation | **real hardware evidence** when a TEE is present | simulation signature off-hardware |
-
-In every case production is the default and the test/simulation path is the
-explicit exception.
-
----
-
-## 5. Verification baseline
-
-| gate | count |
-|---|---|
-| library tests (9 crates) | 940 |
-| end-to-end consensus | 40 |
-| TEE attestation | 144 |
-| named security invariants | 7/7 |
-| clippy (node, aevor-tee) | 0 warnings |
-
-Throughput baseline (single-core sandbox; economics are deterministic and must not
-move between runs): PRODUCE ~11.4–11.9k tx/s, VERIFY ~1.0–1.1M tx/s, base fee 990,
-fee/tx 485,000 nano, validator reward = sender debit (conservation).
-
-`test_aevor.sh` is the canonical pre-release gate and exits non-zero on any failure.
-
----
-
-## 6. Reconciliation checklist for the narrative documents
-
-For `WHITEPAPER.md` and `README.md`, in order:
-
-1. **Corruption detection** — replace any re-execution framing with §1.1.
-2. **State/balances** — replace Merkle-balance framing with §1.2.
-3. **Attestation contents** — add the producer binding, §1.3.
-4. **Multi-lane** — state sender-sharding and the structural conflict rejections, §1.4.
-5. **Scaling** — replace throughput claims with the measured basis in §2.1–2.4;
-   state plainly that sharding removes the state ceiling rather than multiplying
-   production.
-6. **TEE** — five platforms as options with real formats, the produce/verify
-   asymmetry, pinned roots as configuration, fail-closed behaviour, and mixed-network
-   policy (§3).
-7. **Modes and defaults** — §4, emphasising production-first.
-8. **Performance specifications** — replace unmeasured figures with §5, labelling
-   projections as projections.
-9. **Getting started / CLI** — verify every command against the actual binary before
-   publishing; the March text describes flags that may not exist.
-
-Items 1–8 are content corrections traceable to measurements in docs 21–28. Item 9
-requires an audit pass against the CLI surface.
-
-### Progress on this checklist
-
-**Done:**
-- `README.md` **Performance Specifications** rewritten against §2: the governing
-  equation, measured production/verification/finality, per-lane independence,
-  sharding measurements, and projections **labelled as projections** rather than
-  presented as measured results.
-- `README.md` gained an **About the figures** section pointing here as the
-  authoritative record.
-
-**Also done since:**
-- **CLI reconciled.** The README's Getting Started described commands that **do not
-  exist** (`aevor init`, `aevor deploy`, `aevor test`, `aevor create-subnet`,
-  `aevor benchmark`). Replaced with the real surface — `node`, `validator`,
-  `network`, `governance`, `tee`, `keys`, `config`, `status` — plus build steps, the
-  verification gate, and the engine-mode defaults. Remaining aspirational developer
-  tooling is explicitly labelled as roadmap rather than presented as available.
-- **False "measured" claims removed.** All ten README passages carrying *"measured on
-  reference hardware"* for unvalidated figures now read as design targets pending
-  re-validation. Four equivalent whitepaper claims ("Reference hardware has
-  demonstrated 1.2–1.4M tx/s …") given the same treatment.
-- **Node Operations Guide** written (doc 30): node roles with measured work profiles,
-  validator lifecycle, per-platform TEE bring-up and failure modes, configuration
-  reference, operating expectations and alerting, and known operational gaps.
-
-**Outstanding — flagged, not silently left:**
-- Ten further passages in `README.md` carry *"measured on reference hardware"* for
-  figures that have **not** been re-validated (bridge performance, TEE overhead
-  ratios, per-platform characteristics, security-level timings, frontier metrics).
-  The provenance note now scopes them as design targets pending audit; each needs
-  either a measurement or removal.
-- `WHITEPAPER.md` — **first pass done.** A *Canonical Implementation Notes* section
-  now sits immediately before the Table of Contents, stating what the implementation
-  confirms, the five decisions measurement refined (§1.1–1.4, §2.2), the measured
-  performance baseline, and an explicit scope note that later performance figures are
-  design targets pending audit rather than verified results. The executive summary's
-  "measured 200,000 tx/s sustained / 1,000,000 burst" claim is replaced with the
-  governing equation plus the actual measured per-lane and verification numbers.
-  A useful finding from this pass: the whitepaper's **pre-execution conflict
-  rejection** framing (no speculative execution, no state unwinding) is *correct* and
-  matches the implementation — it needed no change. Remaining: per-section figure
-  audit in the deeper performance chapters (e.g. the 1.2–1.4M burst claims), which is
-  staged rather than attempted in one pass, since a partial rewrite of a document
-  that size risks internal inconsistency.
-- CLI/`Getting Started` commands need verification against the actual binary surface.
+| state | **Monolithic** (full state) | `Sharded { shard_id, assignment }` (library only) |
+| transport | encrypted validator links over TCP | `LocalNetwork` (tests only) |
+| attestation | hardware evidence when a TEE is present | software TEE, refused on mainnet |
