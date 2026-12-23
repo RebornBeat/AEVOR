@@ -226,7 +226,7 @@ impl NodeOrchestrator {
             genesis.genesis_validators = self.config.genesis_validators.clone();
         }
         if !self.config.genesis_allocations.is_empty() {
-            genesis.allocations = self.config.genesis_allocations.clone();
+            genesis.allocations.clone_from(&self.config.genesis_allocations);
         }
         // Without a shared validator list each node would mint its own supply.
         if !self.config.peers.is_empty() && genesis.genesis_validators.is_empty() {

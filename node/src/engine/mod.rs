@@ -4864,14 +4864,14 @@ impl NodeEngine {
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
         self.record_tx_heights(&applied.tx_senders); // §17.197: real, single-node inclusion tracking
         self.record_tx_heights(&transfers.accepted);
-        let staked: Vec<(Hash256, Address)> = staking_results
+        let staking_included: Vec<(Hash256, Address)> = staking_results
             .iter()
             .filter_map(|(hash, result)| match result {
                 StakingTxResult::Accepted { addr, .. } => Some((*hash, *addr)),
                 _ => None,
             })
             .collect();
-        self.record_tx_heights(&staked);
+        self.record_tx_heights(&staking_included);
         let state_root = self.state.root();
 
         let mut txh = Blake3Hasher::new();
@@ -5745,20 +5745,6 @@ impl NodeEngine {
     /// Propagates the same lane-validation errors as [`apply_lane_round`] for
     /// the assigned slice.
     #[allow(clippy::needless_pass_by_value)] // a round semantically consumes its lanes
-    /// Apply the OTHER validators' lanes of a macro-DAG round to this validator's
-    /// state, which already has its OWN lane applied (from
-    /// [`Self::produce_attested_batch`]). `round_base` is the state root *before*
-    /// this validator produced its own lane — the common base every lane forked
-    /// from. Each foreign lane is verified, checked for cross-lane conflicts
-    /// against this validator's own lane and each other (the double-spend
-    /// defenses), and applied. Because all lanes touch disjoint objects/accounts,
-    /// the resulting state root is identical on every validator regardless of which
-    /// lane was its own — the round converges. Does not advance block height (the
-    /// producer's own `produce_attested_batch` already advanced it for this round).
-    ///
-    /// # Errors
-    /// Rejects a foreign lane with an invalid attestation, a wrong fork point, a
-    /// balance delta not matching its commitment, or a cross-lane conflict.
     #[allow(clippy::too_many_lines)] // one linear sequence of round admission checks, same shape as apply_lane_round
 
     /// The per-lane admission check sequence for a foreign lane — EVERY
@@ -6191,7 +6177,7 @@ impl NodeEngine {
         commitment_lanes.push(own.clone());
         let lane_set_commitment = Self::lane_set_commitment(&commitment_lanes);
 
-        let mut retained: Vec<LaneBlock> = foreign
+        let retained: Vec<LaneBlock> = foreign
             .into_iter()
             .filter(|l| !my_negative_commitments.contains(&l.attestation.tx_commitment))
             .collect();
@@ -6278,6 +6264,20 @@ impl NodeEngine {
         Ok(())
     }
 
+    /// Apply the OTHER validators' lanes of a macro-DAG round to this validator's
+    /// state, which already has its OWN lane applied (from
+    /// [`Self::produce_attested_batch`]). `round_base` is the state root *before*
+    /// this validator produced its own lane — the common base every lane forked
+    /// from. Each foreign lane is verified, checked for cross-lane conflicts
+    /// against this validator's own lane and each other (the double-spend
+    /// defenses), and applied. Because all lanes touch disjoint objects/accounts,
+    /// the resulting state root is identical on every validator regardless of which
+    /// lane was its own — the round converges. Does not advance block height (the
+    /// producer's own `produce_attested_batch` already advanced it for this round).
+    ///
+    /// # Errors
+    /// Rejects a foreign lane with an invalid attestation, a wrong fork point, a
+    /// balance delta not matching its commitment, or a cross-lane conflict.
     pub fn apply_foreign_lanes(
         &mut self,
         round_base: [u8; 32],

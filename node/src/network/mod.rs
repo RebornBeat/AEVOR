@@ -309,7 +309,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         let Some(own) = self.journal.history.back().cloned() else { return Ok(RoundProgress::Waiting(self.peers.len())) };
         let have = self.inbox.get(&own.round).map_or(0, std::collections::HashMap::len);
         if have < self.peers.len() {
-            if self.ticks % REBROADCAST_TICKS == 0 {
+            if self.ticks.is_multiple_of(REBROADCAST_TICKS) {
                 self.send(&own, false);
             }
             return Ok(RoundProgress::Waiting(self.peers.len() - have));
@@ -417,7 +417,7 @@ impl ValidatorNetwork {
                     }
                     Ok(RoundProgress::Waiting(missing)) => {
                         waiting_ticks += 1;
-                        if waiting_ticks % 100 == 0 {
+                        if waiting_ticks.is_multiple_of(100) {
                             tracing::warn!(missing, "round is waiting for validators that have not sent their lane");
                         }
                     }
