@@ -69,7 +69,8 @@ They have **not** been reproduced on two real machines yet.
 - ☑ **R-09 CLI stubs.** `config`, `node start|status`, `network status`, `status *`, `tee
   detect|status|attest` work. ☐ Unimplemented and hidden: `governance` (no on-chain governance exists),
   `network subnet-create|bridge|peers`; `node stop|restart|upgrade` and `tee configure` say why not.
-- ☐ **R-10 Validator registration is node-local** (RPC or genesis only, no `Register` transaction).
+- ◐ **R-10 Validator set.** Changed by `validator_changes` in every node's config, and full nodes by
+  `followers`. ☐ No on-chain registration transaction; RPC `register` stays node-local.
 - ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. The faucet was a stub that served
   nothing; it now sends transfers (tested against a solo node).
 - ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
@@ -104,8 +105,8 @@ They have **not** been reproduced on two real machines yet.
 - ☑ Master onboarding prompt: `docs/MASTER_PROMPT.md`
 - ☐ Two-machine and mixed-hardware network test (testers)
 - ☐ Guides for full, archive, light, REST/gRPC users and macOS/Windows, once each path is verified
-- ☐ `cargo clippy` and `test_aevor.sh` not run since these fixes
-- ☐ CI that runs `test_aevor.sh`; `CHECKSUMS.txt` is from 2026-09-08 and predates MILESTONE 112–113
+- ☑ `test_aevor.sh` passes all 80 gates (2026-12-23)
+- ◐ CI runs the workspace tests, not `test_aevor.sh`, and has not been observed running; `CHECKSUMS.txt` is from 2026-09-08 and predates MILESTONE 112–113
 - ☐ Older docs claim "no known bugs" (§17.234) and predate R-01…R-16; reconcile with this list
 
 ---
