@@ -114,8 +114,10 @@ pub trait StorageBackend: Send + Sync {
 /// - **Damage is never hidden:** a group that had already been forced to disk
 ///   and is unreadable stops the start with an error (`29` §4.2), and every
 ///   value is checked when it is read.
-/// - **Compaction** ([`compact`](LogBackend::compact)) rewrites the log with
-///   only live values, off the write path.
+/// - **Compaction**: once most of the file is outdated, a thread of its own
+///   copies the live values into a new file while reading and writing go on. The
+///   next [`flush`](StorageBackend::flush) adds what changed meanwhile and
+///   changes over.
 ///
 /// Format (little-endian): the file starts with [`FILE_MARK`]. A group is
 /// `[GROUP_MARK][synced: u64][length: u64][crc of these and the position: u32]
@@ -136,6 +138,26 @@ pub struct LogBackend {
     /// Set when the file may hold something this node did not intend. Nothing
     /// more is written then.
     broken: bool,
+    /// Bytes of keys and values that are not outdated.
+    live: u64,
+    /// A new file being written in the background.
+    rewriting: Option<Rewriting>,
+    /// No new file is begun before this one has grown to here.
+    rewrite_from: u64,
+}
+
+struct Rewriting {
+    thread: std::thread::JoinHandle<StorageResult<Rewritten>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Keys written or deleted since it began.
+    changed: std::collections::HashSet<Vec<u8>>,
+}
+
+/// A new file with everything that was live when it was begun.
+struct Rewritten {
+    file: std::fs::File,
+    index: std::collections::HashMap<Vec<u8>, ValueLoc>,
+    end: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +181,8 @@ const GROUP_MARK: [u8; 4] = [0xAE, 0x47, 0x52, 0x50];
 const GROUP_HEAD: usize = 4 + 8 + 8 + 4;
 /// Live bytes per group when the log is rewritten.
 const COMPACT_GROUP_BYTES: usize = 4 * 1024 * 1024;
+/// Files below this size are not worth rewriting.
+const REWRITE_FROM_BYTES: u64 = 64 * 1024 * 1024;
 
 fn backend_err(e: &std::io::Error) -> crate::StorageError {
     crate::StorageError::BackendError(e.to_string())
@@ -384,7 +408,20 @@ impl LogBackend {
         }
         writer.sync_all().map_err(|e| backend_err(&e))?;
         sync_folder_of(&path)?;
-        Ok(Self { path, writer, reader, index, write_offset: good, synced: good, marked: good, broken: false })
+        let live = index.iter().map(|(key, loc)| key.len() as u64 + u64::from(loc.len)).sum();
+        Ok(Self {
+            path,
+            writer,
+            reader,
+            index,
+            write_offset: good,
+            synced: good,
+            marked: good,
+            broken: false,
+            live,
+            rewriting: None,
+            rewrite_from: REWRITE_FROM_BYTES,
+        })
     }
 
     /// Read all groups in order into `index`, one at a time. Returns where the
@@ -458,43 +495,92 @@ impl LogBackend {
             return Err(backend_err(&e));
         }
         self.write_offset += group.bytes.len() as u64;
+        for (key, new) in &group.changes {
+            let size = |loc: &ValueLoc| key.len() as u64 + u64::from(loc.len);
+            self.live = self.live.saturating_sub(self.index.get(key).map_or(0, size)) + new.as_ref().map_or(0, size);
+        }
+        if let Some(rewriting) = &mut self.rewriting {
+            rewriting.changed.extend(group.changes.iter().map(|(key, _)| key.clone()));
+        }
         Self::remember(&mut self.index, group.changes);
         Ok(())
     }
 
-    /// Rewrite the log with only live values, reclaiming space from overwrites
-    /// and tombstones. Off the write path. The old file stays in use until the
-    /// new one is complete and on disk.
+    /// Rewrite the log with only live values and wait for it. The node lets it
+    /// happen in the background instead. The old file stays in use until the new
+    /// one is complete and on disk.
     ///
     /// # Errors
     /// Returns a backend error if a live value cannot be read, or the new file
     /// cannot be written, renamed or opened.
     pub fn compact(&mut self) -> StorageResult<()> {
-        use std::io::Write;
-        let tmp = self.path.with_extension("compact");
-        {
-            let mut file = std::fs::File::create(&tmp).map_err(|e| backend_err(&e))?;
-            file.write_all(FILE_MARK).map_err(|e| backend_err(&e))?;
-            let mut at = FILE_MARK.len() as u64;
-            let mut live = self.index.iter().peekable();
+        if self.rewriting.is_none() {
+            self.begin_rewrite()?;
+        }
+        self.change_over()
+    }
+
+    fn begin_rewrite(&mut self) -> StorageResult<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let live: Vec<(Vec<u8>, ValueLoc)> = self.index.iter().map(|(key, loc)| (key.clone(), *loc)).collect();
+        let reader = self.reader.try_clone().map_err(|e| backend_err(&e))?;
+        let path = self.path.with_extension("compact");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let work = move || {
+            let mut new = Rewritten::create(&path, live.len())?;
+            let mut live = live.into_iter().peekable();
             while live.peek().is_some() {
+                if stopped.load(Ordering::Relaxed) {
+                    return Err(crate::StorageError::BackendError("stopped".into()));
+                }
                 let (mut part, mut bytes) = (Vec::new(), 0);
                 while let Some((key, loc)) = live.next_if(|_| bytes < COMPACT_GROUP_BYTES) {
-                    let value = read_value(&self.reader, *loc)?;
+                    let value = read_value(&reader, loc)?;
                     bytes += key.len() + value.len();
-                    part.push((key.as_slice(), value));
+                    part.push((key, Some(value)));
                 }
-                let group = Group::new(at, 0, part.iter().map(|(k, v)| (*k, Some(v.as_slice()))))?;
-                file.write_all(&group.bytes).map_err(|e| backend_err(&e))?;
-                at += group.bytes.len() as u64;
+                new.append(&part)?;
             }
-            file.sync_all().map_err(|e| backend_err(&e))?;
+            new.file.sync_all().map_err(|e| backend_err(&e))?;
+            Ok(new)
+        };
+        let thread = std::thread::Builder::new().name("log-rewrite".into()).spawn(work).map_err(|e| backend_err(&e))?;
+        self.rewriting = Some(Rewriting { thread, stop, changed: std::collections::HashSet::new() });
+        Ok(())
+    }
+
+    /// Wait for the new file, add what has changed since it was begun, and use it
+    /// from now on.
+    fn change_over(&mut self) -> StorageResult<()> {
+        let Some(Rewriting { thread, changed, .. }) = self.rewriting.take() else { return Ok(()) };
+        // If anything goes wrong the old file goes on; a new attempt waits.
+        self.rewrite_from = self.write_offset.saturating_mul(2);
+        let mut new =
+            thread.join().map_err(|_| crate::StorageError::BackendError("rewriting the log failed".into()))??;
+        let mut changed = changed.into_iter().peekable();
+        while changed.peek().is_some() {
+            let (mut part, mut bytes) = (Vec::new(), 0);
+            while let Some(key) = changed.next_if(|_| bytes < COMPACT_GROUP_BYTES) {
+                let value = self.index.get(&key).map(|loc| read_value(&self.reader, *loc)).transpose()?;
+                bytes += key.len() + value.as_ref().map_or(0, Vec::len);
+                part.push((key, value));
+            }
+            new.append(&part)?;
         }
-        std::fs::rename(&tmp, &self.path).map_err(|e| backend_err(&e))?;
-        // From here on this handle still writes to the old, removed file.
+        new.file.sync_all().map_err(|e| backend_err(&e))?;
+        std::fs::rename(self.path.with_extension("compact"), &self.path).map_err(|e| backend_err(&e))?;
+        // From here on the old handles belong to the old, removed file.
         self.broken = true;
         sync_folder_of(&self.path)?;
-        *self = Self::open(BackendConfig { path: self.path.clone(), ..BackendConfig::default() })?;
+        self.reader = std::fs::File::open(&self.path).map_err(|e| backend_err(&e))?;
+        self.writer = new.file;
+        self.index = new.index;
+        (self.write_offset, self.synced) = (new.end, new.end);
+        // Not marked yet: the next flush notes that all of this is on disk.
+        self.marked = 0;
+        self.rewrite_from = REWRITE_FROM_BYTES;
+        self.broken = false;
         Ok(())
     }
 
@@ -508,6 +594,35 @@ impl LogBackend {
     #[must_use]
     pub fn path(&self) -> &std::path::Path {
         &self.path
+    }
+}
+
+impl Rewritten {
+    fn create(path: &std::path::Path, keys: usize) -> StorageResult<Self> {
+        use std::io::Write;
+        // What an interrupted attempt left there is of no use.
+        std::fs::File::create(path).map_err(|e| backend_err(&e))?;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).map_err(|e| backend_err(&e))?;
+        file.write_all(FILE_MARK).map_err(|e| backend_err(&e))?;
+        Ok(Self { file, index: std::collections::HashMap::with_capacity(keys), end: FILE_MARK.len() as u64 })
+    }
+
+    fn append(&mut self, part: &[(Vec<u8>, Option<Vec<u8>>)]) -> StorageResult<()> {
+        use std::io::Write;
+        let group = Group::new(self.end, 0, part.iter().map(|(k, v)| (k.as_slice(), v.as_deref())))?;
+        self.file.write_all(&group.bytes).map_err(|e| backend_err(&e))?;
+        self.end += group.bytes.len() as u64;
+        LogBackend::remember(&mut self.index, group.changes);
+        Ok(())
+    }
+}
+
+impl Drop for LogBackend {
+    fn drop(&mut self) {
+        if let Some(rewriting) = self.rewriting.take() {
+            rewriting.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = rewriting.thread.join();
+        }
     }
 }
 
@@ -533,6 +648,16 @@ impl StorageBackend for LogBackend {
     }
 
     fn flush(&mut self) -> StorageResult<()> {
+        if self.rewriting.as_ref().is_some_and(|r| r.thread.is_finished()) {
+            // The old file is as good as before if this fails. Only when it was
+            // already replaced is this node unable to go on.
+            let result = self.change_over();
+            if self.broken {
+                return result;
+            }
+        } else if self.rewriting.is_none() && self.write_offset > self.rewrite_from.max(self.live.saturating_mul(2)) {
+            let _ = self.begin_rewrite();
+        }
         if self.marked == self.write_offset {
             return Ok(());
         }
@@ -945,5 +1070,52 @@ mod tests {
         b.flush().unwrap();
         // data still accessible after flush
         assert_eq!(b.get(&key(1)).unwrap(), Some(val(1)));
+    }
+
+    /// Writing goes on while the file is rewritten, and nothing of it is lost.
+    #[test]
+    fn the_file_is_rewritten_in_the_background() {
+        let cfg = temp_cfg("background");
+        let key = |n: u32| StorageKey(n.to_le_bytes().to_vec());
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        b.rewrite_from = 200_000;
+        let mut model = std::collections::BTreeMap::new();
+        let size = |b: &LogBackend| std::fs::metadata(b.path()).unwrap().len();
+        let (mut largest, mut rewritten) = (0, 0);
+        for round in 0..4_000u32 {
+            let mut batch = Vec::new();
+            for i in 0..10 {
+                let n = (round * 7 + i * 13) % 500;
+                let value = (i != 3).then(|| vec![round.to_le_bytes()[0]; 40 + (n % 9) as usize]);
+                match &value {
+                    Some(value) => drop(model.insert(n, value.clone())),
+                    None => drop(model.remove(&n)),
+                }
+                batch.push((key(n), value.map(StorageValue)));
+            }
+            b.write_batch(batch).unwrap();
+            let before = size(&b);
+            b.flush().unwrap();
+            if size(&b) < before {
+                rewritten += 1;
+                b.rewrite_from = 200_000;
+            }
+            largest = largest.max(size(&b));
+        }
+        assert!(rewritten >= 2, "{rewritten}");
+        assert!(largest < 4_000 * 600 / 2, "{largest} bytes for {} live", b.live);
+        let real: u64 = b.index.iter().map(|(k, loc)| k.len() as u64 + u64::from(loc.len)).sum();
+        assert_eq!(b.live, real);
+        // Stopped in the middle of another attempt, it opens with everything.
+        b.begin_rewrite().unwrap();
+        b.put(key(9_999), StorageValue(vec![1])).unwrap();
+        model.insert(9_999, vec![1]);
+        b.flush().unwrap();
+        drop(b);
+        let b = LogBackend::open(cfg).unwrap();
+        assert_eq!(b.entry_count(), model.len());
+        for (n, value) in model {
+            assert_eq!(b.get(&key(n)).unwrap(), Some(StorageValue(value)), "{n}");
+        }
     }
 }
