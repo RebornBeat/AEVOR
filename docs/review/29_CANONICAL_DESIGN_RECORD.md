@@ -96,7 +96,7 @@ use an object as soon as they had seen it handed over, 106.) A loan not made wit
 **Calls wait in the partition, not at the validator.** When a home lane names another lane, the calls in it that are addressed to its partitions join a queue that is part of those partitions' state. So a new home finds the queue as the old one left it.
 
 **Nobody can jump the queue (O-1).** A home's operator could otherwise read a call and put its own in front.
-- A transaction is encrypted to the enclave of the sender's home; a call passed on is encrypted again to the contract's home. The operator sees sender, fee limit and where it goes, not what it does. It is published once it has run. If the enclave restarted meanwhile and cannot read it, it is refused and refunded.
+- A transaction is encrypted to the enclave of the sender's home; a call passed on is encrypted again to the contract's home. The operator sees sender, fee limit and where it goes, not what it does. A public one is published once it has run; a private one stays encrypted (§6.3). If the enclave restarted meanwhile and cannot read it, it is refused and refunded.
 - The accepted code decides the order. In a lane that is full: highest signed price, then arrival.
 - **Holding back is noticed.** A user may give a transaction to any validator, which lists its hash in its own lane. An enclave that names that lane must include the transaction or state a valid reason. If one is still missing two checkpoints later, the home loses the partition. No further penalty, since a bad connection looks the same.
 
@@ -508,40 +508,66 @@ old key gains nothing.
 ---
 
 ## 6. Privacy
-> **☐ REOPENED 2026-12-23, waiting for the owner.** This section changed the original design without saying so (§9.2). The original stands until the owner decides: `WHITEPAPER` §5, guides 02.06 and 02.06b, and the whitepaper of June 2025. Build nothing from the text below.
->
-> | | Original | What this section made of it |
-> |---|---|---|
-> | Mixing | Per object **and** per transaction; one transaction may use several levels | Not mentioned |
-> | Public and private work | Run side by side in the same system on **public and private pathways**, which meet only when a transaction needs both | Left out |
-> | Contracts | Public; protected (public code, private state); private; **hybrid** (several levels) | Left out |
-> | Protected | Existence and shape visible, chosen fields shown to chosen parties. The level below Private | "Private, plus proofs": above Private |
-> | Private | Owner **and people the owner allows** can read | Owner and own contracts only |
-> | Confidential | Nobody reads it, not even the validator; used only inside an enclave | Private, plus hiding who used it and when |
-> | Secret-shared | Two kinds: built into objects, and any computation an application defines | Sums only, the second kind "not promised" |
-> | Price | Public 1, Protected 2, Private 4, Confidential 8, Secret-shared 16 | Left out |
-> | Subnets | May demand a lowest level | Cannot work while everything but Public is refused |
-> | When | Main feature | Last step (13) |
->
-> Agrees with the original: a level that cannot be kept leads to refusal, never to silent publication. So the refusal in the code (`90e201e`) is a **temporary guard**, not the design.
+**Canonical (original design, restored and reviewed 2026-12-23).** Sources: `WHITEPAPER` §5, guides 02.06 and 02.06b, the whitepapers of April and June 2025, `LAUNCH_GUIDE` 1.1. What the review added is marked **+**.
 
-**Final review, F-8 (reopened).** A level is offered only when it is enforced. Until then a transaction or object asking for it is **refused**, not published.
+### 6.1 What it is
+Privacy belongs to each **object** and to each **transaction**: what a transaction carries and what a dapp stores. The owner chooses. One transaction may use objects of several levels.
 
-| Level | What it promises | When |
-|---|---|---|
-| Public | Nothing hidden | Now |
-| Private | Contents encrypted everywhere outside an enclave. Read only by the owner, or by a contract acting on its own objects | First, after P-15 |
-| Protected | Private, plus proofs about it without showing it: amounts with the existing range proofs, or chosen people may read | Second |
-| Confidential | Private, and it is not visible who used it or when | Third; needs work on network traffic |
-| Secret-shared | No single enclave ever holds the whole | Last; the protocols do not exist |
+| Level | Who can read it | What anyone can see | Price of the work |
+|---|---|---|---|
+| Public | Anyone | Everything | 1 |
+| Protected | Chosen parts, for chosen people | That it exists, its shape, and its public parts | 2 |
+| Private | The owner and people the owner allows | That it exists | 4 |
+| Confidential | Nobody. Only code inside an enclave uses it | That it exists. Its use is disguised as far as the chosen strength goes | 8 |
+| Secret-shared | Nobody, and no single enclave ever holds the whole | That it exists, and its parties | 16 |
 
-- **What is read stays private.** Everything a transaction writes takes the highest level it has read. Only the owner can release something to a lower one, explicitly.
-- **Keys.** Each private object has its own key, encrypted to its owner and to its home enclave. When a partition moves, the old enclave passes the keys on. For the case that it is gone, the key is also split among several
-  enclaves, on more than one platform where possible. Rejected: one shared key for the whole network, because then a single broken enclave opens everything.
-- **The protocol (O-9).** Object keys are encrypted under the partition's key, which only the home enclave holds. The partition key is split with the existing Shamir code among 16 enclaves on at least two platforms, 11 needed. They give their shares only to the lane key that a checkpoint names as the new home. The new home makes a new partition key and re-encrypts as objects are used.
-- **Confidential:** all requests to a home have the same size and are run in groups at fixed times; changes are published in the same number per group, some of them empty. This hides who used what, not that something happened.
-- **Secret-shared:** first version for sums only (votes, sealed totals), which `aevor-zk` can do. General computing among several parties is not promised.
-- **On networks with the software TEE** the levels can be tried out but protect nothing, and the API says so.
+**Contracts** have the same choice: public; protected (public code, private state); private (code and state); or **hybrid**, with objects of several levels.
+**A subnet** may demand a lowest level. **A level that cannot be kept leads to refusal,** never to silent publication.
+**Two kinds of joint computing:** secret-shared objects, built in; and computing that an application defines itself, with its own participants.
+
+### 6.2 Public and private work side by side
+Every lane has **two pathways**, a public and a private one, which run at the same time inside the same enclave. There are no private lanes or private validators: a transaction that needs both levels would then always have to cross lanes.
+
+| Transaction touches | Pathway |
+|---|---|
+| Only public objects | Public: runs directly |
+| Anything above Public | Private: decrypt, check who may read, run, encrypt again |
+| Both (hybrid) | Private. It meets the public pathway only at the public objects it shares with other transactions, in the lane's order |
+
+Public work is faster because it skips those extra steps, not because it avoids the TEE: all lanes run in the TEE (§1.6).
+**+ A lane never waits for private work.** What is unfinished when the lane is closed is left out and goes into a later one. Otherwise one long private transaction would hold up every public one. Nothing signed is undone (§1.11).
+
+### 6.3 How it is kept
+Five levels for the user need only **three mechanisms**:
+
+| Mechanism | For |
+|---|---|
+| Encryption, with a list of who may read, applied by the enclave | Protected (per part), Private, Confidential (empty list) |
+| Disguising use: sizes, timing, access patterns. Strength adjustable | Confidential, Secret-shared |
+| Splitting among several enclaves, with the parties and the number needed | Secret-shared |
+
+- **Everyone stores the encrypted form,** and the state root covers that. The evidence proves that the accepted code produced it.
+- **What is read stays private.** What a transaction writes takes the highest level it has read. **+ And only people who may read everything it has read may read the result.** The level alone is not enough: a contract could copy your private object into *its author's* private object. Same level, and the author can read it.
+- **Releasing.** Only the owner may lower a level or show something, or a rule the owner fixed beforehand: at a time, on an event, after a vote (an auction opens its bids). Never the contract by itself.
+- **A private transaction stays encrypted after it has run.** Published are its sender, fee, whether it succeeded, the objects it names, and the encrypted changes. **+** For Confidential, the fee and sizes are rounded up, since the exact gas used can betray what was inside.
+- **+ Private balances.** Every node must still see that no money was made (§1.7). The amount is hidden behind a commitment whose sums can be checked, with the existing range proof. ☐ Open (O-13): these commitments are not safe against quantum computers, which could forge an amount, though not read it.
+- **Keys.** Each partition has a key that only its home enclave holds; each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
+- **If the home is lost.** The partition key is split among 16 enclaves on at least two platforms, 11 needed. They give their parts only to the lane key a checkpoint names as the new home, which makes a new partition key. Rejected: one key for the whole network, because one broken enclave would open everything.
+- **Limits, stated openly.** Encrypted data is public for ever: whoever breaks an enclave can read what its partitions held. Confidential does not hide that something happened. The software TEE protects nothing: levels can be tried there on test networks, and the API says so.
+
+### 6.4 Is it more than needed?
+| Part | Verdict |
+|---|---|
+| Five levels | **Right.** Each answers a different question, and they share three mechanisms |
+| Two pathways | **Right.** One queue of work each, over the ordering a lane needs anyway |
+| Secret-shared objects | **Right, but last.** First version: sums and joint approval. Computing without limits among several parties is a research subject; it is not promised for a date |
+| Prices 1, 2, 4, 8, 16 | Starting values. `00_CODEBASE_OVERVIEW` says TEE work costs 1.1 to 1.3 times as much, so they may be too high. To be measured at step 11 |
+| **The code** | **Too much.** `core::privacy` has about 25 types, and the same ideas exist again in `vm::privacy`, `execution::privacy_boundaries`, `storage::encrypted`, `network::privacy`. None protects anything. One implementation is needed (R-127) |
+| 16 enclaves holding key parts | Needed in some form, or a broken machine destroys private data. The numbers are starting values |
+
+### 6.5 When
+A level is offered once its mechanism works; until then it is refused (`90e201e`). That is a guard, not the design.
+Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can move keys (step 6), balances per asset (step 8). So: **step 8b** pathways, Private, Protected, hybrid contracts, and Confidential with its contents protected; **step 13** disguised use and secret-shared objects.
 
 ---
 
@@ -603,7 +629,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
-| F-8 Privacy (☐ reopened, §6) | Refuse what is not enforced; Private first (§6) | Offering levels in name only |
+| F-8 Privacy | The original five levels, mixed freely, public and private pathways in every lane; refused until enforced (§6) | Offering levels in name only. Private lanes or validators: mixed transactions would always cross lanes |
 | F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
 | F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
@@ -623,10 +649,11 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-6 | Splitting the state | 64 keepers per part, only if needed (§2.2) |
 | O-7 | Subnets | Own networks that follow each other's checkpoints (§7) |
 | O-8 | Copied enclaves | Stopped by the checkers as well (§1.7). ☐ Try on real machines |
-| O-9 | Keys of private objects | Split among 16 enclaves on two platforms (§6) |
+| O-9 | Keys of private objects | One per partition, split among 16 enclaves on two platforms (§6.3) |
 | O-10 | Governance | Table in §7 |
 | O-11 | Quantum computers | Checkpoint votes signed twice (§1.8). Vendors' signatures stay outside our control |
 | O-12 | Keys of the log out of memory | ☐ Open, found later (§4.2) |
+| O-13 | Private balances that are safe against quantum computers | ☐ Open, found later (§6.3) |
 
 ### 9.2 Where this review overruled an earlier decision without saying so
 Found 2026-12-23. The earlier text is to be weighed against this one **before** the step that builds or removes the part; until then neither is settled.
@@ -636,7 +663,7 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
 | State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree, never measured (§4.1) | ☐ Step 2: measure all three on checkpoint-sized batches |
 | `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☐ Step 0c: compare module by module |
-| Privacy | Five levels per object and per transaction, mixed; public and private pathways side by side; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b, whitepaper of June 2025) | Changed what three levels mean, left out mixing, pathways and prices, and put it last (§6) | ☐ Now: owner decides |
+| Privacy | Five levels per object and per transaction, mixed; public and private pathways side by side; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b, whitepaper of June 2025) | Changed what three levels mean, left out mixing, pathways and prices, and put it last (§6) | ☑ Settled: the original, with the gaps closed (§6) |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7). R-74 names real faults, but the earlier plan is not answered here | ☐ Step 0c: compare module by module |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be

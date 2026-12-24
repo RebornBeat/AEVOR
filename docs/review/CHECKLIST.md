@@ -43,11 +43,12 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 6 | Checkpoints; validators join and leave through them | P-3d, P-22, P-23, P-25, P-29, R-10, R-75, R-86 | `29` §1.8 |
 | 7 | Delete the voting per round and its tests | P-3e, R-23, T-1, T-2 | `29` §1.8 |
 | 8 | Fees, payments to validators, assets, trial run, changing keys | R-50, R-104, R-112, P-16, P-21 | `29` §5 |
+| 8b | Privacy: public and private pathways, Private, Protected, hybrid contracts, Confidential contents | P-19, R-127, R-98 | `29` §6 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
 | 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, P-26, T-3, R-12, R-87 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
-| 13 | Private objects, services, names, bridge, governance | P-15, P-18, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
+| 13 | Disguised use and secret-shared objects, services, names, bridge, governance | P-15, P-18, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
 
 **Existing tests come last** (R-67, R-76, R-89, R-126): after each part is built, its old tests are checked against `29` and corrected or removed. A test is never the reason to keep a behaviour.
 
@@ -451,7 +452,16 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-16 Balances per owner and asset** (`29` §5.2). Contracts hold and send money, create assets, and plain payments in any asset run in the sender's lane. Closes R-50 and R-99.
 - ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
 - ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26.
-- ☐ **P-19 Privacy levels one after another** (`29` §6, **reopened: do not build before the owner has decided**): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
+- ☐ **P-19 Privacy** (`29` §6). Refused today, except Public.
+  - ☐ Step 8b: two pathways in every lane; an unfinished private transaction never delays the lane
+  - ☐ Step 8b: Private, Protected (per part), hybrid contracts; Confidential with its contents protected
+  - ☐ Step 8b: readers of a result are only those who may read everything that went into it; release by the owner or by a rule fixed beforehand
+  - ☐ Step 8b: private transactions stay encrypted after running; private balances with commitment and range proof; prices by level
+  - ☐ Step 8b: lowest level per subnet works again
+  - ☐ Step 13: disguised use, secret-shared objects (sums and joint approval first), computing defined by applications
+  - ☐ Tests: a contract cannot copy a private object into its author's; nothing private in lanes, logs, API or errors, searched for in clear text; a slow private transaction delays no public one; a mixed transaction gives the same result in any timing; a lost home's objects can be read again; every level is refused on a machine that cannot keep it
+- ☐ **R-127 The same privacy ideas are written five times and protect nothing.** `aevor-core::privacy` (about 25 types), `aevor-vm::privacy`, `aevor-execution::privacy_boundaries`, `aevor-storage::encrypted`, `aevor-network::privacy`. `PrivacyInheritanceRule` knows only the highest level, not who may read.
+  Compare them one by one, keep what `29` §6 needs once (levels, share sets, staged and conditional disclosure are likely), move anything unique first, then remove the rest. With step 8b.
 - ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
 - ☐ **P-22 Encrypted submission, listing of held-back transactions** (O-1, `29` §1.5) · step 6
 - ☐ **P-23 Silent checkers are not drawn; partitions leave a stalled platform** (O-2, §1.7) · step 6
@@ -1936,7 +1946,7 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 4 | One new state tree, never measured | Keep both trees, choose by workload | ☐ Measure before step 2 |
 | 5 | Remove all of `aevor-security` | Most of it is needed; connect it | ☐ Compare before step 0c |
 | 6 | Keep only the slashing rules of `aevor-consensus` | Connect the rest | ☐ Compare before step 0c |
-| 7 | Rewrote privacy (`29` §6): changed what Protected, Private and Confidential mean, left out mixed transactions, public and private pathways, hybrid contracts and prices, and moved it to the last step. Then reported "as §6 says" to the owner, quoting my own text as if it were the design | Five levels per object and per transaction, mixed freely, public and private work side by side (`WHITEPAPER` §5, guide 02.06) | ☐ Reopened, owner decides. Found by the owner |
+| 7 | Rewrote privacy (`29` §6): changed what Protected, Private and Confidential mean, left out mixed transactions, public and private pathways, hybrid contracts and prices, and moved it to the last step. Then reported "as §6 says" to the owner, quoting my own text as if it were the design | Five levels per object and per transaction, mixed freely, public and private work side by side (`WHITEPAPER` §5, guide 02.06) | ☑ Original restored and reviewed (`29` §6). Found by the owner |
 
 **Why:** I worked from summaries and memory, did not open the section an item names, and reported "final review done" without checking the new decisions against the old ones. Rules against it: §0.0, "For every fix".
 | R-91, R-92, the flush of R-60 (`29` §4.2) | `LogBackend` repaired: damage to saved data stops the start and deletes nothing, only writes never forced to disk are cut off; every value is checked when read; a failed write is taken back; rewriting works in pieces and keeps the old file until the new one is safe; opening reads one group at a time. The node forces each height to disk, without which damage could not be told from an unfinished write. One process per data folder. The file format is new: older logs are refused and left alone. Needs Rust 1.89 | All of `backend`, start and restart in `engine` and `orchestrator` | Added 7 in `backend` (every damaged byte, every cut, full disk), `a_node_does_not_start_on_a_damaged_log`, `a_data_folder_belongs_to_one_running_node`. Two tests in `orchestrator` shared one fixed folder: now one each. Tried with real node processes: a second one is refused; damage at 76 places, refused each time |
