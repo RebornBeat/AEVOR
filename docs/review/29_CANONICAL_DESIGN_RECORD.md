@@ -448,7 +448,17 @@ The software TEE is one of these platforms, for machines without hardware. It ta
 **Canonical (final review, F-7).** A tree over the 65,536 partitions, each with its own tree by key hash in which empty branches are skipped, so its depth follows the number of entries.
 Nodes of the tree are stored on disk. At a checkpoint all changes since the last one are put in together, partitions in parallel. The cost follows the number of changes, not the size of the state.
 
-Rejected: the sorted tree used today, which recomputes everything (R-93); the present sparse tree, always 256 steps deep and updated key by key, which is why it measured 100–300 times slower.
+**Measured 2026-12-23** against the two existing trees (one laptop, 4 threads, in memory, 60-byte values; milliseconds to apply the changes and get the root):
+
+| Entries in the state | Changes | Sorted tree (used today) | Sparse tree, 256 steps | This tree |
+|---|---|---|---|---|
+| 10,000 | 10,000 | 13.8 | 1,440 | **11.9** |
+| 100,000 | 10,000 | 60.8 | — | **21.5** |
+| 1,000,000 | 10,000 | 264 | — | **17.7** |
+| 1,000,000 | 100,000 | 715 | — | **97** |
+
+A proof from the sorted tree takes 264 ms at a million entries, since it recomputes everything; here it is a walk of 22 steps. The earlier advice (`15` §1b) was to keep both trees: sorted for validators, sparse for answering with proofs. This one is
+faster than each at its own job, so one is enough. ☐ Not measured yet: nodes of the tree on disk (step 2).
 
 ### 4.2 Saving
 **Canonical.** Everything a lane changes is written as one unit, together with its position. Each account and object is its own record. After a crash the node finds the last complete
@@ -600,10 +610,10 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | Languages | L-1 to L-6, after `aevor-ir` is repaired (R-114) |
 | `aevor-zk` | Keep range proofs and private sums, for §6 |
 | `aevor-metrics` | Build real node figures. Remove the added noise |
-| `aevor-consensus` | Keep the slashing rules, remove the rest (R-74) |
+| `aevor-consensus` | Keep the slashing rules, carry over four rules, remove the rest (R-74) |
 | `aevor-dag` | Keep parallel execution within a lane; build the graph of lanes from §1.5; remove the rest (R-78) |
 | `aevor-tee` | Keep `evidence`, `registry`, `verify`; remove the imitations **at once** (R-85) |
-| `aevor-security` | Remove. Its real protections belong in the network and the waiting list (R-62, R-87) |
+| `aevor-security` | Remove. The protections it names are built where they work: R-62, R-87, R-128 |
 | Empty types in `core`, `storage`, `execution`, `vm`, `network`, `client`, `node` | Remove, unless an item in the checklist builds them (R-71, R-88, R-94, R-95, R-103, R-108) |
 
 ---
@@ -661,10 +671,10 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | | Earlier | Here | Before |
 |---|---|---|---|
 | Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
-| State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree, never measured (§4.1) | ☐ Step 2: measure all three on checkpoint-sized batches |
-| `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☐ Step 0c: compare module by module |
+| State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree (§4.1) | ☑ Settled: measured, the new tree is faster than both |
+| `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☑ Settled: the code goes, four protections it only named are kept as R-128 |
 | Privacy | Five levels per object and per transaction, mixed; public and private pathways side by side; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b, whitepaper of June 2025) | Changed what three levels mean, left out mixing, pathways and prices, and put it last (§6) | ☑ Settled: the original, with the gaps closed (§6) |
-| `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7). R-74 names real faults, but the earlier plan is not answered here | ☐ Step 0c: compare module by module |
+| `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.

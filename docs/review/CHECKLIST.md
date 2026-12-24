@@ -45,7 +45,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 8 | Fees, payments to validators, assets, trial run, changing keys | R-50, R-104, R-112, P-16, P-21 | `29` §5 |
 | 8b | Privacy: public and private pathways, Private, Protected, hybrid contracts, Confidential contents | P-19, R-127, R-98 | `29` §6 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
-| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, P-26, T-3, R-12, R-87 | `29` §2.5–2.6 |
+| 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, P-26, T-3, R-12, R-87, R-128 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
 | 13 | Disguised use and secret-shared objects, services, names, bridge, governance | P-15, P-18, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
@@ -305,6 +305,14 @@ A second pass found three faults in the new text itself, also corrected: checker
   validator's signature and accepts one report for any number of validators; `CheckpointVerifier` accepts an empty proof; `FinalityGadget` trusts the level written in the proof;
   `WeightedValidatorSelection::from_set` follows hash-map order, so two nodes can pick differently. Do not wire them (old rows w5–w12, z4 say to): delete with P-3 and build checkpoints from `29` §1.5.
   The crate's opening comment describes the same wrong design.
+  **Compared module by module 2026-12-23** with the earlier plan to connect them:
+  | Module | What is in it | Verdict |
+  |---|---|---|
+  | `engine`, `finality`, `frontier`, `security_levels` | Counting toward a level, a level as finality | Go: against the owner's rule on levels. Confirmations: `29` §1.10. Frontier audit: P-9 |
+  | `checkpoint` | A checkpoint with a proof nobody checks | Goes: P-3d. ☐ **Carry over:** never accept history older than a trusted checkpoint (in `29` §1.8, needs a test) |
+  | `validator_set` | A draw by weight | Goes: P-5. ☐ **Carry over:** a jailed or removed validator has weight 0 and can never be drawn |
+  | `pou` | Admission of evidence | Goes: §1.7. ☐ **Carry over:** each validator counts once, and every refusal states its reason; ☐ refusing debug enclaves on every platform (R-82). The lowest security version and permitted platforms are already checked on the live path |
+  | `timing`, `byzantine`, `economics`, `attestation` | Types, or functions the live code has elsewhere | Go |
 - ☐ **R-75 Jail time is counted in blocks.** A "14 epochs, about 2 weeks" jail ends 14 blocks later (`engine/mod.rs`, `release_epoch: self.height + jail_epochs`). Not reachable today, because the one
   offence that jails without a permanent ban has no accepted proof. Fix it with the slashing rules in P-3.
 - ☐ **R-76 What the other `node` and `aevor-consensus` tests do not prove** (`end_to_end.rs`, both API suites, `orchestrator`, `server`, all small modules, `aevor-consensus`; each read). In `end_to_end.rs` no test
@@ -460,6 +468,12 @@ A second pass found three faults in the new text itself, also corrected: checker
   - ☐ Step 8b: lowest level per subnet works again
   - ☐ Step 13: disguised use, secret-shared objects (sums and joint approval first), computing defined by applications
   - ☐ Tests: a contract cannot copy a private object into its author's; nothing private in lanes, logs, API or errors, searched for in clear text; a slow private transaction delays no public one; a mixed transaction gives the same result in any timing; a lost home's objects can be read again; every level is refused on a machine that cannot keep it
+- ☐ **R-128 Protections that exist only as names in `aevor-security`.** Each module read and compared 2026-12-23. `DdosProtection` compares two numbers, `ThreatDetector` counts entries in a list, `AutomaticMitigation` stores strategies and does nothing, `CoordinatedAttackDetector` answers yes at 2 or 3 faults of any kind.
+  Covered elsewhere: flooding (R-62, R-87), many fake validators (votes by stake), signing in (encrypted validator links), the code each enclave runs (accepted code list), different results on different platforms (`29` D10). ☐ Still missing, to build in the network and node (step 10), then remove the crate:
+  - ☐ Peers from different networks and operators, so that nobody can surround a node with their own
+  - ☐ A peer that sends invalid messages is slowed down, then disconnected
+  - ☐ The operator is warned: refused evidence, two lanes for one position, silent peers, a failing disk
+  - ☐ These events are kept, so that they can be looked at afterwards
 - ☐ **R-127 The same privacy ideas are written five times and protect nothing.** `aevor-core::privacy` (about 25 types), `aevor-vm::privacy`, `aevor-execution::privacy_boundaries`, `aevor-storage::encrypted`, `aevor-network::privacy`. `PrivacyInheritanceRule` knows only the highest level, not who may read.
   Compare them one by one, keep what `29` §6 needs once (levels, share sets, staged and conditional disclosure are likely), move anything unique first, then remove the rest. With step 8b.
 - ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
@@ -1939,14 +1953,17 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 2 | Started R-125 early and invented a network message to hand transactions to other validators, inside the voting code that step 7 deletes | R-125 is part of step 3 | Same question from the owner | ☑ Removed before any commit |
 | 3 | Wrote "replace `LogBackend` with `redb`" into `29` §4.2 as settled. Did not name the decision of 18 July, measured nothing, then recommended it again to the owner | Own log, written in Rust | Owner asked what I was switching out, and to compare | ☑ Settled: own log (`29` §4.2) |
 
-**Overruled an earlier decision without saying so.** Whether the new text or the old one is right is still open. Nothing has been built or removed on the strength of it (`29` §9.2).
+**Overruled an earlier decision without saying so.** All four are settled since 2026-12-23 (`29` §9.2). Nothing had been built or removed on the strength of them.
 
 | # | What I wrote in `29` | What the earlier review said | Now |
 |---|---|---|---|
-| 4 | One new state tree, never measured | Keep both trees, choose by workload | ☐ Measure before step 2 |
-| 5 | Remove all of `aevor-security` | Most of it is needed; connect it | ☐ Compare before step 0c |
-| 6 | Keep only the slashing rules of `aevor-consensus` | Connect the rest | ☐ Compare before step 0c |
+| 4 | One new state tree, never measured | Keep both trees, choose by workload | ☑ Measured: the new tree is faster than both (`29` §4.1) |
+| 5 | Remove all of `aevor-security` | Most of it is needed; connect it | ☑ Compared: its code protects nothing, but four protections had been lost; now R-128 |
+| 6 | Keep only the slashing rules of `aevor-consensus` | Connect the rest | ☑ Compared: right to remove, but four rules had been lost; now in R-74 |
 | 7 | Rewrote privacy (`29` §6): changed what Protected, Private and Confidential mean, left out mixed transactions, public and private pathways, hybrid contracts and prices, and moved it to the last step. Then reported "as §6 says" to the owner, quoting my own text as if it were the design | Five levels per object and per transaction, mixed freely, public and private work side by side (`WHITEPAPER` §5, guide 02.06) | ☑ Original restored and reviewed (`29` §6). Found by the owner |
+
+**Checked, and not a drift: lanes.** The whitepaper of June 2025 (`17eb21e`) already has several validators producing at the same time without voting on each block (Macro-DAG), and public and private pathways inside each one's execution (Micro-DAG). "Lane" is a later word for one validator's own chain of work (July 2026).
+What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were never in the design, and since privacy belongs to each object, none are needed.
 
 **Why:** I worked from summaries and memory, did not open the section an item names, and reported "final review done" without checking the new decisions against the old ones. Rules against it: §0.0, "For every fix".
 | R-91, R-92, the flush of R-60 (`29` §4.2) | `LogBackend` repaired: damage to saved data stops the start and deletes nothing, only writes never forced to disk are cut off; every value is checked when read; a failed write is taken back; rewriting works in pieces and keeps the old file until the new one is safe; opening reads one group at a time. The node forces each height to disk, without which damage could not be told from an unfinished write. One process per data folder. The file format is new: older logs are refused and left alone. Needs Rust 1.89 | All of `backend`, start and restart in `engine` and `orchestrator` | Added 7 in `backend` (every damaged byte, every cut, full disk), `a_node_does_not_start_on_a_damaged_log`, `a_data_folder_belongs_to_one_running_node`. Two tests in `orchestrator` shared one fixed folder: now one each. Tried with real node processes: a second one is refused; damage at 76 places, refused each time |
