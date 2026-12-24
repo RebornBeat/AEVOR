@@ -4,16 +4,14 @@
 //! silently breaks consensus by, for example, using TEE primitives
 //! without declaring a privacy level that requires them.
 
-use crate::{FunctionIndex, IrError, IrFunction, IrModule, IrNode, IrResult, LocalIndex};
+use crate::{IrError, IrFunction, IrModule, IrNode, IrResult};
 use aevor_core::privacy::PrivacyLevel;
 
-/// Verify every real, checkable property of `module` before it is ever
-/// lowered to bytecode.
+/// Verify every real, checkable property of `module` before it is lowered to
+/// bytecode. [`crate::lower::lower_module`] does this itself.
 ///
 /// # Errors
-/// Returns the first [`IrError`] found — privacy/TEE mismatch, an
-/// out-of-range local index, an out-of-range call target, or an empty
-/// module.
+/// Returns the first [`IrError`] found.
 pub fn verify_module(module: &IrModule) -> IrResult<()> {
     if module.functions.is_empty() {
         return Err(IrError::EmptyModule);
@@ -23,7 +21,23 @@ pub fn verify_module(module: &IrModule) -> IrResult<()> {
         verify_locals(function)?;
         verify_calls(function, module.functions.len())?;
     }
-    Ok(())
+    // Only now is every call known to have a target.
+    for function in &module.functions {
+        verify_words(module, function)?;
+    }
+    verify_entry(module)
+}
+
+/// Every node inside `body`, at any depth.
+fn all_nodes(body: &[IrNode]) -> Vec<&IrNode> {
+    let mut found: Vec<&IrNode> = body.iter().collect();
+    let mut next = 0;
+    while next < found.len() {
+        let inside = found[next].children();
+        found.extend(inside);
+        next += 1;
+    }
+    found
 }
 
 /// `m8`: a function using `TeeEnter`/`TeeAttest` anywhere in its body
@@ -49,124 +63,31 @@ pub fn verify_privacy(function: &IrFunction) -> IrResult<()> {
 }
 
 fn uses_tee(body: &[IrNode]) -> bool {
-    body.iter().any(node_uses_tee)
-}
-
-fn node_uses_tee(node: &IrNode) -> bool {
-    match node {
-        IrNode::TeeEnter | IrNode::TeeExit | IrNode::TeeAttest => true,
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => node_uses_tee(inner),
-        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => node_uses_tee(a) || node_uses_tee(b),
-        IrNode::If { cond, then_branch, else_branch } => {
-            node_uses_tee(cond) || uses_tee(then_branch) || uses_tee(else_branch)
-        }
-        IrNode::While { cond, body } => node_uses_tee(cond) || uses_tee(body),
-        IrNode::Return(Some(inner)) => node_uses_tee(inner),
-        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => node_uses_tee(value),
-        IrNode::CallWithArgs { args, .. } => uses_tee(args),
-        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => node_uses_tee(inner),
-        IrNode::ArgCount => false,
-        IrNode::DeployFromMemory { start_index, word_count, .. } => node_uses_tee(start_index) || node_uses_tee(word_count),
-        IrNode::IntLiteral(_)
-        | IrNode::LocalGet(_)
-        | IrNode::Return(None)
-        | IrNode::ObjectRead(_)
-        | IrNode::SlotRead(_)
-        | IrNode::CallContract(_)
-        | IrNode::Call(_)
-        | IrNode::CurrentHeight
-        | IrNode::Caller
-        | IrNode::ImmediateCaller
-        | IrNode::BlockRound
-        | IrNode::ChainId
-        | IrNode::TxValue
-        | IrNode::GasRemaining
-        | IrNode::Entropy
-        | IrNode::SelfBalance
-        | IrNode::EnterStatic
-        | IrNode::ExitStatic => false,
-    }
+    all_nodes(body).iter().any(|node| matches!(node, IrNode::TeeEnter | IrNode::TeeExit | IrNode::TeeAttest))
 }
 
 /// Every `LocalGet`/`LocalSet` in `function`'s body must reference a slot
-/// within its own declared `local_count` — a real, checkable structural
-/// property, not left to fail unpredictably during lowering or execution.
+/// within its own declared `local_count`, and its parameters must fit there.
 ///
 /// # Errors
-/// Returns [`IrError::LocalIndexOutOfRange`] if any local reference is
-/// out of range.
+/// [`IrError::LocalIndexOutOfRange`] or [`IrError::ParametersOutsideLocals`].
 pub fn verify_locals(function: &IrFunction) -> IrResult<()> {
-    for node in &function.body {
-        check_locals_in_node(node, function.local_count, &function.name)?;
+    let local_count = function.local_count;
+    if function.param_count > local_count {
+        return Err(IrError::ParametersOutsideLocals {
+            function: function.name.clone(),
+            params: function.param_count,
+            local_count,
+        });
+    }
+    for node in all_nodes(&function.body) {
+        if let IrNode::LocalGet(slot) | IrNode::LocalSet(slot, _) = node {
+            if *slot >= local_count {
+                return Err(IrError::LocalIndexOutOfRange { function: function.name.clone(), slot: *slot, local_count });
+            }
+        }
     }
     Ok(())
-}
-
-fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) -> IrResult<()> {
-    let check = |slot: LocalIndex| -> IrResult<()> {
-        if slot >= local_count {
-            return Err(IrError::LocalIndexOutOfRange { function: function_name.to_string(), slot, local_count });
-        }
-        Ok(())
-    };
-    match node {
-        IrNode::LocalGet(slot) => check(*slot),
-        IrNode::LocalSet(slot, inner) => {
-            check(*slot)?;
-            check_locals_in_node(inner, local_count, function_name)
-        }
-        IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => check_locals_in_node(inner, local_count, function_name),
-        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => {
-            check_locals_in_node(a, local_count, function_name)?;
-            check_locals_in_node(b, local_count, function_name)
-        }
-        IrNode::If { cond, then_branch, else_branch } => {
-            check_locals_in_node(cond, local_count, function_name)?;
-            for n in then_branch {
-                check_locals_in_node(n, local_count, function_name)?;
-            }
-            for n in else_branch {
-                check_locals_in_node(n, local_count, function_name)?;
-            }
-            Ok(())
-        }
-        IrNode::While { cond, body } => {
-            check_locals_in_node(cond, local_count, function_name)?;
-            for n in body {
-                check_locals_in_node(n, local_count, function_name)?;
-            }
-            Ok(())
-        }
-        IrNode::Return(Some(inner)) => check_locals_in_node(inner, local_count, function_name),
-        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => check_locals_in_node(value, local_count, function_name),
-        IrNode::CallWithArgs { args, .. } => args.iter().try_for_each(|n| check_locals_in_node(n, local_count, function_name)),
-        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => check_locals_in_node(inner, local_count, function_name),
-        IrNode::ArgCount => Ok(()),
-        IrNode::DeployFromMemory { start_index, word_count, .. } => {
-            check_locals_in_node(start_index, local_count, function_name)?;
-            check_locals_in_node(word_count, local_count, function_name)
-        }
-        IrNode::IntLiteral(_)
-        | IrNode::Return(None)
-        | IrNode::ObjectRead(_)
-        | IrNode::SlotRead(_)
-        | IrNode::CallContract(_)
-        | IrNode::Call(_)
-        | IrNode::CurrentHeight
-        | IrNode::Caller
-        | IrNode::ImmediateCaller
-        | IrNode::BlockRound
-        | IrNode::ChainId
-        | IrNode::TxValue
-        | IrNode::GasRemaining
-        | IrNode::Entropy
-        | IrNode::SelfBalance
-        | IrNode::EnterStatic
-        | IrNode::ExitStatic
-        | IrNode::TeeEnter
-        | IrNode::TeeExit
-        | IrNode::TeeAttest => Ok(()),
-    }
 }
 
 /// Every same-module `Call` in `function`'s body must reference a
@@ -176,75 +97,99 @@ fn check_locals_in_node(node: &IrNode, local_count: u32, function_name: &str) ->
 /// Returns [`IrError::CallTargetOutOfRange`] if any call target is out of
 /// range.
 pub fn verify_calls(function: &IrFunction, total_functions: usize) -> IrResult<()> {
-    for node in &function.body {
-        check_calls_in_node(node, total_functions, &function.name)?;
+    for node in all_nodes(&function.body) {
+        if let IrNode::Call { function: index, .. } = node {
+            if *index as usize >= total_functions {
+                return Err(IrError::CallTargetOutOfRange { function: function.name.clone(), index: *index });
+            }
+        }
     }
     Ok(())
 }
 
-fn check_calls_in_node(node: &IrNode, total_functions: usize, function_name: &str) -> IrResult<()> {
-    let check = |index: FunctionIndex| -> IrResult<()> {
-        if index as usize >= total_functions {
-            return Err(IrError::CallTargetOutOfRange { function: function_name.to_string(), index });
+/// Wherever a fixed number of words is needed, the node there must yield just
+/// that many. One word too many or too few would shift every later value.
+///
+/// # Errors
+/// Returns [`IrError::WrongWordCount`].
+pub fn verify_words(module: &IrModule, function: &IrFunction) -> IrResult<()> {
+    let compare = |found: Option<u32>, expected: u32| match found {
+        Some(found) if found != expected => {
+            Err(IrError::WrongWordCount { function: function.name.clone(), expected, found })
         }
-        Ok(())
+        _ => Ok(()),
     };
-    match node {
-        IrNode::Call(index) => check(*index),
-        IrNode::LocalSet(_, inner) | IrNode::UnOp(_, inner) | IrNode::Discard(inner) | IrNode::Revert(inner) | IrNode::BlockHashAt(inner) => {
-            check_calls_in_node(inner, total_functions, function_name)
-        }
-        IrNode::BinOp(_, a, b) | IrNode::Emit(a, b) => {
-            check_calls_in_node(a, total_functions, function_name)?;
-            check_calls_in_node(b, total_functions, function_name)
-        }
-        IrNode::If { cond, then_branch, else_branch } => {
-            check_calls_in_node(cond, total_functions, function_name)?;
-            for n in then_branch {
-                check_calls_in_node(n, total_functions, function_name)?;
+    let need = |node: &IrNode, expected: u32| compare(module.words(node), expected);
+    for node in all_nodes(&function.body) {
+        match node {
+            // Any number of words is fine for these.
+            IrNode::Discard(_) => {}
+            IrNode::CallWithArgs { address, .. } => address.nodes().try_for_each(|word| need(word, 1))?,
+            IrNode::Return(value) => value.iter().try_for_each(|value| need(value, function.return_count))?,
+            IrNode::Call { function: index, args } => {
+                let given: Option<u32> = args.iter().map(|arg| module.words(arg)).sum();
+                compare(given, module.functions[*index as usize].param_count)?;
             }
-            for n in else_branch {
-                check_calls_in_node(n, total_functions, function_name)?;
+            IrNode::If { cond, then_branch, else_branch } => {
+                need(cond, 1)?;
+                if let Some(words) = module.block_words(then_branch) {
+                    compare(module.block_words(else_branch), words)?;
+                }
             }
-            Ok(())
+            IrNode::While { cond, .. } => need(cond, 1)?,
+            _ => node.children().into_iter().try_for_each(|child| need(child, 1))?,
         }
-        IrNode::While { cond, body } => {
-            check_calls_in_node(cond, total_functions, function_name)?;
-            for n in body {
-                check_calls_in_node(n, total_functions, function_name)?;
-            }
-            Ok(())
-        }
-        IrNode::Return(Some(inner)) => check_calls_in_node(inner, total_functions, function_name),
-        IrNode::ObjectWrite { value, .. } | IrNode::SlotWrite { value, .. } => check_calls_in_node(value, total_functions, function_name),
-        IrNode::CallWithArgs { args, .. } => args.iter().try_for_each(|n| check_calls_in_node(n, total_functions, function_name)),
-        IrNode::Arg(inner) | IrNode::ReturnWord(inner) => check_calls_in_node(inner, total_functions, function_name),
-        IrNode::ArgCount => Ok(()),
-        IrNode::DeployFromMemory { start_index, word_count, .. } => {
-            check_calls_in_node(start_index, total_functions, function_name)?;
-            check_calls_in_node(word_count, total_functions, function_name)
-        }
-        IrNode::IntLiteral(_)
-        | IrNode::LocalGet(_)
-        | IrNode::Return(None)
-        | IrNode::ObjectRead(_)
-        | IrNode::SlotRead(_)
-        | IrNode::CallContract(_)
-        | IrNode::CurrentHeight
-        | IrNode::Caller
-        | IrNode::ImmediateCaller
-        | IrNode::BlockRound
-        | IrNode::ChainId
-        | IrNode::TxValue
-        | IrNode::GasRemaining
-        | IrNode::Entropy
-        | IrNode::SelfBalance
-        | IrNode::EnterStatic
-        | IrNode::ExitStatic
-        | IrNode::TeeEnter
-        | IrNode::TeeExit
-        | IrNode::TeeAttest => Ok(()),
     }
+    Ok(())
+}
+
+/// A call from outside must reach exactly one function, with its parameters.
+fn verify_entry(module: &IrModule) -> IrResult<()> {
+    let public: Vec<(&IrFunction, &str)> =
+        module.functions.iter().filter_map(|f| Some((f, f.signature.as_deref()?))).collect();
+    let first = &module.functions[0];
+    if public.is_empty() && first.param_count > 0 {
+        return Err(IrError::EntryWithParameters { function: first.name.clone() });
+    }
+    for (i, (function, signature)) in public.iter().enumerate() {
+        if fixed_words(signature) != Some(function.param_count) {
+            return Err(IrError::BadSignature {
+                function: function.name.clone(),
+                signature: (*signature).to_string(),
+                params: function.param_count,
+            });
+        }
+        let selector = aevor_vm::abi::selector(signature);
+        if let Some((earlier, _)) = public[..i].iter().find(|(_, other)| aevor_vm::abi::selector(other) == selector) {
+            return Err(IrError::SameSelector { first: earlier.name.clone(), second: function.name.clone() });
+        }
+    }
+    Ok(())
+}
+
+/// Words of the arguments in front of the first `bytes` (guide 10.30 §2), or
+/// `None` if this is not a canonical signature.
+fn fixed_words(signature: &str) -> Option<u32> {
+    let (name, types) = signature.strip_suffix(')')?.split_once('(')?;
+    if name.is_empty() || signature.contains(char::is_whitespace) {
+        return None;
+    }
+    let mut words = 0;
+    let mut fixed = true;
+    for kind in types.split(',').filter(|_| !types.is_empty()) {
+        let size = match kind {
+            "u64" | "bool" => 1,
+            "u128" => 2,
+            "address" => 4,
+            "bytes" => {
+                fixed = false;
+                0
+            }
+            _ => return None,
+        };
+        words += if fixed { size } else { 0 };
+    }
+    Some(words)
 }
 
 #[cfg(test)]
@@ -261,7 +206,7 @@ mod tests {
     }
 
     fn func(name: &str, local_count: u32, privacy: PrivacyLevel, body: Vec<IrNode>) -> IrFunction {
-        IrFunction { name: name.into(), local_count, param_count: 0, required_privacy: privacy, body }
+        IrFunction { name: name.into(), signature: None, local_count, param_count: 0, return_count: 1, required_privacy: privacy, body }
     }
 
     #[test]
@@ -344,15 +289,86 @@ mod tests {
 
     #[test]
     fn call_target_within_range_is_accepted() {
-        let f = func("f", 1, PrivacyLevel::Public, vec![IrNode::Call(1)]);
+        let f = func("f", 1, PrivacyLevel::Public, vec![IrNode::Call { function: 1, args: vec![] }]);
         assert!(verify_calls(&f, 3).is_ok());
     }
 
     #[test]
     fn call_target_out_of_range_is_genuinely_caught() {
-        let f = func("f", 1, PrivacyLevel::Public, vec![IrNode::Call(10)]);
+        let f = func("f", 1, PrivacyLevel::Public, vec![IrNode::Call { function: 10, args: vec![] }]);
         let err = verify_calls(&f, 3).unwrap_err();
         assert_eq!(err, IrError::CallTargetOutOfRange { function: "f".into(), index: 10 });
+    }
+
+    #[test]
+    fn nodes_inside_object_ids_are_checked_too() {
+        let id = |node: IrNode| IrObjectId { words: [word(1), word(2), word(3), Box::new(node)] };
+        let in_all = |node: IrNode| {
+            [
+                IrNode::ObjectRead(id(node.clone())),
+                IrNode::SlotWrite { key: id(node.clone()), value: word(1) },
+                IrNode::CallWithArgs { address: id(node.clone()), args: vec![] },
+                IrNode::DeployFromMemory { start_index: word(0), word_count: word(1), salt: id(node) },
+            ]
+        };
+        for f in in_all(IrNode::LocalGet(9)).map(|n| func("f", 1, PrivacyLevel::Public, vec![n])) {
+            assert!(matches!(verify_locals(&f), Err(IrError::LocalIndexOutOfRange { .. })));
+        }
+        for f in in_all(IrNode::Call { function: 9, args: vec![] }).map(|n| func("f", 1, PrivacyLevel::Public, vec![n])) {
+            assert!(matches!(verify_calls(&f, 2), Err(IrError::CallTargetOutOfRange { .. })));
+        }
+        for f in in_all(IrNode::TeeAttest).map(|n| func("f", 1, PrivacyLevel::Public, vec![n])) {
+            assert!(verify_privacy(&f).is_err());
+        }
+    }
+
+    fn module_of(functions: Vec<IrFunction>) -> IrModule {
+        IrModule { name: "m".into(), functions }
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_size_is_refused_wherever_it_stands() {
+        let caller = || Box::new(IrNode::Caller);
+        for node in [
+            IrNode::LocalSet(0, caller()),
+            IrNode::BinOp(crate::IrBinOp::Add, word(1), caller()),
+            IrNode::ObjectRead(IrObjectId { words: [word(1), word(2), word(3), caller()] }),
+            IrNode::If { cond: caller(), then_branch: vec![], else_branch: vec![] },
+            IrNode::If { cond: word(1), then_branch: vec![IrNode::Caller], else_branch: vec![] },
+            IrNode::While { cond: caller(), body: vec![] },
+            IrNode::Return(Some(caller())),
+            IrNode::Emit(word(1), caller()),
+            IrNode::Call { function: 0, args: vec![IrNode::IntLiteral(1)] },
+        ] {
+            let module = module_of(vec![func("f", 1, PrivacyLevel::Public, vec![node.clone()])]);
+            assert!(matches!(verify_module(&module), Err(IrError::WrongWordCount { .. })), "{node:?}");
+        }
+        // A branch that returns may stand next to one of any size.
+        let node = IrNode::If { cond: word(1), then_branch: vec![IrNode::Caller], else_branch: vec![IrNode::Return(None)] };
+        assert!(verify_module(&module_of(vec![func("f", 1, PrivacyLevel::Public, vec![node])])).is_ok());
+    }
+
+    #[test]
+    fn functions_callable_from_outside_need_a_matching_unique_signature() {
+        let public = |signature: &str, params: u32| IrFunction {
+            signature: Some(signature.into()),
+            param_count: params,
+            ..func(signature, 8, PrivacyLevel::Public, vec![])
+        };
+        for (signature, params) in [("f()", 0), ("f(address,u64)", 5), ("f(u128,bool,bytes,u64)", 3)] {
+            assert_eq!(verify_module(&module_of(vec![public(signature, params)])), Ok(()), "{signature}");
+        }
+        for (signature, params) in [("f(u64)", 0), ("f(u32)", 1), ("f(u64, u64)", 2), ("f", 0), ("(u64)", 1), ("f(u64,)", 1)] {
+            let result = verify_module(&module_of(vec![public(signature, params)]));
+            assert!(matches!(result, Err(IrError::BadSignature { .. })), "{signature}");
+        }
+        let twice = module_of(vec![public("f()", 0), public("f()", 0)]);
+        assert!(matches!(verify_module(&twice), Err(IrError::SameSelector { .. })));
+        let mut entry = func("f", 1, PrivacyLevel::Public, vec![]);
+        entry.param_count = 1;
+        assert!(matches!(verify_module(&module_of(vec![entry.clone()])), Err(IrError::EntryWithParameters { .. })));
+        entry.param_count = 2;
+        assert!(matches!(verify_module(&module_of(vec![entry])), Err(IrError::ParametersOutsideLocals { .. })));
     }
 
     #[test]

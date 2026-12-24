@@ -29,6 +29,8 @@ fn build_counter_module() -> IrModule {
         name: "increment".into(),
         local_count: 1,
         param_count: 0,
+        return_count: 1,
+        signature: None,
         required_privacy: aevor_core::privacy::PrivacyLevel::Public,
         body: vec![
             // local[0] = SlotRead(key) + 1
@@ -63,7 +65,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    let bytecode = aevor_ir::lower::lower_module(&module);
+    let bytecode = aevor_ir::lower::lower_module(&module).expect("a valid module");
     eprintln!("Lowered {} instructions:", bytecode.len());
     for (i, instr) in bytecode.iter().enumerate() {
         eprintln!("  {i}: {instr:?}");

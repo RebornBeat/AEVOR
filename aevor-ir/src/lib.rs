@@ -74,9 +74,17 @@ pub struct IrObjectId {
     pub words: [Box<IrNode>; 4],
 }
 
+impl IrObjectId {
+    /// The four words, most significant first.
+    pub fn nodes(&self) -> impl Iterator<Item = &IrNode> {
+        self.words.iter().map(|word| &**word)
+    }
+}
+
 /// One IR node — an expression or a statement (the IR does not
-/// distinguish the two: every node evaluates to a value, and a statement
-/// is simply a node whose value is discarded).
+/// distinguish the two: every node evaluates to one or more words, see
+/// [`IrModule::words`], and a statement is simply a node whose words are
+/// discarded).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IrNode {
     /// A literal 64-bit integer constant.
@@ -129,8 +137,9 @@ pub enum IrNode {
     ArgCount,
     /// A word of what the last call left on its stack, 0 being the top.
     ReturnWord(Box<IrNode>),
-    /// Call a same-module function by index (`aevor-vm`'s own `Call`).
-    Call(FunctionIndex),
+    /// Call another function of this module. The words of `args` become its
+    /// parameters, in order; it yields the function's `return_count` words.
+    Call { function: FunctionIndex, args: Vec<IrNode> },
     /// Push the current block height (real time-based contract logic —
     /// deadlines, vesting, time-locks).
     CurrentHeight,
@@ -207,13 +216,13 @@ pub enum IrNode {
     /// locate the staged words; `salt` (reusing [`IrObjectId`]'s own
     /// 4-word shape, since a salt is the same 256-bit value shape an
     /// object id already is) determines the deterministic new address
-    /// together with the real transaction sender. Yields the new
+    /// together with the deploying contract. Yields the new
     /// contract's address as four words, the same wide-value exception
     /// [`IrNode::Caller`] already documents. See
     /// `Instruction::DeployFromMemory`'s own doc for the real
     /// collision-refusal and dynamic-gas-cost behavior this carries.
     DeployFromMemory {
-        /// Where in VM memory the staged bytecode words begin.
+        /// The local slot in which the staged bytecode words begin.
         start_index: Box<IrNode>,
         /// How many words to read starting at `start_index`.
         word_count: Box<IrNode>,
@@ -233,14 +242,71 @@ pub enum IrNode {
     Discard(Box<IrNode>),
 }
 
+impl IrNode {
+    /// Every node directly inside this one, in the order it is evaluated.
+    #[must_use]
+    pub fn children(&self) -> Vec<&Self> {
+        match self {
+            Self::LocalSet(_, a)
+            | Self::UnOp(_, a)
+            | Self::Return(Some(a))
+            | Self::Arg(a)
+            | Self::ReturnWord(a)
+            | Self::Revert(a)
+            | Self::BlockHashAt(a)
+            | Self::Discard(a) => vec![a],
+            Self::BinOp(_, a, b) | Self::Emit(a, b) => vec![a, b],
+            Self::If { cond, then_branch, else_branch } => {
+                std::iter::once(&**cond).chain(then_branch).chain(else_branch).collect()
+            }
+            Self::While { cond, body } => std::iter::once(&**cond).chain(body).collect(),
+            Self::ObjectRead(id) | Self::SlotRead(id) | Self::CallContract(id) => id.nodes().collect(),
+            Self::ObjectWrite { id, value } | Self::SlotWrite { key: id, value } => {
+                std::iter::once(&**value).chain(id.nodes()).collect()
+            }
+            Self::CallWithArgs { address, args } => args.iter().chain(address.nodes()).collect(),
+            Self::Call { args, .. } => args.iter().collect(),
+            Self::DeployFromMemory { start_index, word_count, salt } => {
+                [&**start_index, &**word_count].into_iter().chain(salt.nodes()).collect()
+            }
+            Self::IntLiteral(_)
+            | Self::LocalGet(_)
+            | Self::Return(None)
+            | Self::ArgCount
+            | Self::CurrentHeight
+            | Self::Caller
+            | Self::ImmediateCaller
+            | Self::BlockRound
+            | Self::ChainId
+            | Self::TxValue
+            | Self::GasRemaining
+            | Self::Entropy
+            | Self::SelfBalance
+            | Self::EnterStatic
+            | Self::ExitStatic
+            | Self::TeeEnter
+            | Self::TeeExit
+            | Self::TeeAttest => Vec::new(),
+        }
+    }
+}
+
 /// One function within an [`IrModule`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IrFunction {
     pub name: String,
+    /// The canonical signature, such as `transfer(address,u64)`, of a function
+    /// that may be called from outside. It is chosen by its selector (guide
+    /// 10.30 §3) and gets the argument words as its parameters. Words of a
+    /// `bytes` argument and all after it are read with [`IrNode::Arg`].
+    /// Without any such function, a call from outside runs the first one.
+    pub signature: Option<String>,
     /// Number of local variable slots this function uses (including
     /// parameters, which occupy the first `param_count` slots).
     pub local_count: u32,
     pub param_count: u32,
+    /// How many words it returns.
+    pub return_count: u32,
     /// The minimum privacy level this function's own logic requires
     /// (`m8`) — a frontend sets this from its source language's own
     /// privacy annotations (e.g. Move's `#[private]`/`SecretShared`
@@ -266,6 +332,34 @@ pub struct IrModule {
     pub functions: Vec<IrFunction>,
 }
 
+impl IrModule {
+    /// How many words `node` leaves behind, or `None` if it never finishes
+    /// because it returns or reverts.
+    #[must_use]
+    pub fn words(&self, node: &IrNode) -> Option<u32> {
+        match node {
+            IrNode::Return(_) | IrNode::Revert(_) => None,
+            IrNode::Caller
+            | IrNode::ImmediateCaller
+            | IrNode::Entropy
+            | IrNode::BlockHashAt(_)
+            | IrNode::DeployFromMemory { .. } => Some(4),
+            IrNode::TxValue | IrNode::SelfBalance => Some(2),
+            IrNode::Call { function, .. } => Some(self.functions.get(*function as usize).map_or(1, |f| f.return_count)),
+            IrNode::If { then_branch, else_branch, .. } => {
+                self.block_words(then_branch).or_else(|| self.block_words(else_branch))
+            }
+            _ => Some(1),
+        }
+    }
+
+    /// The words of a branch: those of its last node, or one 0 if it is empty.
+    #[must_use]
+    pub fn block_words(&self, block: &[IrNode]) -> Option<u32> {
+        block.last().map_or(Some(1), |last| self.words(last))
+    }
+}
+
 /// An error produced while verifying or lowering an IR module.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IrError {
@@ -277,6 +371,16 @@ pub enum IrError {
     CallTargetOutOfRange { function: String, index: FunctionIndex },
     #[error("module contains no functions")]
     EmptyModule,
+    #[error("function '{function}': a value of {found} words stands where {expected} are needed")]
+    WrongWordCount { function: String, expected: u32, found: u32 },
+    #[error("function '{function}' has {params} parameters but only {local_count} locals")]
+    ParametersOutsideLocals { function: String, params: u32, local_count: u32 },
+    #[error("function '{function}' runs when the contract is called, so it needs a signature to have parameters")]
+    EntryWithParameters { function: String },
+    #[error("function '{function}': '{signature}' is no signature, or its fixed-size arguments are not {params} words")]
+    BadSignature { function: String, signature: String, params: u32 },
+    #[error("functions '{first}' and '{second}' have the same selector")]
+    SameSelector { first: String, second: String },
 }
 
 pub type IrResult<T> = Result<T, IrError>;

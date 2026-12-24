@@ -35,6 +35,8 @@ fn main() {
         name: "call_counter".into(),
         local_count: 0,
         param_count: 0,
+        return_count: 1,
+        signature: None,
         required_privacy: aevor_core::privacy::PrivacyLevel::Public,
         body: vec![IrNode::Return(Some(Box::new(IrNode::CallContract(address_to_object_id(address_hex)))))],
     };
@@ -45,7 +47,7 @@ fn main() {
         std::process::exit(1);
     }
 
-    let bytecode = aevor_ir::lower::lower_module(&module);
+    let bytecode = aevor_ir::lower::lower_module(&module).expect("a valid module");
     eprintln!("Lowered {} instructions:", bytecode.len());
     for (i, instr) in bytecode.iter().enumerate() {
         eprintln!("  {i}: {instr:?}");

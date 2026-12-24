@@ -5,463 +5,424 @@
 //! real `aevor-vm` instructions, so no frontend can silently diverge from
 //! another's control-flow semantics.
 //!
-//! **Local variables → memory slots.** Each function's local slot `n`
-//! (`IrNode::LocalGet`/`LocalSet`) maps directly to memory index `n`
-//! (`Instruction::Ldm`/`St`) — simple and direct, made possible by this
-//! session's own fix completing the memory model (§17.202, `m3`): before
-//! that fix, `St` only ever appended and nothing ever read memory back,
-//! so local variables genuinely could not have been lowered at all.
+//! **One stream.** `aevor-vm`'s `Call` jumps to a position of the running
+//! program, so all functions of a module are laid out one after the other. The
+//! program begins with an entry that picks the function by its selector (guide
+//! 10.30 §3), or takes the first one if none has a signature.
 //!
-//! **Control flow → forward-patched jumps.** `If`/`While` need to jump to
-//! a target whose absolute instruction index isn't known until the
-//! branch/body code after it has already been emitted — the classic
-//! forward-reference problem every compiler backend solves the same way:
-//! emit a placeholder, remember where it is, compute the real target once
-//! everything is laid out, then patch the placeholder in place.
+//! **Calls.** The caller leaves the argument words on the stack. The function
+//! moves them into its parameters, clears its other locals, and leaves its
+//! result words on the stack when it returns.
+//!
+//! **Locals → memory.** Every function has memory of its own, followed by a few
+//! spare words for moving values. A call that can lead back into the calling
+//! function first puts that function's locals on the stack, and takes them back
+//! afterwards; only recursion pays for that.
+//!
+//! **Jumps.** A target is a label; once everything is laid out, each place that
+//! names a label gets its position.
 
-use crate::{FunctionIndex, IrFunction, IrModule, IrNode};
+use crate::{FunctionIndex, IrFunction, IrModule, IrNode, IrResult};
 use aevor_vm::instructions::Instruction;
 
-/// Lower a verified [`IrModule`] to a single, combined `aevor-vm`
-/// instruction stream — every function's bytecode concatenated, with
-/// every same-module [`IrNode::Call`] resolved to the real, absolute
-/// position its target function actually starts at.
+/// What a contract reverts with when it has no function with the selector it
+/// was called with (guide 10.30 §3).
+pub const UNKNOWN_FUNCTION: u64 = u64::MAX;
+
+/// Lower a module to the instruction stream that is deployed as its bytecode.
 ///
-/// **Why one combined stream, not `Vec<Vec<Instruction>>` per function.**
-/// `aevor-vm`'s own `Call` targets an absolute position within *the
-/// program currently executing* — there is no separate "call into a
-/// different program" primitive. A same-module call can only genuinely
-/// work if every function's code lives in the one stream the interpreter
-/// is running, at a real, known offset. Deploying a multi-function
-/// module therefore deploys this single combined stream as the
-/// contract's bytecode, not one bytecode blob per function.
-///
-/// Callers are expected to run [`crate::verify::verify_module`] first —
-/// this function does not re-check privacy/local/call-target validity
-/// itself, since that would mean either duplicating verification here or
-/// silently trusting unverified input; requiring verification as a
-/// separate, explicit step keeps the two concerns apart and makes it
-/// impossible to lower a module no one checked.
-/// One function's lowered code, its cross-function call patches
-/// (position, target function index), and every internal jump-target
-/// position that will need shifting once concatenated after another
-/// function's code (see [`lower_module`]'s own doc for why both kinds
-/// of patch exist and are handled differently).
-type FunctionLowering = (Vec<Instruction>, Vec<(usize, FunctionIndex)>, Vec<usize>);
-
-/// D-15: the net number of values an `IrNode` leaves on the stack after
-/// `lower_node` emits its instructions. The function-body loop and
-/// `lower_block` both discard non-final statement values by emitting
-/// `Pop`s — but they previously assumed every node nets exactly +1.
-/// Multi-word accessors push more: `Caller`/`Entropy`/`DeployFromMemory`
-/// push 4 words, `BlockHashAt` pushes 3 net (pops 1 height, pushes 4 hash
-/// words), `TxValue`/`SelfBalance` push 2. Without tracking this, the
-/// single `Pop` after each statement leaves orphaned words that silently
-/// corrupt the stack for every subsequent statement.
-#[must_use]
-pub fn net_stack_effect(node: &IrNode) -> usize {
-    match node {
-        IrNode::Caller | IrNode::ImmediateCaller | IrNode::Entropy | IrNode::DeployFromMemory { .. } => 4,
-        IrNode::BlockHashAt(_) => 4,
-        IrNode::TxValue | IrNode::SelfBalance => 2,
-        _ => 1,
+/// # Errors
+/// The module does not pass [`crate::verify::verify_module`].
+pub fn lower_module(module: &IrModule) -> IrResult<Vec<Instruction>> {
+    crate::verify::verify_module(module)?;
+    let mut lowering = Lowering::new(module);
+    let end = lowering.new_label();
+    lowering.entry(end);
+    for index in 0..module.functions.len() {
+        lowering.function(index);
     }
+    lowering.set(end);
+    lowering.out.push(Instruction::Nop); // a jump must land inside the program
+    Ok(lowering.finish())
 }
 
-#[must_use]
-pub fn lower_module(module: &IrModule) -> Vec<Instruction> {
-    // Pass 1: lower each function independently, keeping each one's own
-    // call_patches (still referencing function *indices*, not yet real
-    // positions) and internal_jump_positions (already resolved to real
-    // positions, but relative to this function's own isolated start at
-    // 0 — not yet correct once concatenated after another function).
-    let per_function: Vec<FunctionLowering> =
-        module.functions.iter().map(lower_function_with_call_patches).collect();
+type Label = usize;
 
-    // Compute each function's real, absolute start offset within the
-    // combined stream.
-    let mut function_starts = Vec::with_capacity(per_function.len());
-    let mut cursor = 0usize;
-    for (code, _, _) in &per_function {
-        function_starts.push(cursor);
-        cursor += code.len();
-    }
-
-    // Pass 2: concatenate every function's code. Two distinct kinds of
-    // patching happen here, not one (§17.204, found by a real failing
-    // test, not assumed correct from a clean compile):
-    //   - call_patches: resolve a function-index placeholder to the
-    //     real absolute start position of the *target* function.
-    //   - internal_jump_positions: shift an already-resolved, function-
-    //     local jump target (from this function's own If/While/Return)
-    //     by this function's own base offset, so it remains correct
-    //     once this function's code no longer starts at position 0.
-    let mut combined = Vec::with_capacity(cursor);
-    for (function_offset, (code, call_patches, internal_jump_positions)) in function_starts.iter().zip(per_function.iter()) {
-        let base = combined.len();
-        debug_assert_eq!(base, *function_offset, "function_starts must match the real concatenation offset exactly");
-        combined.extend_from_slice(code);
-        for local_position in internal_jump_positions {
-            let real_position = base + local_position;
-            if let Instruction::Ld(local_target) = combined[real_position] {
-                combined[real_position] = Instruction::Ld(local_target + u64::try_from(base).unwrap_or(0));
-            }
-        }
-        for (local_position, target_index) in call_patches {
-            let real_position = base + local_position;
-            let target_start = function_starts.get(*target_index as usize).copied().unwrap_or(0);
-            combined[real_position] = Instruction::Ld(u64::try_from(target_start).unwrap_or(0));
-        }
-    }
-    combined
-}
-
-/// Lower a single [`IrFunction`] in isolation, for a module with exactly
-/// one function (the common case for a first, minimal frontend) or for
-/// direct testing of one function's own control flow. Any
-/// [`IrNode::Call`] in `function`'s body is **not** resolved to a real
-/// target by this function — a same-module call genuinely requires
-/// knowing where every function in the module starts (see
-/// [`lower_module`]'s own doc for why), which a single function lowered
-/// in isolation cannot know. Use [`lower_module`] for any module that
-/// contains a real `Call`.
-#[must_use]
-pub fn lower_function(function: &IrFunction) -> Vec<Instruction> {
-    lower_function_with_call_patches(function).0
-}
-
-fn lower_function_with_call_patches(function: &IrFunction) -> FunctionLowering {
-    let mut ctx = LowerCtx { out: Vec::new(), patches: Vec::new(), return_patches: Vec::new(), call_patches: Vec::new() };
-    for node in &function.body {
-        ctx.lower_node(node);
-        // D-15: multi-word accessors leave MORE than one value — emit
-        // one Pop per yielded value, not one per statement.
-        for _ in 0..net_stack_effect(node) {
-            ctx.out.push(Instruction::Pop);
-        }
-    }
-    // A function that falls off its own end without an explicit Return
-    // returns 0.
-    ctx.out.push(Instruction::Ld(0));
-    ctx.out.push(Instruction::Ret);
-    // Every early Return jumps past this epilogue to a real, valid
-    // landing instruction — not to ctx.out.len() itself, which the
-    // interpreter's own to_index rejects as out-of-bounds (confirmed
-    // directly: it requires idx < program_len, with no "one past the
-    // end means stop" allowance). A trailing Nop is a genuine, in-bounds
-    // target that does nothing and is the last instruction, so the
-    // program then ends normally with the early return's own value
-    // intact on the stack.
-    let exit_point = ctx.out.len();
-    ctx.out.push(Instruction::Nop);
-    // Every position whose Ld value is an internal jump target — from
-    // If/While (ctx.patches) and from every Return (ctx.return_patches)
-    // — collected *before* resolving them, so lower_module can shift
-    // each one by this function's own offset once concatenated (§17.204,
-    // found by writing a real cross-function-call test: these were
-    // already resolved to positions relative to this function's own
-    // isolated start at 0, and were never being shifted when placed
-    // after another function's code — only call_patches were).
-    let internal_jump_positions: Vec<usize> = ctx.patches.iter().map(|p| p.position).chain(ctx.return_patches.iter().copied()).collect();
-    for position in &ctx.return_patches {
-        ctx.out[*position] = Instruction::Ld(u64::try_from(exit_point).unwrap_or(0));
-    }
-    ctx.resolve_patches();
-    (ctx.out, ctx.call_patches, internal_jump_positions)
-}
-
-/// A pending forward jump-target patch: `Ld(0)` was emitted at `position`
-/// as a placeholder; once the real target index is known, `position` gets
-/// overwritten with `Ld(real_target)`.
-struct Patch {
-    position: usize,
-    target: JumpTarget,
-}
-
-/// What a patch's real value should resolve to once known — computed
-/// after the code around it has been emitted, never before.
-enum JumpTarget {
-    /// Resolved immediately after emitting the marked position's
-    /// surrounding code (used for "jump past the branch I just emitted").
-    AbsoluteLater(std::rc::Rc<std::cell::Cell<Option<usize>>>),
-}
-
-struct LowerCtx {
+struct Lowering<'m> {
+    module: &'m IrModule,
     out: Vec<Instruction>,
-    patches: Vec<Patch>,
-    /// Positions of every `Return`'s jump-to-end placeholder (§17.203 —
-    /// `Ret` does not actually transfer control, confirmed directly
-    /// against the real interpreter: it only decrements `call_depth`,
-    /// nothing else. An early return must genuinely jump to the
-    /// function's single exit point instead, the same way a real
-    /// compiler backend handles it — resolved once the true end position
-    /// is known, exactly like `If`/`While`'s own forward jump targets.
-    return_patches: Vec<usize>,
-    /// Positions of every same-module `Call`'s placeholder, paired with
-    /// which function index it should eventually resolve to — `Call`
-    /// pushes an *absolute bytecode position* as its target (confirmed
-    /// directly against the real interpreter), not a function index, so
-    /// a function-index placeholder here is not yet the real value;
-    /// [`lower_module`] resolves every entry once it knows where each
-    /// function actually starts in the combined, flat instruction
-    /// stream every function in a module shares.
-    call_patches: Vec<(usize, FunctionIndex)>,
+    /// Position of each label. Label `n` is the start of function `n`.
+    labels: Vec<usize>,
+    /// Places in `out` that hold the position of a label.
+    uses: Vec<(usize, Label)>,
+    /// First memory word of each function.
+    frames: Vec<u64>,
+    /// Spare words at the end of each function's memory.
+    spare: u32,
+    /// `leads_to[f]`: the functions a call of `f` may run.
+    leads_to: Vec<Vec<bool>>,
+    /// The function being lowered, and the words it has on the stack.
+    current: usize,
+    depth: u32,
 }
 
-impl LowerCtx {
-    /// Lower `node`, leaving exactly one value on the stack — every
-    /// `IrNode` variant yields a value, matching the IR's own design (see
-    /// `aevor-ir`'s crate-level doc for why the IR does not distinguish
-    /// expressions from statements).
-    fn lower_node(&mut self, node: &IrNode) {
+impl<'m> Lowering<'m> {
+    fn new(module: &'m IrModule) -> Self {
+        let functions = &module.functions;
+        let spare = functions.iter().map(|f| f.param_count.max(f.return_count)).max().unwrap_or(0);
+        let mut next = 0u64;
+        let frames = functions
+            .iter()
+            .map(|f| {
+                let start = next;
+                next += u64::from(f.local_count) + u64::from(spare);
+                start
+            })
+            .collect();
+        Self {
+            module,
+            out: Vec::new(),
+            labels: vec![0; functions.len()],
+            uses: Vec::new(),
+            frames,
+            spare,
+            leads_to: leads_to(module),
+            current: 0,
+            depth: 0,
+        }
+    }
+
+    fn new_label(&mut self) -> Label {
+        self.labels.push(0);
+        self.labels.len() - 1
+    }
+
+    fn set(&mut self, label: Label) {
+        self.labels[label] = self.out.len();
+    }
+
+    /// Push the position of a label.
+    fn load_label(&mut self, label: Label) {
+        self.uses.push((self.out.len(), label));
+        self.load(0);
+    }
+
+    fn jump(&mut self, label: Label) {
+        self.load_label(label);
+        self.out.push(Instruction::Jmp);
+    }
+
+    fn finish(mut self) -> Vec<Instruction> {
+        for (at, label) in self.uses {
+            self.out[at] = Instruction::Ld(self.labels[label] as u64);
+        }
+        self.out
+    }
+
+    fn load(&mut self, value: u64) {
+        self.out.push(Instruction::Ld(value));
+    }
+
+    fn pop(&mut self, words: u32) {
+        self.out.extend((0..words).map(|_| Instruction::Pop));
+    }
+
+    /// Push `count` memory words, beginning at `start`.
+    fn load_words(&mut self, start: u64, count: u32) {
+        for at in 0..u64::from(count) {
+            self.out.extend([Instruction::Ld(start + at), Instruction::Ldm]);
+        }
+    }
+
+    /// The reverse of [`Self::load_words`].
+    fn store_words(&mut self, start: u64, count: u32) {
+        for at in (0..u64::from(count)).rev() {
+            self.out.extend([Instruction::Ld(start + at), Instruction::St]);
+        }
+    }
+
+    fn here(&self) -> &'m IrFunction {
+        &self.module.functions[self.current]
+    }
+
+    fn frame(&self) -> u64 {
+        self.frames[self.current]
+    }
+
+    fn spare_start(&self) -> u64 {
+        self.frame() + u64::from(self.here().local_count)
+    }
+
+    fn entry(&mut self, end: Label) {
+        let module = self.module;
+        let mut public = false;
+        for (index, function) in module.functions.iter().enumerate() {
+            let Some(signature) = &function.signature else { continue };
+            public = true;
+            let next = self.new_label();
+            self.load_label(next); // `Jz` takes the condition first, then this
+            self.out.extend([Instruction::Ld(0), Instruction::Arg]);
+            self.load(u64::from(u32::from_be_bytes(aevor_vm::abi::selector(signature))));
+            self.out.extend([Instruction::Eq, Instruction::Jz]);
+            for param in 1..=u64::from(function.param_count) {
+                self.out.extend([Instruction::Ld(param), Instruction::Arg]);
+            }
+            self.load_label(index);
+            self.out.push(Instruction::Call);
+            self.jump(end);
+            self.set(next);
+        }
+        if public {
+            self.out.extend([Instruction::Ld(UNKNOWN_FUNCTION), Instruction::Revert]);
+        } else {
+            self.load_label(0);
+            self.out.push(Instruction::Call);
+            self.jump(end);
+        }
+    }
+
+    fn function(&mut self, index: usize) {
+        (self.current, self.depth) = (index, 0);
+        self.set(index);
+        let function = self.here();
+        self.store_words(self.frame(), function.param_count);
+        // Memory is still empty at the first run, not when called again.
+        if self.leads_to.iter().any(|targets| targets[index]) {
+            for slot in function.param_count..function.local_count {
+                self.out.extend([Instruction::Ld(0), Instruction::Ld(self.frame() + u64::from(slot)), Instruction::St]);
+            }
+        }
+        self.statements(&function.body);
+        // One that reaches its end returns 0.
+        for _ in 0..function.return_count {
+            self.load(0);
+        }
+        self.out.push(Instruction::Ret);
+    }
+
+    /// Lower nodes whose words nobody uses.
+    fn statements(&mut self, nodes: &[IrNode]) {
+        for node in nodes {
+            self.node(node);
+            let words = self.module.words(node).unwrap_or(0);
+            self.pop(words);
+            self.depth -= words;
+        }
+    }
+
+    /// Lower a branch: only the words of its last node stay.
+    fn block(&mut self, block: &[IrNode]) {
+        match block.split_last() {
+            None => self.load(0),
+            Some((last, rest)) => {
+                self.statements(rest);
+                self.node(last);
+            }
+        }
+    }
+
+    /// Lower `node`, which leaves [`IrModule::words`] words on the stack.
+    fn node(&mut self, node: &IrNode) {
+        let before = self.depth;
+        self.instructions(node);
+        self.depth = before + self.module.words(node).unwrap_or(0);
+    }
+
+    fn nodes<'n>(&mut self, nodes: impl IntoIterator<Item = &'n IrNode>) {
+        nodes.into_iter().for_each(|node| self.node(node));
+    }
+
+    fn instructions(&mut self, node: &IrNode) {
         match node {
-            IrNode::IntLiteral(v) => self.out.push(Instruction::Ld(*v)),
-            IrNode::LocalGet(slot) => {
-                self.out.push(Instruction::Ld(u64::from(*slot)));
-                self.out.push(Instruction::Ldm);
-            }
+            IrNode::IntLiteral(value) => self.load(*value),
+            IrNode::LocalGet(slot) => self.load_words(self.frame() + u64::from(*slot), 1),
             IrNode::LocalSet(slot, value) => {
-                self.lower_node(value);
+                self.node(value);
                 self.out.push(Instruction::Dup);
-                self.out.push(Instruction::Ld(u64::from(*slot)));
-                self.out.push(Instruction::St);
+                self.store_words(self.frame() + u64::from(*slot), 1);
             }
-            IrNode::BinOp(op, a, b) => {
-                self.lower_node(a);
-                self.lower_node(b);
-                self.out.push(binop_instruction(*op));
-            }
-            IrNode::UnOp(crate::IrUnOp::Not, a) => {
-                self.lower_node(a);
-                self.out.push(Instruction::Not);
-            }
-            IrNode::If { cond, then_branch, else_branch } => self.lower_if(cond, then_branch, else_branch),
-            IrNode::While { cond, body } => self.lower_while(cond, body),
-            IrNode::Return(value) => {
-                match value {
-                    Some(v) => self.lower_node(v),
-                    None => self.out.push(Instruction::Ld(0)),
-                }
-                // Jump to the function's single exit point — Ret itself
-                // does not transfer control (confirmed directly against
-                // the real interpreter: it only decrements call_depth),
-                // so an early return must genuinely jump past any
-                // remaining code in this function, resolved once
-                // lower_function knows the real exit position, the same
-                // forward-patch mechanism If/While already use.
-                self.return_patches.push(self.out.len());
-                self.out.push(Instruction::Ld(0)); // placeholder, patched in lower_function
-                self.out.push(Instruction::Jmp);
-                // The IR still expects this node to "yield a value"
-                // structurally for whatever lowered it (e.g. an If
-                // branch ending in Return). This Ld(0) is dead code at
-                // runtime — the Jmp above always skips past it — but
-                // keeps the one-value-per-node invariant holding
-                // structurally for the lowering logic itself.
-                self.out.push(Instruction::Ld(0));
-            }
-            IrNode::SlotRead(key) => {
-                self.lower_object_id(key);
-                self.out.push(Instruction::SlotRead);
-            }
-            IrNode::SlotWrite { key, value } => {
-                self.lower_node(value);
-                self.lower_object_id(key);
-                self.out.push(Instruction::SlotWrite);
-            }
-            IrNode::ObjectRead(id) => {
-                self.lower_object_id(id);
-                self.out.push(Instruction::ObjRead);
-            }
-            IrNode::ObjectWrite { id, value } => {
-                // Value must be pushed BEFORE the id words, not after —
-                // confirmed directly against the real interpreter's own
-                // ObjWrite handler, which pops w3,w2,w1,w0,value in that
-                // order (value last/deepest), not value-on-top as this
-                // lowering originally, incorrectly, produced (§17.205,
-                // found while building the first real reference
-                // contract, before it was ever deployed).
-                self.lower_node(value);
-                self.lower_object_id(id);
-                self.out.push(Instruction::ObjWrite);
-            }
-            IrNode::CallContract(address) => {
-                self.lower_object_id(address);
-                self.out.push(Instruction::CallContract);
-            }
+            IrNode::If { cond, then_branch, else_branch } => self.if_else(cond, then_branch, else_branch),
+            IrNode::While { cond, body } => self.while_loop(cond, body),
+            IrNode::Return(value) => self.return_from_function(value.as_deref()),
+            IrNode::Call { function, args } => self.call(*function, args),
             IrNode::CallWithArgs { address, args } => {
-                for arg in args {
-                    self.lower_node(arg);
-                }
-                self.out.push(Instruction::Ld(args.iter().map(net_stack_effect).sum::<usize>() as u64));
-                self.lower_object_id(address);
+                self.nodes(args);
+                let words: u32 = args.iter().filter_map(|arg| self.module.words(arg)).sum();
+                self.load(u64::from(words));
+                self.depth += 1;
+                self.nodes(address.nodes());
                 self.out.push(Instruction::CallWithArgs);
             }
-            IrNode::Arg(index) | IrNode::ReturnWord(index) => {
-                self.lower_node(index);
-                self.out.push(if matches!(node, IrNode::Arg(_)) { Instruction::Arg } else { Instruction::ReturnWord });
-            }
-            IrNode::ArgCount => self.out.push(Instruction::ArgCount),
-            IrNode::Call(index) => {
-                // Call pops an absolute bytecode position, not a
-                // function index — the real value is patched in by
-                // lower_module once every function's actual start
-                // position in the combined stream is known.
-                self.call_patches.push((self.out.len(), *index));
-                self.out.push(Instruction::Ld(0)); // placeholder, patched in lower_module
-                self.out.push(Instruction::Call);
-            }
-            IrNode::CurrentHeight => self.out.push(Instruction::CurrentHeight),
-            IrNode::Caller => self.out.push(Instruction::Caller),
-            IrNode::ImmediateCaller => self.out.push(Instruction::ImmediateCaller),
-            IrNode::Revert(code) => {
-                self.lower_node(code);
-                self.out.push(Instruction::Revert);
-                // Revert never returns control here -- the instruction
-                // unwinds the call. Push a real 0 anyway, the same
-                // "keeps the one-value-per-node invariant holding
-                // structurally" reasoning the dead-code path after an
-                // unconditional Jmp already uses just above: whatever
-                // lowered this node still expects lower_node to leave
-                // exactly one value behind, even though this specific
-                // value can never actually be read.
-                self.out.push(Instruction::Ld(0));
-            }
-            IrNode::BlockRound => self.out.push(Instruction::BlockRound),
-            IrNode::ChainId => self.out.push(Instruction::ChainId),
-            IrNode::TxValue => self.out.push(Instruction::TxValue),
-            IrNode::GasRemaining => self.out.push(Instruction::GasRemaining),
-            IrNode::Entropy => self.out.push(Instruction::Entropy),
-            IrNode::SelfBalance => self.out.push(Instruction::SelfBalance),
-            IrNode::Emit(topic, data) => {
-                self.lower_node(topic);
-                self.lower_node(data);
-                self.out.push(Instruction::Emit);
-                // A real bug, found by actually running the first
-                // reference contract to use Emit (not caught by review
-                // alone): Instruction::Emit's own real effect pops both
-                // operands and pushes nothing back, net-zero -- unlike
-                // every other value-producing IrNode, which nets to +1.
-                // lower_function_with_call_patches appends an
-                // unconditional Pop after every top-level body
-                // statement, assuming that +1 convention; with Emit
-                // used bare (an earlier "fix" removed its Discard
-                // wrapper on the theory that Discard's own Pop was the
-                // problem, which was only half right) that Pop had
-                // nothing left to consume -- a genuine stack underflow,
-                // not a hypothetical one. Fixed at the one place that
-                // can't ripple into aevor-vm's own, already-proven
-                // Instruction::Emit: push a real, inert 0 here so
-                // IrNode::Emit's lowering nets to +1 like everything
-                // else, leaving the raw instruction itself untouched.
-                self.out.push(Instruction::Ld(0));
-            }
-            IrNode::BlockHashAt(height) => {
-                self.lower_node(height);
-                self.out.push(Instruction::BlockHashAt);
-            }
-            IrNode::EnterStatic => self.out.push(Instruction::EnterStatic),
-            IrNode::ExitStatic => self.out.push(Instruction::ExitStatic),
             IrNode::DeployFromMemory { start_index, word_count, salt } => {
-                self.lower_node(start_index);
-                self.lower_node(word_count);
-                self.lower_object_id(salt);
+                self.node(start_index);
+                // A slot of this function, wherever its memory lies.
+                self.out.extend([Instruction::Ld(self.frame()), Instruction::Add]);
+                self.node(word_count);
+                self.nodes(salt.nodes());
                 self.out.push(Instruction::DeployFromMemory);
             }
-            IrNode::TeeEnter => self.out.push(Instruction::TeeEnter),
-            IrNode::TeeExit => self.out.push(Instruction::TeeExit),
-            IrNode::TeeAttest => self.out.push(Instruction::TeeAttest),
-            IrNode::Discard(inner) => {
-                self.lower_node(inner);
-                self.out.push(Instruction::Pop);
-                // Discard's own contract is "yields nothing useful";
-                // push a real 0 so the one-value-per-node invariant
-                // still holds for whatever lowered this Discard.
-                self.out.push(Instruction::Ld(0));
+            IrNode::Discard(value) => {
+                self.node(value);
+                self.pop(self.module.words(value).unwrap_or(0));
+                self.load(0);
             }
-        }
-    }
-
-    /// Lower a block (`Vec<IrNode>`) where only the last node's value
-    /// matters — every earlier node's yielded value is discarded, the
-    /// same convention `lower_function`'s own top level uses.
-    fn lower_block(&mut self, block: &[IrNode]) {
-        match block.split_last() {
-            None => self.out.push(Instruction::Ld(0)), // an empty branch yields 0
-            Some((last, rest)) => {
-            for node in rest {
-                self.lower_node(node);
-                // D-15: one Pop per yielded value, not one per statement.
-                for _ in 0..net_stack_effect(node) {
-                    self.out.push(Instruction::Pop);
+            // Operands in the order they are evaluated, then one instruction.
+            _ => {
+                self.nodes(node.children());
+                let (instruction, yields) = simple_instruction(node);
+                self.out.push(instruction);
+                if !yields {
+                    self.load(0); // every node leaves a word
                 }
             }
-                self.lower_node(last);
+        }
+    }
+
+    /// `Jz` takes the condition first and then the target, so the target is
+    /// pushed before the condition is worked out.
+    fn jump_if_zero(&mut self, cond: &IrNode, target: Label) {
+        self.load_label(target);
+        self.depth += 1;
+        self.node(cond);
+        self.out.push(Instruction::Jz);
+        self.depth -= 1 + self.module.words(cond).unwrap_or(0);
+    }
+
+    fn if_else(&mut self, cond: &IrNode, then_branch: &[IrNode], else_branch: &[IrNode]) {
+        let (otherwise, end) = (self.new_label(), self.new_label());
+        let before = self.depth;
+        self.jump_if_zero(cond, otherwise);
+        self.block(then_branch);
+        self.jump(end);
+        self.set(otherwise);
+        self.depth = before;
+        self.block(else_branch);
+        self.set(end);
+    }
+
+    fn while_loop(&mut self, cond: &IrNode, body: &[IrNode]) {
+        let (again, end) = (self.new_label(), self.new_label());
+        self.set(again);
+        self.jump_if_zero(cond, end);
+        self.statements(body);
+        self.jump(again);
+        self.set(end);
+        self.load(0); // a loop yields 0
+    }
+
+    fn return_from_function(&mut self, value: Option<&IrNode>) {
+        let unfinished = self.depth;
+        let words = self.here().return_count;
+        match value {
+            Some(value) => self.node(value),
+            None => (0..words).for_each(|_| self.load(0)),
+        }
+        // `1 + { return 5 }`: the 1 must not stay on the caller's stack.
+        if unfinished > 0 {
+            self.store_words(self.spare_start(), words);
+            self.pop(unfinished);
+            self.load_words(self.spare_start(), words);
+        }
+        self.out.push(Instruction::Ret);
+    }
+
+    fn call(&mut self, function: FunctionIndex, args: &[IrNode]) {
+        self.nodes(args);
+        let target = function as usize;
+        let callee = &self.module.functions[target];
+        let locals = self.here().local_count;
+        let recursive = target == self.current || self.leads_to[target][self.current];
+        debug_assert!(callee.param_count.max(callee.return_count) <= self.spare);
+        if recursive {
+            // The locals go below the arguments.
+            self.store_words(self.spare_start(), callee.param_count);
+            self.load_words(self.frame(), locals);
+            self.load_words(self.spare_start(), callee.param_count);
+        }
+        self.load_label(target);
+        self.out.push(Instruction::Call);
+        if recursive {
+            self.store_words(self.spare_start(), callee.return_count);
+            self.store_words(self.frame(), locals);
+            self.load_words(self.spare_start(), callee.return_count);
+        }
+    }
+}
+
+/// For each function, which functions a call of it may run.
+fn leads_to(module: &IrModule) -> Vec<Vec<bool>> {
+    fn calls(node: &IrNode, found: &mut Vec<usize>) {
+        if let IrNode::Call { function, .. } = node {
+            found.push(*function as usize);
+        }
+        node.children().into_iter().for_each(|child| calls(child, found));
+    }
+    let direct: Vec<Vec<usize>> = module
+        .functions
+        .iter()
+        .map(|function| {
+            let mut found = Vec::new();
+            function.body.iter().for_each(|node| calls(node, &mut found));
+            found
+        })
+        .collect();
+    (0..direct.len())
+        .map(|start| {
+            let mut reached = vec![false; direct.len()];
+            let mut open = direct[start].clone();
+            while let Some(function) = open.pop() {
+                if !std::mem::replace(&mut reached[function], true) {
+                    open.extend(&direct[function]);
+                }
             }
-        }
-    }
+            reached
+        })
+        .collect()
+}
 
-    fn lower_object_id(&mut self, id: &crate::IrObjectId) {
-        for word in &id.words {
-            self.lower_node(word);
-        }
-    }
-
-    /// `if cond { then_branch } else { else_branch }`. `Jz` pops
-    /// condition then target (confirmed directly against the real
-    /// interpreter, not assumed) — so the target must be pushed *before*
-    /// the condition-computing code.
-    fn lower_if(&mut self, cond: &IrNode, then_branch: &[IrNode], else_branch: &[IrNode]) {
-        let else_target = std::rc::Rc::new(std::cell::Cell::new(None));
-        let end_target = std::rc::Rc::new(std::cell::Cell::new(None));
-
-        self.emit_patch(JumpTarget::AbsoluteLater(std::rc::Rc::clone(&else_target)));
-        self.lower_node(cond);
-        self.out.push(Instruction::Jz);
-
-        self.lower_block(then_branch);
-        self.emit_patch(JumpTarget::AbsoluteLater(std::rc::Rc::clone(&end_target)));
-        self.out.push(Instruction::Jmp);
-
-        else_target.set(Some(self.out.len()));
-        self.lower_block(else_branch);
-
-        end_target.set(Some(self.out.len()));
-    }
-
-    /// `while cond { body }`. Same `Jz` push-order requirement as `If`.
-    fn lower_while(&mut self, cond: &IrNode, body: &[IrNode]) {
-        let loop_start = self.out.len();
-        let end_target = std::rc::Rc::new(std::cell::Cell::new(None));
-
-        self.emit_patch(JumpTarget::AbsoluteLater(std::rc::Rc::clone(&end_target)));
-        self.lower_node(cond);
-        self.out.push(Instruction::Jz);
-
-        for node in body {
-            self.lower_node(node);
-            self.out.push(Instruction::Pop);
-        }
-        self.out.push(Instruction::Ld(u64::try_from(loop_start).unwrap_or(0)));
-        self.out.push(Instruction::Jmp);
-
-        end_target.set(Some(self.out.len()));
-        // While's own contract (see IrNode::While's doc): yields 0.
-        self.out.push(Instruction::Ld(0));
-    }
-
-    fn emit_patch(&mut self, target: JumpTarget) {
-        self.patches.push(Patch { position: self.out.len(), target });
-        self.out.push(Instruction::Ld(0)); // placeholder, patched in resolve_patches
-    }
-
-    fn resolve_patches(&mut self) {
-        for patch in &self.patches {
-            let JumpTarget::AbsoluteLater(cell) = &patch.target;
-            let real_target = cell.get().unwrap_or(0);
-            self.out[patch.position] = Instruction::Ld(u64::try_from(real_target).unwrap_or(0));
-        }
-    }
+/// The instruction of a node that is its operands followed by one instruction,
+/// and whether that instruction leaves a value.
+fn simple_instruction(node: &IrNode) -> (Instruction, bool) {
+    let instruction = match node {
+        IrNode::BinOp(op, ..) => binop_instruction(*op),
+        IrNode::UnOp(crate::IrUnOp::Not, _) => Instruction::Not,
+        IrNode::SlotRead(_) => Instruction::SlotRead,
+        IrNode::SlotWrite { .. } => Instruction::SlotWrite,
+        IrNode::ObjectRead(_) => Instruction::ObjRead,
+        IrNode::ObjectWrite { .. } => Instruction::ObjWrite,
+        IrNode::CallContract(_) => Instruction::CallContract,
+        IrNode::Arg(_) => Instruction::Arg,
+        IrNode::ReturnWord(_) => Instruction::ReturnWord,
+        IrNode::ArgCount => Instruction::ArgCount,
+        IrNode::CurrentHeight => Instruction::CurrentHeight,
+        IrNode::Caller => Instruction::Caller,
+        IrNode::ImmediateCaller => Instruction::ImmediateCaller,
+        IrNode::BlockRound => Instruction::BlockRound,
+        IrNode::ChainId => Instruction::ChainId,
+        IrNode::TxValue => Instruction::TxValue,
+        IrNode::GasRemaining => Instruction::GasRemaining,
+        IrNode::Entropy => Instruction::Entropy,
+        IrNode::SelfBalance => Instruction::SelfBalance,
+        IrNode::BlockHashAt(_) => Instruction::BlockHashAt,
+        IrNode::Emit(..) => return (Instruction::Emit, false),
+        IrNode::Revert(_) => return (Instruction::Revert, true),
+        IrNode::EnterStatic => return (Instruction::EnterStatic, false),
+        IrNode::ExitStatic => return (Instruction::ExitStatic, false),
+        IrNode::TeeEnter => return (Instruction::TeeEnter, false),
+        IrNode::TeeExit => return (Instruction::TeeExit, false),
+        IrNode::TeeAttest => return (Instruction::TeeAttest, false),
+        IrNode::IntLiteral(_)
+        | IrNode::LocalGet(_)
+        | IrNode::LocalSet(..)
+        | IrNode::If { .. }
+        | IrNode::While { .. }
+        | IrNode::Return(_)
+        | IrNode::Call { .. }
+        | IrNode::CallWithArgs { .. }
+        | IrNode::DeployFromMemory { .. }
+        | IrNode::Discard(_) => unreachable!("lowered in `instructions`"),
+    };
+    (instruction, true)
 }
 
 fn binop_instruction(op: crate::IrBinOp) -> Instruction {
@@ -495,10 +456,12 @@ mod tests {
             name: "test".into(),
             local_count: 8,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
             body: nodes,
         };
-        let bytecode = lower_function(&func);
+        let bytecode = lower_module(&IrModule { name: "m".into(), functions: vec![func] }).unwrap();
         let outcome = Interpreter::new(GasAmount(1_000_000), 16)
             .execute(&bytecode)
             .unwrap_or_else(|e| panic!("lowered bytecode must genuinely execute, not abort: {e:?}\nbytecode: {bytecode:?}"));
@@ -506,44 +469,11 @@ mod tests {
     }
 
     fn run_module(module: &IrModule) -> u64 {
-        let bytecode = lower_module(module);
+        let bytecode = lower_module(module).unwrap();
         let outcome = Interpreter::new(GasAmount(1_000_000), 16)
             .execute(&bytecode)
             .unwrap_or_else(|e| panic!("lowered module bytecode must genuinely execute, not abort: {e:?}\nbytecode: {bytecode:?}"));
         outcome.return_value
-    }
-
-    #[test]
-    fn lower_module_resolves_a_genuine_cross_function_call_to_a_real_position() {
-        // Function 0 ("main"): store 21 into local slot 0, call function
-        // 1, return whatever it leaves on the stack.
-        // Function 1 ("double"): read local slot 0 (the shared-memory
-        // argument-passing convention this design currently uses --
-        // memory is not per-call-frame isolated), multiply by 2, return.
-        let main = IrFunction {
-            name: "main".into(),
-            local_count: 1,
-            param_count: 0,
-            required_privacy: aevor_core::privacy::PrivacyLevel::Public,
-            body: vec![
-                IrNode::Discard(Box::new(IrNode::LocalSet(0, Box::new(IrNode::IntLiteral(21))))),
-                IrNode::Return(Some(Box::new(IrNode::Call(1)))),
-            ],
-        };
-        let double = IrFunction {
-            name: "double".into(),
-            local_count: 1,
-            param_count: 0,
-            required_privacy: aevor_core::privacy::PrivacyLevel::Public,
-            body: vec![IrNode::Return(Some(Box::new(IrNode::BinOp(
-                IrBinOp::Mul,
-                Box::new(IrNode::LocalGet(0)),
-                Box::new(IrNode::IntLiteral(2)),
-            ))))],
-        };
-        let module = IrModule { name: "m".into(), functions: vec![main, double] };
-        let result = run_module(&module);
-        assert_eq!(result, 42, "a genuine cross-function call, lowered through lower_module and executed via the real interpreter, must produce the called function's real result (21 * 2)");
     }
 
     #[test]
@@ -557,13 +487,17 @@ mod tests {
             name: "first".into(),
             local_count: 0,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
-            body: vec![IrNode::Return(Some(Box::new(IrNode::Call(1))))],
+            body: vec![IrNode::Return(Some(Box::new(IrNode::Call { function: 1, args: vec![] })))],
         };
         let second = IrFunction {
             name: "second".into(),
             local_count: 0,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
             body: vec![IrNode::Return(Some(Box::new(IrNode::If {
                 cond: Box::new(IrNode::IntLiteral(1)),
@@ -676,6 +610,8 @@ mod tests {
             name: "increment".into(),
             local_count: 1,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
             body: vec![
                 IrNode::Discard(Box::new(IrNode::LocalSet(
@@ -760,7 +696,7 @@ mod tests {
         // the lowering was correct because it compiled.
         let module = build_counter_module();
         verify::verify_module(&module).expect("the reference counter module must pass real verification");
-        let bytecode = lower_module(&module);
+        let bytecode = lower_module(&module).unwrap();
 
         let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
 
@@ -787,6 +723,8 @@ mod tests {
             name: "restricted_increment".into(),
             local_count: 1,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
             body: vec![IrNode::Discard(Box::new(IrNode::LocalSet(0, Box::new(IrNode::ObjectRead(counter_object_id()))))), IrNode::If {
                 cond: Box::new(IrNode::BinOp(IrBinOp::Lt, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(cap)))),
@@ -822,6 +760,8 @@ mod tests {
             name: "emit_on_increment".into(),
             local_count: 1,
             param_count: 0,
+            return_count: 1,
+            signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
             body: vec![
                 IrNode::Discard(Box::new(IrNode::LocalSet(
@@ -856,7 +796,7 @@ mod tests {
     fn the_emitting_counter_increments_and_emits_a_real_event_with_the_new_value() {
         let module = build_emitting_counter_module();
         verify::verify_module(&module).expect("the emitting-counter module must pass real verification");
-        let bytecode = lower_module(&module);
+        let bytecode = lower_module(&module).unwrap();
         let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
             let mut b = [0u8; 32];
             b[24..32].copy_from_slice(&42u64.to_be_bytes());
@@ -884,7 +824,7 @@ mod tests {
         let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
 
         // First call: 0 -> 1, must emit (topic=1, data=1).
-        let mut gate1 = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let mut gate1 = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
         let out1 = Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&bytecode, &mut gate1, &tx_context, &heap, &block_context)
             .expect("first call must succeed");
@@ -900,7 +840,7 @@ mod tests {
         // Second call: 1 -> 2, must emit (topic=1, data=2) -- proves the
         // emitted data genuinely tracks the real, changing state on each
         // call, not a value baked in once.
-        let mut gate2 = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let mut gate2 = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
         let out2 = Interpreter::new(GasAmount(1_000_000), 16)
             .execute_with_objects(&bytecode, &mut gate2, &tx_context, &heap, &block_context)
             .expect("second call must succeed");
@@ -912,7 +852,7 @@ mod tests {
     fn the_capped_counter_increments_normally_under_the_cap_and_genuinely_reverts_once_it_is_reached() {
         let module = build_capped_counter_module();
         verify::verify_module(&module).expect("the capped-counter module must pass real verification");
-        let bytecode = lower_module(&module);
+        let bytecode = lower_module(&module).unwrap();
         let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
 
         assert_eq!(run_against_real_objects(&bytecode, &mut store), 1, "1st call: 0 < 3, increments to 1");
@@ -932,7 +872,7 @@ mod tests {
             reads: vec![counter_id],
             writes: vec![counter_id],
         };
-        let mut gate = aevor_vm::objects::GatedObjectStore::new(&mut store, &declared);
+        let mut gate = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
         let tx_context = aevor_vm::context::TransactionContext {
             sender: aevor_core::primitives::Address([7u8; 32]),
             nonce: aevor_core::primitives::Nonce(0),
@@ -1031,5 +971,385 @@ mod tests {
         );
         let result = run(vec![IrNode::Return(Some(Box::new(expr)))]);
         assert_eq!(result, 0, "3 == 3 is true (1), Not(1) is 0");
+    }
+
+    // ── Several functions (R-114) ─────────────────────────────
+
+    fn lit(value: u64) -> IrNode {
+        IrNode::IntLiteral(value)
+    }
+
+    fn get(slot: u32) -> IrNode {
+        IrNode::LocalGet(slot)
+    }
+
+    fn set(slot: u32, value: IrNode) -> IrNode {
+        IrNode::LocalSet(slot, Box::new(value))
+    }
+
+    fn op(op: IrBinOp, a: IrNode, b: IrNode) -> IrNode {
+        IrNode::BinOp(op, Box::new(a), Box::new(b))
+    }
+
+    fn give(value: IrNode) -> IrNode {
+        IrNode::Return(Some(Box::new(value)))
+    }
+
+    fn when(cond: IrNode, then_branch: Vec<IrNode>) -> IrNode {
+        IrNode::If { cond: Box::new(cond), then_branch, else_branch: vec![] }
+    }
+
+    fn call(function: u32, args: Vec<IrNode>) -> IrNode {
+        IrNode::Call { function, args }
+    }
+
+    fn function(param_count: u32, local_count: u32, body: Vec<IrNode>) -> IrFunction {
+        IrFunction {
+            name: "f".into(),
+            signature: None,
+            local_count,
+            param_count,
+            return_count: 1,
+            required_privacy: aevor_core::privacy::PrivacyLevel::Public,
+            body,
+        }
+    }
+
+    fn module(functions: Vec<IrFunction>) -> IrModule {
+        IrModule { name: "m".into(), functions }
+    }
+
+    #[test]
+    fn a_function_returns_to_its_caller_wherever_it_stands() {
+        let forty_two = || function(0, 0, vec![give(lit(42))]);
+        let nine = || function(0, 0, vec![give(lit(9))]);
+        let main = |target| function(0, 0, vec![give(op(IrBinOp::Add, call(target, vec![]), lit(1)))]);
+        assert_eq!(run_module(&module(vec![main(1), forty_two()])), 43);
+        assert_eq!(run_module(&module(vec![main(1), forty_two(), nine()])), 43, "the called one is not the last");
+        assert_eq!(run_module(&module(vec![main(2), nine(), forty_two(), nine()])), 43);
+        assert_eq!(run_module(&module(vec![function(0, 0, vec![give(lit(5))]), nine()])), 5);
+    }
+
+    #[test]
+    fn every_function_has_its_own_locals_and_gets_its_parameters_in_order() {
+        let main = function(0, 1, vec![set(0, lit(7)), call(1, vec![lit(1), lit(2)]), give(get(0))]);
+        let clobber = function(2, 3, vec![set(0, lit(0)), set(1, lit(0)), set(2, lit(0))]);
+        assert_eq!(run_module(&module(vec![main, clobber])), 7);
+        let main = function(0, 0, vec![give(call(1, vec![lit(50), lit(8)]))]);
+        assert_eq!(run_module(&module(vec![main, function(2, 2, vec![give(op(IrBinOp::Sub, get(0), get(1)))])])), 42);
+    }
+
+    #[test]
+    fn locals_start_at_zero_at_every_call() {
+        // Adds 1 to a local it never set: must be 1 both times.
+        let main = function(0, 0, vec![give(op(IrBinOp::Add, op(IrBinOp::Mul, call(1, vec![]), lit(10)), call(1, vec![])))]);
+        let bump = function(0, 1, vec![give(set(0, op(IrBinOp::Add, get(0), lit(1))))]);
+        assert_eq!(run_module(&module(vec![main, bump])), 11);
+    }
+
+    #[test]
+    fn functions_may_call_themselves_and_each_other() {
+        // fib(n) = n < 2 ? n : fib(n-1) + fib(n-2), with the first result kept
+        // in a local across the second call.
+        let minus = |n| op(IrBinOp::Sub, get(0), lit(n));
+        let fib = function(1, 2, vec![
+            when(op(IrBinOp::Lt, get(0), lit(2)), vec![give(get(0))]),
+            set(1, call(1, vec![minus(1)])),
+            give(op(IrBinOp::Add, call(1, vec![minus(2)]), get(1))),
+        ]);
+        let main = function(0, 0, vec![give(call(1, vec![lit(12)]))]);
+        assert_eq!(run_module(&module(vec![main, fib])), 144);
+        // even(n) = n == 0 ? 1 : odd(n-1), and the other way round.
+        let main = |n| function(0, 0, vec![give(call(1, vec![lit(n)]))]);
+        let even = function(1, 1, vec![when(op(IrBinOp::Eq, get(0), lit(0)), vec![give(lit(1))]), give(call(2, vec![minus(1)]))]);
+        let odd = function(1, 1, vec![when(op(IrBinOp::Eq, get(0), lit(0)), vec![give(lit(0))]), give(call(1, vec![minus(1)]))]);
+        for n in [6, 7] {
+            assert_eq!(run_module(&module(vec![main(n), even.clone(), odd.clone()])), u64::from(n % 2 == 0), "{n}");
+        }
+    }
+
+    #[test]
+    fn returning_from_inside_an_expression_leaves_nothing_behind() {
+        // f() = 5 + { return 1 }, and the caller computes 100 - f().
+        let early = function(0, 0, vec![op(IrBinOp::Add, lit(5), when(lit(1), vec![give(lit(1))]))]);
+        let main = function(0, 0, vec![give(op(IrBinOp::Sub, lit(100), call(1, vec![])))]);
+        assert_eq!(run_module(&module(vec![main, early])), 99);
+    }
+
+    #[test]
+    fn values_of_several_words_can_be_returned_and_thrown_away() {
+        let mut pair = function(0, 0, vec![give(IrNode::TxValue)]);
+        pair.return_count = 2;
+        // `TxValue` needs a transaction; check the shape by the code instead.
+        let main = function(0, 1, vec![IrNode::Discard(Box::new(call(1, vec![]))), give(lit(3))]);
+        assert!(lower_module(&module(vec![main, pair])).is_ok());
+        // In a loop body, where one word used to be removed whatever it was.
+        let body = vec![call(1, vec![]), set(0, op(IrBinOp::Add, get(0), lit(1)))];
+        let looping = |target_words: u32| {
+            let mut wide = function(0, 0, vec![]);
+            wide.return_count = target_words;
+            let cond = Box::new(op(IrBinOp::Lt, get(0), lit(5)));
+            module(vec![
+                function(0, 1, vec![give(op(IrBinOp::Add, lit(30), IrNode::While { cond, body: body.clone() })), ]),
+                wide,
+            ])
+        };
+        for words in [0, 1, 4] {
+            assert_eq!(run_module(&looping(words)), 30, "{words} words");
+        }
+    }
+
+    #[test]
+    fn tee_and_static_mode_work_as_statements() {
+        let mut main = function(0, 0, vec![
+            IrNode::TeeEnter,
+            IrNode::TeeAttest,
+            IrNode::TeeExit,
+            IrNode::EnterStatic,
+            IrNode::ExitStatic,
+            give(op(IrBinOp::Add, lit(1), lit(2))),
+        ]);
+        main.required_privacy = aevor_core::privacy::PrivacyLevel::Private;
+        assert_eq!(run_module(&module(vec![main])), 3);
+    }
+
+    #[test]
+    fn a_call_from_outside_reaches_the_function_with_its_selector() {
+        let public = |signature: &str, params, body| IrFunction {
+            signature: Some(signature.into()),
+            ..function(params, params, body)
+        };
+        let contract = module(vec![
+            // Not public, and first: must not be reachable.
+            function(1, 1, vec![give(op(IrBinOp::Mul, get(0), lit(2)))]),
+            public("twice(u64)", 1, vec![give(call(0, vec![get(0)]))]),
+            public("minus(u64,u64)", 2, vec![give(op(IrBinOp::Sub, get(0), get(1)))]),
+            public("last_byte(address)", 4, vec![give(op(IrBinOp::And, get(3), lit(255)))]),
+        ]);
+        let code = lower_module(&contract).unwrap();
+        let run = |signature: &str, args: &[&str]| {
+            use aevor_vm::abi::{encode_call, parse_arguments, program_of};
+            // The words a real call payload stands for: selector, then arguments.
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let values = parse_arguments(signature, &args).unwrap();
+            let payload = encode_call(&aevor_core::primitives::Address([0; 32]), signature, &values);
+            let program = program_of(&payload).unwrap();
+            let words = program[..program.len() - 6]
+                .iter()
+                .map(|i| if let Instruction::Ld(word) = i { *word } else { panic!("{i:?}") })
+                .collect();
+            Interpreter::new(GasAmount(100_000), 16).with_call_data(words).execute_code(&code)
+        };
+        assert_eq!(run("twice(u64)", &["21"]).unwrap(), 42);
+        assert_eq!(run("minus(u64,u64)", &["9", "4"]).unwrap(), 5);
+        assert_eq!(run("last_byte(address)", &[&format!("{}2a", "00".repeat(31))]).unwrap(), 42);
+        for unknown in ["f(u64)", "twice(bool)"] {
+            assert_eq!(run(unknown, &["1"].map(|v| if unknown == "f(u64)" { v } else { "true" })), Err(Some(UNKNOWN_FUNCTION)));
+        }
+    }
+
+    /// Runs contract code as a called contract does, with arguments.
+    trait ExecuteCode {
+        fn execute_code(self, code: &[Instruction]) -> Result<u64, Option<u64>>;
+    }
+
+    impl ExecuteCode for Interpreter {
+        fn execute_code(mut self, code: &[Instruction]) -> Result<u64, Option<u64>> {
+            let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
+            let declared = aevor_dag::dependency::ReadWriteSet {
+                transaction: aevor_core::primitives::Hash256([1; 32]),
+                reads: vec![],
+                writes: vec![],
+            };
+            let mut gate = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
+            let tx = aevor_vm::context::TransactionContext {
+                sender: aevor_core::primitives::Address([7; 32]),
+                nonce: aevor_core::primitives::Nonce(0),
+                gas_limit: GasAmount(100_000),
+                value: aevor_core::primitives::Amount::ZERO,
+                entropy_seed: [0; 32],
+                sender_balance: aevor_core::primitives::Amount::ZERO,
+            };
+            let block = aevor_vm::context::BlockContext {
+                height: aevor_core::primitives::BlockHeight(1),
+                timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
+                chain_id: aevor_core::primitives::ChainId(1),
+            };
+            let heap = aevor_vm::memory::PrivateHeap::new(4096);
+            self.execute_with_objects(code, &mut gate, &tx, &heap, &block).map(|out| out.return_value).map_err(|e| match e {
+                aevor_vm::VmError::Reverted { code } => Some(code),
+                other => panic!("{other:?}"),
+            })
+        }
+    }
+
+    // ── Random programs against a second, simple implementation ──
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+
+        fn small(&mut self, n: u32) -> u32 {
+            u32::try_from(self.below(u64::from(n))).unwrap()
+        }
+
+        /// A node of one word.
+        fn node(&mut self, functions: &[IrFunction], locals: u32, size: u32) -> IrNode {
+            let n = |r: &mut Self| r.node(functions, locals, size - 1);
+            match if size == 0 { self.below(2) } else { self.below(9) } {
+                0 => lit(self.below(5)),
+                1 => get(self.small(locals)),
+                2 => {
+                    let slot = self.small(locals);
+                    set(slot, n(self))
+                }
+                3 | 4 => {
+                    let kind = [IrBinOp::Add, IrBinOp::Sub, IrBinOp::Mul, IrBinOp::Xor, IrBinOp::Lt, IrBinOp::Eq][self.small(6) as usize];
+                    let a = n(self);
+                    op(kind, a, n(self))
+                }
+                5 => {
+                    let cond = Box::new(n(self));
+                    let then_branch = self.block(functions, locals, size - 1);
+                    IrNode::If { cond, then_branch, else_branch: self.block(functions, locals, size - 1) }
+                }
+                6 => give(n(self)),
+                7 => {
+                    // At most three rounds, counted in the last local.
+                    let counter = locals - 1;
+                    let mut body = self.block(functions, locals, size - 1);
+                    body.push(set(counter, op(IrBinOp::Add, get(counter), lit(1))));
+                    IrNode::While { cond: Box::new(op(IrBinOp::Lt, get(counter), lit(3))), body }
+                }
+                _ => {
+                    let target = self.small(u32::try_from(functions.len()).unwrap());
+                    let mut args: Vec<IrNode> =
+                        (0..functions[target as usize].param_count).map(|_| n(self)).collect();
+                    // Counting up in the first local lets recursion end.
+                    if let Some(first) = args.first_mut() {
+                        *first = op(IrBinOp::Add, get(0), lit(1));
+                        return when(op(IrBinOp::Lt, get(0), lit(3)), vec![call(target, args)]);
+                    }
+                    call(target, args)
+                }
+            }
+        }
+
+        fn block(&mut self, functions: &[IrFunction], locals: u32, size: u32) -> Vec<IrNode> {
+            (0..self.below(3)).map(|_| self.node(functions, locals, size)).collect()
+        }
+
+        fn program(&mut self) -> IrModule {
+            let mut functions: Vec<IrFunction> = (0..=self.below(4))
+                .map(|i| {
+                    let params = if i == 0 { 0 } else { self.small(4) };
+                    function(params, params + 1 + self.small(3), vec![])
+                })
+                .collect();
+            for i in 0..functions.len() {
+                let locals = functions[i].local_count;
+                let mut body = Vec::new();
+                for _ in 0..=self.below(3) {
+                    body.push(self.node(&functions, locals, 4));
+                }
+                functions[i].body = body;
+            }
+            module(functions)
+        }
+    }
+
+    /// Runs the tree itself. `Err(Some(v))` is a return on its way out,
+    /// `Err(None)` a program that runs too long to compare.
+    struct Reference<'a> {
+        module: &'a IrModule,
+        left: u32,
+        calls: u32,
+    }
+
+    impl Reference<'_> {
+        fn call(&mut self, function: u32, args: &[u64]) -> Result<u64, Option<u64>> {
+            self.calls += 1;
+            if self.calls > 14 {
+                return Err(None);
+            }
+            let function = &self.module.functions[function as usize];
+            let mut locals = args.to_vec();
+            locals.resize(function.local_count as usize, 0);
+            let result = function.body.iter().try_for_each(|node| self.node(node, &mut locals).map(drop));
+            self.calls -= 1;
+            match result {
+                Ok(()) => Ok(0),
+                Err(Some(value)) => Ok(value),
+                Err(None) => Err(None),
+            }
+        }
+
+        fn block(&mut self, block: &[IrNode], locals: &mut Vec<u64>) -> Result<u64, Option<u64>> {
+            block.iter().try_fold(0, |_, node| self.node(node, locals))
+        }
+
+        fn node(&mut self, node: &IrNode, locals: &mut Vec<u64>) -> Result<u64, Option<u64>> {
+            self.left = self.left.checked_sub(1).ok_or(None)?;
+            Ok(match node {
+                IrNode::IntLiteral(value) => *value,
+                IrNode::LocalGet(slot) => locals[*slot as usize],
+                IrNode::LocalSet(slot, value) => {
+                    let value = self.node(value, locals)?;
+                    locals[*slot as usize] = value;
+                    value
+                }
+                IrNode::BinOp(op, a, b) => {
+                    let (a, b) = (self.node(a, locals)?, self.node(b, locals)?);
+                    match op {
+                        IrBinOp::Add => a.wrapping_add(b),
+                        IrBinOp::Sub => a.wrapping_sub(b),
+                        IrBinOp::Mul => a.wrapping_mul(b),
+                        IrBinOp::Xor => a ^ b,
+                        IrBinOp::Lt => u64::from(a < b),
+                        _ => u64::from(a == b),
+                    }
+                }
+                IrNode::If { cond, then_branch, else_branch } => {
+                    let branch = if self.node(cond, locals)? == 0 { else_branch } else { then_branch };
+                    self.block(branch, locals)?
+                }
+                IrNode::While { cond, body } => {
+                    while self.node(cond, locals)? != 0 {
+                        self.block(body, locals)?;
+                    }
+                    0
+                }
+                IrNode::Return(Some(value)) => return Err(Some(self.node(value, locals)?)),
+                IrNode::Call { function, args } => {
+                    let args = args.iter().map(|arg| self.node(arg, locals)).collect::<Result<Vec<_>, _>>()?;
+                    self.call(*function, &args)?
+                }
+                other => unreachable!("{other:?}"),
+            })
+        }
+    }
+
+    #[test]
+    fn random_programs_give_the_result_their_meaning_demands() {
+        let (mut compared, mut with_calls) = (0, 0);
+        for seed in 1..=20_000u64 {
+            let program = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)).program();
+            let mut reference = Reference { module: &program, left: 3_000, calls: 0 };
+            let Ok(expected) = reference.call(0, &[]) else { continue };
+            let code = lower_module(&program).unwrap();
+            let out = Interpreter::new(GasAmount(10_000_000), 64)
+                .execute(&code)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e:?}\n{program:#?}"));
+            assert_eq!(out.return_value, expected, "seed {seed}\n{program:#?}");
+            compared += 1;
+            with_calls += u32::from(code.iter().filter(|i| **i == Instruction::Call).count() > 1);
+        }
+        assert!(compared > 10_000 && with_calls > 3_000, "{compared} compared, {with_calls} with calls");
     }
 }
