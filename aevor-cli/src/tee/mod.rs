@@ -111,7 +111,7 @@ impl TeeCommand {
             Self::Register(args) => {
                 let service_type = parse_service_type(&args.service_type)?;
                 let platform = parse_platform(&args.platform)?;
-                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
+                let wallet = crate::validator::load_wallet(args.key_file.as_ref())?;
                 let nonce = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -141,7 +141,7 @@ impl TeeCommand {
                     min_memory_bytes: args.min_memory_bytes,
                     required_security_level: aevor_core::consensus::SecurityLevel::Basic,
                     max_price_nano: args.max_price_nano,
-                    requestor: aevor_crypto::agility::derive_address(&crate::validator::load_or_generate_wallet(args.key_file.as_ref())?.public_key_multi()),
+                    requestor: aevor_crypto::agility::derive_address(&crate::validator::load_wallet(args.key_file.as_ref())?.public_key_multi()),
                 };
                 let response = conn.allocate_tee_service(&request).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&response);

@@ -137,7 +137,7 @@ impl ContractCommand {
             Self::Deploy(args) => {
                 let bytecode = read_bytecode(&args.bytecode_file)?;
 
-                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
+                let wallet = crate::validator::load_wallet(args.key_file.as_ref())?;
                 let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
                 let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
                 submit_deploy_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, bytecode)
@@ -146,7 +146,7 @@ impl ContractCommand {
                 let bytecode = read_bytecode(&args.bytecode_file)?;
                 let mut payload = crate::parse_hex32("address", &args.address)?.to_vec();
                 payload.extend(bytecode);
-                let wallet = crate::validator::load_or_generate_wallet(args.key_file.as_ref())?;
+                let wallet = crate::validator::load_wallet(args.key_file.as_ref())?;
                 let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
                 let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 let tx = build_upgrade_transaction(crate::chain_id(ctx)?, limit, &wallet, payload);
@@ -222,7 +222,7 @@ fn send_call(
     let mut declared = vec![aevor_vm::cross_contract::contract_code_object_id(&target)];
     declared.extend(ids("--read", reads)?);
     let writes = ids("--write", writes)?;
-    let wallet = crate::validator::load_or_generate_wallet(key_file)?;
+    let wallet = crate::validator::load_wallet(key_file)?;
     let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
     submit_invoke_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, payload, &declared, &writes)
 }
@@ -478,12 +478,14 @@ mod tests {
         let bytecode_path = dir.join("call.bin");
         std::fs::write(&bytecode_path, aevor_vm::bytecode::BytecodeCodec::encode(&program)).unwrap();
 
-        let args = InvokeArgs {
-            address: hex::encode(target.0),
-            bytecode_file: bytecode_path,
-            reads: vec![],
-            writes: vec![],
-            key_file: None,
+        let invoke = |key_file| {
+            ContractCommand::Invoke(InvokeArgs {
+                address: hex::encode(target.0),
+                bytecode_file: bytecode_path.clone(),
+                reads: vec![],
+                writes: vec![],
+                key_file,
+            })
         };
         // Connecting will fail (no real node at this address) -- what this
         // test actually checks is that we get PAST local validation and
@@ -491,7 +493,15 @@ mod tests {
         // and the automatic code_id declaration all worked.
         let ctx = ctx_for("127.0.0.1:1");
         let output = OutputWriter::new(crate::output::OutputFormat::Human, true);
-        let result = ContractCommand::Invoke(args).run(&ctx, &output);
+        // Without a key file it stops here: a call is never signed by a key
+        // made up for the occasion.
+        assert!(matches!(invoke(None).run(&ctx, &output), Err(CliError::InvalidArgument { .. })));
+        let _guard = crate::keys::PASSPHRASE_LOCK.lock().unwrap();
+        std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "test-passphrase");
+        let key = dir.join("key.json");
+        let _ = std::fs::remove_file(&key);
+        aevor_wallet::Keystore::save(&aevor_wallet::Wallet::generate().unwrap(), "test-passphrase", &key).unwrap();
+        let result = invoke(Some(key)).run(&ctx, &output);
         assert!(result.is_err(), "no real node is listening, so this must fail -- but at the connection stage, not local parsing");
         if let Err(CliError::ConnectionFailed { .. }) = result {
             // expected -- got past all local validation

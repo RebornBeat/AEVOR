@@ -40,7 +40,7 @@ AEVOR infrastructure administration tool for node operators and validators.
 
 EXAMPLES:
   aevor node start --mode validator
-  aevor validator register --stake 100000
+  aevor validator register --stake 1000000000 --key-file key.json   (1 AEVOR)
   aevor contract deploy contract.bytecode --key-file key.json
   aevor status --network mainnet
 ",

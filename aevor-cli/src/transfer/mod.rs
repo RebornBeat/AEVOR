@@ -60,7 +60,7 @@ impl TransferArgs {
         if self.amount == 0 {
             return Err(CliError::InvalidArgument { arg: "amount".into(), reason: "must be above zero".into() });
         }
-        let wallet = crate::validator::load_or_generate_wallet(self.key_file.as_ref())?;
+        let wallet = crate::validator::load_wallet(self.key_file.as_ref())?;
         let address = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
         let mut node = aevor_client::transport::TcpNodeConnection::connect(address);
         // Milliseconds since the epoch: increasing across invocations, as the

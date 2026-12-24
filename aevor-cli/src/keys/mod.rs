@@ -1,7 +1,8 @@
 //! Key management commands — real key custody backed by `aevor-wallet`.
 //!
 //! Every command here performs actual work: `generate` creates a keypair from OS
-//! entropy and writes an encrypted keystore, `import` recovers one from a seed,
+//! entropy and writes an encrypted keystore, `import` recovers one from a seed
+//! read from standard input,
 //! `export` reveals the public identity (never the secret), and `list` inspects a
 //! keystore directory. Passphrases are read from the environment rather than
 //! command-line arguments, because arguments are visible in the process table.
@@ -29,9 +30,6 @@ pub struct GenerateArgs {
 
 #[derive(Debug, Args)]
 pub struct ImportArgs {
-    /// A 32-byte seed, hex-encoded, to recover an existing identity.
-    #[arg(long)]
-    pub seed: String,
     /// Where to write the encrypted keystore. Named `--keystore-out` because
     /// `--output` is a global flag selecting the output *format*.
     #[arg(long = "keystore-out")]
@@ -66,7 +64,8 @@ pub struct KeyInfo {
 pub enum KeysCommand {
     /// Generate a new keypair and write an encrypted keystore.
     Generate(GenerateArgs),
-    /// Recover an identity from a seed and write an encrypted keystore.
+    /// Recover an identity from its 32-byte seed in hex, read from standard
+    /// input, and write an encrypted keystore.
     Import(ImportArgs),
     /// Show the public identity held in a keystore.
     Export(ExportArgs),
@@ -90,6 +89,22 @@ fn info(wallet: &Wallet) -> KeyInfo {
         public_key: hex::encode(wallet.public_key_bytes()),
         address: hex::encode(wallet.address().0),
     }
+}
+
+/// The keystore files in `directory`.
+fn keystores_in(directory: &std::path::Path) -> CliResult<Vec<String>> {
+    let mut found: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(directory)
+        .map_err(|e| CliError::IoError(e.to_string()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Known by their format, whatever they are called.
+        let small = entry.metadata().is_ok_and(|m| m.is_file() && m.len() < 1 << 20);
+        if small && std::fs::read_to_string(&path).is_ok_and(|text| Keystore::is_one(&text)) {
+            found.push(path.display().to_string());
+        }
+    }
+    Ok(found)
 }
 
 impl KeysCommand {
@@ -117,13 +132,15 @@ impl KeysCommand {
             }
             Self::Import(args) => {
                 let pass = passphrase()?;
-                let raw = hex::decode(args.seed.trim_start_matches("0x"))
+                let mut seed = String::new();
+                std::io::stdin().read_line(&mut seed).map_err(|e| CliError::IoError(e.to_string()))?;
+                let raw = hex::decode(seed.trim().trim_start_matches("0x"))
                     .map_err(|e| CliError::InvalidArgument {
-                        arg: "--seed".to_string(),
+                        arg: "seed on standard input".to_string(),
                         reason: format!("not hex: {e}"),
                     })?;
                 let seed: [u8; 32] = raw.try_into().map_err(|_| CliError::InvalidArgument {
-                    arg: "--seed".to_string(),
+                    arg: "seed on standard input".to_string(),
                     reason: "must be exactly 32 bytes".to_string(),
                 })?;
                 let wallet = Wallet::from_seed(seed);
@@ -140,22 +157,7 @@ impl KeysCommand {
                 Ok(())
             }
             Self::List(args) => {
-                let mut found: Vec<String> = Vec::new();
-                let entries = std::fs::read_dir(&args.directory)
-                    .map_err(|e| CliError::IoError(e.to_string()))?;
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                        // Identify keystores by their format, without needing the
-                        // passphrase: the address is public.
-                        if let Ok(text) = std::fs::read_to_string(&path) {
-                            if text.contains("argon2id") {
-                                found.push(path.display().to_string());
-                            }
-                        }
-                    }
-                }
-                output.print(&found);
+                output.print(&keystores_in(&args.directory)?);
                 Ok(())
             }
         }
@@ -188,5 +190,27 @@ mod tests {
         let _guard = PASSPHRASE_LOCK.lock().unwrap();
         std::env::remove_var(PASSPHRASE_ENV);
         assert!(passphrase().is_err(), "an unset passphrase must be an explicit error");
+    }
+
+    #[test]
+    fn keys_are_listed_by_content_and_never_overwritten() {
+        let _guard = PASSPHRASE_LOCK.lock().unwrap();
+        std::env::set_var(PASSPHRASE_ENV, "test-passphrase");
+        let dir = std::env::temp_dir().join(format!("aevor-cli-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = CliContext::new(crate::context::NetworkContext::new("devnet", "127.0.0.1:1").unwrap(), dir.join("c"), true).unwrap();
+        let out = OutputWriter::new(crate::output::OutputFormat::Human, true);
+        let path = dir.join("validator.keystore");
+        let generate = || {
+            KeysCommand::Generate(GenerateArgs { algorithm: "ed25519".into(), keystore_out: path.clone() }).run(&ctx, &out)
+        };
+        generate().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(generate().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::write(dir.join("notes.json"), "{\"text\": \"argon2id\"}").unwrap();
+        assert_eq!(keystores_in(&dir).unwrap(), vec![path.display().to_string()]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

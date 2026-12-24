@@ -410,10 +410,12 @@ impl Keystore {
         Ok(key)
     }
 
-    /// Encrypt `wallet`'s seed under `passphrase` and write it to `path`.
+    /// Encrypt `wallet`'s seed under `passphrase` and write it to `path`, which
+    /// must not exist yet: overwriting a key file destroys that key for good.
     ///
     /// # Errors
-    /// Returns an error if entropy generation, key derivation, encryption, or the
+    /// Returns [`WalletError::Io`] if the file exists, and an
+    /// error if entropy generation, key derivation, encryption, or the
     /// filesystem write fails.
     pub fn save(wallet: &Wallet, passphrase: &str, path: &std::path::Path) -> WalletResult<()> {
         use aevor_crypto::encryption::{AesGcmCipher, ChaCha20Poly1305Cipher, EncryptionKey};
@@ -458,7 +460,25 @@ impl Keystore {
         };
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| WalletError::Format(e.to_string()))?;
-        std::fs::write(path, json).map_err(|e| WalletError::Io(e.to_string()))
+        use std::io::Write;
+        let io = |e: std::io::Error| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                WalletError::Io(format!("'{}' already exists and is not overwritten", path.display()))
+            }
+            _ => WalletError::Io(e.to_string()),
+        };
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(io)?;
+        file.write_all(json.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| {
+            // Half a key file, made just now, is of no use and blocks the next try.
+            let _ = std::fs::remove_file(path);
+            io(e)
+        })
+    }
+
+    /// Whether `text` is the content of a keystore file.
+    #[must_use]
+    pub fn is_one(text: &str) -> bool {
+        serde_json::from_str::<KeystoreFile>(text).is_ok()
     }
 
     /// Load and decrypt a wallet from `path`.
@@ -703,5 +723,17 @@ mod tests {
             "tampering must be detected by the authentication tag"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_key_file_is_never_overwritten() {
+        let path = std::env::temp_dir().join(format!("aevor-wallet-keep-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let first = Wallet::from_seed([1; 32]);
+        Keystore::save(&first, "pass", &path).unwrap();
+        let error = Keystore::save(&Wallet::from_seed([2; 32]), "pass", &path).unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        assert_eq!(Keystore::load("pass", &path).unwrap().address(), first.address());
+        std::fs::remove_file(&path).unwrap();
     }
 }
