@@ -25,6 +25,9 @@ pub enum Event {
     TxConfirmed { tx_hash_hex: String, address_hex: Option<String> },
     /// A transaction was processed but failed. Its nonce is used up.
     TxFailed { tx_hash_hex: String, address_hex: Option<String> },
+    /// This reader was too slow, and that many events of any kind were dropped
+    /// for it. Sent whatever the filter: look up what was missed by block.
+    Missed { count: u64 },
 }
 
 impl Event {
@@ -34,6 +37,7 @@ impl Event {
             Self::BlockFinalized { .. } => "BlockFinalized",
             Self::TxConfirmed { .. } => "TxConfirmed",
             Self::TxFailed { .. } => "TxFailed",
+            Self::Missed { .. } => "Missed",
         }
     }
 
@@ -41,6 +45,7 @@ impl Event {
     #[must_use]
     pub fn matches(&self, filter: &SubscriptionFilter) -> bool {
         let address = match self {
+            Self::Missed { .. } => return true,
             Self::BlockFinalized { .. } => None,
             Self::TxConfirmed { address_hex, .. } | Self::TxFailed { address_hex, .. } => address_hex.as_ref(),
         };

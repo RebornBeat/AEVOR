@@ -21,8 +21,6 @@ impl MiddlewareBuilder {
         self.stack.rate_limiter = Some(std::sync::Arc::new(rl)); self
     }
     #[must_use]
-    pub fn with_request_logging(self, _enabled: bool) -> Self { self }
-    #[must_use]
     pub fn with_cors(mut self, enabled: bool, origins: Vec<String>) -> Self {
         self.stack.cors = enabled;
         self.stack.cors_origins = origins;
@@ -112,7 +110,6 @@ mod tests {
     #[test]
     fn builder_request_logging_is_passthrough() {
         let stack = MiddlewareBuilder::new()
-            .with_request_logging(true)
             .build();
         assert!(stack.rate_limiter.is_none());
     }

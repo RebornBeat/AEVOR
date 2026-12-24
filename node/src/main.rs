@@ -200,7 +200,7 @@ async fn async_run_node(cli: Cli) -> NodeResult<()> {
     // Build orchestrator configuration from CLI + config file.
     let orch_config = build_orchestrator_config(&cli, node_config)?;
 
-    // Install OS signal handlers (SIGTERM, SIGINT, SIGHUP).
+    // Install OS signal handlers (SIGTERM, SIGINT).
     let signal_rx = install_signal_handlers().map_err(|e| NodeError::InitializationFailed {
         subsystem: "signal-handler".into(),
         reason: e.to_string(),

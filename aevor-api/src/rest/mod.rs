@@ -1080,7 +1080,8 @@ fn error_response(e: &ClientError) -> axum::response::Response {
 /// Decode a 64-hex-character object id. Rejects anything else rather than
 /// guessing a truncated or padded value.
 pub(crate) fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
+    // Digits only: slicing other text could cut a character in half.
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -1569,6 +1570,8 @@ mod tests {
         assert!(hex_decode_32(&"ab".repeat(32)).is_some());
         assert!(hex_decode_32(&"ab".repeat(31)).is_none(), "too short");
         assert!(hex_decode_32(&"ab".repeat(33)).is_none(), "too long");
+        assert!(hex_decode_32(&format!("a{}b", "é".repeat(31))).is_none(), "64 bytes, but not 64 letters");
+        assert!(hex_decode_32(&"+a".repeat(32)).is_none(), "signs are no digits");
         assert!(hex_decode_32("not-hex-not-hex-not-hex-not-hex-not-hex-not-hex-not-hex-not-hex").is_none());
     }
 

@@ -114,41 +114,27 @@ fn publish_block(bus: &EventBus, block: &aevor_client::transport::BlockSummary) 
     bus.publish(Event::BlockFinalized { height: block.height, state_root_hex: hex::encode(block.state_root.0) });
 }
 
-/// One [`EventBus`] per configured network.
-struct NetworkBuses {
+/// What the handlers share: the events of the one network this server serves.
+struct Served {
     max_filters: usize,
-    primary: Arc<EventBus>,
-    others: std::sync::Mutex<std::collections::HashMap<aevor_client::multi_network::NetworkId, Arc<EventBus>>>,
-}
-impl NetworkBuses {
-    fn new(max_filters: usize) -> Self {
-        Self { max_filters, primary: Arc::new(EventBus::new()), others: std::sync::Mutex::new(std::collections::HashMap::new()) }
-    }
-
-    /// The bus for a named network — the primary bus for an empty name
-    /// (matching every existing, unprefixed `/ws` caller's behavior
-    /// exactly), or the named network's bus otherwise, created on first
-    /// request and reused after that.
-    fn get_or_create(&self, network: &str) -> Arc<EventBus> {
-        if network.is_empty() {
-            return self.primary.clone();
-        }
-        let id = crate::network_routing::MultiNetworkApi::id_for_name(network);
-        let mut others = self.others.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        others.entry(id).or_insert_with(|| Arc::new(EventBus::new())).clone()
-    }
+    network: aevor_client::multi_network::NetworkId,
+    bus: Arc<EventBus>,
 }
 
 pub struct WsServer {
     config: WsConfig,
     middleware: crate::middleware::MiddlewareStack,
-    buses: Arc<NetworkBuses>,
+    served: Arc<Served>,
 }
 
 impl WsServer {
-    pub fn new(config: WsConfig, middleware: crate::middleware::MiddlewareStack, _router: crate::network_routing::MultiNetworkApi) -> Self {
-        let buses = Arc::new(NetworkBuses::new(config.max_subscriptions_per_connection));
-        Self { config, middleware, buses }
+    pub fn new(config: WsConfig, middleware: crate::middleware::MiddlewareStack, router: crate::network_routing::MultiNetworkApi) -> Self {
+        let served = Arc::new(Served {
+            max_filters: config.max_subscriptions_per_connection,
+            network: crate::network_routing::MultiNetworkApi::id_for_name(&router.network),
+            bus: Arc::new(EventBus::new()),
+        });
+        Self { config, middleware, served }
     }
 
     /// The WebSocket server configuration.
@@ -162,30 +148,17 @@ impl WsServer {
         self.config.max_subscriptions_per_connection
     }
 
-    /// This server's *primary* network's event bus — call
-    /// [`EventBus::publish`] on it (directly, or via [`Self::event_bus`]) to
-    /// deliver an event to every matching subscriber connected via the
-    /// unprefixed `/ws` route. Unchanged in meaning from before §17.157 —
-    /// existing callers (like `NodeEngine::set_event_bus`) are unaffected.
+    /// This server's event bus: what is published here reaches every matching
+    /// subscriber.
     #[must_use]
     pub fn event_bus(&self) -> Arc<EventBus> {
-        self.buses.primary.clone()
+        self.served.bus.clone()
     }
 
-    /// The event bus for a specific named network (§17.157) — real and
-    /// independently functioning, but see [`NetworkBuses`]'s own doc for
-    /// what "real" does and doesn't mean here: nothing publishes into a
-    /// non-primary network's bus automatically yet.
-    #[must_use]
-    pub fn event_bus_for_network(&self, network: &str) -> Arc<EventBus> {
-        self.buses.get_or_create(network)
-    }
-
-    /// Build the axum router: `GET /ws` upgrades to a WebSocket connection
-    /// on the primary network's bus (unchanged), and
-    /// `GET /network/:network/ws` upgrades onto that specific network's own
-    /// bus (§17.157). Gated by the same auth middleware REST/gRPC use — a
-    /// request without a valid key (when an auth registry is configured)
+    /// Build the axum router: `GET /ws`, and `GET /network/:network/ws` for the
+    /// network this server serves; any other name is not found. Gated by the
+    /// same auth middleware REST/gRPC use — a request without a valid key
+    /// (when an auth registry is configured)
     /// never completes the upgrade. Kept separate from [`serve`](Self::serve)
     /// for the same testing reason REST's router is.
     pub fn router(&self) -> axum::Router {
@@ -196,7 +169,7 @@ impl WsServer {
                 crate::auth::PermissionScope::Read,
                 crate::rest::require_scope,
             ))
-            .with_state(self.buses.clone())
+            .with_state(self.served.clone())
             .layer(axum::middleware::from_fn_with_state(
                 self.middleware.clone(),
                 crate::rest::authenticate_and_rate_limit,
@@ -245,20 +218,22 @@ impl WsServer {
 }
 
 async fn handle_ws_upgrade_primary(
-    axum::extract::State(buses): axum::extract::State<Arc<NetworkBuses>>,
+    axum::extract::State(served): axum::extract::State<Arc<Served>>,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> axum::response::Response {
-    let bus = buses.primary.clone();
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus, buses.max_filters))
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, served.bus.clone(), served.max_filters))
 }
 
 async fn handle_ws_upgrade_for_network(
-    axum::extract::State(buses): axum::extract::State<Arc<NetworkBuses>>,
+    axum::extract::State(served): axum::extract::State<Arc<Served>>,
     axum::extract::Path(network): axum::extract::Path<String>,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> axum::response::Response {
-    let bus = buses.get_or_create(&network);
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, bus, buses.max_filters))
+    if crate::network_routing::MultiNetworkApi::id_for_name(&network) != served.network {
+        use axum::response::IntoResponse;
+        return (axum::http::StatusCode::NOT_FOUND, "this server does not serve that network").into_response();
+    }
+    handle_ws_upgrade_primary(axum::extract::State(served), ws).await
 }
 
 /// The real per-connection loop: read one subscription filter, then forward
@@ -290,6 +265,11 @@ async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc
     loop {
         tokio::select! {
             event = receiver.recv() => {
+                let event = match event {
+                    // Too slow: say so, instead of leaving a silent gap.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => Ok(Event::Missed { count }),
+                    event => event,
+                };
                 match event {
                     Ok(event) if filters.iter().any(|f| event.matches(f)) => {
                         let Ok(json) = serde_json::to_string(&event) else { continue };
@@ -297,8 +277,8 @@ async fn handle_ws_connection(mut socket: axum::extract::ws::WebSocket, bus: Arc
                             return; // client disconnected
                         }
                     }
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} // no match, or dropped some; keep going
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    Ok(_) => {} // no match
+                    Err(_) => return,
                 }
             }
             incoming = socket.next() => {
@@ -594,86 +574,59 @@ mod tests {
         assert_ne!(resp.status(), axum::http::StatusCode::UNAUTHORIZED);
     }
 
-    // ===== §17.157 — WsServer's own multi-network routing =====
+    // ===== One server, one network =====
 
-    #[test]
-    fn the_primary_bus_and_a_named_network_bus_are_genuinely_distinct() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let primary = server.event_bus();
-        let testnet_bus = server.event_bus_for_network("testnet");
-        primary.publish(block_event());
-        // A subscriber on testnet's bus must NOT see an event published only
-        // to the primary bus — real isolation, not one shared bus with a
-        // cosmetic label.
-        let mut testnet_rx = testnet_bus.subscribe();
-        assert!(testnet_rx.try_recv().is_err(), "an event published to the primary bus must not leak into a different network's bus");
+    #[tokio::test]
+    async fn only_the_network_it_serves_can_be_subscribed_to() {
+        let (address, _bus) = serve_for_real("testnet").await;
+        let open = |path: &str| {
+            let url = format!("ws://{address}{path}");
+            async move { aevor_client::subscription::Subscription::open(&url, None, &SubscriptionFilter::default()).await }
+        };
+        assert!(open("/ws").await.is_ok());
+        assert!(open("/network/testnet/ws").await.is_ok());
+        for other in ["mainnet", "anything", "12345"] {
+            assert!(open(&format!("/network/{other}/ws")).await.is_err(), "{other}");
+        }
     }
 
-    #[test]
-    fn requesting_the_same_named_network_twice_returns_the_same_bus() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let a = server.event_bus_for_network("testnet");
-        let b = server.event_bus_for_network("testnet");
-        let mut rx = a.subscribe();
-        b.publish(block_event()); // published via the SECOND handle
-        assert!(rx.try_recv().is_ok(), "the same named network must resolve to the identical, shared bus across calls, not a fresh one each time");
-    }
-
-    #[test]
-    fn two_different_named_networks_get_two_different_buses() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let testnet_bus = server.event_bus_for_network("testnet");
-        let devnet_bus = server.event_bus_for_network("devnet");
-        let mut devnet_rx = devnet_bus.subscribe();
-        testnet_bus.publish(block_event());
-        assert!(devnet_rx.try_recv().is_err(), "different named networks must have genuinely independent buses");
-    }
-
-    #[test]
-    fn an_empty_network_name_resolves_to_the_exact_same_primary_bus() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let primary = server.event_bus();
-        let via_empty_name = server.event_bus_for_network("");
-        primary.publish(block_event());
-        let rx = via_empty_name.subscribe();
-        // Subscribed AFTER the publish above on purpose — this test exists
-        // to confirm identity (Arc::ptr_eq), not delivery timing.
-        drop(rx);
-        assert!(std::sync::Arc::ptr_eq(&primary, &via_empty_name), "an empty network name must resolve to the literal same Arc as the primary bus, preserving every existing unprefixed /ws caller's exact behavior");
+    async fn serve_for_real(network: &str) -> (SocketAddr, Arc<EventBus>) {
+        let router = MultiNetworkApi::new(network, "127.0.0.1:1").unwrap();
+        let server = WsServer::new(ws_config(), MiddlewareStack::default(), router);
+        let bus = server.event_bus();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = server.router().into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await });
+        (address, bus)
     }
 
     #[tokio::test]
-    async fn the_network_scoped_ws_route_exists_and_upgrades_for_a_named_network() {
-        use tower::ServiceExt;
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let req = axum::http::Request::builder()
-            .method("GET")
-            .uri("/network/testnet/ws")
-            .header("upgrade", "websocket")
-            .header("connection", "upgrade")
-            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
-            .header("sec-websocket-version", "13")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let resp = server.router().oneshot(req).await.unwrap();
-        // A real, present route: not a 404. The exact success status for a
-        // genuine WebSocket upgrade is 101 Switching Protocols; anything
-        // that isn't "route not found" confirms the route genuinely exists
-        // and was reached, which is what this test is for.
-        assert_ne!(resp.status(), axum::http::StatusCode::NOT_FOUND, "the network-scoped /network/:network/ws route must genuinely exist, not 404");
-    }
-
-    #[tokio::test]
-    async fn publishing_to_a_named_networks_bus_after_getting_it_via_the_router_still_works() {
-        // End-to-end: get a named network's bus through the same accessor
-        // the router's handler uses internally, publish to it, confirm a
-        // real subscriber genuinely receives it — not just that the types
-        // line up.
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
-        let bus = server.event_bus_for_network("mainnet");
-        let mut rx = bus.subscribe();
-        bus.publish(tx_event(None));
-        let received = rx.try_recv().expect("a subscriber on a named network's bus must genuinely receive what's published to it");
-        assert_eq!(received.type_name(), "TxConfirmed");
+    async fn a_slow_reader_is_told_how_much_it_missed() {
+        let (address, bus) = serve_for_real("testnet").await;
+        // Asks only for blocks; what it missed is reported all the same.
+        let filter = SubscriptionFilter { event_types: vec!["BlockFinalized".into()], addresses: vec![] };
+        let mut reader =
+            aevor_client::subscription::Subscription::open(&format!("ws://{address}/ws"), None, &filter).await.unwrap();
+        // Once the first event arrives, the subscription is in place.
+        let first = loop {
+            bus.publish(block_event());
+            if let Ok(event) = tokio::time::timeout(std::time::Duration::from_millis(50), reader.next()).await {
+                break event.unwrap();
+            }
+        };
+        assert_eq!(first, block_event());
+        // Without a pause, so the server cannot send in between.
+        for _ in 0..1_000 {
+            bus.publish(tx_event(None));
+        }
+        let missed = loop {
+            match reader.next().await.unwrap() {
+                Event::Missed { count } => break count,
+                Event::BlockFinalized { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!((700..1_000).contains(&missed), "{missed}");
     }
 }

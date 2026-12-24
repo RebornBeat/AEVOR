@@ -289,7 +289,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   `graduated_slashing_policy_tests` call one function twice. `process_block` event tests cover the path no networked node uses.
 - ☐ **R-68 A post-quantum genesis validator is accepted and can never take part.** The engine funds and registers `mldsa65:` and `hybrid:` keys and tests say so,
   but rounds need an ed25519 key and the orchestrator refuses to start with any other. Either give validators post-quantum keys or refuse them at genesis.
-- ☐ **R-69 Stopping a node with SIGTERM kills it on the spot.** `process::install_signal_handlers` listens for Ctrl-C only; its comment, `main.rs` and guide 5.04 all
+- ☑ **R-69 Stopping a node with SIGTERM kills it on the spot.** `process::install_signal_handlers` listens for Ctrl-C only; its comment, `main.rs` and guide 5.04 all
   promise SIGTERM, which is what a service manager sends. The servers are not closed and the running save can be cut in half (R-58, R-60). Handle SIGTERM and test it with a real process.
 - ☐ **R-70 The TLS private key is written with default file permissions** (`node/src/tls`, `aevor-wallet` keystore the same; nothing in the workspace sets a file mode),
   so other accounts on the machine may read it. Write both owner-only.
@@ -426,8 +426,9 @@ A second pass found three faults in the new text itself, also corrected: checker
   - ☑ `keys list` finds only `.json` files, while the default file is `validator.keystore`.
   - Not a defect, taken out: "there is no backup phrase". It would be a new feature; nobody has asked for it.
 - ☑ **R-117 `https://` addresses are used without encryption** by the CLI, the multi-network API and the API server without `--node-tls-fingerprint`: the prefix is dropped and a plain connection is made. (Corrected 2026-12-23: the faucet refuses such an address.) Encrypt, or refuse the address. The CLI has no option for the node's certificate fingerprint.
-- ☐ **R-118 The API server's default node address is `localhost:9000`;** a node listens on 26658, so the default never works. `--enable-rest`, `--enable-grpc` and `--enable-ws` cannot be switched off. It reacts only to Ctrl-C (as R-69). `with_request_logging` does nothing. `/network/<name>/ws` accepts any name, never sends an event, and keeps a new entry in memory for each.
-  Text of 64 bytes that is not plain ASCII makes `hex_decode_32` panic. Behind a proxy all users share one rate limit; the faucet has the same fault. gRPC and GraphQL offer 2 of REST's calls. Subscribers that fall behind lose events without being told.
+- ☑ **R-118 The API server's default node address is `localhost:9000`;** a node listens on 26658, so the default never works. `--enable-rest`, `--enable-grpc` and `--enable-ws` cannot be switched off. It reacts only to Ctrl-C (as R-69). `with_request_logging` does nothing. `/network/<name>/ws` accepts any name, never sends an event, and keeps a new entry in memory for each.
+  Text of 64 bytes that is not plain ASCII makes `hex_decode_32` panic. Subscribers that fall behind lose events without being told.
+  Not defects, taken out with the owner 2026-12-24: the limit is per IP address, which is enough (an operator behind another server gives users keys); gRPC and GraphQL offering fewer calls than REST.
 - ☐ **R-119 TEE services can be registered but not used** (with R-65, the same fault). Registration trusts the platform a provider states, needs no evidence or deposit, and anyone may reserve a place at no cost for any `requestor`, without a signature. Nothing runs, nobody pays. It is stored on one node only. Decide in F-11; until then, refuse.
 - ☐ **R-120 Five whole crates have no users:** `aevor-governance`, `aevor-bridge`, `aevor-move`, `aevor-ns`, `aevor-security` (each read in full), and `aevor-metrics` and `aevor-zk` serve none in the live node. They describe private voting, proofs, bridges and attack detection that do not exist. Harmful if anyone wires them in:
   `ValidatorAuthenticator::verify` accepts any signature that is not zero; `AevorMoveVerifier::verify` approves any bytecode; `MoveCompiler` accepts any text and produces nothing; `LaplaceMechanism::apply` derives its noise from the value itself, so the value can be recovered; the DNS resolver reports "authenticated" when checking was merely switched on;
@@ -2006,3 +2007,82 @@ What earlier models added wrongly was making all lanes move in step and vote on 
 | R-114 (`29` §7, guide 10.30) | `aevor-ir`: functions return to their caller, have their own locals and real parameters, may call themselves, and return any fixed number of words. Functions with a signature are chosen by selector. `lower_module` verifies first; a value of the wrong size is refused | All 29 of the crate | `lower_module_resolves_a_genuine_cross_function_call…` passed a value through shared memory, which was the fault: replaced. Added 12, among them 20,000 random programs compared with a second, simple implementation. Breaking the compiler on purpose in 4 ways is noticed each time |
 | R-116 (no section in `29`; reviewed with the owner first) | Key files are never overwritten; the secret for `keys import` comes from standard input; a missing or mistyped key file stops the command and creates nothing; staking and slashing set a price limit; amounts in the help are in nano; `keys list` goes by content | Key loading in `validator`, `contract` and `keys` | Removed 3 that demanded made-up wallets; `invoke_declares_the_callees_code_object_automatically` signed with one: given a real key file. Added 3. Tried with the real program |
 | R-117 (no section in `29`; reviewed with the owner first), and one choice of R-114 | One rule for node addresses in `aevor-client`: `https://` is encrypted with the pinned fingerprint or refused. Used by the CLI, the faucet, the API server and the multi-network connection. New option `--node-fingerprint` for the CLI and the faucet, which could not use a `--tls` node at all. A contract without public functions runs only when called without arguments | Address handling in all four; `aevor-ir` | 5 on `parse_endpoint` in the CLI, one of which demanded that `https` be accepted, replaced by `https_is_encrypted_or_refused`. Added `a_contract_without_public_functions_runs_only_when_called_with_nothing`. Tried with a real encrypted node: right, wrong and missing fingerprint, deployment, two calls that count, one unknown function that changes nothing |
+
+---
+
+## Part G. For the owner to review
+Asked for on 2026-12-24: after the remaining items, go back over everything that was decided or changed **without the owner's review beforehand**. One to three at a time: what was found, whether that is still right, what was changed, what was chosen without being asked.
+
+**Reviewed with the owner before the work:** R-114 (afterwards), R-116, R-117, R-118 with R-69.
+
+### G.1 Design decisions
+- ☐ F-1 to F-14, the final review (`29` §9)
+- ☐ O-1 to O-13 (`29` §9.1)
+- ☐ `29` §6: everything marked **+**, and how the keys of private objects are kept
+- ☐ `29` §9.2: the four settled comparisons (own log, state tree, `aevor-security`, `aevor-consensus`)
+- ☐ R-79: hash of the flow commitment (drift 11)
+- ☐ Starting values nobody has agreed to: gas for memory (1 per 8 bytes) and for called code (1 per 4 bytes)
+
+### G.2 Changes to the code
+- ☐ R-01: Node signing key was derived from the public address.
+- ☐ R-02: Genesis balances differed per node.
+- ☐ R-03: A failed round diverged the node.
+- ☐ R-04: Round outcomes were discarded.
+- ☐ R-14: Two validators never converged.
+- ☐ R-15: Ledger not covered by the state root.
+- ☐ R-16: Staking transactions never report an inclusion height
+- ☐ R-17: Any key could contribute a lane
+- ☐ R-18: Transaction signatures omitted type, amount and other fields.
+- ☐ R-19: `chain_id` was never enforced.
+- ☐ R-24: Lanes are checked the same way on every platform.
+- ☐ R-25: One undecodable program aborted the whole batch.
+- ☐ R-20: Slash transactions could stall a round.
+- ☐ R-05: Transport hardening.
+- ☐ R-06: Per-platform verification is on the live path
+- ☐ R-28: An old lane could be applied again.
+- ☐ R-29: Honest validators could be slashed.
+- ☐ R-30: A correctly signed lane with altered changes could stop every node.
+- ☐ R-31: Conflicting transactions could stop the chain.
+- ☐ R-32: Staking took accounts away from validators.
+- ☐ R-33: A verdict could be turned around.
+- ☐ R-07: Validator platforms are declared at genesis
+- ☐ R-26: Mainnet requires hardware TEEs.
+- ☐ R-27: Contract events and block hashes on every node.
+- ☐ R-08: CLI and faucet default endpoint
+- ☐ R-09: CLI stubs.
+- ☐ R-11: Value transfer.
+- ☐ R-13: 
+- ☐ R-21: Lint gate.
+- ☐ P-7: Verification is grouped by TEE platform,
+- ☐ P-8: Remove security-level escalation
+- ☐ R-42: A producer checks signatures one at a time
+- ☐ R-45: A cheating validator can get its slashed stake back.
+- ☐ R-46: A contract serves one call per lane.
+- ☐ R-48: Programs can run without being paid for.
+- ☐ R-49: Failed programs look confirmed.
+- ☐ R-55: Staking, unstaking and slashing reports are free.
+- ☐ R-56: A staking transaction records the wrong TEE platform.
+- ☐ R-59: Validators are never paid.
+- ☐ R-91: `LogBackend` can lose data.
+- ☐ R-92: Two nodes can open the same data folder.
+- ☐ R-97: A static call can be switched off by the contract it calls.
+- ☐ R-100: Some work in the VM is nearly free.
+- ☐ R-101: Contracts deployed by a contract belong to the signer.
+- ☐ R-105: Somebody else can raise a sender's fee.
+- ☐ R-107: Transaction types without function.
+- ☐ R-109: `MerkleProof::verify_against` accepts proofs without checking them.
+- ☐ R-110: Two honest nodes can disagree on one signature.
+- ☐ P-11: API authentication
+- ☐ P-13: Contracts can see which contract called them:
+- ☐ P-14: Structured contract calls
+- ☐ R-34: Object ownership was never enforced.
+- ☐ R-35: One contract deployment, or one failed transaction, stopped the whole network.
+- ☐ R-36: Deployments and upgrades were free.
+- ☐ R-37: A transaction's outcome was forgotten on restart, and failures were never reported.
+- ☐ R-38: WebSocket subscribers never received anything:
+- ☐ R-39: Code that only pretended to work:
+- ☐ R-40: Commands and flags that could only fail or did nothing
+- ☐ P-12: Congestion pricing on a networked node.
+- ☐ Parts of R-98, R-99 and R-106 (what is refused today)
+- ☐ The part of R-60 that forces each height to disk
+| R-118, R-69 (no section in `29`; reviewed with the owner first) | API server: finds a node by default, each API can be switched off, only its own network can be subscribed to, odd text cannot crash a request, slow readers are told what they missed (`Missed`), `with_request_logging` is gone. SIGTERM stops the API server and the node cleanly | `websocket`, `main`, `rest`, `process` | Removed 6 that demanded separate event buses per network name, which nothing ever fed. Added 5, one of which sends SIGTERM to itself. Tried with real programs, including a restart on the same data |

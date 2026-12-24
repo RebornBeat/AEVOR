@@ -9345,7 +9345,7 @@ mod event_pipeline_tests {
             match event {
                 Event::BlockFinalized { .. } => saw_block = true,
                 Event::TxConfirmed { .. } => saw_tx = true,
-                Event::TxFailed { .. } => panic!("nothing failed"),
+                Event::TxFailed { .. } | Event::Missed { .. } => panic!("nothing failed or was missed"),
             }
         }
         assert!(saw_block && saw_tx, "produce_attested_batch must publish both event kinds too, not only process_block");

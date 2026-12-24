@@ -54,7 +54,7 @@ struct Cli {
     graphql_listen: SocketAddr,
 
     /// AEVOR node backend endpoint (gRPC) for proxying requests.
-    #[arg(short, long, default_value = "http://localhost:9000")]
+    #[arg(short, long, default_value = "http://127.0.0.1:26658")]
     backend: String,
 
     /// Real, opt-in TLS for the connection to the node above — 64 hex
@@ -71,16 +71,16 @@ struct Cli {
     #[arg(short, long, default_value = "mainnet")]
     network: String,
 
-    /// Enable REST API server.
-    #[arg(long, default_value_t = true)]
+    /// Serve the REST API. Switch it off with `--enable-rest=false`.
+    #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
     enable_rest: bool,
 
-    /// Enable gRPC API server.
-    #[arg(long, default_value_t = true)]
+    /// Serve the gRPC API. Switch it off with `--enable-grpc=false`.
+    #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
     enable_grpc: bool,
 
-    /// Enable WebSocket API server.
-    #[arg(long, default_value_t = true)]
+    /// Serve the WebSocket API. Switch it off with `--enable-ws=false`.
+    #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
     enable_ws: bool,
 
     /// Enable GraphQL API server.
@@ -232,7 +232,6 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     }
     let middleware = middleware
         .with_rate_limiter(rate_limiter)
-        .with_request_logging(true)
         .with_cors(cli.enable_cors, cli.cors_origins.clone())
         .build();
 
@@ -255,6 +254,9 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
         warn!("API keys are in use without --tls-cert: anyone on the network path can read them");
     }
 
+    if !(cli.enable_rest || cli.enable_grpc || cli.enable_ws || cli.enable_graphql) {
+        return Err(aevor_api::ApiError::InternalError("every API is switched off, so there is nothing to serve".into()));
+    }
     let mut servers = tokio::task::JoinSet::new();
 
     // Start REST server.
@@ -341,13 +343,25 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
 // SHUTDOWN
 // ============================================================
 
+/// Until Ctrl-C, or a service manager asks to stop.
 async fn wait_for_shutdown() {
     use tokio::signal;
 
-    tokio::select! {
-        _ = signal::ctrl_c() => {
-            info!("Received Ctrl+C");
+    #[cfg(unix)]
+    let asked = async {
+        match signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            Ok(mut asked) => drop(asked.recv().await),
+            Err(error) => {
+                error!(%error, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
         }
+    };
+    #[cfg(not(unix))]
+    let asked = std::future::pending::<()>();
+    tokio::select! {
+        _ = signal::ctrl_c() => info!("Received Ctrl+C"),
+        () = asked => info!("Received SIGTERM"),
     }
 }
 
@@ -450,11 +464,19 @@ mod tests {
     #[test]
     fn the_backend_may_be_a_host_name_and_is_never_guessed() {
         let default = Cli::parse_from(["aevor-api"]).backend;
-        assert_eq!(resolve_backend(&default, false).unwrap(), "127.0.0.1:9000".parse().unwrap());
+        assert_eq!(resolve_backend(&default, false).unwrap(), "127.0.0.1:26658".parse().unwrap(), "where a node listens");
         assert!(resolve_backend("http://127.0.0.1", false).is_err(), "no port");
         assert!(resolve_backend("https://127.0.0.1:1", false).is_err(), "would not be encrypted");
         assert!(resolve_backend("https://127.0.0.1:1", true).is_ok());
         assert!(Cli::try_parse_from(["aevor-api", "--require-api-key"]).is_err(), "needs a key file");
+    }
+
+    #[test]
+    fn each_api_can_be_switched_off() {
+        let cli = Cli::parse_from(["aevor-api", "--enable-rest=false", "--enable-grpc=false", "--enable-ws=false"]);
+        assert!(!cli.enable_rest && !cli.enable_grpc && !cli.enable_ws);
+        // The plain form keeps working.
+        assert!(Cli::parse_from(["aevor-api", "--enable-rest"]).enable_rest);
     }
 
     #[test]
