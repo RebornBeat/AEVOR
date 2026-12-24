@@ -38,14 +38,15 @@ impl MerkleVerifier {
     /// nothing about the network: see [`Self::verify_against`].
     pub fn verify(proof: &MerkleProof) -> bool { proof.verify() }
 
-    /// Whether `key` holds `value` under a root the caller trusts.
+    /// Whether `key` holds `value`, or nothing, under a root the caller trusts.
     pub fn verify_against(
         proof: &MerkleProof,
         trusted_root: &aevor_core::primitives::Hash256,
+        area: aevor_core::storage::StateArea,
         key: &aevor_core::storage::StorageKey,
-        value: &[u8],
+        value: Option<&[u8]>,
     ) -> bool {
-        proof.verify_against(trusted_root, key, value)
+        proof.verify_against(trusted_root, area, key, value)
     }
 }
 
@@ -92,7 +93,7 @@ impl ResponseVerifier {
             (Some(p), Some(r)) => {
                 let leaf_bytes = bincode::serialize(&data)
                     .map_err(|e| crate::ClientError::InvalidResponse { reason: e.to_string() })?;
-                let verified = p.verify_against(r, key, &leaf_bytes);
+                let verified = p.verify_against(r, aevor_core::storage::StateArea::Objects, key, Some(&leaf_bytes));
                 Ok(VerifiedResponse { data, proof: Some(p), verified })
             }
             (Some(p), None) => {
@@ -119,6 +120,9 @@ mod tests {
             siblings: vec![],
             root: MerkleRoot::EMPTY,
             is_inclusion: false,
+            instead: None,
+            area: aevor_core::storage::StateArea::Objects,
+            other_area: Hash256::ZERO,
         }
     }
 
@@ -198,24 +202,20 @@ mod tests {
 
     #[test]
     fn a_response_is_verified_only_for_its_key_value_and_root() {
-        let key = StorageKey(vec![1]);
+        let key = StorageKey(vec![1; 32]);
         let value = bincode::serialize(&42u32).unwrap();
-        let sibling = Hash256([3; 32]);
-        let leaf = aevor_core::storage::merkle_leaf_hash(&key.0, &value);
-        let root = aevor_core::storage::merkle_node_hash(&leaf, &sibling);
-        let proof = MerkleProof {
-            key: key.clone(),
-            value: StorageValue(value),
-            siblings: vec![sibling],
-            root: MerkleRoot(root),
-            is_inclusion: true,
-        };
+        let objects = aevor_core::storage::StateArea::Objects;
+        let mut state = aevor_storage::merkle::StateTree::new();
+        state.set(objects, &key, Some(&value)).unwrap();
+        state.set(objects, &StorageKey(vec![9; 32]), Some(b"another")).unwrap();
+        let root = state.root().0;
+        let proof = state.prove(objects, &key, Some(&value)).unwrap();
         let checked = |key: &StorageKey, data: u32, proof: &MerkleProof, root: Hash256| {
             ResponseVerifier::verify(key, data, Some(proof.clone()), Some(&root)).unwrap().is_verified()
         };
         assert!(checked(&key, 42, &proof, root));
         assert!(!checked(&key, 43, &proof, root), "another value");
-        assert!(!checked(&StorageKey(vec![2]), 42, &proof, root), "another key");
+        assert!(!checked(&StorageKey(vec![2; 32]), 42, &proof, root), "another key");
         assert!(!checked(&key, 42, &proof, Hash256([5; 32])), "another root");
         let mut made_up = proof;
         made_up.siblings = vec![Hash256([4; 32])];

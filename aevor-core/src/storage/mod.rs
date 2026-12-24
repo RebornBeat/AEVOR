@@ -164,84 +164,165 @@ impl std::fmt::Display for MerkleRoot {
 /// Alias for `MerkleRoot` used specifically for state trees.
 pub type StateRoot = MerkleRoot;
 
-/// A Merkle inclusion proof demonstrating that a key-value pair is in the trie.
+/// The two halves of the state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StateArea {
+    /// Objects, contracts and what they store.
+    Objects,
+    /// Accounts and the settings of the network.
+    Accounts,
+}
+
+/// Proof that a key holds a value, or that it holds nothing, under a state root.
+///
+/// Each half of the state is a tree in which a key's bits say whether to go left
+/// or right. Branches with a single entry below them are left out, so a path is
+/// about as long as the number of entries has bits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MerkleProof {
-    /// The key whose inclusion is being proven.
+    /// The key asked for, 32 bytes: see [`object_state_key`] and its siblings.
     pub key: StorageKey,
-    /// The value at the key (or `StorageValue::EMPTY` for non-inclusion).
+    /// What it holds; empty if it holds nothing.
     pub value: StorageValue,
-    /// Sibling hashes along the proof path from leaf to root.
-    pub siblings: Vec<Hash256>,
-    /// The root hash this proof is valid for.
-    pub root: MerkleRoot,
-    /// Whether this is an inclusion proof (true) or exclusion proof (false).
+    /// Whether it holds something.
     pub is_inclusion: bool,
+    /// The hashes beside the path, from the bottom up.
+    pub siblings: Vec<Hash256>,
+    /// For a key that holds nothing: the entry (key and hash of its value) found
+    /// in its place, if there is one.
+    pub instead: Option<(Hash256, Hash256)>,
+    /// The half of the state the key belongs to.
+    pub area: StateArea,
+    /// The root of the other half.
+    pub other_area: Hash256,
+    /// The root this proof leads to.
+    pub root: MerkleRoot,
 }
 
 impl MerkleProof {
-    /// Verify the proof by recomputing the root from the leaf.
+    /// Whether the proof leads to the root it names itself. That root has to be
+    /// known from elsewhere: see [`Self::verify_against`].
+    #[must_use]
     pub fn verify(&self) -> bool {
-        // Real cryptographic inclusion verification using the CANONICAL Merkle
-        // hash functions ([`merkle_leaf_hash`]/[`merkle_node_hash`]) — the same
-        // functions the prover (aevor-storage) uses to generate proofs, so the
-        // two can never drift.
-        if !self.is_inclusion {
+        let Ok(key) = <[u8; 32]>::try_from(self.key.0.as_slice()) else { return false };
+        if self.siblings.len() > 256 {
             return false;
         }
-        let mut hash = merkle_leaf_hash(&self.key.0, &self.value.0);
-        for sibling in &self.siblings {
-            hash = merkle_node_hash(&hash, sibling);
-        }
-        hash == self.root.0
+        let bottom = match (self.is_inclusion, self.instead) {
+            (true, None) => state_leaf_hash(&key, &state_value_hash(&self.value.0)),
+            (false, None) if self.value.0.is_empty() => Hash256::ZERO,
+            // Another entry at this place shows that ours is not there, if ours
+            // would have to be at this very place.
+            (false, Some((other, value))) if self.value.0.is_empty() => {
+                let same_way = (0..self.siblings.len()).all(|d| key_bit(&key, d) == key_bit(&other.0, d));
+                if other.0 == key || !same_way {
+                    return false;
+                }
+                state_leaf_hash(&other.0, &value)
+            }
+            _ => return false,
+        };
+        let half = self.siblings.iter().rev().enumerate().rev().fold(bottom, |below, (depth, sibling)| {
+            if key_bit(&key, depth) {
+                state_branch_hash(sibling, &below)
+            } else {
+                state_branch_hash(&below, sibling)
+            }
+        });
+        let root = match self.area {
+            StateArea::Objects => state_root_hash(&half, &self.other_area),
+            StateArea::Accounts => state_root_hash(&self.other_area, &half),
+        };
+        root == self.root.0
     }
 
-    /// Whether this proves that `key` holds `value` under `trusted_root`.
+    /// Whether this proves what `key` holds under `trusted_root`: `value`, or
+    /// nothing.
     ///
     /// Everything it checks against must come from the caller. [`Self::verify`]
     /// alone only shows that the proof agrees with the root it brings along.
     #[must_use]
-    pub fn verify_against(&self, trusted_root: &crate::primitives::Hash256, key: &StorageKey, value: &[u8]) -> bool {
-        self.root.0 == *trusted_root && self.key == *key && self.value.0 == value && self.verify()
+    pub fn verify_against(&self, trusted_root: &Hash256, area: StateArea, key: &StorageKey, value: Option<&[u8]>) -> bool {
+        self.root.0 == *trusted_root
+            && self.area == area
+            && self.key == *key
+            && self.is_inclusion == value.is_some()
+            && value.is_none_or(|value| self.value.0 == value)
+            && self.verify()
     }
 
     /// Returns `true` if this is a proof of presence (not absence).
+    #[must_use]
     pub fn is_inclusion_proof(&self) -> bool {
         self.is_inclusion
     }
 }
 
-/// Canonical Merkle leaf hash: `BLAKE3(0x00 ‖ key_len(u64 LE) ‖ key ‖ value)`.
-///
-/// This and [`merkle_node_hash`] are the single source of truth for Merkle
-/// hashing. Both the prover (`aevor-storage`) and the verifier
-/// ([`MerkleProof::verify`]) call these, so a change to the hashing scheme
-/// updates generation and verification together — they cannot drift apart.
+/// The bit of `key` that decides the way at `depth`.
 #[must_use]
-pub fn merkle_leaf_hash(key: &[u8], value: &[u8]) -> crate::primitives::Hash256 {
-    let mut input = Vec::with_capacity(1 + 8 + key.len() + value.len());
-    input.push(0x00);
-    input.extend_from_slice(&(key.len() as u64).to_le_bytes());
-    input.extend_from_slice(key);
-    input.extend_from_slice(value);
-    crate::primitives::Hash256(*blake3::hash(&input).as_bytes())
+pub fn key_bit(key: &[u8; 32], depth: usize) -> bool {
+    key[depth / 8] >> (7 - depth % 8) & 1 == 1
 }
 
-/// Canonical Merkle internal-node hash: `BLAKE3(0x01 ‖ min(a,b) ‖ max(a,b))`.
-///
-/// Commutative, so a proof is just an ordered list of sibling hashes with no
-/// left/right direction bits. See [`merkle_leaf_hash`].
+/// Hash of a value, as it stands in its entry.
 #[must_use]
-pub fn merkle_node_hash(
-    a: &crate::primitives::Hash256,
-    b: &crate::primitives::Hash256,
-) -> crate::primitives::Hash256 {
-    let (lo, hi) = if a.0 <= b.0 { (a, b) } else { (b, a) };
-    let mut input = [0u8; 65];
-    input[0] = 0x01;
-    input[1..33].copy_from_slice(&lo.0);
-    input[33..65].copy_from_slice(&hi.0);
-    crate::primitives::Hash256(*blake3::hash(&input).as_bytes())
+pub fn state_value_hash(value: &[u8]) -> Hash256 {
+    Hash256(*blake3::hash(value).as_bytes())
+}
+
+/// Hash of an entry: `BLAKE3(0x00 ‖ key ‖ value hash)`.
+#[must_use]
+pub fn state_leaf_hash(key: &[u8; 32], value_hash: &Hash256) -> Hash256 {
+    state_hash(0, key, &value_hash.0)
+}
+
+/// Hash of a branch: `BLAKE3(0x01 ‖ left ‖ right)`; an empty side is zeros.
+#[must_use]
+pub fn state_branch_hash(left: &Hash256, right: &Hash256) -> Hash256 {
+    state_hash(1, &left.0, &right.0)
+}
+
+/// The root over both halves of the state.
+#[must_use]
+pub fn state_root_hash(objects: &Hash256, accounts: &Hash256) -> Hash256 {
+    state_hash(2, &objects.0, &accounts.0)
+}
+
+fn state_hash(kind: u8, a: &[u8; 32], b: &[u8; 32]) -> Hash256 {
+    let mut input = [kind; 65];
+    input[1..33].copy_from_slice(a);
+    input[33..].copy_from_slice(b);
+    Hash256(*blake3::hash(&input).as_bytes())
+}
+
+/// Where an object stands. The first two bytes are its partition.
+#[must_use]
+pub fn object_state_key(id: &crate::primitives::ObjectId) -> StorageKey {
+    partitioned_key(b"aevor-state-object", &id.0 .0)
+}
+
+/// Where an account stands. The first two bytes are its partition.
+#[must_use]
+pub fn account_state_key(address: &crate::primitives::Address) -> StorageKey {
+    partitioned_key(b"aevor-state-account", &address.0)
+}
+
+/// Where a setting of the network stands.
+#[must_use]
+pub fn setting_state_key(name: &str) -> StorageKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"aevor-state-setting");
+    hasher.update(name.as_bytes());
+    StorageKey(hasher.finalize().as_bytes().to_vec())
+}
+
+fn partitioned_key(domain: &[u8], id: &[u8; 32]) -> StorageKey {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(domain);
+    hasher.update(id);
+    let mut key = hasher.finalize().as_bytes().to_vec();
+    key[..2].copy_from_slice(&id[..2]);
+    StorageKey(key)
 }
 
 // ============================================================
@@ -387,6 +468,9 @@ mod tests {
             siblings: vec![], // Empty — invalid
             root: MerkleRoot::EMPTY,
             is_inclusion: true,
+            instead: None,
+            area: StateArea::Objects,
+            other_area: Hash256::ZERO,
         };
         assert!(!proof.verify());
     }

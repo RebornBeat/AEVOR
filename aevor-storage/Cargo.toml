@@ -13,6 +13,7 @@ aevor-tee    = { workspace = true }
 serde        = { workspace = true }
 thiserror    = { workspace = true }
 bincode      = { workspace = true }
+rayon        = { workspace = true }
 hex          = { workspace = true }
 
 [dev-dependencies]

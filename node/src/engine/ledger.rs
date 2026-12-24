@@ -1,0 +1,748 @@
+//! Accounts and settings of the chain, and work that happens whole or not at
+//! all (`29` §4.2).
+//!
+//! Every change of an account notes what was there before. That gives three
+//! things at a cost that follows the number of changes, never the number of
+//! accounts: taking changes back, storing just what changed, and working out the
+//! new state root.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use aevor_core::primitives::{Address, Amount};
+use aevor_core::storage::{account_state_key, setting_state_key, StateArea};
+use serde::{Deserialize, Serialize};
+
+use super::NodeEngine;
+use crate::{NodeError, NodeResult};
+
+/// One property of every account that has it.
+#[derive(Clone, Debug)]
+pub(crate) struct Table<V> {
+    rows: HashMap<Address, V>,
+    /// What each change replaced, oldest first.
+    undo: Vec<(Address, Option<V>)>,
+}
+
+impl<V> Default for Table<V> {
+    fn default() -> Self {
+        Self { rows: HashMap::new(), undo: Vec::new() }
+    }
+}
+
+impl<V: Clone> Table<V> {
+    pub fn insert(&mut self, account: Address, value: V) {
+        let before = self.rows.insert(account, value);
+        self.undo.push((account, before));
+    }
+
+    pub fn remove(&mut self, account: &Address) {
+        if let Some(before) = self.rows.remove(account) {
+            self.undo.push((*account, Some(before)));
+        }
+    }
+
+    /// The accounts changed since `mark`, with what they had then.
+    pub fn before(&self, mark: usize) -> HashMap<Address, Option<V>> {
+        let mut found = HashMap::new();
+        for (account, value) in self.undo.get(mark..).unwrap_or_default() {
+            found.entry(*account).or_insert_with(|| value.clone());
+        }
+        found
+    }
+
+    fn take_back(&mut self, mark: usize) {
+        for (account, value) in self.undo.drain(mark.min(self.undo.len())..).rev() {
+            match value {
+                Some(value) => drop(self.rows.insert(account, value)),
+                None => drop(self.rows.remove(&account)),
+            }
+        }
+    }
+}
+
+impl<V> std::ops::Deref for Table<V> {
+    type Target = HashMap<Address, V>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
+/// Stake on its way back: the amount, and the height at which it is free.
+pub(crate) type Withdrawal = (Amount, u64);
+
+/// The accounts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Ledger {
+    pub balances: Table<Amount>,
+    /// Bonded stake, delegated stake included. Changed only by [`Self::set_stake`].
+    pub stakes: Table<Amount>,
+    /// Whom an account's stake backs, if not itself. Changed only by
+    /// [`Self::delegate`].
+    pub delegations: Table<Address>,
+    /// The highest nonce used.
+    pub tx_nonces: Table<u64>,
+    /// In the order they were asked for.
+    pub unbonding: Table<Vec<Withdrawal>>,
+    /// Accounts with a withdrawal that may be free at a height. Only a hint:
+    /// `unbonding` decides.
+    due: BTreeMap<u64, BTreeSet<Address>>,
+    /// The stake that backs each account, worked out from the two above.
+    backing: HashMap<Address, u128>,
+}
+
+/// An account as it is stored and as the state root covers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRecord {
+    /// Spendable money.
+    pub balance: Amount,
+    /// Bonded stake.
+    pub stake: Amount,
+    /// Whom the stake backs, if not the account itself.
+    pub delegates_to: Option<Address>,
+    /// The highest nonce used.
+    pub nonce: Option<u64>,
+    /// Stake on its way back: amount and the height at which it is free.
+    pub unbonding: Vec<(Amount, u64)>,
+}
+
+/// How far each table's notes went at some moment.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Mark([usize; 5]);
+
+impl Mark {
+    pub fn balances(self) -> usize {
+        self.0[0]
+    }
+    pub fn stakes(self) -> usize {
+        self.0[1]
+    }
+    pub fn unbonding(self) -> usize {
+        self.0[4]
+    }
+}
+
+impl Ledger {
+    pub fn mark(&self) -> Mark {
+        Mark([
+            self.balances.undo.len(),
+            self.stakes.undo.len(),
+            self.delegations.undo.len(),
+            self.tx_nonces.undo.len(),
+            self.unbonding.undo.len(),
+        ])
+    }
+
+    fn take_back(&mut self, mark: Mark) {
+        let withdrawals = self.unbonding.before(mark.unbonding());
+        let mut backers: HashSet<Address> = self.stakes.before(mark.stakes()).into_keys().collect();
+        backers.extend(self.delegations.before(mark.0[2]).into_keys());
+        backers.iter().for_each(|account| self.count_backing(account, false));
+        self.balances.take_back(mark.0[0]);
+        self.stakes.take_back(mark.0[1]);
+        self.delegations.take_back(mark.0[2]);
+        self.tx_nonces.take_back(mark.0[3]);
+        self.unbonding.take_back(mark.0[4]);
+        backers.iter().for_each(|account| self.count_backing(account, true));
+        for (account, list) in withdrawals {
+            for (_, height) in list.into_iter().flatten() {
+                self.due.entry(height).or_default().insert(account);
+            }
+        }
+    }
+
+    /// Accounts changed and not yet stored.
+    fn changed(&self) -> HashSet<Address> {
+        fn of<V>(table: &Table<V>) -> impl Iterator<Item = Address> + '_ {
+            table.undo.iter().map(|(account, _)| *account)
+        }
+        of(&self.balances)
+            .chain(of(&self.stakes))
+            .chain(of(&self.delegations))
+            .chain(of(&self.tx_nonces))
+            .chain(of(&self.unbonding))
+            .collect()
+    }
+
+    fn forget_changes(&mut self) {
+        self.balances.undo.clear();
+        self.stakes.undo.clear();
+        self.delegations.undo.clear();
+        self.tx_nonces.undo.clear();
+        self.unbonding.undo.clear();
+    }
+
+    /// Everything about one account.
+    pub fn record(&self, account: &Address) -> AccountRecord {
+        AccountRecord {
+            balance: self.balances.get(account).copied().unwrap_or(Amount::ZERO),
+            stake: self.stakes.get(account).copied().unwrap_or(Amount::ZERO),
+            delegates_to: self.delegations.get(account).copied(),
+            nonce: self.tx_nonces.get(account).copied(),
+            unbonding: self.unbonding.get(account).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn load(&mut self, account: Address, record: AccountRecord) {
+        if record.balance > Amount::ZERO {
+            self.balances.rows.insert(account, record.balance);
+        }
+        if record.stake > Amount::ZERO {
+            self.stakes.rows.insert(account, record.stake);
+        }
+        self.delegations.rows.extend(record.delegates_to.map(|to| (account, to)));
+        self.tx_nonces.rows.extend(record.nonce.map(|nonce| (account, nonce)));
+        self.count_backing(&account, true);
+        for (_, height) in &record.unbonding {
+            self.due.entry(*height).or_default().insert(account);
+        }
+        if !record.unbonding.is_empty() {
+            self.unbonding.rows.insert(account, record.unbonding);
+        }
+    }
+
+    pub fn balance(&self, account: &Address) -> Amount {
+        self.balances.get(account).copied().unwrap_or(Amount::ZERO)
+    }
+
+    /// Add to a balance.
+    pub fn credit(&mut self, account: Address, amount: Amount) {
+        let now = self.balance(&account).saturating_add(amount);
+        self.balances.insert(account, now);
+    }
+
+    /// Add an account's stake to whom it backs, or take it away there.
+    fn count_backing(&mut self, account: &Address, add: bool) {
+        let stake = self.stakes.get(account).map_or(0, |stake| stake.0);
+        if stake == 0 {
+            return;
+        }
+        let backed = self.delegations.get(account).copied().unwrap_or(*account);
+        let total = self.backing.entry(backed).or_default();
+        *total = if add { total.saturating_add(stake) } else { total.saturating_sub(stake) };
+        if *total == 0 {
+            self.backing.remove(&backed);
+        }
+    }
+
+    /// The stake that backs `account`: its own unless it delegates it, and what
+    /// others delegate to it. Every stake counts once.
+    pub fn backing(&self, account: &Address) -> Amount {
+        Amount(self.backing.get(account).copied().unwrap_or(0))
+    }
+
+    /// Set a stake; none is no entry, and ends a delegation.
+    pub fn set_stake(&mut self, account: Address, stake: Amount) {
+        self.count_backing(&account, false);
+        if stake == Amount::ZERO {
+            self.stakes.remove(&account);
+            self.delegations.remove(&account);
+        } else {
+            self.stakes.insert(account, stake);
+        }
+        self.count_backing(&account, true);
+    }
+
+    /// Let the whole stake of `account` back `validator`.
+    pub fn delegate(&mut self, account: Address, validator: Address) {
+        self.count_backing(&account, false);
+        if account == validator {
+            self.delegations.remove(&account);
+        } else {
+            self.delegations.insert(account, validator);
+        }
+        self.count_backing(&account, true);
+    }
+
+    /// Hold `amount` back until `height`.
+    pub fn withdraw_at(&mut self, account: Address, amount: Amount, height: u64) {
+        let mut list = self.unbonding.get(&account).cloned().unwrap_or_default();
+        list.push((amount, height));
+        self.unbonding.insert(account, list);
+        self.due.entry(height).or_default().insert(account);
+    }
+
+    /// Change every withdrawal of `account`; those left empty stay in the list
+    /// until they are due.
+    pub fn change_withdrawals(&mut self, account: &Address, change: impl FnMut(&mut Withdrawal)) {
+        if let Some(mut list) = self.unbonding.get(account).cloned() {
+            list.iter_mut().for_each(change);
+            self.unbonding.insert(*account, list);
+        }
+    }
+
+    /// Pay out every withdrawal that is free at `height`.
+    pub fn release_until(&mut self, height: u64) {
+        while let Some((at, accounts)) = self.due.pop_first() {
+            if at > height {
+                self.due.insert(at, accounts);
+                return;
+            }
+            for account in accounts {
+                let Some(list) = self.unbonding.get(&account) else { continue };
+                let (free, kept): (Vec<_>, Vec<_>) = list.iter().copied().partition(|(_, at)| *at <= height);
+                if free.is_empty() {
+                    continue;
+                }
+                if kept.is_empty() {
+                    self.unbonding.remove(&account);
+                } else {
+                    self.unbonding.insert(account, kept);
+                }
+                for (amount, _) in free {
+                    self.credit(account, amount);
+                }
+            }
+        }
+    }
+}
+
+/// The fields of the chain that are not accounts. Declared here once, each is
+/// stored, loaded and taken back like the rest; none can be forgotten.
+macro_rules! chain_state {
+    ($($(#[$doc:meta])* $field:ident: $kind:ty = $start:expr,)*) => {
+        #[derive(Clone, Debug)]
+        pub(crate) struct ChainState {
+            $($(#[$doc])* pub $field: $kind,)*
+        }
+
+        impl ChainState {
+            /// # Errors
+            /// A stored field cannot be read. It is never taken for empty.
+            pub fn load(read: impl Fn(&[u8]) -> NodeResult<Option<Vec<u8>>>) -> NodeResult<Self> {
+                Ok(Self {
+                    $($field: match read(stringify!($field).as_bytes())? {
+                        None => $start,
+                        Some(bytes) => bincode::deserialize(&bytes).map_err(|_| damaged(stringify!($field)))?,
+                    },)*
+                })
+            }
+
+            /// Every field, as it is stored.
+            fn parts(&self) -> Vec<(&'static str, Vec<u8>)> {
+                vec![$((stringify!($field), bincode::serialize(&self.$field).unwrap_or_default()),)*]
+            }
+        }
+    };
+}
+
+chain_state! {
+    /// Whether genesis has been applied.
+    started: bool = false,
+    height: u64 = 0,
+    /// The base fee in nano per gas, once it has moved from the configured one.
+    base_fee: Option<u64> = None,
+    /// What this node has earned.
+    validator_reward: Amount = Amount::ZERO,
+    min_validator_stake: Amount = Amount::ZERO,
+    unbonding_period_blocks: u64 = 0,
+    stake_request_nonces: HashMap<Address, u64> = HashMap::new(),
+    permitted_platforms: HashSet<aevor_core::tee::TeePlatform> = HashSet::new(),
+    validator_registry: HashSet<Address> = HashSet::new(),
+    validator_platforms: HashMap<Address, aevor_core::tee::TeePlatform> = HashMap::new(),
+    /// Double signings already punished: the offender and the position.
+    punished: BTreeSet<([u8; 32], [u8; 32])> = BTreeSet::new(),
+    slashing_history: aevor_consensus::slashing::SlashingHistory = aevor_consensus::slashing::SlashingHistory::new(),
+    code_registry: aevor_tee::registry::CodeRegistry = aevor_tee::registry::CodeRegistry::default(),
+    trust_roots: aevor_tee::evidence::TeeTrustRoots = aevor_tee::evidence::TeeTrustRoots::default(),
+    tee_allocator: aevor_tee::service::TeeServiceAllocator = aevor_tee::service::TeeServiceAllocator::new(),
+}
+
+fn damaged(what: &str) -> NodeError {
+    NodeError::InitializationFailed {
+        subsystem: "state".to_string(),
+        reason: format!("the stored {what} cannot be read; restore the data folder or rebuild it from the network"),
+    }
+}
+
+/// How the data folder is laid out. A folder of another layout is refused.
+const LAYOUT: &[u8] = b"accounts-1";
+
+/// What a unit of work starts from.
+pub(super) struct Start {
+    mark: Mark,
+    chain: ChainState,
+    state: aevor_storage::merkle::StateTree,
+    validator_info: aevor_core::validator::ValidatorInfo,
+    topology: (usize, usize),
+    events: usize,
+}
+
+impl NodeEngine {
+    /// Load accounts and settings, and work the accounts into `state`.
+    ///
+    /// # Errors
+    /// Something stored cannot be read, or the folder has another layout.
+    pub(super) fn load_ledger(
+        executor: &aevor_execution::composed::ComposedExecutor,
+        state: &mut aevor_storage::merkle::StateTree,
+    ) -> NodeResult<(Ledger, ChainState)> {
+        let failed = |e: aevor_execution::ExecutionError| NodeError::InitializationFailed {
+            subsystem: "storage".to_string(),
+            reason: e.to_string(),
+        };
+        let read = |name: &[u8]| executor.metadata_object(name).map_err(failed);
+        let layout = read(b"layout")?;
+        let old = read(&super::CHAIN_HEIGHT_OBJECT_ID.as_hash().0)?.is_some() || read(b"balances")?.is_some();
+        if layout.as_deref().is_some_and(|l| l != LAYOUT) || layout.is_none() && old {
+            return Err(NodeError::InitializationFailed {
+                subsystem: "storage".to_string(),
+                reason: "this data folder was made by another version of the node; use a new one".to_string(),
+            });
+        }
+        let mut ledger = Ledger::default();
+        for (address, bytes) in executor.accounts().map_err(failed)? {
+            let record: AccountRecord = bincode::deserialize(&bytes).map_err(|_| damaged("account"))?;
+            state
+                .set(StateArea::Accounts, &account_state_key(&address), Some(&bytes))
+                .map_err(|_| damaged("account"))?;
+            ledger.load(address, record);
+        }
+        let chain = ChainState::load(read)?;
+        Self::settings_into(&chain, state);
+        Ok((ledger, chain))
+    }
+
+    /// The settings the state root covers. Those only this node knows are not
+    /// among them.
+    fn settings_into(chain: &ChainState, state: &mut aevor_storage::merkle::StateTree) {
+        let fee = chain.base_fee.map(u64::to_le_bytes);
+        let _ = state.set(StateArea::Accounts, &setting_state_key("base-fee"), fee.as_ref().map(|b| &b[..]));
+    }
+
+    /// Bring the state tree up to date with the accounts and settings.
+    fn update_tree(&mut self) -> HashMap<Address, Option<Vec<u8>>> {
+        let mut records = HashMap::new();
+        for account in self.ledger.changed() {
+            let record = self.ledger.record(&account);
+            let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
+            let _ = self.state.set(StateArea::Accounts, &account_state_key(&account), bytes.as_deref());
+            records.insert(account, bytes);
+        }
+        Self::settings_into(&self.chain, &mut self.state);
+        self.state.settle();
+        records
+    }
+
+    /// The root over the whole state as it is now, in the middle of a unit too.
+    pub(super) fn root_now(&mut self) -> aevor_core::storage::MerkleRoot {
+        self.update_tree();
+        self.state.root()
+    }
+
+    /// Store what has changed: at once, or with the unit under way.
+    pub(super) fn keep(&mut self) {
+        if self.units == 0 {
+            if let Err(error) = self.as_one(|_| Ok(())) {
+                tracing::error!(%error, "could not store a change; restart this node");
+            }
+        }
+    }
+
+    /// Start a unit of work. Units may lie within each other.
+    pub(super) fn begin(&mut self) -> Start {
+        self.units += 1;
+        self.executor.begin();
+        self.state.settle();
+        Start {
+            mark: self.ledger.mark(),
+            chain: self.chain.clone(),
+            state: self.state.clone(),
+            validator_info: self.validator_info.clone(),
+            topology: (self.own_validator_index, self.validator_count),
+            events: self.waiting_events.len(),
+        }
+    }
+
+    /// End a unit as if it had never been.
+    pub(super) fn take_back(&mut self, start: Start) {
+        self.units -= 1;
+        self.executor.take_back();
+        self.ledger.take_back(start.mark);
+        self.chain = start.chain;
+        self.state = start.state;
+        self.validator_info = start.validator_info;
+        (self.own_validator_index, self.validator_count) = start.topology;
+        self.waiting_events.truncate(start.events);
+    }
+
+    /// Do `work` whole or not at all: if it fails, nothing of it remains, in
+    /// memory or on disk; if it succeeds, all of it is on disk.
+    ///
+    /// # Errors
+    /// Those of `work`, or the disk refuses.
+    pub(super) fn as_one<R>(&mut self, work: impl FnOnce(&mut Self) -> NodeResult<R>) -> NodeResult<R> {
+        let start = self.begin();
+        let before = (self.units == 1).then(|| self.stored_parts.clone());
+        let outcome = work(self).and_then(|done| {
+            if self.units == 1 {
+                self.write_changes()?;
+            }
+            self.executor.commit().map_err(storage_failed)?;
+            Ok(done)
+        });
+        if let Err(error) = outcome {
+            if let Some(parts) = before {
+                self.stored_parts = parts;
+            }
+            self.take_back(start);
+            return Err(error);
+        }
+        self.units -= 1;
+        if self.units == 0 {
+            self.ledger.forget_changes();
+            self.send_waiting_events();
+        }
+        outcome
+    }
+
+    /// Hand changed accounts and settings to the store. The notes for taking them
+    /// back stay until they are on disk.
+    fn write_changes(&mut self) -> NodeResult<()> {
+        for (account, bytes) in self.update_tree() {
+            self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
+        }
+        let new_folder = self.stored_parts.is_empty();
+        for (name, bytes) in self.chain.parts() {
+            if self.stored_parts.get(name) != Some(&bytes) {
+                self.executor.write_metadata_by_id(name.as_bytes(), &bytes).map_err(storage_failed)?;
+                self.stored_parts.insert(name, bytes);
+            }
+        }
+        if new_folder {
+            self.executor.write_metadata_by_id(b"layout", LAYOUT).map_err(storage_failed)?;
+        }
+        Ok(())
+    }
+}
+
+fn storage_failed(error: aevor_execution::ExecutionError) -> NodeError {
+    NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: error.to_string() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aevor_core::consensus::SecurityLevel;
+    use aevor_core::privacy::PrivacyLevel;
+    use aevor_crypto::signatures::Ed25519KeyPair;
+
+    fn account(n: u8) -> Address {
+        Address([n; 32])
+    }
+
+    fn nano(n: u128) -> Amount {
+        Amount::from_nano(n)
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("aevor-ledger-{name}-{}-{at}", std::process::id()))
+    }
+
+    fn open(folder: &std::path::Path) -> NodeResult<NodeEngine> {
+        NodeEngine::open(folder.to_path_buf(), account(1), PrivacyLevel::Public, SecurityLevel::Minimal)
+    }
+
+    /// The backing worked out from nothing, to compare with the running one.
+    fn counted(ledger: &Ledger) -> HashMap<Address, u128> {
+        let mut total = HashMap::new();
+        for (account, stake) in ledger.stakes.iter() {
+            *total.entry(ledger.delegations.get(account).copied().unwrap_or(*account)).or_default() += stake.0;
+        }
+        total
+    }
+
+    fn everything(ledger: &Ledger) -> (Vec<AccountRecord>, HashMap<Address, u128>) {
+        ((0..12).map(|n| ledger.record(&account(n))).collect(), ledger.backing.clone())
+    }
+
+    /// Thousands of random changes in units within units, half of them taken
+    /// back, with the withdrawals coming due in between.
+    #[test]
+    fn what_is_taken_back_leaves_no_trace() {
+        let mut seed = 7u64;
+        let mut roll = move |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        let mut ledger = Ledger::default();
+        let mut units: Vec<(Mark, (Vec<AccountRecord>, HashMap<Address, u128>))> = Vec::new();
+        let mut money = 0;
+        for step in 0..20_000u64 {
+            let who = account(u8::try_from(roll(12)).unwrap());
+            let amount = nano(u128::from(roll(50)));
+            match roll(9) {
+                0 => {
+                    ledger.credit(who, amount);
+                    money += amount.0;
+                }
+                1 => ledger.set_stake(who, amount),
+                2 => ledger.delegate(who, account(u8::try_from(roll(12)).unwrap())),
+                3 => ledger.withdraw_at(who, amount, step + roll(300)),
+                4 => ledger.release_until(step),
+                5 => ledger.tx_nonces.insert(who, step),
+                6 => ledger.change_withdrawals(&who, |(held, _)| held.0 /= 2),
+                7 if units.len() < 4 => units.push((ledger.mark(), everything(&ledger))),
+                _ => {
+                    if let Some((mark, before)) = units.pop() {
+                        if roll(2) == 0 {
+                            ledger.take_back(mark);
+                            assert_eq!(everything(&ledger), before, "step {step}");
+                        } else if units.is_empty() {
+                            ledger.forget_changes();
+                        }
+                    }
+                }
+            }
+            assert_eq!(ledger.backing, counted(&ledger), "step {step}");
+        }
+        assert!(money > 0);
+        // Everything still held back is found when its time comes.
+        ledger.release_until(u64::MAX);
+        assert!(ledger.unbonding.is_empty());
+    }
+
+    #[test]
+    fn a_unit_of_work_happens_whole_or_not_at_all() {
+        let place = folder("whole");
+        let mut node = open(&place).unwrap();
+        node.fund(account(2), nano(1_000));
+        node.persist_height();
+        let before = (node.state_root(), node.ledger_digest(), node.height(), node.ledger.record(&account(2)));
+        let events = std::sync::Arc::new(aevor_api::websocket::EventBus::new());
+        let mut heard = events.subscribe();
+        node.set_event_bus(events);
+        let work = |engine: &mut NodeEngine| {
+            engine.stake(account(2), nano(400))?;
+            engine.chain.height += 1;
+            engine.publish_block_finalized();
+            // A unit within it that succeeds goes with the rest.
+            engine.as_one(|engine| engine.stake(account(2), nano(100)))
+        };
+        let failed: NodeResult<()> = node.as_one(|engine| {
+            work(engine)?;
+            engine.stake(account(2), nano(9_999))
+        });
+        assert!(failed.is_err());
+        assert_eq!((node.state_root(), node.ledger_digest(), node.height(), node.ledger.record(&account(2))), before);
+        assert!(heard.try_recv().is_err(), "nothing is announced that did not happen");
+        drop(node);
+        // Nor is any of it on disk.
+        let mut node = open(&place).unwrap();
+        assert_eq!((node.state_root(), node.ledger_digest(), node.height(), node.ledger.record(&account(2))), before);
+
+        node.as_one(work).unwrap();
+        let after = (node.state_root(), node.height(), node.ledger.record(&account(2)));
+        assert_eq!((after.1, after.2.stake, after.2.balance), (before.2 + 1, nano(500), nano(500)));
+        assert_ne!(after.0, before.0);
+        drop(node);
+        let node = open(&place).unwrap();
+        assert_eq!((node.state_root(), node.height(), node.ledger.record(&account(2))), after);
+    }
+
+    #[test]
+    fn an_account_can_be_proven_and_so_can_its_absence() {
+        let mut node = open(&folder("proof")).unwrap();
+        for n in 2..40 {
+            node.fund(account(n), nano(u128::from(n)));
+        }
+        let root = node.state_root().0;
+        for n in 1..60 {
+            let proof = node.prove_account(&account(n)).unwrap();
+            let there = (2..40).contains(&n);
+            let key = account_state_key(&account(n));
+            assert!(proof.verify_against(&root, StateArea::Accounts, &key, there.then_some(&proof.value.0)), "{n}");
+            if there {
+                let record: AccountRecord = bincode::deserialize(&proof.value.0).unwrap();
+                assert_eq!(record.balance, nano(u128::from(n)));
+            }
+        }
+    }
+
+    /// What a transfer costs does not depend on how many others have money.
+    #[test]
+    fn a_change_costs_the_same_with_few_accounts_and_with_many() {
+        let written = |others: u32| {
+            let place = folder(&format!("cost-{others}"));
+            let mut node = open(&place).unwrap();
+            node.as_one(|engine| {
+                for n in 0..others {
+                    let mut address = [0xCC; 32];
+                    address[..4].copy_from_slice(&n.to_le_bytes());
+                    engine.fund(Address(address), nano(5));
+                }
+                Ok(())
+            })
+            .unwrap();
+            node.fund(account(2), nano(10));
+            let size = || std::fs::metadata(place.join("state.log")).unwrap().len();
+            let before = size();
+            node.fund(account(2), nano(10));
+            size() - before
+        };
+        assert_eq!(written(10), written(20_000));
+    }
+
+    /// Nothing damaged is ever read as nothing.
+    #[test]
+    fn a_node_does_not_start_on_what_it_cannot_read() {
+        type Damage = fn(&mut aevor_storage::objects::ObjectStore);
+        let damages: [(&str, Damage); 5] = [
+            ("account", |s| s.put_account(&account(2), Some(b"??")).unwrap()),
+            ("height", |s| s.put_meta(b"height", b"?").unwrap()),
+            ("slashing", |s| s.put_meta(b"slashing_history", b"\xff\xff\xff\xff\xff\xff\xff\xff").unwrap()),
+            ("layout", |s| s.put_meta(b"layout", b"something newer").unwrap()),
+            ("old folder", |s| {
+                s.put_meta(b"layout", b"").unwrap();
+                s.put_meta(b"balances", b"").unwrap();
+            }),
+        ];
+        for (name, damage) in damages {
+            let place = folder("damaged");
+            let mut node = open(&place).unwrap();
+            node.fund(account(2), nano(1));
+            node.persist_height();
+            drop(node);
+            let config = aevor_storage::backend::BackendConfig { path: place.join("state.log"), ..Default::default() };
+            let log = aevor_storage::backend::LogBackend::open(config).unwrap();
+            let mut store = aevor_storage::objects::ObjectStore::new(Box::new(log));
+            damage(&mut store);
+            store.flush().unwrap();
+            drop(store);
+            assert!(open(&place).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn delegated_stake_counts_once_and_ends_with_the_stake() {
+        let mut node = open(&folder("once")).unwrap();
+        let (a, b) = (account(2), account(3));
+        node.fund(a, nano(1_000));
+        node.fund(b, nano(1_000));
+        node.register_validator(a, nano(300)).unwrap();
+        node.register_validator(b, nano(500)).unwrap();
+        // `b` gives its weight to `a`: 800 in all, not 1,300.
+        node.delegate_stake(b, nano(100), a).unwrap();
+        assert_eq!((node.total_backing(a), node.total_backing(b)), (nano(900), nano(0)));
+        assert_eq!(node.total_staked(), nano(900));
+        node.unstake(b, nano(600), 5).unwrap();
+        assert_eq!((node.total_backing(a), node.delegation_of(b)), (nano(300), None));
+        node.register_validator(b, nano(50)).unwrap();
+        assert_eq!(node.total_backing(b), nano(50));
+    }
+
+    #[test]
+    fn what_only_a_node_knows_about_itself_is_not_in_the_root() {
+        let mut roots = Vec::new();
+        for seed in 1..3 {
+            let mut node = open(&folder("same")).unwrap();
+            node.set_attestation_key(Ed25519KeyPair::from_seed([seed; 32]));
+            node.fund(account(9), nano(9));
+            node.chain.validator_reward = nano(u128::from(seed));
+            node.keep();
+            roots.push(node.state_root());
+        }
+        assert_eq!(roots[0], roots[1]);
+    }
+}

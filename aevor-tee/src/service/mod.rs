@@ -299,7 +299,7 @@ impl TeeServiceHandle {
 /// the same class of bug as `min_validator_stake` resetting silently.
 /// Safe to add: both fields are plain data (`ServiceCapability` already
 /// derives both; `u64` is trivially serializable).
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeeServiceAllocator {
     known_providers: Vec<ServiceCapability>,
     /// Monotonic counter, real state (§17.199) — the previous

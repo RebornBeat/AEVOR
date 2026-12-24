@@ -1992,32 +1992,17 @@ mod tests {
         }
 
         fn query_object(&self, id: ObjectId) -> ClientResult<Option<MerkleProof>> {
-            if self.verifying {
-                // A GENUINELY valid single-leaf proof: no siblings, so the leaf
-                // hash IS the root. Constructed with the same canonical hash
-                // function the real prover uses, not asserted to pass.
-                let key = vec![1u8];
-                let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello".to_vec());
-                let value = object.to_state();
-                let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
-                Ok(Some(MerkleProof {
-                    key: StorageKey(key),
-                    value: StorageValue(value),
-                    siblings: vec![],
-                    root: MerkleRoot(root),
-                    is_inclusion: true,
-                }))
-            } else {
-                // A forged/garbage proof: claims inclusion but has a root/sibling
-                // set that cannot verify against the claimed value.
-                Ok(Some(MerkleProof {
-                    key: StorageKey(vec![1]),
-                    value: StorageValue(b"forged".to_vec()),
-                    siblings: vec![Hash256([0xAA; 32])],
-                    root: MerkleRoot(Hash256([0xBB; 32])),
-                    is_inclusion: true,
-                }))
+            // A real proof from a state that holds just this object. A dishonest
+            // node sends another value with it.
+            let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello".to_vec()).to_state();
+            let key = aevor_core::storage::object_state_key(&id);
+            let mut state = aevor_storage::merkle::StateTree::new();
+            state.set(aevor_core::storage::StateArea::Objects, &key, Some(&object)).unwrap();
+            let mut proof = state.prove(aevor_core::storage::StateArea::Objects, &key, Some(&object)).unwrap();
+            if !self.verifying {
+                proof.value.0.push(0);
             }
+            Ok(Some(proof))
         }
     }
 
@@ -2137,14 +2122,13 @@ mod tests {
             fn submit_transaction(&mut self, tx: &SignedTransaction) -> ClientResult<SubmitResponse> {
                 Ok(SubmitResponse { admitted: true, tx_hash: tx.transaction.hash })
             }
-            fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
-                Ok(Some(MerkleProof {
-                    key: StorageKey(vec![1]),
-                    value: StorageValue(b"should-not-appear".to_vec()),
-                    siblings: vec![],
-                    root: MerkleRoot::EMPTY,
-                    is_inclusion: false, // claims NON-inclusion but carries a value
-                }))
+            fn query_object(&self, id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+                // Claims that there is nothing, but carries a value.
+                let state = aevor_storage::merkle::StateTree::new();
+                let area = aevor_core::storage::StateArea::Objects;
+                let mut proof = state.prove(area, &aevor_core::storage::object_state_key(&id), None).unwrap();
+                proof.value.0 = b"should-not-appear".to_vec();
+                Ok(Some(proof))
             }
             fn balance(&self, _address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
                 Ok(aevor_core::primitives::Amount::ZERO)

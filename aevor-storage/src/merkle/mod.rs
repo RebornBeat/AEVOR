@@ -1,303 +1,343 @@
-//! Merkle tree storage layer.
+//! The authenticated state (`29` §4.1): one root over every object, account and
+//! setting, with proofs that something is there or is not.
+//!
+//! A change touches only the branches above it, and changes made together share
+//! that work. Unchanged branches are shared between copies, so a copy costs
+//! nothing and a lane can be tried and thrown away.
 
-use serde::{Deserialize, Serialize};
-pub use aevor_core::storage::{MerkleRoot, MerkleProof, StorageKey, StorageValue};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use aevor_core::primitives::Hash256;
-use crate::StorageResult;
+use aevor_core::storage::{key_bit, state_branch_hash, state_leaf_hash, state_root_hash, state_value_hash, StateArea};
+pub use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+pub use aevor_crypto::merkle::{IncrementalMerkleTree, MerkleTree};
 
-pub use aevor_crypto::merkle::{
-    MerkleTree, IncrementalMerkleTree, SparseMerkleTree,
-};
+use crate::{StorageError, StorageResult};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MerkleNode {
-    pub hash: Hash256,
-    pub left: Option<Hash256>,
-    pub right: Option<Hash256>,
-    pub is_leaf: bool,
+type Key = [u8; 32];
+/// Changes below a branch are worked out in parallel from this many on.
+const PARALLEL_FROM: usize = 256;
+
+enum Node {
+    Leaf { key: Key, value: Hash256, hash: Hash256 },
+    Branch { left: Link, right: Link, hash: Hash256 },
 }
 
-/// A real binary Merkle tree over the (sorted) key-value set, producing genuine
-/// inclusion proofs and verification.
-///
-/// Hashing is domain-separated and commutative:
-/// - leaf  = `BLAKE3(0x00 ‖ key_len ‖ key ‖ value)`
-/// - node  = `BLAKE3(0x01 ‖ min(l,r) ‖ max(l,r))`
-///
-/// Commutative internal hashing means a proof is just the ordered list of
-/// sibling hashes — no left/right direction bits are needed, so proofs fit the
-/// existing `MerkleProof` type. Odd nodes at a level are carried up unchanged
-/// (not duplicated), avoiding the classic Merkle duplication malleability.
-pub struct MerkleProver {
-    entries: std::collections::BTreeMap<Vec<u8>, StorageValue>,
-    /// Precomputed leaf hash per key. A rebuild reads these instead of
-    /// re-hashing every value, so leaf hashing is O(1) amortized per write
-    /// rather than O(n) on every root computation (the dominant cost when
-    /// values are large).
-    leaf_hashes: std::collections::BTreeMap<Vec<u8>, Hash256>,
-    /// Cached root, invalidated on any mutation, so repeated `root()`/`prove()`
-    /// calls between writes (the engine computes the root several times per
-    /// block) don't rebuild the tree. `RwLock`, not `Cell`: this needs to be
-    /// `Sync` so `NodeEngine` (which owns a `MerkleProver`) can itself be
-    /// shared under a `RwLock` rather than only a `Mutex` — a plain `Cell`
-    /// gave interior mutability for the single-threaded-under-exclusive-lock
-    /// case, but is unsound the moment multiple threads can hold `&Self`
-    /// concurrently, which `RwLock::read()` on the outer engine now allows.
-    cached_root: std::sync::RwLock<Option<MerkleRoot>>,
+type Link = Option<Arc<Node>>;
+
+fn hash_of(link: &Link) -> Hash256 {
+    link.as_ref().map_or(Hash256::ZERO, |node| match &**node {
+        Node::Leaf { hash, .. } | Node::Branch { hash, .. } => *hash,
+    })
 }
 
-impl Clone for MerkleProver {
-    fn clone(&self) -> Self {
-        let root = *self.cached_root.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self { entries: self.entries.clone(), leaf_hashes: self.leaf_hashes.clone(), cached_root: std::sync::RwLock::new(root) }
+/// Two sides joined; a single entry takes the place of the branch.
+fn join(left: Link, right: Link) -> Link {
+    let alone = match (&left, &right) {
+        (None, None) => return None,
+        (Some(node), None) | (None, Some(node)) => matches!(**node, Node::Leaf { .. }),
+        _ => false,
+    };
+    if alone {
+        return left.or(right);
+    }
+    let hash = state_branch_hash(&hash_of(&left), &hash_of(&right));
+    Some(Arc::new(Node::Branch { left, right, hash }))
+}
+
+fn leaf(key: Key, value: Hash256) -> Link {
+    Some(Arc::new(Node::Leaf { key, value, hash: state_leaf_hash(&key, &value) }))
+}
+
+/// `link` after `changes`, which are sorted by key and have no key twice.
+fn changed(link: &Link, changes: &[(Key, Option<Hash256>)], depth: usize) -> Link {
+    let Some((first, rest)) = changes.split_first() else { return link.clone() };
+    let (left, right) = match link.as_deref() {
+        None if rest.is_empty() => return first.1.and_then(|value| leaf(first.0, value)),
+        None => (None, None),
+        Some(Node::Leaf { key, .. }) if rest.is_empty() && first.0 == *key => {
+            return first.1.and_then(|value| leaf(*key, value));
+        }
+        // Its new value, or none, is among the changes.
+        Some(Node::Leaf { key, .. }) if changes.binary_search_by(|(k, _)| k.cmp(key)).is_ok() => (None, None),
+        Some(Node::Leaf { key, .. }) if key_bit(key, depth) => (None, link.clone()),
+        Some(Node::Leaf { .. }) => (link.clone(), None),
+        Some(Node::Branch { left, right, .. }) => (left.clone(), right.clone()),
+    };
+    let (go_left, go_right) = changes.split_at(changes.partition_point(|(key, _)| !key_bit(key, depth)));
+    let below_left = || changed(&left, go_left, depth + 1);
+    let below_right = || changed(&right, go_right, depth + 1);
+    let (left, right) =
+        if changes.len() >= PARALLEL_FROM { rayon::join(below_left, below_right) } else { (below_left(), below_right()) };
+    join(left, right)
+}
+
+/// One half of the state.
+#[derive(Clone, Default)]
+struct Half {
+    top: Link,
+    /// Changes not yet worked in.
+    waiting: BTreeMap<Key, Option<Hash256>>,
+}
+
+impl Half {
+    fn settled(&self) -> Link {
+        let changes: Vec<_> = self.waiting.iter().map(|(key, value)| (*key, *value)).collect();
+        changed(&self.top, &changes, 0)
+    }
+
+    fn settle(&mut self) {
+        if !self.waiting.is_empty() {
+            self.top = self.settled();
+            self.waiting.clear();
+        }
     }
 }
 
-impl MerkleProver {
-    /// Create a new empty Merkle prover.
+/// The authenticated state. It holds hashes only; the values are in the store.
+#[derive(Clone, Default)]
+pub struct StateTree {
+    objects: Half,
+    accounts: Half,
+}
+
+impl StateTree {
+    /// An empty state.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            entries: std::collections::BTreeMap::new(),
-            leaf_hashes: std::collections::BTreeMap::new(),
-            cached_root: std::sync::RwLock::new(Some(MerkleRoot::EMPTY)),
+        Self::default()
+    }
+
+    fn half(&self, area: StateArea) -> &Half {
+        match area {
+            StateArea::Objects => &self.objects,
+            StateArea::Accounts => &self.accounts,
         }
     }
 
-    /// Insert or update a key-value pair.
-    pub fn insert(&mut self, key: &StorageKey, value: StorageValue) {
-        let leaf = Self::leaf_hash(&key.0, &value.0);
-        self.entries.insert(key.0.clone(), value);
-        self.leaf_hashes.insert(key.0.clone(), leaf);
-        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    /// Remove a key.
-    pub fn remove(&mut self, key: &StorageKey) {
-        self.entries.remove(&key.0);
-        self.leaf_hashes.remove(&key.0);
-        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-
-    /// Look up a value.
-    #[must_use]
-    pub fn get(&self, key: &StorageKey) -> Option<&StorageValue> {
-        self.entries.get(&key.0)
-    }
-
-    /// Number of committed entries.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Whether the tree is empty.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    fn leaf_hash(key: &[u8], value: &[u8]) -> Hash256 {
-        // Canonical Merkle hashing lives in aevor-core, shared with the verifier.
-        aevor_core::storage::merkle_leaf_hash(key, value)
-    }
-
-    fn node_hash(a: &Hash256, b: &Hash256) -> Hash256 {
-        aevor_core::storage::merkle_node_hash(a, b)
-    }
-
-    /// Build every level of the tree bottom-up (`levels[0]` = leaves).
-    fn levels(&self) -> Vec<Vec<Hash256>> {
-        // Leaves come from the precomputed per-key hashes (same sorted-key order
-        // as `entries`), so a rebuild never re-hashes unchanged values.
-        let leaves: Vec<Hash256> = self.leaf_hashes.values().copied().collect();
-        if leaves.is_empty() {
-            return Vec::new();
-        }
-        let mut levels = vec![leaves];
-        while levels.last().map_or(0, Vec::len) > 1 {
-            let current = levels.last().expect("non-empty");
-            let mut next = Vec::with_capacity(current.len().div_ceil(2));
-            let mut i = 0;
-            while i < current.len() {
-                if i + 1 < current.len() {
-                    next.push(Self::node_hash(&current[i], &current[i + 1]));
-                    i += 2;
-                } else {
-                    next.push(current[i]); // carry odd node up unchanged
-                    i += 1;
-                }
-            }
-            levels.push(next);
-        }
-        levels
-    }
-
-    /// Sibling authentication path for the leaf at `index`.
-    fn authentication_path(levels: &[Vec<Hash256>], mut index: usize) -> Vec<Hash256> {
-        let mut siblings = Vec::new();
-        for level in &levels[..levels.len().saturating_sub(1)] {
-            let sibling = index ^ 1;
-            if sibling < level.len() {
-                siblings.push(level[sibling]);
-            }
-            index /= 2;
-        }
-        siblings
-    }
-
-    /// Current Merkle root.
-    #[must_use]
-    pub fn root(&self) -> MerkleRoot {
-        if let Some(cached) = *self.cached_root.read().unwrap_or_else(std::sync::PoisonError::into_inner) {
-            return cached;
-        }
-        let levels = self.levels();
-        let root = match levels.last() {
-            Some(top) if !top.is_empty() => MerkleRoot::from_hash(top[0]),
-            _ => MerkleRoot::EMPTY,
-        };
-        *self.cached_root.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(root);
-        root
-    }
-
-    /// Generate a Merkle proof for the given key.
-    ///
-    /// For a present key this is a **real inclusion proof** (sibling path +
-    /// value). For an absent key it returns a non-inclusion result against the
-    /// current root.
+    /// Let `key` hold `value`, or nothing.
     ///
     /// # Errors
-    /// Currently infallible; the `Result` allows future error propagation.
-    pub fn prove(&self, key: &StorageKey) -> StorageResult<Option<MerkleProof>> {
-        // Find the leaf index and value in one pass over the sorted keys.
-        let mut found: Option<(usize, StorageValue)> = None;
-        for (index, (k, value)) in self.entries.iter().enumerate() {
-            if k == &key.0 {
-                found = Some((index, value.clone()));
-                break;
-            }
-        }
-
-        if let Some((index, value)) = found {
-            let levels = self.levels();
-            let siblings = Self::authentication_path(&levels, index);
-            Ok(Some(MerkleProof {
-                key: key.clone(),
-                value,
-                siblings,
-                root: self.root(),
-                is_inclusion: true,
-            }))
-        } else {
-            Ok(Some(MerkleProof {
-                key: key.clone(),
-                value: StorageValue::EMPTY,
-                siblings: Vec::new(),
-                root: self.root(),
-                is_inclusion: false,
-            }))
-        }
+    /// `key` is not one of the 32-byte state keys.
+    pub fn set(&mut self, area: StateArea, key: &StorageKey, value: Option<&[u8]>) -> StorageResult<()> {
+        let key = state_key(key)?;
+        let half = match area {
+            StateArea::Objects => &mut self.objects,
+            StateArea::Accounts => &mut self.accounts,
+        };
+        half.waiting.insert(key, value.map(state_value_hash));
+        Ok(())
     }
 
-    /// Verify a Merkle inclusion proof against its embedded root.
-    ///
-    /// Delegates to the canonical [`MerkleProof::verify`] so the prover and any
-    /// verifier (e.g. a client) share one implementation.
+    /// Work the changes made so far into the tree. Every root and proof does so
+    /// for itself; doing it once saves that.
+    pub fn settle(&mut self) {
+        self.objects.settle();
+        self.accounts.settle();
+    }
+
+    /// The root of one half; zeros when it is empty.
     #[must_use]
-    pub fn verify(proof: &MerkleProof) -> bool {
-        proof.verify()
+    pub fn root_of(&self, area: StateArea) -> Hash256 {
+        hash_of(&self.half(area).settled())
+    }
+
+    /// The root over everything.
+    #[must_use]
+    pub fn root(&self) -> MerkleRoot {
+        MerkleRoot(state_root_hash(&self.root_of(StateArea::Objects), &self.root_of(StateArea::Accounts)))
+    }
+
+    /// Prove that `key` holds `value`, or nothing.
+    ///
+    /// # Errors
+    /// It does not: the store and the tree disagree. Or `key` is no state key.
+    pub fn prove(&self, area: StateArea, key: &StorageKey, value: Option<&[u8]>) -> StorageResult<MerkleProof> {
+        let wanted = state_key(key)?;
+        let (other, half) = match area {
+            StateArea::Objects => (StateArea::Accounts, self.objects.settled()),
+            StateArea::Accounts => (StateArea::Objects, self.accounts.settled()),
+        };
+        let other_area = self.root_of(other);
+        let half_root = hash_of(&half);
+        let mut siblings = Vec::new();
+        let mut here = &half;
+        while let Some(Node::Branch { left, right, .. }) = here.as_deref() {
+            let (next, beside) = if key_bit(&wanted, siblings.len()) { (right, left) } else { (left, right) };
+            siblings.push(hash_of(beside));
+            here = next;
+        }
+        siblings.reverse();
+        let found = match here.as_deref() {
+            Some(Node::Leaf { key, value, .. }) => Some((*key, *value)),
+            _ => None,
+        };
+        let held = found.filter(|(key, _)| *key == wanted).map(|(_, value)| value);
+        if held != value.map(state_value_hash) {
+            return Err(StorageError::BackendError("the store and the state tree disagree".into()));
+        }
+        let (objects, accounts) =
+            if area == StateArea::Objects { (half_root, other_area) } else { (other_area, half_root) };
+        Ok(MerkleProof {
+            key: key.clone(),
+            value: StorageValue(value.unwrap_or_default().to_vec()),
+            is_inclusion: held.is_some(),
+            siblings,
+            instead: found.filter(|_| held.is_none()).map(|(key, value)| (Hash256(key), value)),
+            area,
+            other_area,
+            root: MerkleRoot(state_root_hash(&objects, &accounts)),
+        })
     }
 }
 
-impl Default for MerkleProver {
-    fn default() -> Self { Self::new() }
+fn state_key(key: &StorageKey) -> StorageResult<Key> {
+    key.0.as_slice().try_into().map_err(|_| StorageError::BackendError("a state key has 32 bytes".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use StateArea::{Accounts, Objects};
 
-    fn k(bytes: &[u8]) -> StorageKey {
-        StorageKey::from_bytes(bytes.to_vec())
-    }
-    fn v(bytes: &[u8]) -> StorageValue {
-        StorageValue::from_bytes(bytes.to_vec())
-    }
-
-    #[test]
-    fn prover_root_changes_after_insert() {
-        let mut prover = MerkleProver::new();
-        let root_before = prover.root();
-        prover.insert(&k(&[1, 2, 3]), v(&[42]));
-        assert_ne!(prover.root(), root_before);
-    }
-
-    #[test]
-    fn prove_returns_inclusion_for_present_key() {
-        let mut prover = MerkleProver::new();
-        prover.insert(&k(&[7, 8, 9]), v(&[99]));
-        let proof = prover.prove(&k(&[7, 8, 9])).unwrap().unwrap();
-        assert!(proof.is_inclusion);
-    }
-
-    #[test]
-    fn prove_returns_exclusion_for_absent_key() {
-        let prover = MerkleProver::new();
-        let proof = prover.prove(&k(&[1])).unwrap().unwrap();
-        assert!(!proof.is_inclusion);
-    }
-
-    #[test]
-    fn real_inclusion_proof_verifies() {
-        // Populate several entries so the tree has real depth.
-        let mut prover = MerkleProver::new();
-        for i in 0..7u8 {
-            prover.insert(&k(&[i]), v(&[i, i, i]));
-        }
-        // Every present key must produce a proof that verifies against the root.
-        for i in 0..7u8 {
-            let proof = prover.prove(&k(&[i])).unwrap().unwrap();
-            assert!(proof.is_inclusion);
-            assert!(MerkleProver::verify(&proof), "proof for key {i} must verify");
+    /// A small repeatable source of numbers.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % sides
         }
     }
 
-    #[test]
-    fn tampered_value_breaks_verification() {
-        let mut prover = MerkleProver::new();
-        for i in 0..5u8 {
-            prover.insert(&k(&[i]), v(&[i]));
-        }
-        let mut proof = prover.prove(&k(&[2])).unwrap().unwrap();
-        // Flip the value — the proof must no longer verify against the root.
-        proof.value = v(&[0xFF]);
-        assert!(!MerkleProver::verify(&proof));
+    /// Some keys far apart, some that share all but their last bits.
+    fn key(n: u64) -> StorageKey {
+        let mut key = if n % 3 == 0 { [0xAB; 32] } else { *blake3_of(n) };
+        key[24..].copy_from_slice(&n.to_be_bytes());
+        StorageKey(key.to_vec())
+    }
+
+    fn blake3_of(n: u64) -> Box<[u8; 32]> {
+        Box::new(state_value_hash(&n.to_le_bytes()).0)
     }
 
     #[test]
-    fn proof_from_one_tree_fails_against_different_root() {
-        let mut a = MerkleProver::new();
-        for i in 0..4u8 {
-            a.insert(&k(&[i]), v(&[i]));
+    fn the_root_depends_on_the_contents_and_not_on_how_they_came_about() {
+        let mut dice = Dice(1);
+        let mut model = BTreeMap::new();
+        let mut tree = StateTree::new();
+        for step in 0..3_000u64 {
+            let (n, value) = (dice.roll(700), vec![u8::try_from(dice.roll(250)).unwrap(); 3]);
+            if dice.roll(3) == 0 {
+                model.remove(&n);
+                tree.set(Objects, &key(n), None).unwrap();
+            } else {
+                tree.set(Objects, &key(n), Some(&value)).unwrap();
+                model.insert(n, value);
+            }
+            // Sometimes one change at a time, sometimes hundreds at once.
+            if dice.roll(40) == 0 || step % 1_000 < 20 {
+                tree.settle();
+            }
+            if step % 500 == 499 {
+                let mut fresh = StateTree::new();
+                for (n, value) in model.iter().rev() {
+                    fresh.set(Objects, &key(*n), Some(value)).unwrap();
+                }
+                assert_eq!(tree.root(), fresh.root(), "after {step}");
+            }
         }
-        let proof = a.prove(&k(&[1])).unwrap().unwrap();
-
-        // A different set → different root; the old proof must not verify.
-        let mut b = MerkleProver::new();
-        for i in 0..4u8 {
-            b.insert(&k(&[i]), v(&[i + 100]));
+        for n in model.keys() {
+            tree.set(Objects, &key(*n), None).unwrap();
         }
-        let stale = MerkleProof { root: b.root(), ..proof };
-        assert!(!MerkleProver::verify(&stale));
+        assert_eq!(tree.root(), StateTree::new().root());
     }
 
     #[test]
-    fn single_entry_proof_verifies() {
-        let mut prover = MerkleProver::new();
-        prover.insert(&k(&[1]), v(&[1]));
-        let proof = prover.prove(&k(&[1])).unwrap().unwrap();
-        assert!(proof.siblings.is_empty()); // root == leaf
-        assert!(MerkleProver::verify(&proof));
+    fn proofs_hold_for_what_is_there_and_for_what_is_not() {
+        for size in [0u64, 1, 2, 3, 50, 600] {
+            let mut tree = StateTree::new();
+            for n in 0..size {
+                tree.set(Objects, &key(n), Some(&n.to_le_bytes())).unwrap();
+                tree.set(Accounts, &key(n * 7), Some(b"account")).unwrap();
+            }
+            let root = tree.root().0;
+            for n in 0..size + 30 {
+                let bytes = n.to_le_bytes();
+                let value = (n < size).then_some(&bytes[..]);
+                let proof = tree.prove(Objects, &key(n), value).unwrap();
+                assert!(proof.verify_against(&root, Objects, &key(n), value), "{n} of {size}");
+                // It proves this and nothing else.
+                assert!(!proof.verify_against(&root, Accounts, &key(n), value));
+                assert!(!proof.verify_against(&root, Objects, &key(n + 1), value));
+                assert!(!proof.verify_against(&root, Objects, &key(n), Some(b"other")));
+                assert!(!proof.verify_against(&root, Objects, &key(n), if value.is_some() { None } else { Some(b"") }));
+                assert!(!proof.verify_against(&Hash256([1; 32]), Objects, &key(n), value));
+                assert!(tree.prove(Objects, &key(n), Some(b"other")).is_err());
+            }
+        }
+    }
+
+    /// Whatever a dishonest server alters, the proof fails, and an entry that
+    /// exists cannot be shown as missing.
+    #[test]
+    fn an_altered_proof_does_not_hold() {
+        let mut tree = StateTree::new();
+        for n in 0..40u64 {
+            tree.set(Objects, &key(n), Some(&n.to_le_bytes())).unwrap();
+        }
+        tree.set(Accounts, &key(1), Some(b"a")).unwrap();
+        let root = tree.root();
+        for n in 0..60u64 {
+            let bytes = n.to_le_bytes();
+            let truth = (n < 40).then_some(&bytes[..]);
+            let lie = if truth.is_some() { None } else { Some(&bytes[..]) };
+            let honest = tree.prove(Objects, &key(n), truth).unwrap();
+            let alterations: Vec<fn(&mut MerkleProof)> = vec![
+                |p| p.value.0.push(1),
+                |p| p.is_inclusion = !p.is_inclusion,
+                |p| p.area = Accounts,
+                |p| p.other_area.0[0] ^= 1,
+                |p| p.key.0[31] ^= 0x80,
+                |p| p.siblings.push(Hash256::ZERO),
+                |p| p.siblings.truncate(p.siblings.len().saturating_sub(1)),
+                |p| p.siblings.iter_mut().for_each(|s| s.0[5] ^= 1),
+                |p| p.siblings.reverse(),
+                |p| p.instead = p.instead.is_none().then(|| (Hash256([9; 32]), Hash256([9; 32]))),
+                |p| (p.is_inclusion, p.value) = (false, StorageValue(vec![])),
+                |p| (p.is_inclusion, p.value, p.instead) = (false, StorageValue(vec![]), Some((Hash256(state_key(&p.key).unwrap()), state_value_hash(&p.value.0)))),
+            ];
+            for (which, alter) in alterations.into_iter().enumerate() {
+                let mut forged = honest.clone();
+                alter(&mut forged);
+                let shows = |value| forged.verify_against(&root.0, Objects, &key(n), value);
+                assert!(!shows(lie) && (forged == honest || !shows(truth)), "{n}, alteration {which}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_is_independent_and_shares_what_is_the_same() {
+        let mut tree = StateTree::new();
+        for n in 0..1_000 {
+            tree.set(Objects, &key(n), Some(b"x")).unwrap();
+        }
+        tree.settle();
+        let (before, kept) = (tree.root(), tree.clone());
+        assert!(Arc::ptr_eq(tree.objects.top.as_ref().unwrap(), kept.objects.top.as_ref().unwrap()));
+        tree.set(Objects, &key(5), None).unwrap();
+        assert_ne!(tree.root(), before);
+        assert_eq!(kept.root(), before);
+    }
+
+    #[test]
+    fn keys_of_different_things_never_meet() {
+        use aevor_core::primitives::{Address, ObjectId};
+        use aevor_core::storage::{account_state_key, object_state_key, setting_state_key};
+        let raw = [7u8; 32];
+        let keys = [object_state_key(&ObjectId(Hash256(raw))), account_state_key(&Address(raw)), setting_state_key("x")];
+        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys.iter().all(|k| k.0.len() == 32));
+        assert_eq!((&keys[0].0[..2], &keys[1].0[..2]), (&raw[..2], &raw[..2]), "in their partition");
+        assert!(StateTree::new().set(Objects, &StorageKey(vec![1]), None).is_err());
     }
 }

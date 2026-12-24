@@ -57,43 +57,9 @@ fn mismatch(reason: &str) -> NodeError {
 impl NodeEngine {
     /// Run `action`, then put the engine back exactly as it was.
     fn on_trial<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
-        let state = self.state.clone();
-        let height = self.height;
-        let balances = self.balances.clone();
-        let stakes = self.stakes.clone();
-        let unbonding = self.unbonding.clone();
-        let delegations = self.delegations.clone();
-        let tx_nonces = self.tx_nonces.clone();
-        let validator_reward = self.validator_reward;
-        let fee_market = self.fee_market.clone();
-        let validator_registry = self.validator_registry.clone();
-        let validator_platforms = self.validator_platforms.clone();
-        let slashing_history = self.slashing_history.clone();
-        let punished = self.punished.clone();
-        let validator_info = self.validator_info.clone();
-        let topology = (self.own_validator_index, self.validator_count);
-        let event_bus = self.event_bus.take();
-        self.executor.begin_trial();
-
+        let start = self.begin();
         let result = action(self);
-
-        self.executor.end_trial();
-        self.event_bus = event_bus;
-        (self.own_validator_index, self.validator_count) = topology;
-        self.validator_info = validator_info;
-        self.slashing_history = slashing_history;
-        self.punished = punished;
-        self.validator_platforms = validator_platforms;
-        self.validator_registry = validator_registry;
-        self.fee_market = fee_market;
-        self.validator_reward = validator_reward;
-        self.tx_nonces = tx_nonces;
-        self.delegations = delegations;
-        self.unbonding = unbonding;
-        self.stakes = stakes;
-        self.balances = balances;
-        self.height = height;
-        self.state = state;
+        self.take_back(start);
         result
     }
 
@@ -103,10 +69,10 @@ impl NodeEngine {
     /// # Errors
     /// Execution failures.
     pub fn build_lane(&mut self, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
-        let registry = self.validator_registry.clone();
-        let recorded = self.slashing_history.records().len();
-        let rewarded = self.validator_reward.0;
-        let punished = self.punished.clone();
+        let registry = self.chain.validator_registry.clone();
+        let recorded = self.chain.slashing_history.records().len();
+        let rewarded = self.chain.validator_reward.0;
+        let punished = self.chain.punished.clone();
         let kept = txs.clone();
         let position = self.lane_position();
         self.on_trial(|engine| {
@@ -121,10 +87,10 @@ impl NodeEngine {
                     .filter(|tx| took_effect.contains(&tx.transaction.hash))
                     .map(|tx| (tx.transaction.hash, tx.sender()))
                     .collect(),
-                new_validators: engine.validator_registry.difference(&registry).copied().collect(),
-                slashed: engine.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
-                reward: engine.validator_reward.0.saturating_sub(rewarded),
-                punished: engine.punished.difference(&punished).copied().collect(),
+                new_validators: engine.chain.validator_registry.difference(&registry).copied().collect(),
+                slashed: engine.chain.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
+                reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
+                punished: engine.chain.punished.difference(&punished).copied().collect(),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
             let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), failed: std::mem::take(&mut engine.last_failed), events: std::mem::take(&mut engine.last_events) };
@@ -203,7 +169,8 @@ impl NodeEngine {
         // Its age is not judged, so a node that was away can still check it. An
         // old lane cannot be replayed: it signs its position on the chain.
         let a = &lane.attestation;
-        if a.verify(&self.trust_roots) && a.check_measurement(&self.code_registry, &self.trust_roots, 0, u64::MAX) {
+        if a.verify(&self.chain.trust_roots)
+            && a.check_measurement(&self.chain.code_registry, &self.chain.trust_roots, 0, u64::MAX) {
             Ok(())
         } else {
             Err(mismatch("the lane's evidence or code measurement is not accepted"))
@@ -250,12 +217,16 @@ impl NodeEngine {
     /// # Errors
     /// As [`Self::apply_decided_round`].
     pub fn commit_round(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
-        let outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
+        self.as_one(|engine| engine.commit_round_within(lanes))
+    }
+
+    fn commit_round_within(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
+        let mut outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = lanes.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
-        let gas = fees.checked_div(u128::from(self.current_base_fee())).unwrap_or(0);
-        self.advance_fee_market(u64::try_from(gas).unwrap_or(u64::MAX));
+        self.advance_by_fees(fees);
+        outcome.state_root = self.root_now();
         self.certified_lanes.clear();
         self.position = None;
         let me = self.attestation_key.public_key_bytes();
@@ -263,7 +234,9 @@ impl NodeEngine {
         ordered.sort_by_key(|v| v.lane.lane_id);
         let mut transactions = Vec::new();
         let mut block = aevor_crypto::hash::Blake3Hasher::new();
-        block.update(&self.height.to_le_bytes());
+        block.update(&self.chain.height.to_le_bytes());
+        // Each block names the one before, so the newest stands for all of them.
+        block.update(&self.block_hash_at_height(self.chain.height.saturating_sub(1)).map_or([0; 32], |h| h.0));
         block.update(&outcome.state_root.0 .0);
         for lane in ordered {
             for hash in &lane.txs.included {
@@ -281,28 +254,28 @@ impl NodeEngine {
             self.record_outcomes(lane.txs.failed.iter().copied(), &notes, false);
         }
         let block_hash = block.finalize().0;
-        self.persist_block_hash(self.height, block_hash);
-        let summary = BlockSummary { height: self.height, block_hash, state_root: outcome.state_root.0, transactions };
-        Self::persist_state_blob(&mut self.executor, &Self::block_purpose(self.height), &summary);
+        self.persist_block_hash(self.chain.height, block_hash);
+        let summary = BlockSummary { height: self.chain.height, block_hash, state_root: outcome.state_root.0, transactions };
+        self.write_record(&Self::block_purpose(self.chain.height), &summary);
         for (producer, effects) in lanes.into_iter().map(|v| (v.lane.producer, v.effects)) {
             if producer.0 == me && effects.reward > 0 {
-                self.validator_reward = self.validator_reward.saturating_add(Amount::from_nano(effects.reward));
-                Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
+                self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
+                self.keep();
             }
             self.publish_tx_confirmed(&effects.included);
             if !effects.new_validators.is_empty() {
-                self.validator_registry.extend(effects.new_validators);
-                Self::persist_state_blob(&mut self.executor, b"validator_registry", &self.validator_registry);
+                self.chain.validator_registry.extend(effects.new_validators);
+                self.keep();
             }
             if !effects.slashed.is_empty() {
                 for record in effects.slashed {
-                    self.slashing_history.record(record);
+                    self.chain.slashing_history.record(record);
                 }
-                Self::persist_state_blob(&mut self.executor, b"slashing_history", &self.slashing_history);
+                self.keep();
             }
             if !effects.punished.is_empty() {
-                self.punished.extend(effects.punished);
-                Self::persist_state_blob(&mut self.executor, b"punished", &self.punished);
+                self.chain.punished.extend(effects.punished);
+                self.keep();
             }
         }
         Ok(outcome)

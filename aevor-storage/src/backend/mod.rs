@@ -59,6 +59,13 @@ pub trait StorageBackend: Send + Sync {
     /// Returns an error if the underlying storage delete fails.
     fn delete(&mut self, key: &StorageKey) -> StorageResult<()>;
 
+    /// Write and delete all of these together: after a crash either all of it is
+    /// there or none.
+    ///
+    /// # Errors
+    /// Nothing was written.
+    fn write_batch(&mut self, changes: Vec<(StorageKey, Option<StorageValue>)>) -> StorageResult<()>;
+
     /// Flush all pending writes to durable storage.
     ///
     /// # Errors
@@ -455,20 +462,6 @@ impl LogBackend {
         Ok(())
     }
 
-    /// Atomically commit a batch of writes/deletes (the block-commit primitive:
-    /// all operations persist together or, on crash, none do).
-    ///
-    /// # Errors
-    /// Returns a backend error if the log write fails.
-    pub fn commit_batch(
-        &mut self,
-        ops: Vec<(StorageKey, Option<StorageValue>)>,
-    ) -> StorageResult<()> {
-        let mapped: Vec<(Vec<u8>, Option<Vec<u8>>)> =
-            ops.into_iter().map(|(k, v)| (k.0, v.map(|x| x.0))).collect();
-        self.append_batch(&mapped)
-    }
-
     /// Rewrite the log with only live values, reclaiming space from overwrites
     /// and tombstones. Off the write path. The old file stays in use until the
     /// new one is complete and on disk.
@@ -534,6 +527,11 @@ impl StorageBackend for LogBackend {
         self.append_batch(&[(key.as_bytes().to_vec(), None)])
     }
 
+    fn write_batch(&mut self, changes: Vec<(StorageKey, Option<StorageValue>)>) -> StorageResult<()> {
+        let changes: Vec<_> = changes.into_iter().map(|(key, value)| (key.0, value.map(|v| v.0))).collect();
+        self.append_batch(&changes)
+    }
+
     fn flush(&mut self) -> StorageResult<()> {
         if self.marked == self.write_offset {
             return Ok(());
@@ -586,6 +584,16 @@ impl StorageBackend for MemoryBackend {
     }
     fn delete(&mut self, key: &StorageKey) -> StorageResult<()> {
         self.data.remove(&key.0);
+        Ok(())
+    }
+
+    fn write_batch(&mut self, changes: Vec<(StorageKey, Option<StorageValue>)>) -> StorageResult<()> {
+        for (key, value) in changes {
+            match value {
+                Some(value) => self.data.insert(key.0, value),
+                None => self.data.remove(&key.0),
+            };
+        }
         Ok(())
     }
     fn flush(&mut self) -> StorageResult<()> { Ok(()) }
@@ -689,7 +697,7 @@ mod tests {
         let cfg = temp_cfg("batch");
         {
             let mut b = LogBackend::open(cfg.clone()).unwrap();
-            b.commit_batch(vec![
+            b.write_batch(vec![
                 (key(1), Some(StorageValue(b"one".to_vec()))),
                 (key(2), Some(StorageValue(b"two".to_vec()))),
                 (key(3), Some(StorageValue(b"three".to_vec()))),

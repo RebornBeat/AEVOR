@@ -73,7 +73,7 @@ pub fn run_round<T: MessageTransport>(
 ) -> NodeResult<LaneRoundOutcome> {
     // Record the round base BEFORE producing — the common fork point every lane
     // in the round shares.
-    let round_base = engine.state_root().0 .0;
+    let round_base = engine.object_root();
 
     // 1. Produce our lane (applies it to our own state) and 2. broadcast it.
     //    The configured identity is what this validator ATTESTS as, so the lane's

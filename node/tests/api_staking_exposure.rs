@@ -380,7 +380,7 @@ async fn rest_submits_a_real_deploy_that_takes_effect_on_the_real_node() {
     hasher.update(&deploy_nonce.to_be_bytes());
     let deployed_address = Address(hasher.finalize().0 .0);
     let code_id = aevor_vm::cross_contract::contract_code_object_id(&deployed_address);
-    let proof = eng.prove_object(&code_id).expect("prove_object must not error").expect("the deployed contract's code must genuinely exist after a REST-submitted Deploy transaction was applied");
+    let proof = eng.prove_object(&code_id).expect("prove_object must not error");
     assert!(proof.is_inclusion);
 }
 

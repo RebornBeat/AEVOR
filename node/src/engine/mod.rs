@@ -28,7 +28,7 @@ use aevor_core::primitives::{
     Address, Amount, BlockHash, GasAmount, GasPrice, Hash256, ObjectId, Signature, ValidatorWeight,
 };
 use aevor_core::privacy::PrivacyLevel;
-use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+use aevor_core::storage::{account_state_key, object_state_key, MerkleProof, MerkleRoot, StateArea};
 use aevor_crypto::agility::verify_transaction;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_vm::context::BlockContext;
@@ -38,12 +38,15 @@ use aevor_dag::macro_dag::LaneAssignment;
 use aevor_core::transaction::TransactionOutput;
 use aevor_execution::composed::{ComposedExecutor, Program};
 use aevor_storage::backend::{BackendConfig, LogBackend};
-use aevor_storage::merkle::MerkleProver;
+use aevor_storage::merkle::StateTree;
 use aevor_storage::objects::ObjectRecord;
 
 use crate::{NodeError, NodeResult};
 
+mod ledger;
 mod replay;
+
+pub use ledger::AccountRecord;
 pub use replay::LaneTxs;
 pub use replay::{LaneEffects, VerifiedLane};
 
@@ -115,70 +118,6 @@ pub struct FinalityOutcome {
     pub aggregate_signature: Vec<u8>,
 }
 
-/// Which authenticated-state-tree backend the engine commits to. The engine's
-/// observable behaviour (roots, proofs, attestation checks) is identical for
-/// both; only the performance profile differs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MerkleBackend {
-    /// Sorted-leaf binary Merkle tree. O(n) batch commit — optimal for applying
-    /// a whole block's writes at once (the default hot path).
-    Sorted,
-    /// 256-deep sparse Merkle tree keyed by `BLAKE3(key)`. O(depth) single-key
-    /// updates and O(depth) proofs, but O(n·depth) to apply a large batch.
-    Sparse,
-}
-
-/// Pluggable authenticated state tree. Both variants expose the same
-/// insert / root / prove / verify surface, so the engine is agnostic to which
-/// is in use; benchmarks select the backend to measure the tradeoff directly.
-#[derive(Clone)]
-enum StateTree {
-    Sorted(MerkleProver),
-    Sparse(aevor_crypto::merkle::SparseMerkleTree),
-}
-
-impl StateTree {
-    fn new(backend: MerkleBackend) -> Self {
-        match backend {
-            MerkleBackend::Sorted => StateTree::Sorted(MerkleProver::new()),
-            MerkleBackend::Sparse => {
-                StateTree::Sparse(aevor_crypto::merkle::SparseMerkleTree::new())
-            }
-        }
-    }
-
-    fn insert(&mut self, key: &StorageKey, value: StorageValue) {
-        match self {
-            StateTree::Sorted(t) => t.insert(key, value),
-            StateTree::Sparse(t) => t.insert(key, value),
-        }
-    }
-
-    fn root(&self) -> MerkleRoot {
-        match self {
-            StateTree::Sorted(t) => t.root(),
-            StateTree::Sparse(t) => t.root(),
-        }
-    }
-
-    fn prove(&self, key: &StorageKey) -> aevor_storage::StorageResult<Option<MerkleProof>> {
-        match self {
-            StateTree::Sorted(t) => t.prove(key),
-            StateTree::Sparse(t) => Ok(t.prove(key)),
-        }
-    }
-
-    /// Verify a proof, dispatching by shape: the sparse tree always emits
-    /// exactly 256 siblings; the sorted tree emits `ceil(log2(n)) << 256`.
-    fn verify(proof: &MerkleProof) -> bool {
-        if proof.siblings.len() == 256 {
-            aevor_crypto::merkle::SparseMerkleTree::verify(proof)
-        } else {
-            MerkleProver::verify(proof)
-        }
-    }
-}
-
 /// Reserved object id for persisting the chain's current height across
 /// restarts (§17.206) — found and fixed while investigating why block
 /// production couldn't be confirmed: `height` was hardcoded to 0 on
@@ -197,60 +136,23 @@ impl StateTree {
 const CHAIN_HEIGHT_OBJECT_ID: aevor_core::primitives::ObjectId =
     aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([0xFFu8; 32]));
 
-/// Every purpose tag used with [`NodeEngine::derive_state_blob_object_id`]
-/// (§17.207) — a single, exhaustive list so `open_with_backend`'s reload
-/// pass and every `persist_state_blob`/`load_state_blob` call site stay in
-/// sync by construction rather than by convention: adding a new persisted
-/// field means adding one entry here, not remembering to touch the reload
-/// loop separately.
-///
-/// Extends the original nine-field catalog (§17.207) with three more,
-/// investigated and resolved directly against this codebase rather than
-/// left as open questions (§17.208-209): `slashing_history` (an
-/// accountability record, not just economic state — `SlashingHistory` now
-/// derives `Serialize`/`Deserialize` in `aevor-consensus`, confirmed to
-/// hold no hidden index or cache beyond its own `Vec<SlashingRecord>`,
-/// so a whole-blob round-trip is genuinely safe); `code_registry` and
-/// `trust_roots` (both operator-configured policy — `allow_code_identity`/
-/// `set_trust_roots` — that silently reverted to empty on every restart,
-/// the exact same bug class as `min_validator_stake`, not the
-/// "probably session-local" case the original review left open); and
-/// `tee_allocator` (`TeeServiceAllocator`'s own `known_providers`/
-/// `next_allocation_seq` — confirmed, against the real struct, to be
-/// plain in-memory state with no persistence of its own, contradicting
-/// the original review's tentative "arguably legitimate to reset" read:
-/// a registered provider's proof of identity is a registration record,
-/// not a live resource claim, and losing it on restart would force every
-/// real provider to re-register).
-const RESERVED_STATE_BLOB_PURPOSES: &[&[u8]] = &[
-    b"balances",
-    b"stakes",
-    b"unbonding",
-    b"delegations",
-    b"tx_nonces",
-    b"stake_request_nonces",
-    b"min_validator_stake",
-    b"unbonding_period_blocks",
-    b"validator_reward",
-    b"slashing_history",
-    b"code_registry",
-    b"trust_roots",
-    b"tee_allocator",
-    b"permitted_platforms",
-    b"validator_registry",
-    b"validator_platforms",
-    b"punished",
-    b"base_fee",
-];
-
 /// The running node: real subsystems, composed.
 #[allow(clippy::struct_excessive_bools)] // independent mode flags
 pub struct NodeEngine {
     executor: ComposedExecutor,
     state: StateTree,
+    /// The accounts.
+    ledger: ledger::Ledger,
+    /// Everything else about the chain that is stored.
+    chain: ledger::ChainState,
+    /// `chain` as it was stored last, field by field.
+    stored_parts: std::collections::HashMap<&'static str, Vec<u8>>,
+    /// How many units of work are under way, one within the other.
+    units: u32,
+    /// Events of the units under way, sent once they are stored.
+    waiting_events: Vec<aevor_api::websocket::Event>,
     consensus: ConsensusEngine,
     security_level: SecurityLevel,
-    height: u64,
     /// `true` only for the exact `open`/`open_with_backend` call that
     /// found no prior chain history (§17.206) — read once, immediately
     /// after construction, by [`Self::open_from_genesis`] to decide
@@ -268,58 +170,6 @@ pub struct NodeEngine {
     /// The privacy level objects written by this node are stamped with (the
     /// dApp's chosen level, always at or above the subnet baseline).
     privacy: PrivacyLevel,
-    /// The dynamic fee market — a congestion-based base fee that rises under load
-    /// and falls when idle. Derived from the subnet's `FeeConfig`; `Free` on a
-    /// feeless subnet.
-    fee_market: FeePolicy,
-    /// Total fees this node has collected as block rewards (the validator's
-    /// accrued reward from usage).
-    validator_reward: Amount,
-    /// Account balances (`Address -> Amount`), funded at genesis. Senders are
-    /// debited the fee for their transactions; the validator is credited. This is
-    /// the settlement ledger — the abuse guard is that a sender who cannot cover
-    /// its transaction's maximum fee is rejected before execution.
-    balances: std::collections::HashMap<Address, Amount>,
-    /// Registered TEE service providers and their allocations (`z12`,
-    /// §17.200) — wires `aevor_tee::service::TeeServiceAllocator`, which
-    /// already existed and was already real and tested, into the node
-    /// this validator actually runs. Providers register with a genuine
-    /// signature (`SignedTeeProviderRequest`), the same ownership-proof
-    /// principle every other mutation in this engine already requires.
-    tee_allocator: aevor_tee::service::TeeServiceAllocator,
-    /// Bonded/staked funds (§17.146/Subject 4) — separate from `balances`:
-    /// locked, cannot be freely spent, grants voting weight, subject to an
-    /// unbonding period on withdrawal. Real backing for the `ConsensusConfig`/
-    /// `ValidatorSetConfig` policy already designed in `aevor-config` (min
-    /// stake, unbonding epochs, stake-weighting) but never previously
-    /// consumed by anything — confirmed by direct search, zero references
-    /// anywhere in `node/` before this.
-    stakes: std::collections::HashMap<Address, Amount>,
-    /// Pending unbonding withdrawals: `(address, amount, release_height)`.
-    /// "Height" plays the same honestly-provisional role "epoch" plays
-    /// elsewhere in this build (§17.141) — no real epoch-boundary concept
-    /// exists in `NodeEngine` yet.
-    unbonding: Vec<(Address, Amount, u64)>,
-    /// Minimum stake required to become (or remain) a validator. Zero by
-    /// default — permissive, not yet policy-enforced, until an operator
-    /// configures it via [`Self::set_min_validator_stake`] (the same
-    /// "fails permissive until explicitly configured" pattern as
-    /// `code_registry`'s fail-*closed* default is the opposite choice for a
-    /// *security* boundary; this is an *economic policy* default, where
-    /// zero is the honest "no policy configured yet" starting point, not a
-    /// vulnerability).
-    min_validator_stake: Amount,
-    /// Which TEE platforms this network accepts lanes from (ep5.6) —
-    /// agreed engine state, not local config (`require_production`'s old
-    /// disconnected chain, `§17.205`, was exactly the class of bug this
-    /// avoids: a per-node value deciding lane validity forks the network by
-    /// configuration divergence, no attacker needed). Empty means
-    /// unrestricted — every platform including `Simulation` is permitted —
-    /// matching `min_validator_stake`'s own "zero is the honest
-    /// no-policy-set-yet default, not a vulnerability" precedent. A real
-    /// deployment sets this explicitly at genesis to exclude `Simulation`;
-    /// nothing does that automatically.
-    permitted_platforms: std::collections::HashSet<aevor_core::tee::TeePlatform>,
     /// This validator's own index into the deterministic producer-assignment
     /// window (rc3) — `H(sender) mod validator_count == own_validator_index`
     /// is the rule `submit` enforces. Defaults to 0 with `validator_count`
@@ -336,45 +186,6 @@ pub struct NodeEngine {
     /// submissions (rejected, resubmit elsewhere), it does not cause any
     /// validator to disagree with another about consensus state.
     validator_count: usize,
-    /// The unbonding period `NodeServer`'s staking RPC applies (§17.150) —
-    /// a server-side POLICY value, never something a client requests (a
-    /// client cannot pick its own unbonding period). Matches
-    /// `ValidatorSetConfig::unbonding_epochs`'s real, previously-unconsumed
-    /// policy, applied against the same honestly-provisional
-    /// height-as-epoch mapping used throughout this build (§17.141/146).
-    /// Zero by default (no unbonding delay) until an operator configures a
-    /// real value via [`Self::set_unbonding_period_blocks`].
-    unbonding_period_blocks: u64,
-    /// Real, server-tracked replay protection for the direct-RPC staking
-    /// path (`NodeServer::process_stake`) — per-address, strictly
-    /// increasing nonce requirement. Separate from a transaction's own
-    /// `Nonce` (used by the VM/transfer path); `SignedStakeRequest`'s
-    /// `nonce` field previously provided only domain separation, stated
-    /// honestly in its own doc comment as "not yet full replay
-    /// protection" until this closes it.
-    stake_request_nonces: std::collections::HashMap<Address, u64>,
-    /// Real, server-tracked replay protection for the general transaction
-    /// submission path (`Self::submit`) — distinct from
-    /// `stake_request_nonces` above, which is specific to the direct-RPC
-    /// staking path. Per-address, strictly-increasing nonce requirement,
-    /// same semantics as `stake_request_nonces`. Closes a previously-open
-    /// finding: transaction nonces were carried on every `Transaction` but
-    /// never checked by anything — confirmed by direct search before this
-    /// was added — meaning a captured, well-signed transaction could be
-    /// resubmitted and re-admitted to the mempool indefinitely. Checked and
-    /// recorded at mempool *admission* (`submit`), not at block-inclusion —
-    /// see `Self::submit`'s own doc for exactly what this does and does not
-    /// guarantee.
-    tx_nonces: std::collections::HashMap<Address, u64>,
-    /// Delegator -> the validator they currently delegate their stake's
-    /// weight to (§17.164). The delegator's own funds remain locked in
-    /// `stakes` exactly as self-staking already locks them; this map only
-    /// records *whose weight* that stake counts toward. Self-delegation
-    /// (`delegator == validator`) is rejected by [`Self::delegate_stake`]
-    /// rather than handled as a special case here — it would otherwise
-    /// double-count the same stake in both "own stake" and "delegated
-    /// stake" when computing [`Self::total_backing`].
-    delegations: std::collections::HashMap<Address, Address>,
     /// The event bus real state transitions publish to (§17.149) — closes
     /// the gap `q4`'s own module docs stated honestly: "nothing in
     /// `node::engine` currently calls anything that would reach
@@ -397,21 +208,6 @@ pub struct NodeEngine {
     /// state, the proven mode); `Sharded` for extreme scale, where this validator
     /// stores and applies only the objects/accounts it owns.
     sharding: crate::sharding::ShardingMode,
-    /// This validator's consensus identity, bound into every attestation it seals
-    /// so its lanes cannot be re-attributed by an attacker.
-    /// Validators registered ON THIS NODE (C-31): registration is RPC/
-    /// genesis-only — no `Register` `TransactionType` exists — so this is
-    /// node-local admission-policy state, not consensus state. It exists
-    /// because the old topology derivation (`stakes` keys minus
-    /// `delegations` keys) misclassified any validator that also delegated,
-    /// silently removing it from the routing set.
-    validator_registry: std::collections::HashSet<Address>,
-    /// pa1: which TEE platform EACH registered validator declared at
-    /// registration time. Keyed by validator address, valued by platform.
-    /// This is the data that makes platform-aware quorum selection (pa2)
-    /// and the admission threshold (pa3) possible: without it, the engine
-    /// cannot know how many validators can verify each platform.
-    validator_platforms: std::collections::HashMap<Address, aevor_core::tee::TeePlatform>,
     validator_id: aevor_core::primitives::ValidatorId,
     /// The Ed25519 keypair this validator seals attestations with (D-9).
     ///
@@ -435,17 +231,6 @@ pub struct NodeEngine {
     /// binding, state the absent consumer" pattern used for
     /// `flow_commitment`.
     runtime: aevor_tee::runtime::TeeRuntime,
-    /// The network-agreed set of enclave builds this validator currently
-    /// accepts from *other* validators — across every TEE platform, each
-    /// checked against its own measurement shape, never compared
-    /// byte-for-byte across platforms (`aevor_tee::registry::CodeRegistry`).
-    /// Empty by default — **fails closed**: on real hardware, an attestation
-    /// from an unrecognized build is refused until an operator explicitly
-    /// calls [`Self::allow_code_identity`], the same "safer default" pattern
-    /// used throughout this build. Off-hardware (no `tee_evidence` present),
-    /// this check is a no-op regardless of registry contents — there is no
-    /// hardware code-identity to enforce.
-    code_registry: aevor_tee::registry::CodeRegistry,
     /// Execute every lane again as well as checking its attestation.
     execute_again: bool,
     /// Lanes of the current round whose evidence is already accepted.
@@ -460,28 +245,12 @@ pub struct NodeEngine {
     running_lane_of: Option<Address>,
     /// Keeps every other process out of the data folder.
     _folder_lock: std::fs::File,
-    /// Double-signed positions already punished, so evidence works once.
-    punished: std::collections::BTreeSet<([u8; 32], [u8; 32])>,
     /// Accepted transactions of the last batch, in commitment order.
     last_included: Vec<Hash256>,
     /// Transactions of the last batch that failed.
     last_failed: Vec<Hash256>,
     /// Contract events of the lane last built: transaction, topic, data.
     last_events: Vec<(Hash256, u64, u64)>,
-    /// Hardware roots of trust for verifying peers' code-identity
-    /// (§17.140) — per `TeeTrustRoots`'s own doc comment, meant to be
-    /// "distributed as network configuration (genesis / governance)," not
-    /// hardcoded. Empty by default (no roots configured): `check_measurement`
-    /// degrades gracefully for SGX/SEV-SNP (skips only the extra root-chain
-    /// check) but TrustZone/Keystone strictly require their root, so an
-    /// unconfigured node cannot verify those two platforms' code-identity at
-    /// all until an operator calls [`Self::set_trust_roots`].
-    trust_roots: aevor_tee::evidence::TeeTrustRoots,
-    /// Real, tested (`aevor-consensus`), and — before §17.141 — had zero
-    /// references in `node/`: nothing fed `detect_lane_corruption`'s
-    /// evidence anywhere, so no penalty was ever computed and no history
-    /// was ever kept, regardless of how much corruption was detected.
-    slashing_history: SlashingHistory,
     /// This validator's registration record (§17.139) — the rich model
     /// (`aevor_core::validator::ValidatorInfo`) already existed with real
     /// role/status/TEE-platform/capability tracking, but had zero
@@ -1625,10 +1394,10 @@ mod tee_runtime_wiring_tests {
             ),
             &wallet,
         );
-        let before = node.height;
+        let before = node.chain.height;
         let out = node.produce_attested_batch(vec![tx]);
         assert!(out.is_ok(), "execution through the runtime must still succeed: {out:?}");
-        assert_eq!(node.height, before + 1, "height must advance on success");
+        assert_eq!(node.chain.height, before + 1, "height must advance on success");
     }
 
     // --- SECURITY / NEGATIVE: the new two-layer error propagation ---
@@ -2026,7 +1795,7 @@ mod code_registry_wiring_tests {
     fn an_invalid_attestation_jails_the_offending_validator() {
         let mut node = open("slash-jail");
         let id = node.validator_id();
-        let before_height = node.height;
+        let before_height = node.chain.height;
         let penalties = node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::InvalidAttestation)]);
         assert_eq!(penalties[0].jail_epochs, 14);
         assert_eq!(
@@ -2227,24 +1996,6 @@ impl NodeEngine {
         privacy: PrivacyLevel,
         security_level: SecurityLevel,
     ) -> NodeResult<Self> {
-        Self::open_with_backend(data_dir, owner, privacy, security_level, MerkleBackend::Sorted)
-    }
-
-    /// Like [`open`](Self::open) but selects the authenticated-state-tree
-    /// backend (see [`MerkleBackend`]). Used to measure the sorted-vs-sparse
-    /// tradeoff in the real execute/verify paths.
-    ///
-    /// # Errors
-    /// Returns [`NodeError::InitializationFailed`] if the storage backend or
-    /// state reconstruction fails.
-    #[allow(clippy::too_many_lines)]
-    pub fn open_with_backend(
-        data_dir: std::path::PathBuf,
-        owner: Address,
-        privacy: PrivacyLevel,
-        security_level: SecurityLevel,
-        merkle_backend: MerkleBackend,
-    ) -> NodeResult<Self> {
         // `29` §6: a level is offered only once it is enforced. Objects marked
         // private would be stored and sent in the clear and shown to anyone.
         if privacy != PrivacyLevel::Public {
@@ -2265,88 +2016,45 @@ impl NodeEngine {
 
         // Reconstruct the authenticated state tree from durable storage so the
         // state root survives a restart (not just the value store).
-        let mut state = StateTree::new(merkle_backend);
-        let committed = executor
-            .committed_objects()
-            .map_err(|e| NodeError::InitializationFailed {
-                subsystem: "state".to_string(),
-                reason: e.to_string(),
-            })?;
-        // p14: `committed_objects()` now scans only `OBJECT_DOMAIN` — height
-        // and every reserved engine-state blob live in a separate
-        // `META_DOMAIN` and structurally cannot appear here at all. The
-        // skip list this loop used to need is *gone*, not extended: every
-        // item `committed` yields is unconditionally a real object.
-        //
-        // This replaces the prior id-matching skip list, which could only
-        // ever recognise metadata whose id was known in advance — so
-        // `persist_block_hash` (one object per height) and
-        // `persist_emitted_events` (one per transaction) could never be
-        // recognised by it: they were reloaded into the authenticated state
-        // tree having never been in it, and the root diverged across
-        // restart. It also meant startup deserialized every record ever
-        // written, growing linearly with chain history — `committed_objects`
-        // now reads only the object domain, so that cost no longer includes
-        // metadata at all.
+        let mut state = StateTree::new();
+        let committed = executor.committed_objects().map_err(|e| NodeError::InitializationFailed {
+            subsystem: "state".to_string(),
+            reason: e.to_string(),
+        })?;
         for record in committed {
-            state.insert(&Self::state_key(&record.metadata.id), StorageValue::from_bytes(record.to_state()));
+            Self::object_into(&mut state, &record);
         }
-
-        // Height and every reserved engine-state blob are read directly from
-        // the metadata domain, by purpose, rather than recovered from a scan
-        // (§17.206/§17.207, now on p14's domain separation). `None` for
-        // height genuinely means "no prior chain history" (a fresh genesis);
-        // a reserved purpose with no stored blob is simply absent from
-        // `reserved_blobs`, exactly as `load_state_blob` (unchanged below)
-        // already expects.
-        let reloaded_height = executor
-            .metadata_object(&CHAIN_HEIGHT_OBJECT_ID.as_hash().0)
-            .ok()
-            .flatten()
-            .and_then(|bytes| <[u8; 8]>::try_from(bytes.as_slice()).ok())
-            .map(u64::from_be_bytes);
-        let mut reserved_blobs: std::collections::HashMap<aevor_core::primitives::ObjectId, Vec<u8>> =
-            std::collections::HashMap::new();
-        for purpose in RESERVED_STATE_BLOB_PURPOSES {
-            if let Ok(Some(data)) = executor.metadata_object(purpose) {
-                reserved_blobs.insert(Self::derive_state_blob_object_id(purpose), data);
-            }
+        let (ledger, mut chain) = Self::load_ledger(&executor, &mut state)?;
+        let fresh = !chain.started;
+        state.settle();
+        let own = [software_measurement()];
+        if !chain.code_registry.accepts(aevor_core::tee::TeePlatform::Simulation, &own) {
+            chain.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
+                aevor_core::tee::TeePlatform::Simulation,
+                own.to_vec(),
+            ));
         }
 
         Ok(Self {
             executor,
             state,
+            ledger,
+            chain,
+            stored_parts: std::collections::HashMap::new(),
+            units: 0,
+            waiting_events: Vec::new(),
             consensus: ConsensusEngine::new(security_level),
             security_level,
-            height: reloaded_height.unwrap_or(0),
-            was_genuinely_fresh_at_open: reloaded_height.is_none(),
+            was_genuinely_fresh_at_open: fresh,
             gas_limit_per_tx: GasAmount(1_000_000),
             mempool: Vec::new(),
             subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
-            fee_market: Self::fee_market_from(
-                &crate::subnet::SubnetPolicy::public_mainnet().fee,
-                Self::load_state_blob(&reserved_blobs, b"base_fee"),
-            ),
-            validator_reward: Self::load_state_blob(&reserved_blobs, b"validator_reward").unwrap_or(Amount::ZERO),
-            balances: Self::load_state_blob(&reserved_blobs, b"balances").unwrap_or_default(),
-            tee_allocator: Self::load_state_blob(&reserved_blobs, b"tee_allocator")
-                .unwrap_or_else(aevor_tee::service::TeeServiceAllocator::new),
-            stakes: Self::load_state_blob(&reserved_blobs, b"stakes").unwrap_or_default(),
-            unbonding: Self::load_state_blob(&reserved_blobs, b"unbonding").unwrap_or_default(),
-            min_validator_stake: Self::load_state_blob(&reserved_blobs, b"min_validator_stake").unwrap_or(Amount::ZERO),
-            permitted_platforms: Self::load_state_blob(&reserved_blobs, b"permitted_platforms").unwrap_or_default(),
-            validator_registry: Self::load_state_blob(&reserved_blobs, b"validator_registry").unwrap_or_default(),
-            validator_platforms: Self::load_state_blob(&reserved_blobs, b"validator_platforms").unwrap_or_default(),
             // Not persisted (see the field's own doc) — a fresh open always
             // starts solo/monolithic-safe (index 0 of 1) until
             // `set_validator_topology` is called with the real values.
             own_validator_index: 0,
             validator_count: 1,
-            unbonding_period_blocks: Self::load_state_blob(&reserved_blobs, b"unbonding_period_blocks").unwrap_or(0),
-            stake_request_nonces: Self::load_state_blob(&reserved_blobs, b"stake_request_nonces").unwrap_or_default(),
-            tx_nonces: Self::load_state_blob(&reserved_blobs, b"tx_nonces").unwrap_or_default(),
-            delegations: Self::load_state_blob(&reserved_blobs, b"delegations").unwrap_or_default(),
             event_bus: None,
             networked: false,
             replaying: false,
@@ -2386,18 +2094,6 @@ impl NodeEngine {
                 aevor_tee::evidence::detect_platform().unwrap_or(aevor_core::tee::TeePlatform::Simulation),
                 aevor_core::primitives::Hash256([0u8; 32]),
             ),
-            code_registry: {
-                let mut registry: aevor_tee::registry::CodeRegistry =
-                    Self::load_state_blob(&reserved_blobs, b"code_registry").unwrap_or_default();
-                let own = [software_measurement()];
-                if !registry.accepts(aevor_core::tee::TeePlatform::Simulation, &own) {
-                    registry.allow(aevor_tee::registry::CodeIdentity::new(
-                        aevor_core::tee::TeePlatform::Simulation,
-                        own.to_vec(),
-                    ));
-                }
-                registry
-            },
             execute_again: false,
             certified_lanes: std::collections::HashSet::new(),
             building_at: [0; 32],
@@ -2405,12 +2101,9 @@ impl NodeEngine {
             _folder_lock: folder_lock,
             round_validators: Vec::new(),
             position: None,
-            punished: Self::load_state_blob(&reserved_blobs, b"punished").unwrap_or_default(),
             last_included: Vec::new(),
             last_failed: Vec::new(),
             last_events: Vec::new(),
-            trust_roots: Self::load_state_blob(&reserved_blobs, b"trust_roots").unwrap_or_default(),
-            slashing_history: Self::load_state_blob(&reserved_blobs, b"slashing_history").unwrap_or_default(),
             validator_info: aevor_core::validator::ValidatorInfo {
                 id: aevor_core::primitives::Hash256(owner.0),
                 // Placeholder — not yet backed by a real generated keypair.
@@ -2460,7 +2153,7 @@ impl NodeEngine {
         // installed, so registration-time promotion alone would miss the
         // case where this node only now learns it holds that validator's key.
         let self_addr = self.attestation_address();
-        if self.stakes.contains_key(&self_addr) {
+        if self.ledger.stakes.contains_key(&self_addr) {
             self.promote_if_self(self_addr);
         }
     }
@@ -2468,7 +2161,7 @@ impl NodeEngine {
     /// Hardware trust roots used to verify peer attestations.
     #[must_use]
     pub fn trust_roots(&self) -> &aevor_tee::evidence::TeeTrustRoots {
-        &self.trust_roots
+        &self.chain.trust_roots
     }
 
     /// Mark this node as running rounds with other validators.
@@ -2516,7 +2209,7 @@ impl NodeEngine {
         self.validator_info.role = aevor_core::validator::ValidatorRole::Full;
         self.validator_info.status = aevor_core::validator::ValidatorStatus::Active;
         self.validator_info.weight = aevor_core::primitives::ValidatorWeight::from_u64(
-            u64::try_from(self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO).0 / 1_000_000_000)
+            u64::try_from(self.ledger.stakes.get(&addr).copied().unwrap_or(Amount::ZERO).0 / 1_000_000_000)
                 .unwrap_or(u64::MAX),
         );
     }
@@ -2575,8 +2268,8 @@ impl NodeEngine {
     /// every real-hardware attestation from that platform's peers (fails
     /// closed); off-hardware, `check_measurement` is a no-op regardless.
     pub fn allow_code_identity(&mut self, identity: aevor_tee::registry::CodeIdentity) {
-        self.code_registry.allow(identity);
-        Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
+        self.chain.code_registry.allow(identity);
+        self.keep();
     }
 
     /// Also execute every other validator's lanes before accepting them. A
@@ -2588,21 +2281,21 @@ impl NodeEngine {
 
     /// Replace the accepted code with this release's software TEE and `extra`.
     pub fn set_accepted_code(&mut self, extra: Vec<aevor_tee::registry::CodeIdentity>) {
-        self.code_registry = aevor_tee::registry::CodeRegistry::new();
-        self.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
+        self.chain.code_registry = aevor_tee::registry::CodeRegistry::new();
+        self.chain.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
             aevor_core::tee::TeePlatform::Simulation,
             vec![software_measurement()],
         ));
         for identity in extra {
-            self.code_registry.allow(identity);
+            self.chain.code_registry.allow(identity);
         }
-        Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
+        self.keep();
     }
 
     /// Refuse enclaves of `platform` below a security version (guide 06.09).
     pub fn require_enclave_version(&mut self, platform: aevor_core::tee::TeePlatform, minimum: u64) {
-        self.code_registry.require_version(platform, minimum);
-        Self::persist_state_blob(&mut self.executor, b"code_registry", &self.code_registry);
+        self.chain.code_registry.require_version(platform, minimum);
+        self.keep();
     }
 
     /// Whether this machine's own TEE attests its lanes: it needs one whose
@@ -2611,26 +2304,26 @@ impl NodeEngine {
     /// software TEE attests.
     #[must_use]
     pub fn attests_with_hardware(&self) -> bool {
-        let declared = self.validator_platforms.get(&self.attestation_address());
+        let declared = self.chain.validator_platforms.get(&self.attestation_address());
         aevor_tee::evidence::detect_platform()
-            .is_some_and(|p| self.code_registry.lists(p) && declared.is_none_or(|d| *d == p))
+            .is_some_and(|p| self.chain.code_registry.lists(p) && declared.is_none_or(|d| *d == p))
     }
 
     /// Whether the lane was attested on the platform its validator declared.
     fn declared_platform_is_proven(&self, attestation: &ExecutionAttestation) -> bool {
         let address = aevor_core::primitives::PublicKey(attestation.producer.0).to_address();
-        self.validator_platforms.get(&address).is_none_or(|declared| *declared == attestation.platform())
+        self.chain.validator_platforms.get(&address).is_none_or(|declared| *declared == attestation.platform())
     }
 
     /// The platform this validator key is declared on; `None` when the network
     /// declares no platforms at all, so any validator may check any lane.
     #[must_use]
     pub fn declared_platform(&self, key: &[u8; 32]) -> Option<aevor_core::tee::TeePlatform> {
-        if self.validator_platforms.is_empty() {
+        if self.chain.validator_platforms.is_empty() {
             return None;
         }
         let address = aevor_core::primitives::PublicKey(*key).to_address();
-        Some(self.validator_platforms.get(&address).copied().unwrap_or(aevor_core::tee::TeePlatform::Simulation))
+        Some(self.chain.validator_platforms.get(&address).copied().unwrap_or(aevor_core::tee::TeePlatform::Simulation))
     }
 
     #[cfg(test)]
@@ -2639,13 +2332,13 @@ impl NodeEngine {
         platforms: impl IntoIterator<Item = ([u8; 32], aevor_core::tee::TeePlatform)>,
     ) {
         for (key, platform) in platforms {
-            self.validator_platforms.insert(aevor_core::primitives::PublicKey(key).to_address(), platform);
+            self.chain.validator_platforms.insert(aevor_core::primitives::PublicKey(key).to_address(), platform);
         }
     }
 
     #[cfg(test)]
     pub(crate) fn forget_accepted_code(&mut self) {
-        self.code_registry = aevor_tee::registry::CodeRegistry::new();
+        self.chain.code_registry = aevor_tee::registry::CodeRegistry::new();
     }
 
     /// Declare the platforms of validators that join after genesis, from the
@@ -2654,7 +2347,7 @@ impl NodeEngine {
     /// # Errors
     /// An unknown platform name.
     pub fn declare_validator_platforms<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>) -> NodeResult<()> {
-        if self.validator_platforms.is_empty() {
+        if self.chain.validator_platforms.is_empty() {
             return Ok(());
         }
         for key in keys {
@@ -2666,9 +2359,9 @@ impl NodeEngine {
                     reason: format!("'{key}' is not a validator key with a known TEE platform"),
                 });
             };
-            self.validator_platforms.entry(address).or_insert(platform);
+            self.chain.validator_platforms.entry(address).or_insert(platform);
         }
-        Self::persist_state_blob(&mut self.executor, b"validator_platforms", &self.validator_platforms);
+        self.keep();
         Ok(())
     }
 
@@ -2676,8 +2369,8 @@ impl NodeEngine {
     /// (§17.146). Governance action, same shape as
     /// [`Self::allow_code_identity`]/[`Self::set_trust_roots`].
     pub fn set_min_validator_stake(&mut self, min: Amount) {
-        self.min_validator_stake = min;
-        Self::persist_state_blob(&mut self.executor, b"min_validator_stake", &self.min_validator_stake);
+        self.chain.min_validator_stake = min;
+        self.keep();
     }
 
     /// Set which TEE platforms this network accepts lanes from (ep5.6).
@@ -2690,8 +2383,8 @@ impl NodeEngine {
     /// parameter is (`min_validator_stake`'s own pattern), specifically so
     /// it is agreed, durable network state rather than a per-node value.
     pub fn set_permitted_platforms(&mut self, platforms: std::collections::HashSet<aevor_core::tee::TeePlatform>) {
-        self.permitted_platforms = platforms;
-        Self::persist_state_blob(&mut self.executor, b"permitted_platforms", &self.permitted_platforms);
+        self.chain.permitted_platforms = platforms;
+        self.keep();
     }
 
     /// Whether `platform` is currently accepted (ep5.6/ep5.7).
@@ -2703,7 +2396,7 @@ impl NodeEngine {
     /// `Simulation`; nothing does that automatically.
     #[must_use]
     pub fn platform_is_permitted(&self, platform: aevor_core::tee::TeePlatform) -> bool {
-        self.permitted_platforms.is_empty() || self.permitted_platforms.contains(&platform)
+        self.chain.permitted_platforms.is_empty() || self.chain.permitted_platforms.contains(&platform)
     }
 
     /// pa3 + pa4: how many registered validators can verify this platform.
@@ -2712,7 +2405,7 @@ impl NodeEngine {
     /// a network's per-platform verification floor is visible, not inferred.
     #[must_use]
     pub fn platform_verifier_count(&self, platform: aevor_core::tee::TeePlatform) -> usize {
-        self.validator_platforms.values().filter(|p| **p == platform).count()
+        self.chain.validator_platforms.values().filter(|p| **p == platform).count()
     }
 
     /// pa3: whether this platform has enough configured verifiers to form
@@ -2729,11 +2422,11 @@ impl NodeEngine {
     /// the identical set from identical agreed data — determinism preserved.
     #[must_use]
     pub fn platform_capable_indices(&self, platform: aevor_core::tee::TeePlatform) -> Vec<usize> {
-        let mut validators: Vec<Address> = self.validator_registry.iter().copied().collect();
+        let mut validators: Vec<Address> = self.chain.validator_registry.iter().copied().collect();
         validators.sort_by_key(|a| a.0);
         validators.iter().enumerate()
             .filter(|(_, addr)| {
-                self.validator_platforms.get(*addr).is_some_and(|p| *p == platform)
+                self.chain.validator_platforms.get(*addr).is_some_and(|p| *p == platform)
             })
             .map(|(i, _)| i)
             .collect()
@@ -2758,16 +2451,16 @@ impl NodeEngine {
     /// relationship to validator identity ordering (the reason that wiring
     /// was correctly refused earlier).
     ///
-    /// The validator set itself: every address in `self.stakes` that is
-    /// NOT a delegator (a key in `self.delegations`) — since `delegate_stake`
-    /// locks a delegator's own funds in `self.stakes` exactly like a
-    /// self-stake does (their own doc, see `delegate_stake`), `self.stakes`
+    /// The validator set itself: every address in `self.ledger.stakes` that is
+    /// NOT a delegator (a key in `self.ledger.delegations`) — since `delegate_stake`
+    /// locks a delegator's own funds in `self.ledger.stakes` exactly like a
+    /// self-stake does (their own doc, see `delegate_stake`), `self.ledger.stakes`
     /// alone conflates "staked something" with "is a validator"; excluding
-    /// `self.delegations`' keys removes exactly the delegators, leaving
+    /// `self.ledger.delegations`' keys removes exactly the delegators, leaving
     /// self-stakers — the actual validator set.
     ///
     /// Ordering: sorted by raw address bytes. Every validator computes this
-    /// from the same agreed `self.stakes`/`self.delegations` maps (both
+    /// from the same agreed `self.ledger.stakes`/`self.ledger.delegations` maps (both
     /// persisted, agreed state, unlike orchestrator-local peer lists), so
     /// every validator derives the identical ordering and therefore the
     /// identical index for the same identity — the property rc3 always
@@ -2786,7 +2479,7 @@ impl NodeEngine {
         // formal exit/rotation is rc3's separate epoch-boundary concern.
         // In rounds, only those who produce lanes count: anyone may stake.
         let mut validators: Vec<Address> = if self.round_validators.is_empty() {
-            self.validator_registry.iter().copied().collect()
+            self.chain.validator_registry.iter().copied().collect()
         } else {
             self.round_validators.clone()
         };
@@ -2859,7 +2552,7 @@ impl NodeEngine {
         validator_count: usize,
         quorum_size: usize,
     ) -> bool {
-        if self.validator_platforms.is_empty() {
+        if self.chain.validator_platforms.is_empty() {
             return LaneAssignment::is_assigned(validator_index, lane_hash, validator_count, quorum_size);
         }
         let capable = self.platform_capable_indices(platform);
@@ -2876,14 +2569,14 @@ impl NodeEngine {
     /// (§17.150) — a governance/deployment action, same shape as
     /// [`Self::set_min_validator_stake`].
     pub fn set_unbonding_period_blocks(&mut self, blocks: u64) {
-        self.unbonding_period_blocks = blocks;
-        Self::persist_state_blob(&mut self.executor, b"unbonding_period_blocks", &self.unbonding_period_blocks);
+        self.chain.unbonding_period_blocks = blocks;
+        self.keep();
     }
 
     /// The currently configured unbonding period, in blocks.
     #[must_use]
     pub fn unbonding_period_blocks(&self) -> u64 {
-        self.unbonding_period_blocks
+        self.chain.unbonding_period_blocks
     }
 
     /// Check `nonce` against the last one accepted from `addr` on the
@@ -2895,11 +2588,11 @@ impl NodeEngine {
     /// `SignedStakeRequest` genuinely non-replayable, closing the gap that
     /// field's own doc comment previously stated honestly as open.
     pub(crate) fn check_and_record_stake_nonce(&mut self, addr: Address, nonce: u64) -> bool {
-        match self.stake_request_nonces.get(&addr) {
+        match self.chain.stake_request_nonces.get(&addr) {
             Some(&last) if nonce <= last => false,
             _ => {
-                self.stake_request_nonces.insert(addr, nonce);
-                Self::persist_state_blob(&mut self.executor, b"stake_request_nonces", &self.stake_request_nonces);
+                self.chain.stake_request_nonces.insert(addr, nonce);
+                self.keep();
                 true
             }
         }
@@ -2918,12 +2611,30 @@ impl NodeEngine {
     /// root, if an event bus is configured. A no-op (not an error) when
     /// none is — matching this build's established pattern of a genuinely
     /// optional, additive capability rather than a required one.
-    fn publish_block_finalized(&self) {
-        let Some(bus) = &self.event_bus else { return };
-        bus.publish(aevor_api::websocket::Event::BlockFinalized {
-            height: self.height,
-            state_root_hex: hex::encode(self.state.root().0 .0),
-        });
+    fn publish_block_finalized(&mut self) {
+        if self.event_bus.is_none() {
+            return;
+        }
+        let state_root_hex = hex::encode(self.root_now().0 .0);
+        self.publish(aevor_api::websocket::Event::BlockFinalized { height: self.chain.height, state_root_hex });
+    }
+
+    /// Tell subscribers, once the unit of work this belongs to is stored.
+    fn publish(&mut self, event: aevor_api::websocket::Event) {
+        if self.event_bus.is_some() {
+            self.waiting_events.push(event);
+        }
+        if self.units == 0 {
+            self.send_waiting_events();
+        }
+    }
+
+    fn send_waiting_events(&mut self) {
+        for event in self.waiting_events.drain(..) {
+            if let Some(bus) = &self.event_bus {
+                bus.publish(event);
+            }
+        }
     }
 
     /// Publish a real `TxConfirmed` event for each `(hash, sender)` pair, if
@@ -2932,10 +2643,9 @@ impl NodeEngine {
     /// (everything that passed signature verification, matching
     /// `tx_hashes`'s existing semantics, not narrowed to only the
     /// object-conflict-accepted subset).
-    fn publish_tx_confirmed(&self, tx_senders: &[(Hash256, Address)]) {
-        let Some(bus) = &self.event_bus else { return };
+    fn publish_tx_confirmed(&mut self, tx_senders: &[(Hash256, Address)]) {
         for (hash, sender) in tx_senders {
-            bus.publish(aevor_api::websocket::Event::TxConfirmed {
+            self.publish(aevor_api::websocket::Event::TxConfirmed {
                 tx_hash_hex: hex::encode(hash.0),
                 address_hex: Some(hex::encode(sender.0)),
             });
@@ -2946,8 +2656,8 @@ impl NodeEngine {
     fn record_outcomes(&mut self, txs: impl IntoIterator<Item = Hash256>, notes: &Notes, succeeded: bool) {
         for hash in txs {
             let metadata = notes.get(&hash).cloned().unwrap_or_default();
-            let outcome = aevor_core::transaction::TransactionOutcome { height: self.height, succeeded, metadata };
-            Self::persist_state_blob(&mut self.executor, &Self::outcome_purpose(hash), &outcome);
+            let outcome = aevor_core::transaction::TransactionOutcome { height: self.chain.height, succeeded, metadata };
+            self.write_record(&Self::outcome_purpose(hash), &outcome);
         }
     }
 
@@ -2972,32 +2682,10 @@ impl NodeEngine {
         [b"outcome:".as_slice(), &hash.0].concat()
     }
 
-    /// Persist the current height to durable storage (§17.206) — call
-    /// this every time `self.height` changes. Writes it as a real object
-    /// through the exact same durable mechanism every other committed
-    /// object already goes through, at the reserved
-    /// [`CHAIN_HEIGHT_OBJECT_ID`]. A storage failure here is logged and
-    /// swallowed rather than propagated as a hard error: height
-    /// persistence failing must not make an otherwise-successful block
-    /// application fail outright (the in-memory height this process is
-    /// using right now is still correct; only a *future restart* would
-    /// be affected, and failing this specific write loudly via logs is
-    /// preferable to aborting a block that already, genuinely, applied).
+    /// The chain exists from here on: genesis is not applied again.
     fn persist_height(&mut self) {
-        let data = self.height.to_be_bytes().to_vec();
-        // p14: metadata domain, not the object domain — height is chain-level
-        // state, never part of the authenticated object tree. Real byte
-        // purpose (the reserved object id's own hash bytes), not routed
-        // through `write_object_by_id` at all — no owner/privacy/version to
-        // track for a metadata blob.
-        if let Err(e) = self.executor.write_metadata_by_id(&CHAIN_HEIGHT_OBJECT_ID.as_hash().0, &data) {
-            tracing::warn!(error = %e, height = self.height, "failed to persist chain height — a restart before the next successful write would replay from a stale height");
-        }
-        // A power cut must not take back what this node has reported, and only
-        // what is known to be on disk can be recognised as damaged later.
-        if let Err(e) = self.save() {
-            tracing::error!(error = %e, height = self.height, "restart this node");
-        }
+        self.chain.started = true;
+        self.keep();
     }
 
     /// Force everything stored so far to disk.
@@ -3035,7 +2723,7 @@ impl NodeEngine {
             by_tx.entry(*tx_hash).or_default().push((*topic, *data));
         }
         for (tx_hash, events) in by_tx {
-            Self::persist_state_blob(&mut self.executor, &Self::events_purpose(tx_hash), &events);
+            self.write_record(&Self::events_purpose(tx_hash), &events);
         }
     }
 
@@ -3157,70 +2845,14 @@ impl NodeEngine {
         Some(Hash256(out))
     }
 
-    /// Derive a reserved, domain-separated object id for persisting one
-    /// whole engine-state collection as a single blob (§17.207) —
-    /// extending the same real, proven durable mechanism [`Self::persist_height`]
-    /// already established to every other in-memory-only field catalogued
-    /// in [`RESERVED_STATE_BLOB_PURPOSES`].
-    ///
-    /// **Whole-collection blob, not one object per account — a
-    /// deliberate, documented trade-off, not an oversight.** A per-account
-    /// scheme (mirroring how real user/contract objects work) would need
-    /// a separate persisted index of "every address that has ever had an
-    /// entry," since object ids are opaque hashes that can't be
-    /// discovered by scanning for a shared prefix. The simpler, still
-    /// genuinely-correct approach is chosen instead: serialize the entire
-    /// collection and replace it wholesale on every change. Each write's
-    /// cost therefore grows with the size of the collection — correct and
-    /// simple now (nothing here persisted at all before this fix), worth
-    /// revisiting via profiling if this chain reaches many thousands of
-    /// active accounts, not before.
-    fn derive_state_blob_object_id(purpose: &[u8]) -> aevor_core::primitives::ObjectId {
-        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
-        hasher.update(b"aevor-engine-state-blob-v1");
-        hasher.update(purpose);
-        aevor_core::primitives::ObjectId(hasher.finalize().0)
-    }
-
-    /// Serialize `value` with bincode and persist it at the reserved
-    /// object id for `purpose`, through the same durable mechanism
-    /// [`Self::persist_height`] uses. Takes `executor` directly rather
-    /// than `&mut self` so a caller can pass `&mut self.executor`
-    /// alongside an immutable borrow of the field actually being
-    /// persisted (e.g. `&self.balances`) without the borrow checker
-    /// treating that as a whole-`self` conflict. Swallows and logs a
-    /// storage failure rather than propagating it, for the same reason
-    /// `persist_height` does: the in-memory value this process is using
-    /// right now remains correct regardless — only a future restart
-    /// before the next successful write would be affected.
-    fn persist_state_blob<T: serde::Serialize>(executor: &mut ComposedExecutor, purpose: &[u8], value: &T) {
-        let Ok(data) = bincode::serialize(value) else {
-            tracing::warn!(purpose = %String::from_utf8_lossy(purpose), "failed to serialize engine state blob for persistence");
-            return;
-        };
-        // p14: metadata domain, keyed directly by `purpose` — no ObjectId
-        // derivation needed, `write_metadata_by_id` hashes it internally.
-        if let Err(e) = executor.write_metadata_by_id(purpose, &data) {
-            tracing::warn!(error = %e, purpose = %String::from_utf8_lossy(purpose), "failed to persist engine state blob — a restart before the next successful write would replay from a stale value");
+    /// Store a record that is written once, such as the outcome of a transaction.
+    fn write_record<T: serde::Serialize>(&mut self, name: &[u8], value: &T) {
+        let stored = bincode::serialize(value)
+            .map_err(|e| e.to_string())
+            .and_then(|data| self.executor.write_metadata_by_id(name, &data).map_err(|e| e.to_string()));
+        if let Err(error) = stored {
+            tracing::warn!(%error, name = %String::from_utf8_lossy(name), "could not store a record");
         }
-    }
-
-    /// Look up and deserialize a persisted state blob for `purpose` from
-    /// `reserved`, a small map of just the reserved system object ids
-    /// (built once, during the single pass [`Self::open_with_backend`]
-    /// already makes over `committed_objects()` — this performs no
-    /// separate storage scan of its own). Returns `None` if never
-    /// persisted (a genuinely fresh chain) or if deserialization fails
-    /// (treated the same as "not found" — a corrupt blob should not
-    /// prevent the node from starting with an empty, safe default;
-    /// `committed_objects()` itself would already have surfaced a
-    /// lower-level storage error earlier if the underlying log were
-    /// genuinely corrupt).
-    fn load_state_blob<T: serde::de::DeserializeOwned>(
-        reserved: &std::collections::HashMap<aevor_core::primitives::ObjectId, Vec<u8>>,
-        purpose: &[u8],
-    ) -> Option<T> {
-        reserved.get(&Self::derive_state_blob_object_id(purpose)).and_then(|data| bincode::deserialize(data).ok())
     }
 
     /// What became of a transaction, or `None` if no round has processed it.
@@ -3243,7 +2875,7 @@ impl NodeEngine {
     /// cryptographically proven signer, never a claimed field.
     pub fn register_tee_provider(&mut self, req: &aevor_client::transport::SignedTeeProviderRequest) -> bool {
         let Some(address) = req.verify_and_derive_address() else { return false };
-        self.tee_allocator.register_provider(aevor_tee::service::ServiceCapability {
+        self.chain.tee_allocator.register_provider(aevor_tee::service::ServiceCapability {
             provider: Hash256(address.0),
             service_type: req.service_type,
             platform: req.platform,
@@ -3251,7 +2883,7 @@ impl NodeEngine {
             max_concurrent: req.max_concurrent,
             price_per_request_nano: req.price_per_request_nano,
         });
-        Self::persist_state_blob(&mut self.executor, b"tee_allocator", &self.tee_allocator);
+        self.keep();
         true
     }
 
@@ -3265,9 +2897,9 @@ impl NodeEngine {
         &mut self,
         req: &aevor_tee::service::TeeServiceRequest,
     ) -> aevor_tee::TeeResult<aevor_tee::service::TeeServiceResponse> {
-        let result = self.tee_allocator.allocate(req);
+        let result = self.chain.tee_allocator.allocate(req);
         if result.is_ok() {
-            Self::persist_state_blob(&mut self.executor, b"tee_allocator", &self.tee_allocator);
+            self.keep();
         }
         result
     }
@@ -3276,21 +2908,21 @@ impl NodeEngine {
     /// voting weight, separate from its spendable `balance_of`.
     #[must_use]
     pub fn stake_of(&self, addr: Address) -> Amount {
-        self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO)
+        self.ledger.stakes.get(&addr).copied().unwrap_or(Amount::ZERO)
     }
 
     /// Every currently bonded stake, summed — real state, not a derived
     /// estimate, useful for consensus weight and metrics alike.
     #[must_use]
     pub fn total_staked(&self) -> Amount {
-        self.stakes.values().fold(Amount::ZERO, |acc, &s| Amount(acc.0.saturating_add(s.0)))
+        self.ledger.stakes.values().fold(Amount::ZERO, |acc, &s| Amount(acc.0.saturating_add(s.0)))
     }
 
     /// Every address with a currently nonzero stake — what
     /// `NodeServer`'s `ListValidators` RPC (§17.150) reports.
     #[must_use]
     pub fn staked_addresses(&self) -> Vec<Address> {
-        self.stakes.keys().copied().collect()
+        self.ledger.stakes.keys().copied().collect()
     }
 
     /// Bond `amount` of `addr`'s spendable balance into stake (§17.146).
@@ -3304,7 +2936,7 @@ impl NodeEngine {
     /// Returns an error if `addr`'s spendable balance is insufficient, or if
     /// the resulting total stake would fall below the configured minimum.
     pub fn stake(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
-        let balance = self.balances.get(&addr).copied().unwrap_or(Amount::ZERO);
+        let balance = self.ledger.balances.get(&addr).copied().unwrap_or(Amount::ZERO);
         if balance < amount {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "staking".to_string(),
@@ -3314,21 +2946,20 @@ impl NodeEngine {
                 ),
             });
         }
-        let existing = self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO);
+        let existing = self.ledger.stakes.get(&addr).copied().unwrap_or(Amount::ZERO);
         let new_total = Amount(existing.0.saturating_add(amount.0));
-        if new_total < self.min_validator_stake {
+        if new_total < self.chain.min_validator_stake {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "staking".to_string(),
                 reason: format!(
                     "resulting stake {} is below the configured minimum {}",
-                    new_total.0, self.min_validator_stake.0
+                    new_total.0, self.chain.min_validator_stake.0
                 ),
             });
         }
-        self.balances.insert(addr, Amount(balance.0 - amount.0));
-        self.stakes.insert(addr, new_total);
-        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
-        Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
+        self.ledger.balances.insert(addr, Amount(balance.0 - amount.0));
+        self.ledger.set_stake(addr, new_total);
+        self.keep();
         Ok(())
     }
 
@@ -3345,8 +2976,8 @@ impl NodeEngine {
         // Unless declared at genesis, a validator registered on its own node
         // has that node's platform.
         let detected = aevor_tee::evidence::detect_platform().unwrap_or(aevor_core::tee::TeePlatform::Simulation);
-        self.validator_platforms.entry(addr).or_insert(detected);
-        Self::persist_state_blob(&mut self.executor, b"validator_platforms", &self.validator_platforms);
+        self.chain.validator_platforms.entry(addr).or_insert(detected);
+        self.keep();
         Ok(())
     }
 
@@ -3354,8 +2985,8 @@ impl NodeEngine {
     /// machine that runs it says nothing about the staker's TEE platform.
     fn register_staker(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
         self.stake(addr, amount)?;
-        self.validator_registry.insert(addr);
-        Self::persist_state_blob(&mut self.executor, b"validator_registry", &self.validator_registry);
+        self.chain.validator_registry.insert(addr);
+        self.keep();
         self.promote_if_self(addr);
         Ok(())
     }
@@ -3383,42 +3014,30 @@ impl NodeEngine {
             });
         }
         self.stake(delegator, amount)?;
-        self.delegations.insert(delegator, validator);
-        Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
+        self.ledger.delegate(delegator, validator);
+        self.keep();
         Ok(())
     }
 
-    /// The real total weight backing `validator`: their own stake plus
-    /// every address currently delegating to them (§17.164). Excludes
-    /// `validator` from its own delegator sum even if a delegations delta
-    /// somehow contained a self-delegation (e.g. from a malicious or
-    /// buggy remote producer's lane, applied via [`Self::apply_owned_delta`]
-    /// rather than through the honest-path check in
-    /// [`Self::delegate_stake`]) — defense in depth, not a substitute for
-    /// that check.
+    /// The stake that speaks for `validator`: its own and what others delegate to
+    /// it. An account that delegates its stake gives its weight away, so every
+    /// coin counts exactly once.
     #[must_use]
     pub fn total_backing(&self, validator: Address) -> Amount {
-        let own = self.stake_of(validator).0;
-        let delegated: u128 = self
-            .delegations
-            .iter()
-            .filter(|(delegator, target)| **target == validator && **delegator != validator)
-            .map(|(delegator, _)| self.stake_of(*delegator).0)
-            .sum();
-        Amount(own.saturating_add(delegated))
+        self.ledger.backing(&validator)
     }
 
     /// Who `delegator` currently delegates to, if anyone (§17.164).
     #[must_use]
     pub fn delegation_of(&self, delegator: Address) -> Option<Address> {
-        self.delegations.get(&delegator).copied()
+        self.ledger.delegations.get(&delegator).copied()
     }
 
     /// Begin unbonding `amount` of `addr`'s stake (§17.146). Moves it out of
     /// `stakes` immediately (no longer counted toward voting weight or
     /// [`Self::total_staked`]) but *not* yet back into spendable `balances`
     /// — it becomes withdrawable only once [`Self::height`] reaches
-    /// `release_height` (`self.height + unbonding_period_blocks`), matching
+    /// `release_height` (`self.chain.height + unbonding_period_blocks`), matching
     /// `ValidatorSetConfig::unbonding_epochs`'s real policy, applied against
     /// the same honestly-provisional height-as-epoch mapping used elsewhere
     /// in this build (§17.141). [`Self::process_matured_unbonding`] runs
@@ -3428,7 +3047,7 @@ impl NodeEngine {
     /// # Errors
     /// Returns an error if `addr` does not have `amount` currently staked.
     pub fn unstake(&mut self, addr: Address, amount: Amount, unbonding_period_blocks: u64) -> NodeResult<()> {
-        let existing = self.stakes.get(&addr).copied().unwrap_or(Amount::ZERO);
+        let existing = self.stake_of(addr);
         if existing < amount {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "staking".to_string(),
@@ -3436,14 +3055,9 @@ impl NodeEngine {
             });
         }
         let remaining = Amount(existing.0 - amount.0);
-        if remaining == Amount::ZERO {
-            self.stakes.remove(&addr);
-        } else {
-            self.stakes.insert(addr, remaining);
-        }
-        self.unbonding.push((addr, amount, self.height + unbonding_period_blocks));
-        Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
-        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
+        self.ledger.set_stake(addr, remaining);
+        self.ledger.withdraw_at(addr, amount, self.chain.height + unbonding_period_blocks);
+        self.keep();
         if addr == self.attestation_address() && remaining == Amount::ZERO {
             self.validator_info.status = aevor_core::validator::ValidatorStatus::Leaving;
         }
@@ -3459,19 +3073,8 @@ impl NodeEngine {
     /// consistent regardless of which path a validator or verifier actually
     /// takes. Exposed publicly too, for direct testing.
     pub fn process_matured_unbonding(&mut self) {
-        let height = self.height;
-        let (matured, still_pending): (Vec<_>, Vec<_>) =
-            self.unbonding.drain(..).partition(|&(_, _, release_height)| release_height <= height);
-        self.unbonding = still_pending;
-        if matured.is_empty() {
-            return;
-        }
-        for (addr, amount, _) in &matured {
-            let entry = self.balances.entry(*addr).or_insert(Amount::ZERO);
-            *entry = Amount(entry.0.saturating_add(amount.0));
-        }
-        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
-        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+        self.ledger.release_until(self.chain.height);
+        self.keep();
     }
 
     /// Configure the hardware roots of trust used to verify peers' TEE
@@ -3479,8 +3082,8 @@ impl NodeEngine {
     /// [`Self::allow_code_identity`] — meant to be set from genesis/network
     /// configuration, not left at the empty default in a real deployment.
     pub fn set_trust_roots(&mut self, roots: aevor_tee::evidence::TeeTrustRoots) {
-        self.trust_roots = roots;
-        Self::persist_state_blob(&mut self.executor, b"trust_roots", &self.trust_roots);
+        self.chain.trust_roots = roots;
+        self.keep();
     }
 
     /// This validator's slashing history (§17.141) — real `aevor-consensus`
@@ -3488,7 +3091,7 @@ impl NodeEngine {
     /// rather than sitting unused.
     #[must_use]
     pub fn slashing_history(&self) -> &SlashingHistory {
-        &self.slashing_history
+        &self.chain.slashing_history
     }
 
     /// Turn detected corruption into a real consequence (§17.141) — the
@@ -3531,11 +3134,11 @@ impl NodeEngine {
     /// - **"Epoch" is provisionally block height.** No real epoch-boundary
     ///   concept exists anywhere in `NodeEngine` (only `height`). Rather
     ///   than invent an arbitrary blocks-per-epoch constant with no basis
-    ///   in anything agreed-upon, `EpochNumber(self.height)` is used as a
+    ///   in anything agreed-upon, `EpochNumber(self.chain.height)` is used as a
     ///   clearly-documented placeholder, not a real epoch derivation.
     pub fn apply_slashing_evidence(&mut self, evidence: &[SlashingEvidence]) -> Vec<SlashingPenalty> {
         let policy = GraduatedSlashingPolicy::new(SlashingMechanism::new(500, 100));
-        let current_epoch = aevor_core::primitives::EpochNumber::from_u64(self.height);
+        let current_epoch = aevor_core::primitives::EpochNumber::from_u64(self.chain.height);
         let mut penalties = Vec::with_capacity(evidence.len());
         for e in evidence {
             // Real current stake (§17.155 — this used to be a hardcoded
@@ -3561,21 +3164,19 @@ impl NodeEngine {
             penalty.offender = e.offender; // compute() leaves a zero placeholder; the real id is in the evidence
             if penalty.slash_amount > Amount::ZERO {
                 let remaining = self.stake_of(offender_addr).saturating_sub(penalty.slash_amount);
-                if remaining == Amount::ZERO {
-                    self.stakes.remove(&offender_addr);
-                } else {
-                    self.stakes.insert(offender_addr, remaining);
-                }
+                self.ledger.set_stake(offender_addr, remaining);
             }
             // Stake that is being withdrawn is still at risk, or an offender
             // could escape by asking for it back first.
-            for (_, held, _) in self.unbonding.iter_mut().filter(|(a, ..)| *a == offender_addr) {
+            let mut taken = Amount::ZERO;
+            self.ledger.change_withdrawals(&offender_addr, |(held, _)| {
                 let cut = policy.compute(e.evidence_type, *held).slash_amount;
                 *held = held.saturating_sub(cut);
-                penalty.slash_amount = penalty.slash_amount.saturating_add(cut);
-            }
+                taken = taken.saturating_add(cut);
+            });
+            penalty.slash_amount = penalty.slash_amount.saturating_add(taken);
             let severity = SeverityClassifier::classify(e.evidence_type);
-            self.slashing_history.record(SlashingRecord {
+            self.chain.slashing_history.record(SlashingRecord {
                 validator: e.offender,
                 epoch: current_epoch,
                 amount_slashed: penalty.slash_amount,
@@ -3586,17 +3187,13 @@ impl NodeEngine {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Tombstoned;
                 } else if penalty.jail_epochs > 0 {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Jailed {
-                        release_epoch: self.height + penalty.jail_epochs,
+                        release_epoch: self.chain.height + penalty.jail_epochs,
                     };
                 }
             }
             penalties.push(penalty);
         }
-        if !evidence.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
-            Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
-            Self::persist_state_blob(&mut self.executor, b"slashing_history", &self.slashing_history);
-        }
+        self.keep();
         penalties
     }
 
@@ -3674,10 +3271,10 @@ impl NodeEngine {
                 if att_a.own_body() == att_b.own_body() {
                     return Err("attestations do not actually conflict — identical outcome is not equivocation".to_string());
                 }
-                if !self.punished.insert((evidence.offender.0, att_a.position)) {
+                if !self.chain.punished.insert((evidence.offender.0, att_a.position)) {
                     return Err("this double signing has already been punished".to_string());
                 }
-                Self::persist_state_blob(&mut self.executor, b"punished", &self.punished);
+                self.keep();
                 Ok(self.apply_slashing_evidence(&[evidence]))
             }
             SlashingEvidenceType::InvalidAttestation | SlashingEvidenceType::Liveness => Err(format!(
@@ -3753,7 +3350,7 @@ impl NodeEngine {
     fn nonces_are_genuinely_valid(&self, nonces: &[(Address, u64)]) -> bool {
         let mut seen: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
         for (addr, nonce) in nonces {
-            let baseline = seen.get(addr).copied().or_else(|| self.tx_nonces.get(addr).copied());
+            let baseline = seen.get(addr).copied().or_else(|| self.ledger.tx_nonces.get(addr).copied());
             match baseline {
                 Some(last) if *nonce <= last => return false,
                 _ => {
@@ -3764,10 +3361,15 @@ impl NodeEngine {
         true
     }
 
+    fn object_into(state: &mut StateTree, record: &ObjectRecord) {
+        let set = state.set(StateArea::Objects, &object_state_key(&record.metadata.id), Some(&record.to_state()));
+        debug_assert!(set.is_ok(), "every object has a proper key");
+    }
+
     /// Take over an object as another validator's lane left it: into the state
     /// tree, and into the store from which this node's own programs read.
     fn apply_object(&mut self, record: &ObjectRecord) {
-        self.state.insert(&Self::state_key(&record.metadata.id), StorageValue::from_bytes(record.to_state()));
+        Self::object_into(&mut self.state, record);
         let _ = self.executor.put_object(record);
     }
 
@@ -3794,24 +3396,20 @@ impl NodeEngine {
         }
         for (account, new_balance) in balances {
             if self.sharding.owns_account(account) {
-                self.balances.insert(*account, Amount::from_nano(*new_balance));
+                self.ledger.balances.insert(*account, Amount::from_nano(*new_balance));
             }
         }
         // Same ownership gating as balances (§17.159) — a sharded validator
         // owning an address's balance is assumed to own its stake too.
         for (account, new_stake) in stakes {
             if self.sharding.owns_account(account) {
-                if *new_stake == 0 {
-                    self.stakes.remove(account);
-                } else {
-                    self.stakes.insert(*account, Amount::from_nano(*new_stake));
-                }
+                self.ledger.set_stake(*account, Amount::from_nano(*new_stake));
             }
         }
         // Same ownership gating again, for delegation (§17.164).
         for (delegator, validator) in delegations {
             if self.sharding.owns_account(delegator) {
-                self.delegations.insert(*delegator, *validator);
+                self.ledger.delegate(*delegator, *validator);
             }
         }
         // Same ownership gating again, for nonces (§17.172). The caller has
@@ -3821,29 +3419,8 @@ impl NodeEngine {
         // trust their own callers' prior commitment checks.
         for (account, new_nonce) in nonces {
             if self.sharding.owns_account(account) {
-                self.tx_nonces.insert(*account, *new_nonce);
+                self.ledger.tx_nonces.insert(*account, *new_nonce);
             }
-        }
-        // §17.207: persist every field this function may have genuinely
-        // mutated above, gated on the corresponding input slice being
-        // non-empty so a delta touching none of a given kind doesn't
-        // trigger a no-op rewrite of that blob. (Imprecise in one
-        // respect, acknowledged: a non-empty slice could still be
-        // entirely filtered out by the sharding-ownership check above,
-        // causing an occasional harmless redundant persist — a
-        // deliberate trade-off, not an oversight; the cost is a
-        // redundant write, not a correctness issue.)
-        if !balances.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
-        }
-        if !stakes.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
-        }
-        if !delegations.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
-        }
-        if !nonces.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
         }
         stored
     }
@@ -3851,23 +3428,22 @@ impl NodeEngine {
     /// Record another lane's new withdrawals and what slashing took from
     /// existing ones.
     fn apply_unbondings(&mut self, new: &[(Address, u128, u64)], cuts: &[(Address, u128, u64)]) {
-        if new.is_empty() && cuts.is_empty() {
-            return;
-        }
         for (account, amount, release_height) in cuts {
             let mut left = *amount;
-            for (_, held, _) in self.unbonding.iter_mut().filter(|(a, _, at)| a == account && at == release_height) {
-                let taken = left.min(held.0);
-                held.0 -= taken;
-                left -= taken;
-            }
+            self.ledger.change_withdrawals(account, |(held, at)| {
+                if at == release_height {
+                    let taken = left.min(held.0);
+                    held.0 -= taken;
+                    left -= taken;
+                }
+            });
         }
         for (account, amount, release_height) in new {
             if self.sharding.owns_account(account) {
-                self.unbonding.push((*account, Amount::from_nano(*amount), *release_height));
+                self.ledger.withdraw_at(*account, Amount::from_nano(*amount), *release_height);
             }
         }
-        Self::persist_state_blob(&mut self.executor, b"unbonding", &self.unbonding);
+        self.keep();
     }
 
     /// Whether the withdrawals named really hold what `cuts` takes from them.
@@ -3880,25 +3456,15 @@ impl NodeEngine {
         wanted.iter().all(|((account, release_height), amount)| {
             !self.sharding.owns_account(account)
                 || self
+                    .ledger
                     .unbonding
-                    .iter()
-                    .filter(|(a, _, at)| a == account && at == release_height)
-                    .fold(0u128, |t, (_, held, _)| t.saturating_add(held.0))
+                    .get(account)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, at)| at == release_height)
+                    .fold(0u128, |total, (held, _)| total.saturating_add(held.0))
                     >= *amount
         })
-    }
-
-    /// The fee market of a subnet, at the base fee this node last `stored` or
-    /// else the configured one. `Free` when feeless.
-    fn fee_market_from(fee: &aevor_config::economics::FeeConfig, stored: Option<u64>) -> FeePolicy {
-        if fee.enabled {
-            FeePolicy::MarketBased {
-                base_fee: GasPrice(stored.unwrap_or(fee.base_fee_nano).max(fee.min_gas_price_nano)),
-                max_multiplier: 8,
-            }
-        } else {
-            FeePolicy::Free
-        }
     }
 
     /// The block's target gas — the utilization the congestion controller steers
@@ -3922,10 +3488,18 @@ impl NodeEngine {
     fn advance_fee_market(&mut self, gas: u64) {
         let fee = &self.subnet.fee;
         let gas = gas.min(fee.block_gas_limit);
-        let next = self.fee_market.after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
-        self.fee_market = next;
-        let base_fee = self.current_base_fee();
-        Self::persist_state_blob(&mut self.executor, b"base_fee", &base_fee);
+        let next = self.fee_market().after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
+        self.chain.base_fee = match next {
+            FeePolicy::MarketBased { base_fee, .. } => Some(base_fee.0),
+            _ => None,
+        };
+        self.keep();
+    }
+
+    /// The same for someone who knows only the fees that were settled.
+    fn advance_by_fees(&mut self, fees: u128) {
+        let gas = fees.checked_div(u128::from(self.current_base_fee())).unwrap_or(0);
+        self.advance_fee_market(u64::try_from(gas).unwrap_or(u64::MAX));
     }
 
     #[cfg(test)]
@@ -3942,7 +3516,7 @@ impl NodeEngine {
     /// The current congestion-based base fee (nano/gas). Zero on a feeless subnet.
     #[must_use]
     pub fn current_base_fee(&self) -> u64 {
-        match &self.fee_market {
+        match self.fee_market() {
             FeePolicy::MarketBased { base_fee, .. } => base_fee.0,
             FeePolicy::Fixed { per_gas_fee, .. } => per_gas_fee.0,
             FeePolicy::Free => 0,
@@ -3951,14 +3525,19 @@ impl NodeEngine {
 
     /// The dynamic fee market policy this node is running.
     #[must_use]
-    pub fn fee_market(&self) -> &FeePolicy {
-        &self.fee_market
+    pub fn fee_market(&self) -> FeePolicy {
+        let fee = &self.subnet.fee;
+        if !fee.enabled {
+            return FeePolicy::Free;
+        }
+        let base_fee = self.chain.base_fee.unwrap_or(fee.base_fee_nano).max(fee.min_gas_price_nano);
+        FeePolicy::MarketBased { base_fee: GasPrice(base_fee), max_multiplier: 8 }
     }
 
     /// Total fees this node has collected as block rewards.
     #[must_use]
     pub fn validator_reward(&self) -> Amount {
-        self.validator_reward
+        self.chain.validator_reward
     }
 
     /// Fund an account. This is a **genesis-only** allocation primitive: it is
@@ -3969,20 +3548,19 @@ impl NodeEngine {
     /// moves are fee settlement and (future) transfer transactions. Returns
     /// `true` if the allocation was applied.
     pub fn fund(&mut self, account: Address, amount: Amount) -> bool {
-        if self.height != 0 {
+        if self.chain.height != 0 {
             return false;
         }
         self.position = None;
-        let entry = self.balances.entry(account).or_insert(Amount::ZERO);
-        *entry = entry.saturating_add(amount);
-        Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+        self.ledger.credit(account, amount);
+        self.keep();
         true
     }
 
     /// The current balance of an account (zero if never funded).
     #[must_use]
     pub fn balance_of(&self, account: Address) -> Amount {
-        self.balances.get(&account).copied().unwrap_or(Amount::ZERO)
+        self.ledger.balances.get(&account).copied().unwrap_or(Amount::ZERO)
     }
 
     /// Debit an account by `amount`, returning `true` on success. Fails (no
@@ -3996,11 +3574,11 @@ impl NodeEngine {
         // along on the next successful debit's whole-map persist and
         // surviving restart. `get` performs no insertion; `insert` below
         // only runs on the success path.
-        let current = self.balances.get(&account).copied().unwrap_or(Amount::ZERO);
+        let current = self.ledger.balances.get(&account).copied().unwrap_or(Amount::ZERO);
         match current.checked_sub(amount) {
             Some(remaining) => {
-                self.balances.insert(account, remaining);
-                Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+                self.ledger.balances.insert(account, remaining);
+                self.keep();
                 true
             }
             None => false,
@@ -4065,7 +3643,7 @@ impl NodeEngine {
         for tx in txs {
             let sender = tx.sender();
             let nonce = tx.transaction.nonce.0;
-            let last = admitted.nonces.get(&sender).or_else(|| self.tx_nonces.get(&sender));
+            let last = admitted.nonces.get(&sender).or_else(|| self.ledger.tx_nonces.get(&sender));
             if (check_nonces && last.is_some_and(|last| nonce <= *last)) || self.refusal(&tx).is_some() {
                 continue;
             }
@@ -4075,7 +3653,7 @@ impl NodeEngine {
                     admitted.insufficient_funds += 1;
                     continue;
                 };
-                self.balances.insert(sender, left);
+                self.ledger.balances.insert(sender, left);
                 *admitted.set_aside.entry(sender).or_default() += cost.0;
             }
             if check_nonces {
@@ -4083,9 +3661,8 @@ impl NodeEngine {
             }
             admitted.txs.push(tx);
         }
-        self.tx_nonces.extend(admitted.nonces.iter().map(|(a, n)| (*a, *n)));
-        if !admitted.nonces.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
+        for (account, nonce) in &admitted.nonces {
+            self.ledger.tx_nonces.insert(*account, *nonce);
         }
         admitted
     }
@@ -4117,13 +3694,12 @@ impl NodeEngine {
         let mut changed = false;
         for (account, amount) in credits {
             if self.sharding.owns_account(account) {
-                let entry = self.balances.entry(*account).or_insert(Amount::ZERO);
-                *entry = entry.saturating_add(Amount::from_nano(*amount));
+                self.ledger.credit(*account, Amount::from_nano(*amount));
                 changed = true;
             }
         }
         if changed {
-            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
+            self.keep();
         }
     }
 
@@ -4139,7 +3715,7 @@ impl NodeEngine {
         let price = u128::from(self.current_base_fee());
         for (sender, amount) in set_aside {
             let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
-            self.balances.insert(*sender, whole);
+            self.ledger.balances.insert(*sender, whole);
         }
         let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas);
         let used = programs.filter_map(|(hash, gas)| Some((basic.get(hash)?.0, *gas)));
@@ -4150,16 +3726,13 @@ impl NodeEngine {
             let fee = Amount::from_nano(u128::from(used).saturating_mul(price));
             if fee > Amount::ZERO {
                 let left = self.balance_of(sender).saturating_sub(fee);
-                self.balances.insert(sender, left);
+                self.ledger.balances.insert(sender, left);
             }
-        }
-        if !set_aside.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
         }
         let fees = Amount::from_nano(u128::from(gas).saturating_mul(price));
         if fees > Amount::ZERO {
-            self.validator_reward = self.validator_reward.saturating_add(fees);
-            Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
+            self.chain.validator_reward = self.chain.validator_reward.saturating_add(fees);
+            self.keep();
         }
         self.advance_fee_market(gas);
         (gas, fees)
@@ -4195,16 +3768,8 @@ impl NodeEngine {
                 ),
             });
         }
-        let mut engine = Self::open_with_backend(
-            data_dir,
-            owner,
-            dapp_privacy,
-            security_level,
-            MerkleBackend::Sorted,
-        )?;
+        let mut engine = Self::open(data_dir, owner, dapp_privacy, security_level)?;
         engine.subnet = subnet;
-        let stored = (engine.height > 0).then(|| engine.current_base_fee());
-        engine.fee_market = Self::fee_market_from(&engine.subnet.fee, stored);
         Ok(engine)
     }
 
@@ -4304,61 +3869,70 @@ impl NodeEngine {
         // must be agreed on-chain, not silently reset from whatever a
         // node's local config file happens to say on any given restart.
         if engine.was_genuinely_fresh_at_open {
-
-            engine.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
-            // Balances come only from the explicit allocation list, so every
-            // node builds the same ledger. A chain with neither allocations
-            // nor validators is a local scratch chain: its operator holds
-            // the supply.
-            let allocations = Self::parse_genesis_allocations(genesis, consensus.min_validator_stake)?;
-            if allocations.is_empty() && genesis.genesis_validators.is_empty() {
-                engine.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
-            }
-            for (address, amount) in allocations {
-                engine.fund(address, amount);
-            }
-            let min_stake = Amount::from_nano(consensus.min_validator_stake);
-            for key_str in &genesis.genesis_validators {
-                let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
-                    subsystem: "genesis".to_string(),
-                    reason: format!(
-                        "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\", \"mldsa65:<3904 hex>\", \"hybrid:<3968 hex>\", or bare 64-hex-character Ed25519)"
-                    ),
-                })?;
-                let addr = aevor_crypto::agility::derive_address(&pubkey);
-                engine.fund(addr, min_stake);
-                engine.register_validator(addr, min_stake)?;
-                // What the network declares, not what this machine happens to
-                // have, so every node holds the same registry.
-                let platform = Self::genesis_validator_platform(key_str).ok_or_else(|| NodeError::InitializationFailed {
-                    subsystem: "genesis".to_string(),
-                    reason: format!("unknown TEE platform in genesis validator '{key_str}'"),
-                })?;
-                engine.validator_platforms.insert(addr, platform);
-                Self::persist_state_blob(&mut engine.executor, b"validator_platforms", &engine.validator_platforms);
-            }
-            // ep5.8: genesis validation AFTER registration — a permitted-
-            // platform set that no registered validator can satisfy means
-            // the network cannot produce blocks for that platform. Fail
-            // loudly at genesis, not silently during operation.
-            for platform in &engine.permitted_platforms {
-                if !engine.platform_has_sufficient_verifiers(*platform) {
-                    return Err(NodeError::InitializationFailed {
-                        subsystem: "genesis".to_string(),
-                        reason: format!(
-                            "permitted platform {} has fewer than 2 registered verifiers — the network cannot form a quorum for this platform",
-                            platform.name()
-                        ),
-                    });
-                }
-            }
-            // The height marker itself must exist after genesis, even at
-            // height 0 — otherwise the NEXT restart would see no height
-            // object at all and incorrectly treat itself as fresh too,
-            // silently re-running genesis a second time.
-            engine.persist_height();
+            engine.as_one(|engine| engine.apply_genesis(owner, genesis, consensus))?;
         }
         Ok(engine)
+    }
+
+    fn apply_genesis(
+        &mut self,
+        owner: Address,
+        genesis: &aevor_config::network::GenesisConfig,
+        consensus: &aevor_config::consensus::ConsensusConfig,
+    ) -> NodeResult<()> {
+        self.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
+        // Balances come only from the explicit allocation list, so every
+        // node builds the same ledger. A chain with neither allocations
+        // nor validators is a local scratch chain: its operator holds
+        // the supply.
+        let allocations = Self::parse_genesis_allocations(genesis, consensus.min_validator_stake)?;
+        if allocations.is_empty() && genesis.genesis_validators.is_empty() {
+            self.fund(owner, Amount::from_nano(genesis.initial_supply_nano));
+        }
+        for (address, amount) in allocations {
+            self.fund(address, amount);
+        }
+        let min_stake = Amount::from_nano(consensus.min_validator_stake);
+        for key_str in &genesis.genesis_validators {
+            let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
+                subsystem: "genesis".to_string(),
+                reason: format!(
+                    "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\", \"mldsa65:<3904 hex>\", \"hybrid:<3968 hex>\", or bare 64-hex-character Ed25519)"
+                ),
+            })?;
+            let addr = aevor_crypto::agility::derive_address(&pubkey);
+            self.fund(addr, min_stake);
+            self.register_validator(addr, min_stake)?;
+            // What the network declares, not what this machine happens to
+            // have, so every node holds the same registry.
+            let platform = Self::genesis_validator_platform(key_str).ok_or_else(|| NodeError::InitializationFailed {
+                subsystem: "genesis".to_string(),
+                reason: format!("unknown TEE platform in genesis validator '{key_str}'"),
+            })?;
+            self.chain.validator_platforms.insert(addr, platform);
+            self.keep();
+        }
+        // ep5.8: genesis validation AFTER registration — a permitted-
+        // platform set that no registered validator can satisfy means
+        // the network cannot produce blocks for that platform. Fail
+        // loudly at genesis, not silently during operation.
+        for platform in &self.chain.permitted_platforms {
+            if !self.platform_has_sufficient_verifiers(*platform) {
+                return Err(NodeError::InitializationFailed {
+                    subsystem: "genesis".to_string(),
+                    reason: format!(
+                        "permitted platform {} has fewer than 2 registered verifiers — the network cannot form a quorum for this platform",
+                        platform.name()
+                    ),
+                });
+            }
+        }
+        // The height marker itself must exist after genesis, even at
+        // height 0 — otherwise the NEXT restart would see no height
+        // object at all and incorrectly treat itself as fresh too,
+        // silently re-running genesis a second time.
+        self.persist_height();
+        Ok(())
     }
 
     /// The platform declared after `@` in a genesis validator key, such as
@@ -4456,10 +4030,6 @@ impl NodeEngine {
         self.privacy
     }
 
-    fn state_key(object: &ObjectId) -> StorageKey {
-        StorageKey::from_bytes(object.0 .0.to_vec())
-    }
-
     /// Submit a transaction to the mempool. The signature is verified up front;
     /// only well-signed transactions are admitted. Returns `true` if admitted.
     ///
@@ -4516,7 +4086,7 @@ impl NodeEngine {
         }
         let sender = tx.sender();
         let nonce = tx.transaction.nonce.0;
-        if let Some(&last) = self.tx_nonces.get(&sender) {
+        if let Some(&last) = self.ledger.tx_nonces.get(&sender) {
             if nonce <= last {
                 return false;
             }
@@ -4543,12 +4113,12 @@ impl NodeEngine {
             evidence_type: SlashingEvidenceType::Equivocation,
             evidence_a,
             evidence_b: Some(evidence_b),
-            timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.height),
+            timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.chain.height),
         };
         let Ok(payload) = bincode::serialize(&evidence) else { return };
         let me = self.attestation_address();
         let pending = self.mempool.iter().filter(|tx| tx.sender() == me).map(|tx| tx.transaction.nonce.0).max();
-        let nonce = self.tx_nonces.get(&me).copied().max(pending).map_or(1, |n| n + 1);
+        let nonce = self.ledger.tx_nonces.get(&me).copied().max(pending).map_or(1, |n| n + 1);
         let mut tx = aevor_core::transaction::Transaction::new_simple(
             self.attestation_key.public_key_multi(),
             aevor_core::primitives::Nonce(nonce),
@@ -4586,39 +4156,18 @@ impl NodeEngine {
         self.position = None;
     }
 
-    /// Digest of the account ledger (balances, stakes, delegations, nonces,
-    /// unbonding and the base fee), which the state root does not cover. Validators that agree
-    /// on history report the same value.
+    /// The root over all accounts and settings: one half of the state root.
+    /// Validators that agree on history report the same value.
     #[must_use]
     pub fn ledger_digest(&self) -> [u8; 32] {
-        fn section(h: &mut Blake3Hasher, mut rows: Vec<Vec<u8>>) {
-            rows.sort_unstable();
-            h.update(&(rows.len() as u64).to_le_bytes());
-            for row in rows {
-                h.update(&row);
-            }
-        }
-        fn amounts(map: &std::collections::HashMap<Address, Amount>) -> Vec<Vec<u8>> {
-            // An emptied account and an absent one are the same account.
-            map.iter()
-                .filter(|(_, v)| v.0 > 0)
-                .map(|(a, v)| [&a.0[..], &v.0.to_le_bytes()].concat())
-                .collect()
-        }
-        let mut h = Blake3Hasher::new();
-        section(&mut h, amounts(&self.balances));
-        section(&mut h, amounts(&self.stakes));
-        section(&mut h, self.delegations.iter().map(|(d, v)| [d.0, v.0].concat()).collect());
-        section(&mut h, self.tx_nonces.iter().map(|(a, n)| [&a.0[..], &n.to_le_bytes()].concat()).collect());
-        section(
-            &mut h,
-            self.unbonding
-                .iter()
-                .map(|(a, v, at)| [&a.0[..], &v.0.to_le_bytes(), &at.to_le_bytes()].concat())
-                .collect(),
-        );
-        h.update(&self.current_base_fee().to_le_bytes());
-        h.finalize().0 .0
+        self.state.root_of(StateArea::Accounts).0
+    }
+
+    /// The root over all objects, the other half. A lane names the one it starts
+    /// from and the one it leaves.
+    #[must_use]
+    pub fn object_root(&self) -> [u8; 32] {
+        self.state.root_of(StateArea::Objects).0
     }
 
     /// What this node reports about itself to clients.
@@ -4626,7 +4175,7 @@ impl NodeEngine {
     pub fn status_reply(&self) -> aevor_client::transport::NodeStatusReply {
         aevor_client::transport::NodeStatusReply {
             chain_id: self.chain_id.0,
-            height: self.height,
+            height: self.chain.height,
             state_root: hex::encode(self.state.root().0 .0),
             ledger_digest: hex::encode(self.ledger_digest()),
             pending_transactions: self.mempool.len() as u64,
@@ -4690,6 +4239,10 @@ impl NodeEngine {
     ///
     /// [`finalize_block`]: NodeEngine::finalize_block
     pub fn process_block(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BlockOutcome> {
+        self.as_one(|engine| engine.process_block_within(txs))
+    }
+
+    fn process_block_within(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BlockOutcome> {
         let (txs, bad_signature) = correctly_signed(txs);
         // Abuse guard: drop transactions whose senders cannot cover their fee.
         // Shard-aware execution: a sharded validator executes only the
@@ -4709,27 +4262,29 @@ impl NodeEngine {
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
 
-        self.height += 1;
+        self.chain.height += 1;
         self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
         self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| *h), &notes, true);
         self.record_outcomes(applied.failed_tx_gas.iter().map(|(h, _)| *h), &notes, false);
-        let state_root = self.state.root();
+        let state_root = self.root_now();
 
         // 4. Compute the block hash committing to height, state root, and txs.
         let mut hasher = Blake3Hasher::new();
-        hasher.update(&self.height.to_le_bytes());
+        hasher.update(&self.chain.height.to_le_bytes());
+        // Each block names the one before, so the newest stands for all of them.
+        hasher.update(&self.block_hash_at_height(self.chain.height.saturating_sub(1)).map_or([0; 32], |h| h.0));
         hasher.update(&state_root.0 .0);
         for h in &accepted_tx_hashes {
             hasher.update(&h.0);
         }
         let block_hash: BlockHash = hasher.finalize().0;
-        self.persist_block_hash(self.height, block_hash);
+        self.persist_block_hash(self.chain.height, block_hash);
 
         Ok(BlockOutcome {
-            height: self.height,
+            height: self.chain.height,
             block_hash,
             accepted,
             rejected,
@@ -4901,8 +4456,7 @@ impl NodeEngine {
                             if taken != Amount::ZERO {
                                 let reward = Amount(taken.0 / REPORTER_SHARE);
                                 burned = burned.saturating_add(taken.saturating_sub(reward));
-                                let entry = self.balances.entry(reporter_addr).or_insert(Amount::ZERO);
-                                *entry = entry.saturating_add(reward);
+                                self.ledger.credit(reporter_addr, reward);
                                 staking_results.push((
                                     hash,
                                     StakingTxResult::Accepted {
@@ -5055,11 +4609,11 @@ impl NodeEngine {
             })
             .collect();
 
-        // The real current block context (§6.4c-block) — `self.height` already
+        // The real current block context (§6.4c-block) — `self.chain.height` already
         // exists and is tracked; it was simply never handed to execution.
         let block_context = BlockContext {
-            height: aevor_core::primitives::BlockHeight(self.height),
-            timestamp: ConsensusTimestamp { round: self.height, sequence: 0, block_height: self.height },
+            height: aevor_core::primitives::BlockHeight(self.chain.height),
+            timestamp: ConsensusTimestamp { round: self.chain.height, sequence: 0, block_height: self.chain.height },
             chain_id: self.chain_id,
         };
 
@@ -5085,7 +4639,7 @@ impl NodeEngine {
         // measure-before-optimizing reasoning already applied to the
         // conflict-detection batch-size threshold elsewhere in this file.
         let mut seed_hasher = Blake3Hasher::new();
-        seed_hasher.update(&self.height.to_le_bytes());
+        seed_hasher.update(&self.chain.height.to_le_bytes());
         for tx in &valid {
             seed_hasher.update(&tx.declared.transaction.0);
         }
@@ -5132,8 +4686,7 @@ impl NodeEngine {
                     reason: e.to_string(),
                 })?;
             if let Some(record) = record {
-                self.state
-                    .insert(&Self::state_key(object_id), StorageValue::from_bytes(record.to_state()));
+                Self::object_into(&mut self.state, &record);
             }
         }
 
@@ -5182,7 +4735,14 @@ impl NodeEngine {
         &mut self,
         txs: Vec<SignedTransaction>,
     ) -> NodeResult<AttestedBatch> {
-        let prior_root = self.state.root();
+        self.as_one(|engine| engine.produce_attested_batch_within(txs))
+    }
+
+    fn produce_attested_batch_within(
+        &mut self,
+        txs: Vec<SignedTransaction>,
+    ) -> NodeResult<AttestedBatch> {
+        let prior_root = self.object_root();
         // rc3: refresh sender-routing topology EVERY block. Deterministic
         // by construction — every producer derives the ordering from its
         // own registration set at the same height, so assignment never
@@ -5191,27 +4751,8 @@ impl NodeEngine {
         // boundary — has no epoch machinery to hang on (epoch == height
         // placeholder), and per-block is the tightest deterministic answer.
         self.refresh_validator_topology();
-        // Snapshot of balances/stakes BEFORE anything in this batch mutates
-        // them (rc4 completion condition #5 — a producer-local conservation
-        // self-check). Cloned once, here, specifically because every
-        // mutation below (`apply_staking_transactions`, `settle_and_advance`)
-        // changes `self.balances`/`self.stakes` in place — by the time the
-        // shipped delta is built, `self.balances.get(addr)` would return the
-        // *post*-batch value, which is useless as "prior" for a self-check
-        // that exists to catch exactly this class of capture bug before it
-        // reaches the network. A verifier's own conservation check uses its
-        // own pre-batch state correctly, because a verifier's state genuinely
-        // hasn't moved yet when it checks — a producer's has, which is why
-        // this needs its own snapshot rather than reusing that pattern.
-        let pre_batch_balances = self.balances.clone();
-        let pre_batch_stakes = self.stakes.clone();
-        // C-21: `unstake` only ever `.push()`es to `self.unbonding` (confirmed
-        // by direct read), never inserts elsewhere or removes within this
-        // function — `process_matured_unbonding` (which does remove) runs
-        // later, after the delta is built — so a length-based diff against
-        // this snapshot correctly isolates only the entries this batch
-        // creates.
-        let pre_batch_unbonding = self.unbonding.clone();
+        // From here on the ledger notes what each change replaces.
+        let start = self.ledger.mark();
         // Real nonce enforcement (§17.172) — before ANY type-specific
         // dispatch, since a sender's nonce sequence is shared across every
         // transaction type (staking and otherwise). Closes a real gap:
@@ -5294,7 +4835,7 @@ impl NodeEngine {
                     // directly here, so the producer's own state_root()
                     // genuinely reflects this deployment rather than
                     // silently lagging behind what self.executor already has.
-                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.to_state()));
+                    Self::object_into(&mut self.state, &record);
                     contract_code.push(record);
                 }
             }
@@ -5310,7 +4851,7 @@ impl NodeEngine {
                     subsystem: "storage".to_string(),
                     reason: e.to_string(),
                 })? {
-                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.to_state()));
+                    Self::object_into(&mut self.state, &record);
                     contract_code.push(record);
                 }
             }
@@ -5322,7 +4863,7 @@ impl NodeEngine {
             set_aside.keys().map(|a| (*a, self.balance_of(*a).0)).collect();
         for (_, result) in &staking_results {
             if let StakingTxResult::Accepted { addr, .. } = result {
-                balances_by_addr.insert(*addr, self.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
+                balances_by_addr.insert(*addr, self.ledger.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
             }
         }
         for (_, sender) in &direct.accepted {
@@ -5335,21 +4876,21 @@ impl NodeEngine {
         if settled > 0 {
             credits.push((self.running_lane_of.unwrap_or_else(|| self.attestation_address()), settled));
         }
-        // C-21: entries created this batch only (see the snapshot's own doc
-        // at function entry for why a length-based diff is safe here).
-        let unbondings: Vec<(Address, u128, u64)> = self.unbonding[pre_batch_unbonding.len()..]
-            .iter()
-            .map(|(addr, amount, release_height)| (*addr, amount.0, *release_height))
-            .collect();
-        let unbonding_cuts: Vec<(Address, u128, u64)> = pre_batch_unbonding
-            .iter()
-            .zip(&self.unbonding)
-            .filter(|(before, after)| before.1 > after.1)
-            .map(|(before, after)| (before.0, before.1 .0 - after.1 .0, before.2))
-            .collect();
+        // Withdrawals asked for in this batch, and what was cut from older ones.
+        let (mut unbondings, mut unbonding_cuts) = (Vec::new(), Vec::new());
+        let mut withdrawals: Vec<_> = self.ledger.unbonding.before(start.unbonding()).into_iter().collect();
+        withdrawals.sort_unstable_by_key(|(account, _)| account.0);
+        for (account, old) in withdrawals {
+            let old = old.unwrap_or_default();
+            let now = self.ledger.unbonding.get(&account).cloned().unwrap_or_default();
+            unbonding_cuts.extend(
+                old.iter().zip(&now).filter(|(old, now)| old.0 > now.0).map(|(old, now)| (account, old.0 .0 - now.0 .0, old.1)),
+            );
+            unbondings.extend(now.iter().skip(old.len()).map(|(amount, height)| (account, amount.0, *height)));
+        }
         self.persist_emitted_events(&applied.emitted_events);
 
-        self.height += 1;
+        self.chain.height += 1;
         self.persist_height();
         // In a networked round this waits until every lane is applied: a
         // peer's balances were computed before maturity and would erase it.
@@ -5358,7 +4899,7 @@ impl NodeEngine {
         }
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        let state_root = self.state.root();
+        let (new_root, state_root) = (self.object_root(), self.root_now());
 
         // Everything the lane did is committed to: what took effect, what
         // failed (its nonce is used up all the same) and the events.
@@ -5420,6 +4961,11 @@ impl NodeEngine {
         // this environment's build cost otherwise denies during
         // development, and it stays on in production for the same reason.
         {
+            let old_balances = self.ledger.balances.before(start.balances());
+            let old_stakes = self.ledger.stakes.before(start.stakes());
+            let before = |old: &std::collections::HashMap<Address, Option<Amount>>, now: &ledger::Table<Amount>, addr: &Address| {
+                old.get(addr).copied().unwrap_or_else(|| now.get(addr).copied()).map_or(0, |a| a.0)
+            };
             let self_check = StateDelta {
                 objects: Vec::new(),
                 balances: balances.clone(),
@@ -5433,14 +4979,14 @@ impl NodeEngine {
                 unbonding_cuts: unbonding_cuts.clone(),
             }
             .conservation_report(
-                |addr| pre_batch_balances.get(addr).map_or(0, |a| a.0),
-                |addr| pre_batch_stakes.get(addr).map_or(0, |a| a.0),
+                |addr| before(&old_balances, &self.ledger.balances, addr),
+                |addr| before(&old_stakes, &self.ledger.stakes, addr),
                 settled,
                 0,
             );
             if !self_check.holds() {
                 tracing::error!(
-                    height = self.height,
+                    height = self.chain.height,
                     "producer's own batch does not conserve value before sealing — this attestation would be rejected by any verifier: {self_check}"
                 );
             }
@@ -5473,8 +5019,8 @@ impl NodeEngine {
             &self.attestation_key,
             self.attests_with_hardware(),
             self.building_at,
-            prior_root.0 .0,
-            state_root.0 .0,
+            prior_root,
+            new_root,
             tx_commitment.0,
             balance_commitment,
             stake_commitment,
@@ -5489,16 +5035,18 @@ impl NodeEngine {
         );
 
         let mut hasher = Blake3Hasher::new();
-        hasher.update(&self.height.to_le_bytes());
+        hasher.update(&self.chain.height.to_le_bytes());
+        // Each block names the one before, so the newest stands for all of them.
+        hasher.update(&self.block_hash_at_height(self.chain.height.saturating_sub(1)).map_or([0; 32], |h| h.0));
         hasher.update(&state_root.0 .0);
         for h in &self.last_included {
             hasher.update(&h.0);
         }
         let block_hash: BlockHash = hasher.finalize().0;
-        self.persist_block_hash(self.height, block_hash);
+        self.persist_block_hash(self.chain.height, block_hash);
 
         let outcome = BlockOutcome {
-            height: self.height,
+            height: self.chain.height,
             block_hash,
             accepted: applied.accepted,
             rejected: applied.rejected,
@@ -5529,6 +5077,14 @@ impl NodeEngine {
         attestation: &ExecutionAttestation,
         delta: &StateDelta,
     ) -> NodeResult<()> {
+        self.as_one(|engine| engine.apply_attested_batch_within(attestation, delta))
+    }
+
+    fn apply_attested_batch_within(
+        &mut self,
+        attestation: &ExecutionAttestation,
+        delta: &StateDelta,
+    ) -> NodeResult<()> {
         // Admission-time platform check (ep5.7) — same rule and same reason
         // as `apply_foreign_lanes`: membership, checked before verification,
         // not verification failure, is the defense. See that function's
@@ -5546,7 +5102,7 @@ impl NodeEngine {
                 ),
             });
         }
-        if !attestation.verify(&self.trust_roots) {
+        if !attestation.verify(&self.chain.trust_roots) {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "execution attestation failed verification".to_string(),
@@ -5558,8 +5114,8 @@ impl NodeEngine {
         // validator's own current balance/stake for exactly the accounts
         // `delta` touches, before anything below applies those changes.
         let conservation = delta.conservation_report(
-            |addr| self.balances.get(addr).map_or(0, |a| a.0),
-            |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+            |addr| self.ledger.balances.get(addr).map_or(0, |a| a.0),
+            |addr| self.ledger.stakes.get(addr).map_or(0, |a| a.0),
             attestation.settled_fees,
             attestation.issuance,
         );
@@ -5582,8 +5138,8 @@ impl NodeEngine {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         if !attestation.check_measurement(
-            &self.code_registry,
-            &self.trust_roots,
+            &self.chain.code_registry,
+            &self.chain.trust_roots,
             now_ms,
             aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000,
         ) {
@@ -5592,7 +5148,7 @@ impl NodeEngine {
                 reason: "attesting enclave's measured code is not in this validator's accepted registry".to_string(),
             });
         }
-        if self.state.root().0 .0 != attestation.prior_root {
+        if self.object_root() != attestation.prior_root {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "attested prior root does not match local state".to_string(),
@@ -5684,11 +5240,11 @@ impl NodeEngine {
         for record in delta.objects.iter().chain(&delta.contract_code) {
             self.apply_object(record);
         }
-        self.height += 1;
+        self.chain.height += 1;
         self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
-        if self.state.root().0 .0 != attestation.new_root {
+        if self.object_root() != attestation.new_root {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "applied delta does not reproduce attested new root".to_string(),
@@ -5698,48 +5254,22 @@ impl NodeEngine {
         // no Merkle) so a verifier that never executed this block still has a
         // correct balance view — essential for it to produce correctly later.
         for (account, new_balance) in &delta.balances {
-            self.balances.insert(*account, Amount::from_nano(*new_balance));
+            self.ledger.balances.insert(*account, Amount::from_nano(*new_balance));
         }
         // Same for stake (§17.159), and delegation on top of that (§17.164).
         for (account, new_stake) in &delta.stakes {
-            if *new_stake == 0 {
-                self.stakes.remove(account);
-            } else {
-                self.stakes.insert(*account, Amount::from_nano(*new_stake));
-            }
+            self.ledger.set_stake(*account, Amount::from_nano(*new_stake));
         }
         for (delegator, validator) in &delta.delegations {
-            self.delegations.insert(*delegator, *validator);
+            self.ledger.delegate(*delegator, *validator);
         }
         // Same for nonces (§17.172) — already independently validated above,
         // this step only records the result.
         for (account, new_nonce) in &delta.nonces {
-            self.tx_nonces.insert(*account, *new_nonce);
+            self.ledger.tx_nonces.insert(*account, *new_nonce);
         }
         self.apply_unbondings(&delta.unbondings, &delta.unbonding_cuts);
-        // §17.207: same gated persistence as apply_owned_delta's own
-        // equivalent step — this function is a genuinely separate code
-        // path (a verifying validator applying another producer's
-        // already-attested batch, not one it produced itself), so it
-        // needs its own persist calls, not a shared one. Carries the same
-        // acknowledged imprecision as that step too: a non-empty
-        // `delta.balances`/etc. slice could in principle still resolve to
-        // no genuine change for this validator's own view, causing an
-        // occasional harmless redundant persist — a deliberate trade-off,
-        // not an oversight; the cost is a redundant write, not a
-        // correctness issue.
-        if !delta.balances.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
-        }
-        if !delta.stakes.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"stakes", &self.stakes);
-        }
-        if !delta.delegations.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"delegations", &self.delegations);
-        }
-        if !delta.nonces.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
-        }
+        self.advance_by_fees(attestation.settled_fees);
         self.apply_credits(&delta.credits);
         Ok(())
     }
@@ -5754,7 +5284,7 @@ impl NodeEngine {
         lanes
             .into_par_iter()
             .filter(|lane| lane.attestation.platform() == aevor_core::tee::TeePlatform::Simulation)
-            .all(|lane| lane.attestation.verify(&self.trust_roots))
+            .all(|lane| lane.attestation.verify(&self.chain.trust_roots))
     }
 
     /// Refuse a lane whose evidence is not accepted: neither certified by the
@@ -5767,13 +5297,13 @@ impl NodeEngine {
         }
         let refused = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
         let hardware = lane.attestation.platform() != aevor_core::tee::TeePlatform::Simulation;
-        if (hardware || !software_checked) && !lane.attestation.verify(&self.trust_roots) {
+        if (hardware || !software_checked) && !lane.attestation.verify(&self.chain.trust_roots) {
             return Err(refused(format!("lane {} attestation failed verification", lane.lane_id)));
         }
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        if !lane.attestation.check_measurement(&self.code_registry, &self.trust_roots, now_ms, max_age_ms) {
+        if !lane.attestation.check_measurement(&self.chain.code_registry, &self.chain.trust_roots, now_ms, max_age_ms) {
             return Err(refused(format!(
                 "lane {} attesting enclave's measured code is not in this validator's accepted registry",
                 lane.lane_id
@@ -5785,16 +5315,16 @@ impl NodeEngine {
     /// Where on the chain a lane built now belongs. Worked out once per height,
     /// because it covers every balance.
     pub fn lane_position(&mut self) -> [u8; 32] {
-        if let Some((_, position)) = self.position.filter(|(height, _)| *height == self.height) {
+        if let Some((_, position)) = self.position.filter(|(height, _)| *height == self.chain.height) {
             return position;
         }
         let mut h = Blake3Hasher::new();
         h.update(b"aevor-lane-position");
         h.update(&self.chain_id.0.to_le_bytes());
-        h.update(&self.height.to_le_bytes());
+        h.update(&self.chain.height.to_le_bytes());
         h.update(&self.ledger_digest());
         let position = h.finalize().0 .0;
-        self.position = Some((self.height, position));
+        self.position = Some((self.chain.height, position));
         position
     }
 
@@ -5811,7 +5341,7 @@ impl NodeEngine {
     /// The first lane that cannot be applied together with the others.
     pub fn check_round(&self, lanes: &[LaneBlock]) -> NodeResult<()> {
         let mut sets = RoundConflictSets::default();
-        let base = self.state.root().0 .0;
+        let base = self.object_root();
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
         let software_checked = self.software_signatures_verify(ordered.iter().copied());
@@ -5864,6 +5394,10 @@ impl NodeEngine {
     #[allow(clippy::needless_pass_by_value)] // a round semantically consumes its lanes
     #[allow(clippy::too_many_lines)] // one linear sequence of round admission checks
     pub fn apply_lane_round(&mut self, lanes: Vec<LaneBlock>) -> NodeResult<LaneRoundOutcome> {
+        self.as_one(|engine| engine.apply_lane_round_within(lanes))
+    }
+
+    fn apply_lane_round_within(&mut self, lanes: Vec<LaneBlock>) -> NodeResult<LaneRoundOutcome> {
         if lanes.is_empty() {
             return Ok(LaneRoundOutcome {
                 ordered_lanes: Vec::new(),
@@ -5872,7 +5406,7 @@ impl NodeEngine {
                 objects_applied: 0,
             });
         }
-        let round_base = self.state.root().0 .0;
+        let round_base = self.object_root();
 
         let software_checked = self.software_signatures_verify(lanes.iter());
 
@@ -6127,8 +5661,8 @@ impl NodeEngine {
             // cross-lane conflict checks above (2c/2d) already guarantee no
             // two lanes in this round touch the same account.
             let conservation = lane.delta.conservation_report(
-                |addr| self.balances.get(addr).map_or(0, |a| a.0),
-                |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+                |addr| self.ledger.balances.get(addr).map_or(0, |a| a.0),
+                |addr| self.ledger.stakes.get(addr).map_or(0, |a| a.0),
                 lane.attestation.settled_fees,
                 lane.attestation.issuance,
             );
@@ -6176,14 +5710,14 @@ impl NodeEngine {
         for lane in &lanes {
             self.apply_credits(&lane.delta.credits);
         }
-        self.height += 1;
+        self.chain.height += 1;
         self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
 
         Ok(LaneRoundOutcome {
             ordered_lanes,
-            state_root: self.state.root(),
+            state_root: self.root_now(),
             lanes_applied: lanes.len(),
             objects_applied,
         })
@@ -6339,8 +5873,8 @@ impl NodeEngine {
         // cannot have already mutated the specific accounts THIS lane
         // reports on.
         let conservation = lane.delta.conservation_report(
-            |addr| self.balances.get(addr).map_or(0, |a| a.0),
-            |addr| self.stakes.get(addr).map_or(0, |a| a.0),
+            |addr| self.ledger.balances.get(addr).map_or(0, |a| a.0),
+            |addr| self.ledger.stakes.get(addr).map_or(0, |a| a.0),
             lane.attestation.settled_fees,
             lane.attestation.issuance,
         );
@@ -6711,6 +6245,15 @@ impl NodeEngine {
         own: &LaneBlock,
         foreign: &[LaneBlock],
     ) -> NodeResult<LaneRoundOutcome> {
+        self.as_one(|engine| engine.apply_foreign_lanes_within(round_base, own, foreign))
+    }
+
+    fn apply_foreign_lanes_within(
+        &mut self,
+        round_base: [u8; 32],
+        own: &LaneBlock,
+        foreign: &[LaneBlock],
+    ) -> NodeResult<LaneRoundOutcome> {
         let mut sets = RoundConflictSets {
             objects: own.delta.objects.iter().map(|r| r.metadata.id).collect(),
             reads: own.delta.reads.iter().copied().collect(),
@@ -6757,7 +6300,7 @@ impl NodeEngine {
 
         Ok(LaneRoundOutcome {
             ordered_lanes,
-            state_root: self.state.root(),
+            state_root: self.root_now(),
             lanes_applied: foreign.len() + 1,
             objects_applied,
         })
@@ -7084,7 +6627,7 @@ impl NodeEngine {
     pub fn detect_lane_corruption(&self, lanes: &[LaneBlock]) -> Vec<SlashingEvidence> {
         lanes
             .iter()
-            .filter(|l| !l.attestation.verify(&self.trust_roots))
+            .filter(|l| !l.attestation.verify(&self.chain.trust_roots))
             .map(|l| SlashingEvidence {
                 // Attribute to the ATTESTED producer, never the claimed field:
                 // slashing must never be redirectable by an attacker.
@@ -7093,7 +6636,7 @@ impl NodeEngine {
                 // The offending attestation, so any validator can re-check it fails.
                 evidence_a: l.attestation.signature.clone(),
                 evidence_b: None,
-                timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.height),
+                timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.chain.height),
             })
             .collect()
     }
@@ -7176,26 +6719,38 @@ impl NodeEngine {
     /// Current block height.
     #[must_use]
     pub fn height(&self) -> u64 {
-        self.height
+        self.chain.height
     }
 
-    /// Produce a Merkle inclusion proof for an object's committed state.
+    /// Prove what an object is, or that there is none with this id.
     ///
     /// # Errors
-    /// Infallible today; returns `NodeResult` for future propagation.
-    pub fn prove_object(&self, object: &ObjectId) -> NodeResult<Option<MerkleProof>> {
+    /// The store cannot be read or does not match the state.
+    pub fn prove_object(&self, object: &ObjectId) -> NodeResult<MerkleProof> {
+        let failed = |reason: String| NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason };
+        let record = self.executor.object(object).map_err(|e| failed(e.to_string()))?.map(|r| r.to_state());
         self.state
-            .prove(&Self::state_key(object))
-            .map_err(|e| NodeError::SubsystemCrash {
-                subsystem: "storage".to_string(),
-                reason: e.to_string(),
-            })
+            .prove(StateArea::Objects, &object_state_key(object), record.as_deref())
+            .map_err(|e| failed(e.to_string()))
+    }
+
+    /// Prove what an account holds, or that it holds nothing. The value is an
+    /// [`AccountRecord`].
+    ///
+    /// # Errors
+    /// The account is being changed at this moment.
+    pub fn prove_account(&self, account: &Address) -> NodeResult<MerkleProof> {
+        let record = self.ledger.record(account);
+        let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
+        self.state.prove(StateArea::Accounts, &account_state_key(account), bytes.as_deref()).map_err(|e| {
+            NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: e.to_string() }
+        })
     }
 
     /// Verify a Merkle inclusion proof against the current state root.
     #[must_use]
     pub fn verify_proof(proof: &MerkleProof) -> bool {
-        StateTree::verify(proof)
+        proof.verify()
     }
 }
 
@@ -7231,7 +6786,7 @@ impl NodeConnection for EngineConnection<'_> {
         match self.engine.prove_object(&id).map_err(|e| {
             aevor_client::ClientError::InvalidResponse { reason: e.to_string() }
         })? {
-            Some(proof) if proof.is_inclusion => Ok(Some(proof)),
+            proof if proof.is_inclusion => Ok(Some(proof)),
             _ => Ok(None),
         }
     }
@@ -7378,7 +6933,7 @@ mod staking_tests {
         // Advance height without a real batch — process_matured_unbonding is
         // exposed publicly precisely so this can be tested directly.
         for _ in 0..3 {
-            node.height += 1;
+            node.chain.height += 1;
             node.process_matured_unbonding();
         }
         assert_eq!(node.balance_of(addr), Amount::from_nano(1_000), "matured unbonding must be fully credited back");
@@ -7391,7 +6946,7 @@ mod staking_tests {
         let mut node = funded("unstake-early", addr, Amount::from_nano(1_000));
         node.stake(addr, Amount::from_nano(600)).unwrap();
         node.unstake(addr, Amount::from_nano(600), 10).unwrap();
-        node.height += 5; // well short of the 10-block unbonding period
+        node.chain.height += 5; // well short of the 10-block unbonding period
         node.process_matured_unbonding();
         assert_eq!(
             node.balance_of(addr), Amount::from_nano(400),
@@ -7594,7 +7149,7 @@ mod staking_transaction_tests {
         node.produce_attested_batch(vec![tx, nothing]).unwrap();
         assert_eq!(node.stake_of(addr), Amount::ZERO);
         assert_eq!(node.balance_of(addr), Amount::from_nano(100 + FEES - fees), "a failed transaction pays its fee and nothing else");
-        assert!(node.validator_registry.is_empty(), "nor does it make anyone a validator");
+        assert!(node.chain.validator_registry.is_empty(), "nor does it make anyone a validator");
     }
 
     #[test]
@@ -7639,10 +7194,10 @@ mod staking_transaction_tests {
             ),
             &wallet,
         );
-        let before_height = node.height;
+        let before_height = node.chain.height;
         let result = node.produce_attested_batch(vec![tx]);
         assert!(result.is_ok(), "a plain Call transaction must still execute normally: {result:?}");
-        assert_eq!(node.height, before_height + 1);
+        assert_eq!(node.chain.height, before_height + 1);
         assert_eq!(node.stake_of(addr), Amount::ZERO, "a non-staking tx must never touch stake");
     }
 
@@ -7677,8 +7232,8 @@ mod staking_transaction_tests {
             "the verifier, which never called stake()/register_validator() itself, must independently converge on the identical stake"
         );
         assert_eq!(
-            verifier.state_root(),
-            producer.state_root(),
+            verifier.object_root(),
+            producer.object_root(),
             "state roots must also converge, proving stake_commitment genuinely participated in consensus"
         );
     }
@@ -7866,7 +7421,7 @@ mod delegated_staking_tests {
             "the verifier, which never called delegate_stake() itself, must independently converge on the identical delegation"
         );
         assert_eq!(verifier.total_backing(validator), producer.total_backing(validator));
-        assert_eq!(verifier.state_root(), producer.state_root());
+        assert_eq!(verifier.object_root(), producer.object_root());
     }
 
     #[test]
@@ -7895,7 +7450,7 @@ mod delegated_staking_tests {
 
         let mut verifier = open("cross-lane-verifier");
         verifier.fund(delegator, Amount::from_nano(1_000 + FEES));
-        let round_base = verifier.state_root().0 .0;
+        let round_base = verifier.object_root();
         let result = verifier.apply_foreign_lanes(round_base, &own_lane, std::slice::from_ref(&foreign_lane));
         assert!(result.is_err(), "the same delegator's delegation set by two lanes in one round must be rejected as a conflict");
     }
@@ -8003,7 +7558,7 @@ mod delegated_staking_tests {
     #[test]
     fn pa2_unregistered_platforms_fall_back_to_the_platform_blind_draw() {
         let node = open("pa2-fallback");
-        assert!(node.validator_platforms.is_empty(), "a fresh engine has no platform data");
+        assert!(node.chain.validator_platforms.is_empty(), "a fresh engine has no platform data");
         for i in 0..32u64 {
             let mut h = Hash256::ZERO.0;
             h[..8].copy_from_slice(&i.to_le_bytes());
@@ -8032,13 +7587,13 @@ mod delegated_staking_tests {
         let other = Address::from_bytes([42u8; 32]);
         for node in [&mut a, &mut b] {
             let _ = node.register_validator(self_addr, Amount::from_nano(1_000)); // unfunded: only the platform table matters here
-            node.validator_registry.insert(other);
+            node.chain.validator_registry.insert(other);
             // Heterogeneous platforms: self can verify Nitro, `other` only
             // Simulation. (Off-hardware register_validator detects
             // Simulation for everyone, so the Nitro entry is set directly —
             // the field is agreed state, not machine observation.)
-            node.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
-            node.validator_platforms.insert(other, aevor_core::tee::TeePlatform::Simulation);
+            node.chain.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
+            node.chain.validator_platforms.insert(other, aevor_core::tee::TeePlatform::Simulation);
             node.refresh_validator_topology();
         }
 
@@ -8068,13 +7623,13 @@ mod delegated_staking_tests {
             // self can be assigned a Nitro lane only if self is
             // Nitro-capable (it is), and the decision must equal the
             // independent recomputation from the same agreed data.
-            let mut validators: Vec<Address> = a.validator_registry.iter().copied().collect();
+            let mut validators: Vec<Address> = a.chain.validator_registry.iter().copied().collect();
             validators.sort_by_key(|x| x.0);
             let own_idx = validators.iter().position(|x| *x == self_addr).unwrap_or(0);
             let capable: Vec<usize> = validators
                 .iter()
                 .enumerate()
-                .filter(|(_, x)| a.validator_platforms.get(*x).is_some_and(|p| *p == aevor_core::tee::TeePlatform::AwsNitro))
+                .filter(|(_, x)| a.chain.validator_platforms.get(*x).is_some_and(|p| *p == aevor_core::tee::TeePlatform::AwsNitro))
                 .map(|(i, _)| i)
                 .collect();
             let expected = crate::sharding::quorum_for_lane_from_capable(
@@ -8094,7 +7649,7 @@ mod delegated_staking_tests {
         let _ = node.register_validator(self_addr, Amount::from_nano(1_000)); // unfunded: only the platform table matters here
         // Only Nitro in the registry: a Simulation-claimed lane has an
         // empty capable set.
-        node.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
+        node.chain.validator_platforms.insert(self_addr, aevor_core::tee::TeePlatform::AwsNitro);
         node.refresh_validator_topology();
 
         for i in 0..8u64 {
@@ -8199,7 +7754,7 @@ mod delegated_staking_tests {
         }
         a.set_attestation_key(Ed25519KeyPair::from_seed([84; 32]));
         b.set_attestation_key(Ed25519KeyPair::from_seed([85; 32]));
-        let base = a.state_root().0 .0;
+        let base = a.object_root();
         let la = lane(&mut a, 0, vec![transfer(&keys[0], who[1], 700, 1), transfer(&keys[0], third, 40, 2)]);
         let lb = lane(&mut b, 1, vec![transfer(&keys[1], who[0], 300, 1), transfer(&keys[1], third, 2, 2)]);
         a.apply_foreign_lanes(base, &la, std::slice::from_ref(&lb)).unwrap();
@@ -8263,7 +7818,7 @@ mod delegated_staking_tests {
             node.fund(from, Amount::from_nano(FEES));
         }
         producer.set_attestation_key(Ed25519KeyPair::from_seed([88; 32]));
-        let base = verifier.state_root().0 .0;
+        let base = verifier.object_root();
         let own = lane(&mut verifier, 0, Vec::new());
 
         let mut good = lane(&mut producer, 1, vec![transfer(&key, to, FEES + 1, 1), transfer(&key, to, 5, 2)]);
@@ -8298,7 +7853,7 @@ mod delegated_staking_tests {
         for (addr, nano) in funding {
             verifier.fund(*addr, Amount::from_nano(*nano));
         }
-        let round_base = verifier.state_root().0 .0;
+        let round_base = verifier.object_root();
         let (_, attestation, delta) = verifier.produce_attested_batch(Vec::new()).unwrap();
         let own = LaneBlock {
             lane_id: 0,
@@ -8417,7 +7972,7 @@ mod delegated_staking_tests {
         let (_, foreign_att, foreign_delta) = foreign_producer.produce_attested_batch(vec![foreign_tx]).unwrap();
         let foreign = LaneBlock { lane_id: 1, producer: foreign_att.producer, attestation: foreign_att, delta: foreign_delta };
 
-        let base = foreign_producer.state_root().0 .0;
+        let base = foreign_producer.object_root();
         let (verifier, _own_v, _base_v) = sh1c_verifier_with_own_lane("sh1c-ownconf-verifier", &[(delegator, 1_000 + FEES)]);
         let reports = verifier.verify_lane_verdicts(std::slice::from_ref(&foreign), base);
         assert!(
@@ -8535,7 +8090,7 @@ mod delegated_staking_tests {
         verifier.apply_attested_batch(&attestation, &delta).unwrap();
 
         assert_eq!(verifier.stake_of(addr), producer.stake_of(addr));
-        assert_eq!(verifier.state_root(), producer.state_root());
+        assert_eq!(verifier.object_root(), producer.object_root());
         // Both must now reject nonce 9 again — real convergence, not just a
         // one-sided effect.
         let mut producer2 = producer;
@@ -8566,7 +8121,7 @@ mod delegated_staking_tests {
 
         let mut verifier = open("nonce-cross-lane-verifier");
         verifier.fund(addr, Amount::from_nano(10_000 + FEES));
-        let round_base = verifier.state_root().0 .0;
+        let round_base = verifier.object_root();
         let result = verifier.apply_foreign_lanes(round_base, &own_lane, std::slice::from_ref(&foreign_lane));
         assert!(result.is_err(), "the same sender's nonce advanced by two lanes in one round must be rejected as a conflict");
     }
@@ -8687,7 +8242,7 @@ mod slashing_transaction_tests {
         let tx = slash_tx(&reporter, &genuine_equivocation_evidence(offender), 0);
         let (_, attestation, delta) = node.produce_attested_batch(vec![tx]).unwrap();
         assert_eq!(node.stake_of(address), Amount::from_nano(7_600));
-        assert_eq!(node.unbonding[0].1, Amount::from_nano(11_400));
+        assert_eq!(node.ledger.unbonding[&address][0].0, Amount::from_nano(11_400));
         let fee = attestation.settled_fees;
         assert_eq!(node.balance_of(reporter_address), Amount::from_nano(FEES - fee + 100));
         assert_eq!(delta.credits, vec![(BURN_ADDRESS, 900), (node.attestation_address(), fee)]);
@@ -8707,7 +8262,7 @@ mod slashing_transaction_tests {
         assert_eq!(other.balance_of(BURN_ADDRESS), Amount::from_nano(900));
         drop(other);
         let other = start();
-        assert_eq!((&other.unbonding, other.stake_of(address)), (&node.unbonding, node.stake_of(address)));
+        assert_eq!(other.ledger.record(&address), node.ledger.record(&address));
     }
 
     #[test]
@@ -8844,7 +8399,7 @@ mod slashing_transaction_tests {
             producer_resulting_stake,
             "the verifier, which never called submit_verified_slashing_evidence() itself, must independently converge on the identical post-slash stake"
         );
-        assert_eq!(verifier.state_root(), producer.state_root(), "state roots must also converge, proving the slash's stake effect genuinely participated in consensus");
+        assert_eq!(verifier.object_root(), producer.object_root(), "state roots must also converge, proving the slash's stake effect genuinely participated in consensus");
     }
 
     #[test]
@@ -9254,7 +8809,7 @@ mod event_pipeline_tests {
         let mut rx = bus.subscribe();
         let wallet = Ed25519KeyPair::from_seed([90u8; 32]);
         let tx = a_tx(&mut node, &wallet);
-        let before_height = node.height;
+        let before_height = node.chain.height;
         node.process_block(vec![tx]).unwrap();
         let event = rx.try_recv().expect("a BlockFinalized event must have been published");
         match event {
@@ -9792,20 +9347,20 @@ mod genesis_and_height_persistence_tests {
         {
             let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open must succeed");
-            assert_eq!(engine.height, 0, "height must genuinely start at 0 for a fresh chain");
+            assert_eq!(engine.chain.height, 0, "height must genuinely start at 0 for a fresh chain");
             // Advance height directly, exercising the exact same
             // persist_height() call path every real height increment uses.
-            engine.height += 1;
+            engine.chain.height += 1;
             engine.persist_height();
-            engine.height += 1;
+            engine.chain.height += 1;
             engine.persist_height();
-            assert_eq!(engine.height, 2);
+            assert_eq!(engine.chain.height, 2);
         } // engine dropped -- simulating a real process restart
 
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(
-            restarted.height,
+            restarted.chain.height,
             2,
             "height must genuinely reload from durable storage on restart, not reset to 0 -- this was the core bug: real chain progress was silently discarded on every restart"
         );
@@ -9868,7 +9423,7 @@ mod extended_engine_state_persistence_tests {
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(restarted.stake_of(owner), Amount::from_nano(500), "remaining stake must survive a restart");
-        assert_eq!(restarted.unbonding.len(), 1, "the pending unbonding entry must survive a restart, not silently vanish");
+        assert_eq!(restarted.ledger.unbonding.len(), 1, "the pending unbonding entry must survive a restart, not silently vanish");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9961,8 +9516,8 @@ mod extended_engine_state_persistence_tests {
         }
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
-        assert_eq!(restarted.min_validator_stake, Amount::from_nano(777), "an operator-configured minimum stake must survive a restart, not silently revert");
-        assert_eq!(restarted.unbonding_period_blocks, 42, "an operator-configured unbonding period must survive a restart");
+        assert_eq!(restarted.chain.min_validator_stake, Amount::from_nano(777), "an operator-configured minimum stake must survive a restart, not silently revert");
+        assert_eq!(restarted.chain.unbonding_period_blocks, 42, "an operator-configured unbonding period must survive a restart");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9983,12 +9538,12 @@ mod extended_engine_state_persistence_tests {
                 timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
             };
             engine.apply_slashing_evidence(&[evidence]);
-            assert_eq!(engine.slashing_history.records().len(), 1, "the evidence must have genuinely been recorded before the restart");
+            assert_eq!(engine.chain.slashing_history.records().len(), 1, "the evidence must have genuinely been recorded before the restart");
         }
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(
-            restarted.slashing_history.records().len(),
+            restarted.chain.slashing_history.records().len(),
             1,
             "the slashing record must survive a restart -- a restarted validator must not appear to have a clean history"
         );
@@ -10015,7 +9570,7 @@ mod extended_engine_state_persistence_tests {
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(
-            restarted.trust_roots.sgx_root_fingerprint,
+            restarted.chain.trust_roots.sgx_root_fingerprint,
             Some([0xCDu8; 32]),
             "an operator-configured trust root must survive a restart -- losing it would silently break TrustZone/Keystone verification until manually reconfigured again"
         );
@@ -10111,10 +9666,10 @@ mod block_production_solo_validator_tests {
             poll: std::time::Duration::from_millis(10),
             max_polls: 5,
         };
-        let before = engine.height;
+        let before = engine.chain.height;
         let outcome = network.run_round(&mut engine, &cfg, Vec::new());
         assert!(outcome.is_ok(), "a solo validator with expected_lanes == 1 must reach quorum immediately, not time out: {outcome:?}");
-        assert_eq!(engine.height, before + 1, "a genuinely converged round must advance height");
+        assert_eq!(engine.chain.height, before + 1, "a genuinely converged round must advance height");
     }
 }
 

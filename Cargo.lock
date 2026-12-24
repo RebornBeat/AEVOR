@@ -368,6 +368,7 @@ dependencies = [
  "aevor-tee",
  "bincode",
  "hex",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

@@ -23,6 +23,9 @@ const OBJECT_DOMAIN: &[u8] = b"object";
 /// record ever written, growing linearly with chain history).
 const META_DOMAIN: &[u8] = b"engine-meta";
 
+/// Domain for accounts, one record each.
+const ACCOUNT_DOMAIN: &[u8] = b"account";
+
 /// Build a storage key for an object ID.
 fn object_key(id: &ObjectId) -> StorageKey {
     StorageKey::in_domain(OBJECT_DOMAIN, &id.as_hash().0)
@@ -185,46 +188,90 @@ pub struct ObjectUpdateResult {
     pub new_hash: Hash256,
 }
 
+type Changes = std::collections::HashMap<Vec<u8>, Option<aevor_core::storage::StorageValue>>;
+
 /// Key-value object store backed by the configured `StorageBackend`.
 pub struct ObjectStore {
     backend: Box<dyn crate::backend::StorageBackend>,
-    /// Writes made during a trial, held in memory and never stored.
-    trial: Option<std::collections::HashMap<Vec<u8>, Option<aevor_core::storage::StorageValue>>>,
+    /// Units of work under way, the innermost last. What they write is held here
+    /// and reaches the backend together, or not at all.
+    units: Vec<Changes>,
 }
 
 impl ObjectStore {
     /// Create a new object store using the given backend.
     pub fn new(backend: Box<dyn crate::backend::StorageBackend>) -> Self {
-        Self { backend, trial: None }
+        Self { backend, units: Vec::new() }
     }
 
-    /// Start a trial: later reads see later writes, but nothing reaches the
-    /// backend until [`Self::end_trial`] discards them. Scans ignore trial
-    /// writes.
-    pub fn begin_trial(&mut self) {
-        self.trial = Some(std::collections::HashMap::new());
+    /// Start a unit of work: later reads see later writes, but nothing reaches
+    /// the backend before [`Self::commit`]. Units may lie within each other.
+    /// Scans show only what is stored.
+    pub fn begin(&mut self) {
+        self.units.push(Changes::new());
     }
 
-    /// Discard every write made since [`Self::begin_trial`].
-    pub fn end_trial(&mut self) {
-        self.trial = None;
+    /// Forget everything written since the last [`Self::begin`].
+    pub fn take_back(&mut self) {
+        self.units.pop();
+    }
+
+    /// End the innermost unit. The one around it takes over its writes; the
+    /// outermost writes them to the backend together and forces them to disk.
+    ///
+    /// # Errors
+    /// The backend refuses. Nothing was written and the unit is still under way.
+    pub fn commit(&mut self) -> StorageResult<()> {
+        let Some(changes) = self.units.pop() else { return Ok(()) };
+        if let Some(outer) = self.units.last_mut() {
+            outer.extend(changes);
+            return Ok(());
+        }
+        let batch = changes.iter().map(|(key, value)| (StorageKey(key.clone()), value.clone())).collect();
+        if let Err(error) = self.backend.write_batch(batch) {
+            self.units.push(changes);
+            return Err(error);
+        }
+        self.backend.flush()
     }
 
     fn read(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
-        match self.trial.as_ref().and_then(|t| t.get(&key.0)) {
+        match self.units.iter().rev().find_map(|unit| unit.get(&key.0)) {
             Some(written) => Ok(written.clone()),
             None => self.backend.get(key),
         }
     }
 
-    fn write(&mut self, key: StorageKey, value: aevor_core::storage::StorageValue) -> StorageResult<()> {
-        match &mut self.trial {
-            Some(trial) => {
-                trial.insert(key.0, Some(value));
-                Ok(())
-            }
-            None => self.backend.put(key, value),
+    fn write(&mut self, key: StorageKey, value: Option<aevor_core::storage::StorageValue>) -> StorageResult<()> {
+        match (self.units.last_mut(), value) {
+            (Some(unit), value) => drop(unit.insert(key.0, value)),
+            (None, Some(value)) => self.backend.put(key, value)?,
+            (None, None) => self.backend.delete(&key)?,
         }
+        Ok(())
+    }
+
+    /// Store an account, or remove it.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn put_account(&mut self, address: &Address, record: Option<&[u8]>) -> StorageResult<()> {
+        let value = record.map(|record| aevor_core::storage::StorageValue([&address.0, record].concat()));
+        self.write(StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
+    }
+
+    /// Every stored account with its record.
+    ///
+    /// # Errors
+    /// The backend cannot be read, or an account is damaged.
+    pub fn all_accounts(&self) -> StorageResult<Vec<(Address, Vec<u8>)>> {
+        let stored = self.backend.scan_prefix(&StorageKey::domain_tag(ACCOUNT_DOMAIN))?;
+        let split = |(_, value): (StorageKey, aevor_core::storage::StorageValue)| {
+            let (address, record) = value.0.split_first_chunk::<32>()?;
+            Some((Address(*address), record.to_vec()))
+        };
+        let damaged = || StorageError::SerializationError("a stored account is damaged".into());
+        stored.into_iter().map(|entry| split(entry).ok_or_else(damaged)).collect()
     }
 
     /// Retrieve an object by its identifier.
@@ -263,7 +310,7 @@ impl ObjectStore {
             .map_err(|e| StorageError::SerializationError(
                 format!("serialization failed for {id:?}: {e}")
             ))?;
-        self.write(key, aevor_core::storage::StorageValue::from_bytes(data))?;
+        self.write(key, Some(aevor_core::storage::StorageValue::from_bytes(data)))?;
         Ok(ObjectUpdateResult { id, new_version, new_hash })
     }
 
@@ -274,14 +321,7 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend delete operation fails.
     pub fn delete(&mut self, id: &ObjectId) -> StorageResult<()> {
-        let key = object_key(id);
-        match &mut self.trial {
-            Some(trial) => {
-                trial.insert(key.0, None);
-                Ok(())
-            }
-            None => self.backend.delete(&key),
-        }
+        self.write(object_key(id), None)
     }
 
     /// Enumerate every stored object record.
@@ -314,15 +354,15 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend write fails.
     pub fn put_meta(&mut self, purpose: &[u8], data: &[u8]) -> StorageResult<()> {
-        self.write(meta_key(purpose), aevor_core::storage::StorageValue::from_bytes(data.to_vec()))
+        self.write(meta_key(purpose), Some(aevor_core::storage::StorageValue::from_bytes(data.to_vec())))
     }
 
-    /// Force everything written so far to disk. Does nothing during a trial.
+    /// Force everything written so far to disk. Does nothing during a unit of work.
     ///
     /// # Errors
     /// Returns an error if the backend cannot.
     pub fn flush(&mut self) -> StorageResult<()> {
-        if self.trial.is_some() {
+        if !self.units.is_empty() {
             return Ok(());
         }
         self.backend.flush()
@@ -373,16 +413,33 @@ mod tests {
     }
 
     #[test]
-    fn a_trial_is_read_back_and_then_discarded() {
+    fn units_of_work_are_kept_whole_or_not_at_all() {
         let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
+        let get = |store: &ObjectStore, name: &[u8]| store.get_meta(name).unwrap();
+        let (alice, bob) = (Address([1; 32]), Address([2; 32]));
         store.put_meta(b"kept", b"1").unwrap();
-        store.begin_trial();
+        store.put_account(&bob, Some(b"bob")).unwrap();
+        store.begin();
         store.put_meta(b"kept", b"2").unwrap();
-        store.put_meta(b"new", b"3").unwrap();
-        assert_eq!(store.get_meta(b"kept").unwrap(), Some(b"2".to_vec()));
-        store.end_trial();
-        assert_eq!(store.get_meta(b"kept").unwrap(), Some(b"1".to_vec()));
-        assert_eq!(store.get_meta(b"new").unwrap(), None);
+        store.put_account(&alice, Some(b"alice")).unwrap();
+        store.put_account(&bob, None).unwrap();
+        store.begin();
+        store.put_meta(b"inner", b"3").unwrap();
+        store.take_back();
+        assert_eq!((get(&store, b"kept"), get(&store, b"inner")), (Some(b"2".to_vec()), None));
+        store.begin();
+        store.put_meta(b"inner", b"4").unwrap();
+        store.commit().unwrap();
+        // Nothing is stored before the outermost ends.
+        assert_eq!(store.all_accounts().unwrap(), [(bob, b"bob".to_vec())]);
+        assert_eq!(store.backend.get(&meta_key(b"kept")).unwrap().unwrap().0, b"1");
+        store.commit().unwrap();
+        assert_eq!(store.all_accounts().unwrap(), [(alice, b"alice".to_vec())]);
+        assert_eq!((get(&store, b"kept"), get(&store, b"inner")), (Some(b"2".to_vec()), Some(b"4".to_vec())));
+        store.begin();
+        store.put_account(&alice, None).unwrap();
+        store.take_back();
+        assert_eq!(store.all_accounts().unwrap().len(), 1);
     }
 
     #[test]
@@ -475,7 +532,7 @@ mod tests {
         let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
         store.put(&make_record(1)).unwrap();
         assert_eq!(store.all_records().unwrap().len(), 1);
-        store.write(object_key(&ObjectId(Hash256([2; 32]))), aevor_core::storage::StorageValue(vec![1, 2])).unwrap();
+        store.write(object_key(&ObjectId(Hash256([2; 32]))), Some(aevor_core::storage::StorageValue(vec![1, 2]))).unwrap();
         assert!(store.all_records().is_err());
     }
 }

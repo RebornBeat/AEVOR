@@ -1629,7 +1629,7 @@ mod tests {
         run(&mut nodes, 8);
 
         let look = |node: &Node, n| {
-            let proof = read_lock(&node.engine).prove_object(&id(n)).unwrap().unwrap();
+            let proof = read_lock(&node.engine).prove_object(&id(n)).unwrap();
             aevor_client::exec::object_in(&proof, id(n)).unwrap()
         };
         let (house, car) = (look(&nodes[0], 0), look(&nodes[0], 1));

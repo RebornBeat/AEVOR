@@ -72,7 +72,7 @@ pub struct LightClientProof {
 impl LightClientProof {
     /// Verify this proof against a trusted root hash.
     pub fn verify(&self, trusted_root: &Hash256) -> bool {
-        self.merkle_proof.verify_against(trusted_root, &self.merkle_proof.key, &self.header_hash.0)
+        self.merkle_proof.verify_against(trusted_root, self.merkle_proof.area, &self.merkle_proof.key, Some(&self.header_hash.0))
     }
 }
 
@@ -141,19 +141,14 @@ mod tests {
 
     #[test]
     fn a_header_is_proven_only_by_a_real_path_to_the_trusted_root() {
-        use aevor_core::storage::{merkle_leaf_hash, merkle_node_hash, MerkleRoot, StorageKey, StorageValue};
-        let key = StorageKey(vec![1]);
-        let root = merkle_node_hash(&merkle_leaf_hash(&key.0, &hash(9).0), &hash(3));
-        let good = LightClientProof {
-            header_hash: hash(9),
-            merkle_proof: MerkleProof {
-                key,
-                value: StorageValue(hash(9).0.to_vec()),
-                siblings: vec![hash(3)],
-                root: MerkleRoot(root),
-                is_inclusion: true,
-            },
-        };
+        use aevor_core::storage::{StateArea, StorageKey};
+        let mut state = aevor_storage::merkle::StateTree::new();
+        for n in 1..5 {
+            state.set(StateArea::Objects, &StorageKey(vec![n; 32]), Some(&hash(n).0)).unwrap();
+        }
+        let root = state.root().0;
+        let proof = state.prove(StateArea::Objects, &StorageKey(vec![3; 32]), Some(&hash(3).0)).unwrap();
+        let good = LightClientProof { header_hash: hash(3), merkle_proof: proof };
         assert!(good.verify(&root));
         assert!(!good.verify(&hash(5)), "another root");
         // A server that simply names the root the client trusts.
@@ -224,6 +219,9 @@ mod tests {
             siblings: vec![],
             root: aevor_core::storage::MerkleRoot::EMPTY,
             is_inclusion: false,
+            instead: None,
+            area: aevor_core::storage::StateArea::Objects,
+            other_area: hash(0),
         };
         let resp = MerkleVerifiedResponse { data: vec![42], proof, verified: true };
         assert!(resp.is_verified());

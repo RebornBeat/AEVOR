@@ -131,8 +131,7 @@ pub mod prelude {
         ParticipantBitmap,
     };
     pub use crate::merkle::{
-        MerkleTree, MerkleProof, MerkleRoot, SparseMerkleTree,
-        IncrementalMerkleTree,
+        MerkleTree, MerkleRoot, IncrementalMerkleTree,
     };
     pub use crate::account::{AccountId, AccountKeyRecord, MigrationError};
     pub use crate::post_quantum::{

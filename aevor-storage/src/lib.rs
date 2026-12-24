@@ -96,8 +96,7 @@ pub mod prelude {
         ObjectQuery, ObjectBatch, ObjectUpdateResult,
     };
     pub use crate::merkle::{
-        MerkleTree, MerkleNode, MerkleProof, MerkleRoot,
-        IncrementalMerkleTree, SparseMerkleTree, MerkleProver,
+        MerkleTree, MerkleProof, MerkleRoot, IncrementalMerkleTree, StateTree,
     };
     pub use crate::versioned::{
         VersionedState, StateVersion, VersionedObjectStore,

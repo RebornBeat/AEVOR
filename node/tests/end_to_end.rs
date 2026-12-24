@@ -14,7 +14,7 @@ use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_vm::bytecode::BytecodeCodec;
 use aevor_vm::instructions::Instruction::{Add, Div, Ld};
 
-use node::engine::{CommitteeMember, LaneBlock, MerkleBackend, NodeEngine, SignedTransaction};
+use node::engine::{CommitteeMember, LaneBlock, NodeEngine, SignedTransaction};
 
 /// A contract that everyone may write to, in every test node from the start: it
 /// stores its first argument at the key in the next four.
@@ -188,7 +188,7 @@ fn full_pipeline_wallet_to_finality() {
     assert_ne!(out.state_root, aevor_core::storage::MerkleRoot::EMPTY);
 
     // The written object is committed and provable against the state root.
-    let proof = node.prove_object(&obj(10)).unwrap().expect("proof exists");
+    let proof = node.prove_object(&obj(10)).unwrap();
     assert!(proof.is_inclusion);
     assert!(NodeEngine::verify_proof(&proof), "Merkle inclusion proof verifies");
 
@@ -226,7 +226,7 @@ fn bad_signature_is_dropped_before_execution() {
     assert_eq!(out.bad_signature, 1);
     assert_eq!(out.accepted, 0);
     // Nothing was committed.
-    assert!(!node.prove_object(&obj(10)).unwrap().unwrap().is_inclusion);
+    assert!(!node.prove_object(&obj(10)).unwrap().is_inclusion);
 
     let _ = std::fs::remove_file(dir.join("state.log"));
 }
@@ -261,7 +261,7 @@ fn failed_program_rejects_and_commits_no_state() {
     assert_eq!(out.accepted, 0);
     assert_eq!(out.rejected, 1);
     // Object 10 was never committed.
-    assert!(!node.prove_object(&obj(10)).unwrap().unwrap().is_inclusion);
+    assert!(!node.prove_object(&obj(10)).unwrap().is_inclusion);
 
     let _ = std::fs::remove_file(dir.join("state.log"));
 }
@@ -282,14 +282,14 @@ fn state_reconstructs_from_durable_log_on_restart() {
             .process_block(vec![signed_tx(&wallet, 1, &[], &[42], prog.clone())])
             .unwrap();
         assert_eq!(out.accepted, 1);
-        assert!(node.prove_object(&obj(42)).unwrap().unwrap().is_inclusion);
+        assert!(node.prove_object(&obj(42)).unwrap().is_inclusion);
         root_after_first = node.state_root();
     }
 
     // Reopen: state is reconstructed from the durable LogBackend.
     {
         let node = open_node(&dir);
-        let proof = node.prove_object(&obj(42)).unwrap().unwrap();
+        let proof = node.prove_object(&obj(42)).unwrap();
         assert!(proof.is_inclusion, "object 42 reconstructed from durable storage");
         assert!(NodeEngine::verify_proof(&proof), "reconstructed proof verifies");
         assert_eq!(
@@ -562,7 +562,7 @@ fn node_modes_apply_distinct_policies() {
     assert!(finality.bls_verified, "validator's BLS aggregate finality verifies");
 
     // --- Light node: verifies a proof against a trusted root, no engine ---
-    let proof = engine.prove_object(&obj(10)).unwrap().expect("object present");
+    let proof = engine.prove_object(&obj(10)).unwrap();
     let trusted_root = engine.state_root();
     let light = LightNode::new(Some("trusted-checkpoint".into()));
     assert!(light.verify_object(&proof, &trusted_root), "light node verified inclusion");
@@ -622,57 +622,20 @@ fn client_submits_and_queries_over_real_socket() {
 }
 
 #[test]
-fn sparse_merkle_backend_reproduces_state_and_proves_in_engine() {
-    // The engine, run with the SPARSE Merkle backend, must behave identically:
-    // a verifier reproduces the producer's root via attestation, and inclusion
-    // proofs verify. This proves the pluggable backend is correct end-to-end,
-    // not just as a standalone structure.
+fn the_engine_proves_what_is_there_and_what_is_not() {
+    use aevor_core::storage::{object_state_key, StateArea};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-
-    let dir_p = temp_dir("sparse-p");
-    let mut producer = NodeEngine::open_with_backend(
-        dir_p.to_path_buf(),
-        Address::from_bytes([1u8; 32]),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-        MerkleBackend::Sparse,
-    )
-    .expect("sparse node opens");
+    let mut node = open_node(&temp_dir("proofs"));
     let txs: Vec<_> = (0..40u8).map(|i| signed_tx(&wallet, i, &[], &[i], prog.clone())).collect();
-    genesis_fund(&mut producer);
-    let (outcome, attestation, delta) = producer.produce_attested_batch(txs).unwrap();
-    assert_eq!(outcome.accepted, 40);
-
-    let dir_v = temp_dir("sparse-v");
-    let mut verifier = NodeEngine::open_with_backend(
-        dir_v.to_path_buf(),
-        Address::from_bytes([1u8; 32]),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-        MerkleBackend::Sparse,
-    )
-    .expect("sparse verifier opens");
-    // C-37: the verifier must share the producer's pre-state (genesis_fund
-    // covers the sender) or conservation correctly rejects the batch.
-    genesis_fund(&mut verifier);
-    verifier.apply_attested_batch(&attestation, &delta).unwrap();
-    assert_eq!(
-        verifier.state_root(),
-        producer.state_root(),
-        "sparse-backend verifier reproduced the producer's root via attestation"
-    );
-
-    // An inclusion proof for a written object from the sparse-backed engine verifies.
-    let proof = producer
-        .prove_object(&obj(7))
-        .expect("prove ok")
-        .expect("object 7 is present");
-    assert!(NodeEngine::verify_proof(&proof), "sparse-backend proof verifies");
-    assert_eq!(proof.siblings.len(), 256, "sparse proof has full-depth path");
-
-    for d in [dir_p, dir_v] {
-        let _ = std::fs::remove_file(d.join("state.log"));
+    assert_eq!(node.produce_attested_batch(txs).unwrap().0.accepted, 40);
+    let root = node.state_root().0;
+    for n in 0..80 {
+        let proof = node.prove_object(&obj(n)).unwrap();
+        let value = (n < 40).then_some(&proof.value.0[..]);
+        assert!(proof.verify_against(&root, StateArea::Objects, &object_state_key(&obj(n)), value), "{n}");
+        assert!(NodeEngine::verify_proof(&proof));
+        assert!(proof.siblings.len() < 30, "a path is as long as the number of entries needs");
     }
 }
 
@@ -695,8 +658,8 @@ fn pou_verify_by_attestation_reproduces_state_without_reexecuting() {
     let mut verifier = open_node(&dir_v);
     verifier.apply_attested_batch(&attestation, &delta).unwrap();
     assert_eq!(
-        verifier.state_root(),
-        producer.state_root(),
+        verifier.object_root(),
+        producer.object_root(),
         "verifier reproduced the producer's state via attestation, without re-executing"
     );
 
@@ -1774,8 +1737,8 @@ fn apply_foreign_lanes_producer_flow_converges() {
     let mut v = attack_engine("afl-v", &senders);
     let out_v = v.apply_lane_round(lanes.clone()).unwrap();
 
-    // Both reach the identical authenticated state root.
-    assert_eq!(out_a.state_root.0 .0, out_v.state_root.0 .0, "producer and verifier converge");
+    // Both hold the same objects. (The base fee is moved by the live path only.)
+    assert_eq!(a.object_root(), v.object_root(), "producer and verifier converge");
     // And settled balances agree for every sender.
     for &s in &senders {
         assert_eq!(a.balance_of(s).as_nano(), v.balance_of(s).as_nano(), "settled balance agrees");
@@ -2324,7 +2287,7 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
     // The caller's observable object must genuinely hold the callee's own
     // return value (77), proven by reading it back through the real,
     // Merkle-proven state — not just that CallContract didn't error.
-    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist after a successful write");
+    let proof = node.prove_object(&observable).expect("prove_object must not error");
     assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof");
     assert_eq!(
         word_in(&proof), 77,
@@ -2536,7 +2499,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     assert_eq!(outcome.accepted, 1, "the call transaction must be genuinely accepted, not merely not-rejected: {outcome:?}");
     assert_eq!(outcome.insufficient_funds, 0, "the verifier's own funding must genuinely cover this transaction: {outcome:?}");
 
-    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error");
     assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof, not an exclusion proof for an object that was never written");
     assert_eq!(
         word_in(&proof), 66,
@@ -2588,7 +2551,7 @@ fn a_contract_takes_arguments_and_only_it_can_change_its_storage() {
         aevor_crypto::agility::sign_transaction(send(&user, nonce, &[code], &[slot], call), &user)
     };
     let total = |node: &NodeEngine| {
-        let proof = node.prove_object(&slot).unwrap().unwrap();
+        let proof = node.prove_object(&slot).unwrap();
         assert!(proof.is_inclusion);
         word_in(&proof)
     };
@@ -2678,7 +2641,7 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
     let (outcome2, _a, _d) = node.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
     assert_eq!(outcome2.rejected, 0);
 
-    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = node.prove_object(&observable).expect("prove_object must not error");
     assert!(proof.is_inclusion);
     assert_eq!(
         word_in(&proof), 22,
@@ -2745,7 +2708,7 @@ fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
     );
     let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &real_owner_wallet);
     node.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
-    let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = node.prove_object(&observable).expect("prove_object must not error");
     assert_eq!(word_in(&proof), 11, "the contract must still run its ORIGINAL bytecode (11) -- the attacker's rejected upgrade must not have touched it at all");
 }
 
@@ -2825,7 +2788,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     );
     let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
     verifier.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
-    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error");
     assert_eq!(word_in(&proof), 200, "the upgraded bytecode (200) must genuinely run, proving the upgrade took effect through the real cross-validator path");
 }
 
@@ -2883,7 +2846,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     let read_tx = aevor_crypto::agility::sign_transaction(read_tx, &wallet);
     verifier.produce_attested_batch(vec![read_tx]).expect("verifier's own read batch must apply");
 
-    let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = verifier.prove_object(&observable).expect("prove_object must not error");
     assert_eq!(
         word_in(&proof), 42,
         "a regular object written by one validator must be genuinely readable by another that only applied its attestation -- if this reads back 0, self.executor never received the object, only self.state did (the same bug class as §17.182, but for regular objects)"
@@ -2964,7 +2927,7 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
     let (read_outcome, _a, _d) = shard1_engine.produce_attested_batch(vec![read_tx]).expect("shard 1's own read-back batch must apply");
     assert_eq!(read_outcome.rejected, 0, "shard 1 must genuinely be able to read the object it owns from the cross-shard delta: {read_outcome:?}");
 
-    let proof = shard1_engine.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
+    let proof = shard1_engine.prove_object(&observable).expect("prove_object must not error");
     assert_eq!(
         word_in(&proof), 222,
         "shard 1 must genuinely read back its own real value (222) from the cross-shard delta shard 0 shipped -- not 0, which would mean only self.state received it, not shard 1's own executor"

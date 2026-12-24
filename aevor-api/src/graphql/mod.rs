@@ -252,27 +252,17 @@ mod tests {
             })
         }
         fn query_object(&self, id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
-            if self.verifying {
-                let key = vec![1u8];
-                let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello-graphql".to_vec());
-                let value = object.to_state();
-                let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
-                Ok(Some(MerkleProof {
-                    key: StorageKey(key),
-                    value: StorageValue(value),
-                    siblings: vec![],
-                    root: MerkleRoot(root),
-                    is_inclusion: true,
-                }))
-            } else {
-                Ok(Some(MerkleProof {
-                    key: StorageKey(vec![1]),
-                    value: StorageValue(b"forged".to_vec()),
-                    siblings: vec![Hash256([0xAA; 32])],
-                    root: MerkleRoot(Hash256([0xBB; 32])),
-                    is_inclusion: true,
-                }))
+            // A real proof from a state that holds just this object. A dishonest
+            // node sends another value with it.
+            let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello-graphql".to_vec()).to_state();
+            let key = aevor_core::storage::object_state_key(&id);
+            let mut state = aevor_storage::merkle::StateTree::new();
+            state.set(aevor_core::storage::StateArea::Objects, &key, Some(&object)).unwrap();
+            let mut proof = state.prove(aevor_core::storage::StateArea::Objects, &key, Some(&object)).unwrap();
+            if !self.verifying {
+                proof.value.0.push(0);
             }
+            Ok(Some(proof))
         }
     }
 

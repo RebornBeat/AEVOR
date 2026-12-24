@@ -29,7 +29,7 @@ use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_vm::bytecode::BytecodeCodec;
 use aevor_vm::instructions::Instruction::{Add, Ld};
 
-use node::engine::{CommitteeMember, MerkleBackend, NodeEngine};
+use node::engine::{CommitteeMember, NodeEngine};
 
 /// A distinct object id for each index (supports large batches, unlike a u8).
 fn obj_n(n: u32) -> ObjectId {
@@ -256,7 +256,7 @@ fn bench_state_proof_latency() {
         let start = Instant::now();
         for &i in &samples {
             let proof = engine.prove_object(&obj_n(i)).expect("prove ok");
-            assert!(proof.is_some(), "object present");
+            assert!(proof.is_inclusion, "object present");
         }
         let elapsed = start.elapsed();
         let per = elapsed.as_secs_f64() * 1000.0 / samples.len() as f64;
@@ -478,53 +478,6 @@ fn bench_pou_reexecute_vs_verify() {
     println!("  In PoW/PoS ALL nodes pay 're-execute'; that is the bound PoU removes.");
 }
 
-/// Sparse Merkle tree: single-operation cost vs tree size. Insert, prove, and
-/// verify are each O(depth) = O(256) — CONSTANT regardless of how many keys are
-/// already present. This is the O(log n)-interior property (contrast the
-/// sorted-leaf prover, whose per-proof rebuild is O(n)).
-#[test]
-#[ignore = "benchmark; run with --ignored --nocapture --release"]
-fn bench_sparse_merkle_scaling() {
-    use aevor_core::storage::{StorageKey, StorageValue};
-    use aevor_crypto::merkle::SparseMerkleTree;
-
-    println!("\n=== Sparse Merkle tree: single-op cost vs tree size (O(depth), flat) ===");
-    println!("(insert / prove / verify are O(256) — independent of the number of keys)\n");
-
-    let checkpoints = [1_000usize, 10_000, 100_000];
-    let max = *checkpoints.iter().max().unwrap();
-    let mut tree = SparseMerkleTree::new();
-    let mut ci = 0;
-    for i in 0..max {
-        tree.insert(
-            &StorageKey(format!("key-{i}").into_bytes()),
-            StorageValue(format!("val-{i}").into_bytes()),
-        );
-        if ci < checkpoints.len() && i + 1 == checkpoints[ci] {
-            let n = checkpoints[ci];
-            let probe = StorageKey(format!("probe-{n}").into_bytes());
-
-            let t_ins = Instant::now();
-            tree.insert(&probe, StorageValue(b"probe".to_vec()));
-            let ins_us = t_ins.elapsed().as_secs_f64() * 1e6;
-
-            let t_pf = Instant::now();
-            let proof = tree.prove(&probe).unwrap();
-            let pf_us = t_pf.elapsed().as_secs_f64() * 1e6;
-
-            let t_vf = Instant::now();
-            let ok = SparseMerkleTree::verify(&proof);
-            let vf_us = t_vf.elapsed().as_secs_f64() * 1e6;
-            assert!(ok);
-
-            println!("  n={n:>7}:  insert {ins_us:>7.1} us  |  prove {pf_us:>7.1} us  |  verify {vf_us:>7.1} us");
-            ci += 1;
-        }
-    }
-    println!("\n  Flat in n: each op is O(depth). This is the O(log n) interior-update structure");
-    println!("  for incremental + proof-heavy workloads (the sorted-leaf prover is O(n) per proof).");
-}
-
 /// COMBINED PoU scaling benchmark — the pieces measured together, not in
 /// isolation, to find the true throughput and how it scales as validators
 /// expand across dual-DAG lanes.
@@ -616,38 +569,17 @@ fn bench_combined_pou_scaling() {
     println!("  attestation-verified by someone and finality is O(1)-aggregated across all N.");
 }
 
-fn open_engine_backend(dir: &std::path::Path, backend: MerkleBackend) -> NodeEngine {
-    let mut e = NodeEngine::open_with_backend(
-        dir.to_path_buf(),
-        Address::from_bytes([1u8; 32]),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-        backend,
-    )
-    .expect("node opens");
-    bench_fund(&mut e);
-    e
-}
-
-/// FULL MATRIX — the sorted-vs-sparse Merkle backend measured in the REAL engine
-/// paths (re-execute, verify-attest, proof generation) across batch sizes. This
-/// replaces the earlier analysis of sparse-vs-sorted with actual numbers: sorted
-/// wins batch commit (O(n) once), sparse wins proof generation (O(depth) vs O(n)).
+/// Re-executing, checking by attestation, and proving, for growing batches.
 #[test]
 #[ignore = "benchmark; run with --ignored --nocapture --release"]
 fn bench_full_matrix() {
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    println!("\n=== FULL MATRIX: Merkle backend x batch x mode (real engine, measured) ===");
-    println!("  backend | batch | re-execute tx/s | verify-attest tx/s | proof-gen us");
-    for backend in [MerkleBackend::Sorted, MerkleBackend::Sparse] {
-        let name = match backend {
-            MerkleBackend::Sorted => "sorted",
-            MerkleBackend::Sparse => "sparse",
-        };
+    println!("\n=== batch x mode (real engine, measured) ===");
+    println!("  batch | re-execute tx/s | verify-attest tx/s | proof-gen us");
         for &b in &[1_000u32, 5_000, 10_000, 25_000, 50_000] {
             // Re-execute path (full VM), on this backend.
             let dre = bench_dir("fm-re");
-            let mut re = open_engine_backend(&dre, backend);
+            let mut re = open_engine(&dre);
             let t = Instant::now();
             re.process_block(disjoint_batch(&wallet, b)).unwrap();
             let re_tps = f64::from(b) / t.elapsed().as_secs_f64();
@@ -659,25 +591,21 @@ fn bench_full_matrix() {
 
             // Verify-attest path (no VM), on this backend.
             let dprod = bench_dir("fm-prod");
-            let mut prod = open_engine_backend(&dprod, backend);
+            let mut prod = open_engine(&dprod);
             let (_, att, delta) =
                 prod.produce_attested_batch(disjoint_batch(&wallet, b)).unwrap();
             let dvf = bench_dir("fm-vf");
-            let mut vf = open_engine_backend(&dvf, backend);
+            let mut vf = open_engine(&dvf);
             let t = Instant::now();
             vf.apply_attested_batch(&att, &delta).unwrap();
             let vf_tps = f64::from(b) / t.elapsed().as_secs_f64();
 
-            println!("  {name:>7} | {b:>6} | {re_tps:>15.0} | {vf_tps:>18.0} | {proof_us:>10.1}");
+            println!("  {b:>6} | {re_tps:>15.0} | {vf_tps:>18.0} | {proof_us:>10.1}");
             for d in [dre, dprod, dvf] {
                 let _ = std::fs::remove_file(d.join("state.log"));
             }
         }
-    }
-    println!("\n  -> sorted wins the batch commit (single O(n) rebuild); sparse wins proof");
-    println!("     generation (O(depth) vs O(n) rebuild). Right structure per workload.");
 }
-
 
 /// F-A1 verification: a verifier applying N concurrently-produced lanes per
 /// round (the macro-DAG multi-lane path). Aggregate work per round = N × per-lane.

@@ -395,7 +395,7 @@ impl NodeServer {
     fn process_read(engine: &NodeEngine, request: &NodeRequest) -> Option<NodeResponse> {
         match request {
             NodeRequest::Query(id) => Some(match engine.prove_object(id) {
-                Ok(Some(proof)) if proof.is_inclusion => NodeResponse::Query(Some(proof)),
+                Ok(proof) if proof.is_inclusion => NodeResponse::Query(Some(proof)),
                 Ok(_) => NodeResponse::Query(None),
                 Err(e) => NodeResponse::Error(e.to_string()),
             }),

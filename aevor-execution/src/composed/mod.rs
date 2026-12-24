@@ -318,14 +318,40 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata read failed: {e}")))
     }
 
-    /// Keep later writes in memory only, until [`Self::end_trial`].
-    pub fn begin_trial(&mut self) {
-        self.store.begin_trial();
+    /// Start a unit of work; see [`ObjectStore::begin`].
+    pub fn begin(&mut self) {
+        self.store.begin();
     }
 
-    /// Discard the writes of a trial.
-    pub fn end_trial(&mut self) {
-        self.store.end_trial();
+    /// Forget the innermost unit of work.
+    pub fn take_back(&mut self) {
+        self.store.take_back();
+    }
+
+    /// End the innermost unit of work; the outermost is then on disk.
+    ///
+    /// # Errors
+    /// The disk refuses; nothing of the unit was stored.
+    pub fn commit(&mut self) -> crate::ExecutionResult<()> {
+        self.store.commit().map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// Store an account, or remove it.
+    ///
+    /// # Errors
+    /// The disk refuses.
+    pub fn put_account(&mut self, address: &Address, record: Option<&[u8]>) -> crate::ExecutionResult<()> {
+        self.store
+            .put_account(address, record)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// Every stored account with its record.
+    ///
+    /// # Errors
+    /// Reading fails or an account is damaged.
+    pub fn accounts(&self) -> crate::ExecutionResult<Vec<(Address, Vec<u8>)>> {
+        self.store.all_accounts().map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))
     }
 
     /// Committed objects, for rebuilding the state tree.
