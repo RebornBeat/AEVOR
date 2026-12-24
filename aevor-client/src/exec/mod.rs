@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use aevor_core::primitives::{Address, Amount, ChainId, GasPrice, Nonce, ObjectId, TransactionHash};
 use aevor_core::storage::MerkleProof;
 use aevor_core::transaction::{SignedTransaction, Transaction, TransactionOutcome, TransactionType};
-use aevor_crypto::agility::{sign_transaction, Signer};
+use aevor_crypto::agility::{sign_transaction, sign_without_program, Signer};
 
 use crate::verification::MerkleVerifier;
 use crate::{ClientError, ClientResult};
@@ -175,7 +175,11 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
         tx.chain_id = self.chain;
         tx.max_gas_price = self.max_gas_price;
         self.nonce += 1;
-        let signed = sign_transaction(tx, &self.wallet);
+        let signed = if tx.tx_type == TransactionType::Call {
+            sign_transaction(tx, &self.wallet)
+        } else {
+            sign_without_program(tx, &self.wallet)
+        };
         self.connection.submit_transaction(&signed)
     }
 

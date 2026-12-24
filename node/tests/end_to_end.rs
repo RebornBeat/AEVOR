@@ -710,7 +710,7 @@ fn multi_lane_round_deterministic_ordering_consistent_state() {
         // overwrite.
         let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
         let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
         let txs: Vec<_> = (0..10u8)
             .map(|i| signed_tx(&sender_wallet, i, &[], &[obj_base + i], prog.to_vec()))
             .collect();
@@ -743,7 +743,7 @@ fn multi_lane_round_deterministic_ordering_consistent_state() {
         .collect();
     let fund_on = |node: &mut NodeEngine, senders: &[_]| {
         for s in senders {
-            assert!(node.fund(*s, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+            assert!(node.fund(*s, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
         }
     };
 
@@ -831,7 +831,7 @@ fn sharded_verification_bounded_slice_full_coverage() {
         eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
         let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
         let txs: Vec<_> = (0..4u8)
             .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
             .collect();
@@ -900,7 +900,7 @@ fn sharded_verification_bounded_slice_full_coverage() {
             let w = Ed25519KeyPair::from_seed([(i as u8).wrapping_add(1); 32]);
             assert!(node.fund(
                 aevor_crypto::agility::derive_address(&w.public_key_multi()),
-                aevor_core::primitives::Amount::from_nano(1_000_000_000)
+                aevor_core::primitives::Amount::from_nano(10_000_000_000_000)
             ));
         }
         let out = node
@@ -952,7 +952,7 @@ fn corruption_detection_produces_slashing_evidence() {
         eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
         let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
         let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
         let txs: Vec<_> = (0..4u8)
             .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
             .collect();
@@ -1275,7 +1275,7 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
     // sender is now genuinely derived from the signing key, not a shared
     // zero placeholder) with a known, modest amount.
     let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
-    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000); // 1 AVR
+    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
     node.fund(ed_addr, start);
     assert_eq!(node.balance_of(ed_addr).as_nano(), start.as_nano());
 
@@ -1356,7 +1356,7 @@ fn independent_nodes_settle_identically_same_rules_same_result() {
             SecurityLevel::Minimal,
         )
         .unwrap();
-        assert!(n.fund(ed_addr, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(n.fund(ed_addr, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
         n
     };
     let mut a = mk();
@@ -1431,7 +1431,7 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
     use node::engine::LaneBlock;
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
+    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
     let sender_a_wallet = Ed25519KeyPair::from_seed([0xAA; 32]);
 
     let sender_a = aevor_crypto::agility::derive_address(&sender_a_wallet.public_key_multi());
@@ -1496,7 +1496,7 @@ fn multi_node_round_over_transport_converges_with_settlement() {
     use node::subnet::SubnetPolicy;
     use node::transport::{InMemoryNet, NetworkMessage, Transport};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000);
+    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
     let sender_wallets = [Ed25519KeyPair::from_seed([0xA1; 32]), Ed25519KeyPair::from_seed([0xA2; 32]), Ed25519KeyPair::from_seed([0xA3; 32])];
 
     let senders: Vec<Address> = sender_wallets.iter()
@@ -1558,7 +1558,7 @@ fn multi_node_round_over_transport_converges_with_settlement() {
 
 fn attack_engine(tag: &str, funded: &[Address]) -> NodeEngine {
     use node::subnet::SubnetPolicy;
-    let start = aevor_core::primitives::Amount::from_nano(1_000_000_000_000);
+    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
     let mut e = NodeEngine::open_on_subnet(
         temp_dir(tag),
         Address::from_bytes([1u8; 32]),
@@ -2244,7 +2244,7 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([201u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     // 1. Deploy a callee that just returns 77 — a value distinct from
     // anything the caller itself pushes, so a passing test proves the
@@ -2318,7 +2318,7 @@ fn calling_an_undeclared_contract_through_the_real_node_is_rejected_not_silently
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     let callee_bytecode = BytecodeCodec::encode(&[Ld(99)]);
     let deploy_nonce = 1u64;
@@ -2371,7 +2371,7 @@ fn a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node() {
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([203u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     // Deploy B, which itself calls C — a genuine 2-hop cross-contract chain,
     // each contract independently deployed and looked up by its own real,
@@ -2449,7 +2449,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([210u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     let callee_bytecode = BytecodeCodec::encode(&[Ld(66)]);
     let deploy_nonce = 1u64;
@@ -2482,7 +2482,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     // observable object never existed — not a bug in the contract-code
     // sync fix itself, a test-ordering mistake.
     assert!(
-        verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)),
+        verifier.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)),
         "fund() must succeed before any batch has been applied"
     );
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
@@ -2535,7 +2535,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
 fn a_contract_takes_arguments_and_only_it_can_change_its_storage() {
     use aevor_vm::abi::{encode_call, Value};
     use aevor_vm::instructions::Instruction::{Add, Arg, ObjWrite, SlotRead, SlotWrite};
-    let money = aevor_core::primitives::Amount::from_nano(1_000_000_000);
+    let money = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
     let (user, outsider) = (Ed25519KeyPair::from_seed([211u8; 32]), Ed25519KeyPair::from_seed([212u8; 32]));
     let address_of = |w: &Ed25519KeyPair| aevor_crypto::agility::derive_address(&w.public_key_multi());
     let mut first = open_node(&temp_dir("abi-first"));
@@ -2611,7 +2611,7 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
     let mut node = open_node(&dir);
     let wallet = Ed25519KeyPair::from_seed([220u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    node.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2682,10 +2682,10 @@ fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
     let mut node = open_node(&dir);
     let real_owner_wallet = Ed25519KeyPair::from_seed([221u8; 32]);
     let real_owner = aevor_crypto::agility::derive_address(&real_owner_wallet.public_key_multi());
-    node.fund(real_owner, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(real_owner, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
     let attacker_wallet = Ed25519KeyPair::from_seed([222u8; 32]);
     let attacker = aevor_crypto::agility::derive_address(&attacker_wallet.public_key_multi());
-    node.fund(attacker, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    node.fund(attacker, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2759,7 +2759,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([223u8; 32]);
     let owner = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    producer.fund(owner, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     let deploy_nonce = 1u64;
     let mut deploy_tx = aevor_core::transaction::Transaction::new_simple(
@@ -2777,7 +2777,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     // A completely separate, fresh verifier -- never ran the Deploy itself.
     let verifier_dir = temp_dir("upgrade-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
-    assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(1_000_000_000)), "fund must succeed before any batch has been applied");
+    assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)), "fund must succeed before any batch has been applied");
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
 
     // The REAL owner now submits a genuine upgrade -- to the VERIFIER,
@@ -2839,7 +2839,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     let mut producer = open_node(&producer_dir);
     let wallet = Ed25519KeyPair::from_seed([230u8; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    producer.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000));
+    producer.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000));
 
     // Producer writes a regular data object (42) via a plain ObjWrite --
     // nothing to do with Deploy/contract code at all.
@@ -2863,7 +2863,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     // A completely separate, fresh verifier -- never ran this write itself.
     let verifier_dir = temp_dir("regular-object-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
-    assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+    assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
     verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
 
     // The verifier now submits ITS OWN transaction that reads that same
@@ -3001,7 +3001,7 @@ fn make_test_lane(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
     eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
     let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
     let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-    assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+    assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
     let txs: Vec<_> = (0..4u8).map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec())).collect();
     let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
     let _ = std::fs::remove_file(dir.join("state.log"));
@@ -3012,7 +3012,7 @@ fn fund_lane_senders(node: &mut NodeEngine, count: u32) {
     for i in 0..count {
         let w = Ed25519KeyPair::from_seed([(i as u8).wrapping_add(1); 32]);
         let addr = aevor_crypto::agility::derive_address(&w.public_key_multi());
-        assert!(node.fund(addr, aevor_core::primitives::Amount::from_nano(1_000_000_000)));
+        assert!(node.fund(addr, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
     }
 }
 

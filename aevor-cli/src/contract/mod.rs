@@ -196,7 +196,7 @@ fn build_upgrade_transaction(
 ) -> aevor_core::transaction::SignedTransaction {
     let mut tx = build_invoke_transaction(chain, max_gas_price, wallet, payload, &[], &[]).transaction;
     tx.tx_type = aevor_core::transaction::TransactionType::Upgrade;
-    aevor_crypto::agility::sign_transaction(tx, wallet)
+    aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
 /// Sign and submit `payload`, declaring the contract's code and the given
@@ -255,7 +255,7 @@ fn build_deploy_transaction(
     tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
     tx.chain_id = chain;
     tx.max_gas_price = max_gas_price;
-    (aevor_crypto::agility::sign_transaction(tx, wallet), nonce)
+    (aevor_crypto::agility::sign_without_program(tx, wallet), nonce)
 }
 
 /// Build the signed, plain (non-`Deploy`/`Upgrade`) transaction

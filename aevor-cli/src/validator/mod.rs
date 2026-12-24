@@ -370,7 +370,7 @@ fn build_staking_transaction(
     tx.tx_type = kind;
     tx.chain_id = chain;
     tx.value = aevor_core::primitives::Amount::from_nano(amount_nano);
-    aevor_crypto::agility::sign_transaction(tx, wallet)
+    aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
 /// A network-wide staking transaction's real, non-`Serialize`-derived output
@@ -458,7 +458,7 @@ fn build_slash_transaction(
     );
     tx.tx_type = aevor_core::transaction::TransactionType::Slash;
     tx.chain_id = chain;
-    Ok(aevor_crypto::agility::sign_transaction(tx, reporter))
+    Ok(aevor_crypto::agility::sign_without_program(tx, reporter))
 }
 
 /// Submit slashing evidence as a real, gossiped transaction (§17.165)

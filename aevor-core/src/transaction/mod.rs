@@ -293,6 +293,15 @@ pub struct SignedTransaction {
 }
 
 impl SignedTransaction {
+    /// Gas every transaction pays for its size alone, whatever it does. For
+    /// one that runs no program this is all it uses.
+    #[must_use]
+    pub fn basic_gas(&self) -> u64 {
+        use crate::economics::{intrinsic_gas, DEFAULT_GAS_PER_BYTE, DEFAULT_INTRINSIC_TX_GAS};
+        let size = bincode::serialized_size(self).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+        intrinsic_gas(size, DEFAULT_INTRINSIC_TX_GAS, DEFAULT_GAS_PER_BYTE)
+    }
+
     /// The transaction's unique hash.
     pub fn hash(&self) -> TransactionHash {
         self.transaction.hash

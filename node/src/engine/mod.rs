@@ -23,7 +23,7 @@ use aevor_consensus::slashing::{
 };
 use aevor_core::block::BlockAttestation;
 use aevor_core::consensus::{ConsensusTimestamp, SecurityLevel};
-use aevor_core::economics::{intrinsic_gas, FeePolicy, DEFAULT_GAS_PER_BYTE, DEFAULT_INTRINSIC_TX_GAS};
+use aevor_core::economics::FeePolicy;
 use aevor_core::primitives::{
     Address, Amount, BlockHash, GasAmount, GasPrice, Hash256, ObjectId, Signature, ValidatorWeight,
 };
@@ -945,14 +945,14 @@ struct Direct {
     credits: Vec<(Address, u128)>,
 }
 
-/// Transactions let into a lane. Each has paid its basic fee.
+/// Transactions let into a lane. All that each may cost has been taken from its
+/// sender's balance; [`NodeEngine::settle_and_advance`] gives back the rest.
 #[derive(Default)]
 struct Admitted {
     txs: Vec<SignedTransaction>,
-    payers: std::collections::BTreeSet<Address>,
+    set_aside: std::collections::BTreeMap<Address, u128>,
     /// Highest nonce used per sender.
     nonces: std::collections::BTreeMap<Address, u64>,
-    basic_gas: u64,
     insufficient_funds: usize,
 }
 
@@ -1097,7 +1097,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 16; // 16: strict signatures everywhere
+pub const PROTOCOL_RULES_VERSION: u32 = 17; // 17: the signed gas limit is set aside at the highest signed price
 
 /// Where slashed stake goes. No key can produce this address, so what it holds
 /// is out of circulation, and anyone can see how much that is.
@@ -3904,18 +3904,10 @@ impl NodeEngine {
         .unwrap_or(u64::MAX)
     }
 
-    /// The intrinsic (size/bloat) gas of a signed transaction — larger
-    /// transactions (e.g. post-quantum-signed) cost more, pricing in the storage
-    /// and bandwidth they impose.
-    fn tx_intrinsic_gas(tx: &SignedTransaction) -> u64 {
-        let size = bincode::serialize(tx).map_or(0, |b| b.len());
-        intrinsic_gas(size, DEFAULT_INTRINSIC_TX_GAS, DEFAULT_GAS_PER_BYTE)
-    }
-
     /// What a transaction pays just to be let in.
     #[cfg(test)]
     pub(crate) fn basic_fee(&self, tx: &SignedTransaction) -> u128 {
-        u128::from(Self::tx_intrinsic_gas(tx)) * u128::from(self.current_base_fee())
+        u128::from(tx.basic_gas()) * u128::from(self.current_base_fee())
     }
 
     /// Move the base fee after a block that used `gas`. Use beyond the block
@@ -4025,17 +4017,27 @@ impl NodeEngine {
         if body.value != Amount::ZERO && !matches!(body.tx_type, Type::Transfer | Type::Stake | Type::Unstake) {
             return Some("a contract cannot receive money yet");
         }
-        if body.gas_limit.0 < Self::tx_intrinsic_gas(tx) {
+        if body.gas_limit.0 < tx.basic_gas() {
             return Some("its gas limit does not cover its size");
         }
         self.costs_too_much(tx).then_some("the fee is above its highest price")
     }
 
-    /// Let transactions into a lane. Each pays its basic fee now, whatever its
-    /// type and whether or not it then succeeds. One that is refused or cannot
-    /// pay is left out: it costs nothing and does not use up its nonce.
+    /// The most a transaction can cost: the gas limit and highest price its
+    /// sender signed (`29` §5.1). Without a highest price, today's applies.
+    fn most_it_can_cost(&self, tx: &SignedTransaction) -> Amount {
+        let price = match (self.current_base_fee(), tx.transaction.max_gas_price.0) {
+            (0, _) => 0,
+            (now, 0) => now,
+            (_, highest) => highest,
+        };
+        Amount::from_nano(u128::from(tx.transaction.gas_limit.0) * u128::from(price))
+    }
+
+    /// Let transactions into a lane and set aside what each may cost, before
+    /// anything runs. One that is refused or cannot cover that is left out: it
+    /// costs nothing and does not use up its nonce.
     fn admit(&mut self, txs: Vec<SignedTransaction>, check_nonces: bool) -> Admitted {
-        let price = u128::from(self.current_base_fee());
         let mut admitted = Admitted::default();
         for tx in txs {
             let sender = tx.sender();
@@ -4044,56 +4046,25 @@ impl NodeEngine {
             if (check_nonces && last.is_some_and(|last| nonce <= *last)) || self.refusal(&tx).is_some() {
                 continue;
             }
-            let basic = Self::tx_intrinsic_gas(&tx);
-            if price > 0 {
-                let fee = Amount::from_nano(u128::from(basic).saturating_mul(price));
-                let Some(left) = self.balance_of(sender).checked_sub(fee) else {
+            let cost = self.most_it_can_cost(&tx);
+            if cost > Amount::ZERO {
+                let Some(left) = self.balance_of(sender).checked_sub(cost) else {
                     admitted.insufficient_funds += 1;
                     continue;
                 };
                 self.balances.insert(sender, left);
-                admitted.payers.insert(sender);
+                *admitted.set_aside.entry(sender).or_default() += cost.0;
             }
             if check_nonces {
                 admitted.nonces.insert(sender, nonce);
             }
-            admitted.basic_gas = admitted.basic_gas.saturating_add(basic);
             admitted.txs.push(tx);
         }
         self.tx_nonces.extend(admitted.nonces.iter().map(|(a, n)| (*a, *n)));
-        if !admitted.payers.is_empty() {
-            Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
-        }
         if !admitted.nonces.is_empty() {
             Self::persist_state_blob(&mut self.executor, b"tx_nonces", &self.tx_nonces);
         }
         admitted
-    }
-
-    /// How much gas each program may use: what its sender signed (less the
-    /// basic part, already paid), at most this node's limit, and no more than
-    /// the sender can pay. A sender's money is shared evenly among its programs
-    /// of the batch, so that the first does not leave nothing for the others.
-    fn program_gas_limits(&self, txs: &[SignedTransaction]) -> Vec<GasAmount> {
-        let price = u128::from(self.current_base_fee());
-        // Per sender: programs still to come, and gas it can pay for.
-        let mut budget: std::collections::HashMap<Address, (u128, u128)> = std::collections::HashMap::new();
-        for tx in txs.iter().filter(|tx| price > 0 && !tx.transaction.payload.is_empty()) {
-            let sender = tx.sender();
-            budget.entry(sender).or_insert_with(|| (0, self.balance_of(sender).0 / price)).0 += 1;
-        }
-        txs.iter()
-            .map(|tx| {
-                let signed = tx.transaction.gas_limit.0.saturating_sub(Self::tx_intrinsic_gas(tx));
-                let mut limit = signed.min(self.gas_limit_per_tx.0);
-                if let Some((programs, left)) = budget.get_mut(&tx.sender()).filter(|_| !tx.transaction.payload.is_empty()) {
-                    limit = limit.min(u64::try_from(*left / *programs).unwrap_or(u64::MAX));
-                    *programs -= 1;
-                    *left -= u128::from(limit);
-                }
-                GasAmount(limit)
-            })
-            .collect()
     }
 
     /// Execute the transfers of a batch: debit the sender and record a credit
@@ -4133,30 +4104,33 @@ impl NodeEngine {
         }
     }
 
-    /// Charge programs, failed ones too, for the gas they used, count the fees
-    /// as earned and move the base fee. The basic fee was taken on admission.
-    /// Returns all gas and fees, and the accounts charged here.
+    /// Give back what was set aside, charge every admitted transaction for the
+    /// gas it used, failed ones too, count the fees as earned and move the base
+    /// fee. Returns all gas and fees.
     fn settle_and_advance(
         &mut self,
-        basic_gas: u64,
-        senders: &std::collections::HashMap<Hash256, Address>,
+        set_aside: &std::collections::BTreeMap<Address, u128>,
+        basic: &std::collections::HashMap<Hash256, (Address, u64)>,
         applied: &BatchApplied,
-    ) -> (u64, Amount, std::collections::BTreeSet<Address>) {
+    ) -> (u64, Amount) {
         let price = u128::from(self.current_base_fee());
-        let mut gas = basic_gas;
-        let mut charged = std::collections::BTreeSet::new();
-        for (hash, used) in applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas) {
-            let Some(sender) = senders.get(hash) else { continue };
-            gas = gas.saturating_add(*used);
-            let fee = Amount::from_nano(u128::from(*used).saturating_mul(price));
+        for (sender, amount) in set_aside {
+            let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
+            self.balances.insert(*sender, whole);
+        }
+        let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas);
+        let used = programs.filter_map(|(hash, gas)| Some((basic.get(hash)?.0, *gas)));
+        let mut gas = 0u64;
+        for (sender, used) in basic.values().copied().chain(used) {
+            gas = gas.saturating_add(used);
+            // Never above what was set aside: the limit covers both parts.
+            let fee = Amount::from_nano(u128::from(used).saturating_mul(price));
             if fee > Amount::ZERO {
-                // Set aside by `program_gas_limits`, so always there.
-                let left = self.balance_of(*sender).saturating_sub(fee);
-                self.balances.insert(*sender, left);
-                charged.insert(*sender);
+                let left = self.balance_of(sender).saturating_sub(fee);
+                self.balances.insert(sender, left);
             }
         }
-        if !charged.is_empty() {
+        if !set_aside.is_empty() {
             Self::persist_state_blob(&mut self.executor, b"balances", &self.balances);
         }
         let fees = Amount::from_nano(u128::from(gas).saturating_mul(price));
@@ -4165,7 +4139,7 @@ impl NodeEngine {
             Self::persist_state_blob(&mut self.executor, b"validator_reward", &self.validator_reward);
         }
         self.advance_fee_market(gas);
-        (gas, fees, charged)
+        (gas, fees)
     }
 
     /// Open a node that participates in a specific **subnet**, deploying a dApp
@@ -4500,11 +4474,10 @@ impl NodeEngine {
         // hash), and it's exactly the ordering that makes misrouting cost
         // an attacker nothing extra: rejected before any real work runs on
         // their behalf, not after.
-        let basic_fee = u128::from(Self::tx_intrinsic_gas(&tx)).saturating_mul(u128::from(self.current_base_fee()));
         if self.follower
             || !self.sender_is_assigned_to_self(&tx.sender())
             || self.refusal(&tx).is_some()
-            || self.balance_of(tx.sender()).0 < basic_fee
+            || self.balance_of(tx.sender()) < self.most_it_can_cost(&tx)
         {
             return false;
         }
@@ -4562,7 +4535,7 @@ impl NodeEngine {
         );
         tx.tx_type = aevor_core::transaction::TransactionType::Slash;
         tx.chain_id = self.chain_id;
-        self.mempool.push(aevor_crypto::agility::sign_transaction(tx, &self.attestation_key.clone()));
+        self.mempool.push(aevor_crypto::agility::sign_without_program(tx, &self.attestation_key.clone()));
     }
 
     /// Name the validators producing lanes at this height. Accounts are divided
@@ -4701,15 +4674,15 @@ impl NodeEngine {
         // Shard-aware execution: a sharded validator executes only the
         // transactions it coordinates (monolithic executes all).
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
-        let Admitted { txs, basic_gas, insufficient_funds, .. } = self.admit(txs, false);
-        let senders = txs.iter().map(|tx| (tx.hash(), tx.sender())).collect();
+        let Admitted { txs, set_aside, insufficient_funds, .. } = self.admit(txs, false);
+        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
 
         let applied = self.verify_execute_commit(txs)?;
         let accepted = applied.accepted;
         let rejected = applied.rejected;
         // This path executes locally and ships nothing, so the validator is
         // paid here.
-        let (gas_used, block_fee, _) = self.settle_and_advance(basic_gas, &senders, &applied);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied);
         self.apply_credits(&[(self.attestation_address(), block_fee.0)]);
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
@@ -5046,7 +5019,11 @@ impl NodeEngine {
     /// (`process_block`) and the producing side of the attested path
     /// (`produce_attested_batch`) so there is a single execution codepath.
     fn verify_execute_commit(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BatchApplied> {
-        let gas_limits = self.program_gas_limits(&txs);
+        // What the sender signed, less the part its size uses.
+        let gas_limits: Vec<GasAmount> = txs
+            .iter()
+            .map(|tx| GasAmount(tx.transaction.gas_limit.0.saturating_sub(tx.basic_gas()).min(self.gas_limit_per_tx.0)))
+            .collect();
         // A program sees its sender's balance as it was before the batch.
         let valid: Vec<(ReadWriteSet, Vec<u8>, Address, Amount, Amount)> = txs
             .into_iter()
@@ -5224,10 +5201,10 @@ impl NodeEngine {
         let (txs, bad_signature) = correctly_signed(txs);
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
         let admitted = self.admit(txs, true);
-        let Admitted { txs, payers, nonces, basic_gas, insufficient_funds } = admitted;
+        let Admitted { txs, set_aside, nonces, insufficient_funds } = admitted;
         let nonces: Vec<(Address, u64)> = nonces.into_iter().collect();
         let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).collect();
-        let senders = txs.iter().map(|tx| (tx.hash(), tx.sender())).collect();
+        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must
@@ -5317,10 +5294,10 @@ impl NodeEngine {
             }
         }
 
-        let (gas_used, block_fee, charged) = self.settle_and_advance(basic_gas, &senders, &applied);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied);
         // Every account whose balance changed, whatever changed it.
         let mut balances_by_addr: std::collections::HashMap<Address, u128> =
-            payers.iter().chain(&charged).map(|a| (*a, self.balance_of(*a).0)).collect();
+            set_aside.keys().map(|a| (*a, self.balance_of(*a).0)).collect();
         for (_, result) in &staking_results {
             if let StakingTxResult::Accepted { addr, .. } = result {
                 balances_by_addr.insert(*addr, self.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
@@ -9889,7 +9866,7 @@ mod extended_engine_state_persistence_tests {
             // it genuinely executes rather than merely being well-formed.
             tx.tx_type = aevor_core::transaction::TransactionType::Stake;
             tx.value = Amount::from_nano(1_000);
-            let signed = sign_transaction(tx, &wallet);
+            let signed = aevor_crypto::agility::sign_without_program(tx, &wallet);
             // `submit()` alone only admits to the mempool -- it does not
             // update `tx_nonces` at all (that only happens once a
             // transaction is genuinely executed). An earlier draft of
@@ -10150,27 +10127,35 @@ mod fee_tests {
         }
     }
 
-    /// Before, a program ran in full when its sender could cover only the
-    /// basic fee, and then paid nothing for it.
+    /// `29` §5.1: the whole signed limit, at the highest signed price, is set
+    /// aside before anything runs. Whoever cannot cover it is refused.
     #[test]
-    fn nobody_can_run_more_than_they_can_pay_for() {
-        let (mut node, key, account) = node("poor", 0);
-        let work = call(&key, 1, &[Ld(0), Jmp], |_| {});
-        node.fund(account, Amount::from_nano(node.basic_fee(&work) + 5_000 * u128::from(node.current_base_fee())));
-        let had = node.balance_of(account).0;
-        let (outcome, attestation, _) = node.produce_attested_batch(vec![work]).unwrap();
-        assert_eq!(outcome.rejected, 1);
-        assert_eq!((node.balance_of(account).0, attestation.settled_fees), (0, had));
-    }
-
-    #[test]
-    fn a_senders_programs_share_its_money() {
-        let (mut node, key, account) = node("share", 0);
-        let txs: Vec<_> = (1..=4).map(|n| call(&key, n, &[Ld(4), Ld(2), Div], |_| {})).collect();
-        let basic: u128 = txs.iter().map(|tx| node.basic_fee(tx)).sum();
-        node.fund(account, Amount::from_nano(basic + 400 * u128::from(node.current_base_fee())));
-        let (outcome, ..) = node.produce_attested_batch(txs).unwrap();
-        assert_eq!((outcome.accepted, outcome.rejected), (4, 0));
+    fn the_signed_limit_is_set_aside_or_the_transaction_refused() {
+        let (limit, price) = (20_000, node("aside-price", 0).0.current_base_fee());
+        let highest = 2 * price;
+        let most = u128::from(limit) * u128::from(highest);
+        let with = |key: &Ed25519KeyPair, nonce| {
+            call(key, nonce, &[Ld(4), Ld(2), Div], |tx| {
+                tx.gas_limit = GasAmount(limit);
+                tx.max_gas_price = aevor_core::primitives::GasPrice(highest);
+            })
+        };
+        // One nano short: never runs, costs nothing, keeps its nonce.
+        let (mut short, key, _) = node("aside-short", most - 1);
+        assert!(!short.submit(with(&key, 1)));
+        let (outcome, attestation, delta) = short.produce_attested_batch(vec![with(&key, 1)]).unwrap();
+        assert_eq!((outcome.accepted, outcome.insufficient_funds, attestation.settled_fees), (0, 1, 0));
+        assert!(delta.nonces.is_empty() && delta.balances.is_empty());
+        // Enough for one. What it leaves unused is given back after the lane,
+        // so a second one in the same lane is refused.
+        let (mut enough, key, account) = node("aside-enough", most);
+        assert!(enough.submit(with(&key, 1)));
+        let (outcome, attestation, delta) = enough.produce_attested_batch(vec![with(&key, 1), with(&key, 2)]).unwrap();
+        assert_eq!((outcome.accepted, outcome.insufficient_funds), (1, 1));
+        assert_eq!(delta.nonces, vec![(account, 1)], "the refused one may be sent again");
+        let paid = attestation.settled_fees;
+        assert!(paid > 0 && paid < most / 10, "it pays today's price for what it used");
+        assert_eq!(enough.balance_of(account).0, most - paid);
     }
 
     #[test]

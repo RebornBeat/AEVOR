@@ -108,7 +108,7 @@ impl FaucetAccount {
         tx.value = Amount::from_nano(u128::from(amount));
         let response = self
             .node
-            .submit_transaction(&self.wallet.sign_prepared(tx))
+            .submit_transaction(&aevor_crypto::agility::sign_without_program(tx, &self.wallet))
             .map_err(|e| FaucetError::Node { reason: e.to_string() })?;
         if !response.admitted {
             return Err(FaucetError::Node {

@@ -46,7 +46,7 @@ fn build_transfer(
     tx.chain_id = chain;
     tx.max_gas_price = max_gas_price;
     tx.value = aevor_core::primitives::Amount::from_nano(u128::from(amount));
-    wallet.sign_prepared(tx)
+    aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
 impl TransferArgs {

@@ -1331,7 +1331,7 @@ mod tests {
         );
         tx.tx_type = aevor_core::transaction::TransactionType::Transfer;
         tx.value = Amount::from_nano(amount);
-        aevor_crypto::agility::sign_transaction(tx, &key)
+        aevor_crypto::agility::sign_without_program(tx, &key)
     }
 
     fn keys(i: u8) -> Ed25519KeyPair {
@@ -1606,7 +1606,7 @@ mod tests {
             let mut tx = transfer(0, amount, nonce).transaction;
             tx.tx_type = kind;
             tx.payload = payload;
-            aevor_crypto::agility::sign_transaction(tx, &funded().0)
+            aevor_crypto::agility::sign_without_program(tx, &funded().0)
         };
         let mut upgrade_of_nothing = vec![9; 32];
         upgrade_of_nothing.extend(&nothing);

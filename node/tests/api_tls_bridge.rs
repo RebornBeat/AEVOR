@@ -23,7 +23,7 @@ use aevor_core::consensus::SecurityLevel;
 use aevor_core::primitives::{Address, Amount, Nonce};
 use aevor_core::privacy::PrivacyLevel;
 use aevor_core::transaction::{Transaction, TransactionType};
-use aevor_crypto::agility::{sign_transaction, Signer};
+use aevor_crypto::agility::Signer;
 use aevor_crypto::signatures::Ed25519KeyPair;
 use node::engine::NodeEngine;
 use node::server::NodeServer;
@@ -66,7 +66,7 @@ fn self_stake_tx(wallet: &Ed25519KeyPair) -> aevor_core::transaction::SignedTran
     let mut tx = Transaction::new_simple(wallet.public_key_multi(), Nonce(0), &[], &[], Vec::new());
     tx.tx_type = TransactionType::Stake;
     tx.value = Amount::from_nano(1_000);
-    sign_transaction(tx, wallet)
+    aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
 // ============================================================

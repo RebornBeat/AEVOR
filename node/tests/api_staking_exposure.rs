@@ -36,7 +36,7 @@ use aevor_core::consensus::{ConsensusTimestamp, SecurityLevel};
 use aevor_core::primitives::{Address, Amount, Hash256, Nonce};
 use aevor_core::privacy::PrivacyLevel;
 use aevor_core::transaction::{SignedTransaction, Transaction, TransactionType};
-use aevor_crypto::agility::{sign_transaction, Signer};
+use aevor_crypto::agility::Signer;
 use aevor_crypto::signatures::Ed25519KeyPair;
 use node::engine::{ExecutionAttestation, NodeEngine};
 use node::server::NodeServer;
@@ -77,7 +77,7 @@ fn staking_tx(wallet: &Ed25519KeyPair, tx_type: TransactionType, payload: Vec<u8
     let mut tx = Transaction::new_simple(wallet.public_key_multi(), Nonce(nonce), &[], &[], payload);
     tx.tx_type = tx_type;
     tx.value = Amount::from_nano(value_nano);
-    sign_transaction(tx, wallet)
+    aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
 /// Real equivocation evidence, the same shape `node::engine`'s own

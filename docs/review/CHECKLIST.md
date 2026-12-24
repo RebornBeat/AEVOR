@@ -27,6 +27,9 @@ They have **not** been reproduced on two real machines yet.
 ### 0.0 Order of work
 No step is finished. Each step removes something the next one relies on. No benchmark runs before step 11.
 
+**For every fix, so that nobody drifts:** (1) open the item here and the section of `29` it names, and read both before writing code. (2) Build only what they say. (3) If the fix needs a rule that is not in `29`, stop: write it down as an open question, do not invent it.
+(4) If it needs a later step, move it there. (5) A failing test is compared with `29`; the code is never bent to make it pass. (6) Before the commit, compare the change with the section again, and name the section in Part E.
+
 | Step | Work | Item | Design |
 |---|---|---|---|
 | 0a | Defects that lose money, data or secrets now | R-48, R-49, R-59, R-91, R-92, R-97, R-98 (refuse the levels), R-99 (refuse a value in a call), R-100, R-101, R-105 to R-107, R-109, R-110, R-114 to R-119 | `29` §5, §6 |
@@ -222,10 +225,10 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☑ **R-46 A contract serves one call per lane.** Two transactions in a lane that touch the same object, one writing: the second is dropped as
   failed and its nonce is spent (`process_program_batch_and_trace`, PASS 1). Users of a busy contract see random failures. Run them one after
   the other in the lane's order, and keep running unrelated ones in parallel.
-- ◐ **R-48 Programs can run without being paid for.** (programs are paid for; ☐ `program_gas_limits` shares a sender's money evenly among its programs, a rule `29` §5.1 does not have: set aside the signed limit instead, and refuse what cannot cover it) Found 2026-12-23 while fixing R-46. A program that fails pays
+- ☑ **R-48 Programs can run without being paid for.** Found 2026-12-23 while fixing R-46. A program that fails pays
   nothing; a sender who can cover only the base cost runs a full program and pays nothing, because `settle_and_advance`
   skips a debit that fails; the gas limit the sender signed is ignored (every program gets 1,000,000). Fix: a program gets
-  the smallest of the signed limit, the node's limit and what the sender can pay; that much is reserved; failed runs
+  what its sender signed, at most the node's limit; that much is set aside first, or the transaction is refused (`29` §5.1); failed runs
   pay for the gas they used.
 - ☑ **R-49 Failed programs look confirmed.** `BatchApplied::tx_hashes` lists every valid transaction, so a call that
   failed is attested and reported as included. Fix: only successful ones; the others go to `failed`.
@@ -1911,3 +1914,4 @@ Newest last. A test is reviewed when its body was read and compared with `29`.
 | R-97, part of R-102 | `aevor-vm` interpreter: `ExitStatic` cannot lift a caller's read-only mode; a program may end with a call | Those on static mode and calls (`aevor-vm/src/interpreter`) | Added `a_called_program_cannot_leave_its_callers_static_mode`, `a_program_may_end_with_a_call`. All 222 of the crate pass; the rest of the workspace was not run |
 | R-48, R-49, R-55, R-56, R-59, R-105, R-107, parts of R-98, R-99, R-106 | One admission step in `engine/mod.rs`: every transaction pays its basic fee, whatever its type; failed programs pay for their gas; a sender's money is shared among its programs; the producer receives the fees and every node checks that; unsigned extras, unknown types, private transactions and a value on a call are refused. Rules version 14 | The 31 tests this broke, each read: staking, delegation, slashing, nonces, transfers, rounds, both API suites | Most staked from accounts that could not pay a fee: funded, and the exact fee is now checked. `sh1c_verdict_pass_continues…` called two consecutive lanes independent: rewritten. `the_stake_effect_converges…` asked for the wrong identity: corrected. Added `fee_tests` (5). All of `node`, `aevor-execution` and `aevor-vm` pass |
 | R-100, R-101, R-109, R-110 | Every instruction costs gas; new memory costs 1 gas per 8 bytes and is limited over the whole transaction; a called contract costs 1 gas per 4 bytes of code, once per transaction; a contract owns what it deploys. A proof must lead to a root, key and value the caller names. Every signature gets the strict check on its own, on all cores; the batch equation is gone. Rules version 16 | Those on memory, calls, deployment, proofs, batch signatures | Removed the 5 batch equation tests and 3 `sh5_batch_prepass` tests, replaced by `signatures_checked_together_and_alone_agree` and 2 on strict checking. Added 3 in the VM and 2 on proofs. `nop_costs_zero_gas` demanded the fault: corrected. All tests of the 8 crates touched pass |
+| R-48 finished | `29` §5.1 as written: the signed gas limit times the highest signed price is set aside before anything runs, the unused rest is given back after the lane, and who cannot cover it is refused at no cost. The even split between programs is gone. Clients (`aevor-cli`, `aevor-client`, `aevor-faucet`, the node's own reports) sign the exact limit for what runs no program. Rules version 17 | Fee tests, and all that failed: transfers and kinds of transactions in `rounds.rs`, both API suites, contracts and lanes in `end_to_end.rs` | Removed `a_senders_programs_share_its_money` and `nobody_can_run_more_than_they_can_pay_for`, which tested the rule I had made up; added `the_signed_limit_is_set_aside_or_the_transaction_refused`. Senders in `end_to_end.rs` hold enough for the limits they sign |
