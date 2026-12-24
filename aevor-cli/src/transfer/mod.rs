@@ -16,6 +16,9 @@ pub struct TransferArgs {
     /// Amount in nano (1 AEVOR = 1,000,000,000).
     #[arg(long)]
     pub amount: u64,
+    /// A note everyone can read, for example a payment reference.
+    #[arg(long)]
+    pub note: Option<String>,
     /// The sender's key file.
     #[arg(long)]
     pub key_file: Option<std::path::PathBuf>,
@@ -34,6 +37,7 @@ fn build_transfer(
     to: [u8; 32],
     amount: u64,
     nonce: u64,
+    note: Option<&str>,
 ) -> SignedTransaction {
     let mut tx = Transaction::new_simple(
         wallet.public_key(),
@@ -46,6 +50,7 @@ fn build_transfer(
     tx.chain_id = chain;
     tx.max_gas_price = max_gas_price;
     tx.value = aevor_core::primitives::Amount::from_nano(u128::from(amount));
+    tx.metadata.extend(note.map(|text| ("note".to_string(), text.as_bytes().to_vec())));
     aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
@@ -60,6 +65,9 @@ impl TransferArgs {
         if self.amount == 0 {
             return Err(CliError::InvalidArgument { arg: "amount".into(), reason: "must be above zero".into() });
         }
+        if self.note.as_ref().is_some_and(|n| n.len() + 4 > aevor_core::transaction::MAX_METADATA_BYTES) {
+            return Err(CliError::InvalidArgument { arg: "note".into(), reason: "must be shorter than 1 KB".into() });
+        }
         let wallet = crate::validator::load_wallet(self.key_file.as_ref())?;
         let mut node = ctx.network.connect()?;
         // Milliseconds since the epoch: increasing across invocations, as the
@@ -69,7 +77,7 @@ impl TransferArgs {
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let limit = node.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         let response = node
-            .submit_transaction(&build_transfer(crate::chain_id(ctx)?, limit, &wallet, to, self.amount, nonce))
+            .submit_transaction(&build_transfer(crate::chain_id(ctx)?, limit, &wallet, to, self.amount, nonce, self.note.as_deref()))
             .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         if !response.admitted {
             return Err(CliError::ConnectionFailed {

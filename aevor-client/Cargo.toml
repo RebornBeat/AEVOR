@@ -12,6 +12,7 @@ aevor-consensus = { workspace = true }
 aevor-crypto = { workspace = true }
 aevor-tee = { workspace = true }
 aevor-dag    = { workspace = true }
+aevor-storage = { workspace = true }
 serde        = { workspace = true }
 serde_json   = { workspace = true }
 thiserror    = { workspace = true }

@@ -88,10 +88,12 @@ impl std::fmt::Display for TransactionType {
 pub struct TransactionInput {
     /// The object being used as input.
     pub object_id: ObjectId,
-    /// Expected version of the object (for optimistic concurrency control).
-    pub expected_version: u64,
-    /// Content hash of the object at the expected version.
-    pub content_hash: Hash256,
+    /// Only run if the object still has this version, meaning nobody has
+    /// changed it since. `None` accepts any.
+    pub expected_version: Option<u64>,
+    /// Only run if the object still has this fingerprint: its type, owner,
+    /// privacy level and data. For a contract's code: only run this exact code.
+    pub content_hash: Option<Hash256>,
     /// How this input is being used.
     pub access_type: InputAccessType,
 }
@@ -103,7 +105,8 @@ pub enum InputAccessType {
     Read,
     /// Read-write access (object will be modified).
     ReadWrite,
-    /// Consume (object will be deleted after the transaction).
+    /// Delete the object. It stays in the state, marked as deleted and empty
+    /// of use: nothing can read, change or recreate it.
     Consume,
 }
 
@@ -111,19 +114,45 @@ pub enum InputAccessType {
 // TRANSACTION OUTPUT
 // ============================================================
 
-/// An output of a transaction — object being created or modified.
+/// What a transaction without a program does to objects. A contract does the
+/// same with its own instructions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TransactionOutput {
-    /// Identifier for the output object (may be new or existing).
-    pub object_id: ObjectId,
-    /// Serialized object data.
-    pub data: Vec<u8>,
-    /// Privacy level of this output.
-    pub privacy_level: PrivacyLevel,
-    /// Address that owns this output.
-    pub owner: Address,
-    /// Whether this output is newly created (vs modified from an input).
-    pub is_new: bool,
+pub enum TransactionOutput {
+    /// Create an object. The network gives it its id ([`created_object_id`]).
+    Create {
+        /// What sort of object it is, as its maker numbers them.
+        kind: u64,
+        /// Its contents.
+        data: Vec<u8>,
+        /// Who may see it.
+        privacy_level: PrivacyLevel,
+        /// Who it belongs to.
+        owner: Address,
+    },
+    /// Give an object of the sender's to somebody else.
+    HandOver {
+        /// The object.
+        object_id: ObjectId,
+        /// Its new owner.
+        owner: Address,
+    },
+}
+
+/// The id of the `index`-th object that `maker` creates in one transaction. The
+/// maker is the running contract, or the signer where no contract is involved.
+/// The id begins like the maker's address and so belongs to its partition; the
+/// signer can work it out before signing, and nobody else can take it.
+#[must_use]
+pub fn created_object_id(maker: &Address, signer: &Address, nonce: Nonce, index: u64) -> ObjectId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"aevor-object-v1");
+    hasher.update(&maker.0);
+    hasher.update(&signer.0);
+    hasher.update(&nonce.0.to_le_bytes());
+    hasher.update(&index.to_le_bytes());
+    let mut id = *hasher.finalize().as_bytes();
+    id[..2].copy_from_slice(&maker.0[..2]);
+    ObjectId(Hash256(id))
 }
 
 // ============================================================
@@ -151,7 +180,7 @@ pub struct Transaction {
     pub nonce: Nonce,
     /// Objects being consumed or read by this transaction.
     pub inputs: Vec<TransactionInput>,
-    /// Expected outputs of this transaction.
+    /// Objects this transaction creates or hands over, without a program.
     pub outputs: Vec<TransactionOutput>,
     /// Gas limit for execution.
     pub gas_limit: GasAmount,
@@ -162,15 +191,50 @@ pub struct Transaction {
     pub value: Amount,
     /// Encoded payload (contract bytecode, call data, etc.).
     pub payload: Vec<u8>,
-    /// Security level required for this transaction's finality.
-    pub required_security_level: SecurityLevel,
     /// Privacy level for this transaction's execution.
     pub privacy_level: PrivacyLevel,
-    /// Additional metadata (application-defined key-value pairs).
+    /// A note of the sender's, for example a payment reference. Everyone can
+    /// read it; the network does not act on it. At most
+    /// [`MAX_METADATA_BYTES`].
     pub metadata: Vec<(String, Vec<u8>)>,
 }
 
+/// Gas for creating, handing over or deleting one object.
+pub const OBJECT_ACTION_GAS: u64 = 5_000;
+/// The most an object adds to that when it has to be read first.
+const OBJECT_READ_GAS: u64 = 64 * 1024;
+
+/// Most bytes a transaction's note may have, names included.
+pub const MAX_METADATA_BYTES: usize = 1024;
+
 impl Transaction {
+    /// Bytes of the sender's note, names included.
+    #[must_use]
+    pub fn metadata_bytes(&self) -> usize {
+        self.metadata.iter().map(|(name, value)| name.len() + value.len()).sum()
+    }
+
+    /// Whether it creates, hands over or deletes objects without a program.
+    #[must_use]
+    pub fn acts_on_objects(&self) -> bool {
+        !self.outputs.is_empty() || self.inputs.iter().any(|i| i.access_type == InputAccessType::Consume)
+    }
+
+    /// The most gas its actions on objects can use, besides its size.
+    #[must_use]
+    pub fn object_gas(&self) -> u64 {
+        let created = self.outputs.iter().filter(|o| matches!(o, TransactionOutput::Create { .. })).count() as u64;
+        let deleted = self.inputs.iter().filter(|i| i.access_type == InputAccessType::Consume).count() as u64;
+        let read = deleted + self.outputs.len() as u64 - created;
+        created * OBJECT_ACTION_GAS + read * (OBJECT_ACTION_GAS + OBJECT_READ_GAS)
+    }
+
+    /// Whether it may only run on objects as its sender saw them.
+    #[must_use]
+    pub fn has_conditions(&self) -> bool {
+        self.inputs.iter().any(|i| i.expected_version.is_some() || i.content_hash.is_some())
+    }
+
     /// Returns `true` if this transaction requires TEE execution.
     pub fn requires_tee(&self) -> bool {
         self.privacy_level.requires_tee()
@@ -192,10 +256,15 @@ impl Transaction {
             .filter(|i| matches!(i.access_type, InputAccessType::ReadWrite | InputAccessType::Consume))
             .map(|i| i.object_id)
             .collect();
+        let mut created = 0;
         for output in &self.outputs {
-            if !output.is_new {
-                writes.push(output.object_id);
-            }
+            writes.push(match output {
+                TransactionOutput::Create { .. } => {
+                    created += 1;
+                    created_object_id(&self.sender, &self.sender, self.nonce, created - 1)
+                }
+                TransactionOutput::HandOver { object_id, .. } => *object_id,
+            });
         }
         writes
     }
@@ -210,9 +279,9 @@ impl Transaction {
     #[must_use]
     pub fn signing_bytes(&self) -> Vec<u8> {
         bincode::serialize(&(
-            (b"aevor-transaction-v2", self.chain_id, self.tx_type, self.sender, &self.sender_public_key, self.nonce),
+            (b"aevor-transaction-v3", self.chain_id, self.tx_type, self.sender, &self.sender_public_key, self.nonce),
             (&self.inputs, &self.outputs, self.gas_limit, self.max_gas_price, self.value),
-            (&self.payload, self.required_security_level, self.privacy_level, &self.metadata),
+            (&self.payload, self.privacy_level, &self.metadata),
         ))
         .expect("a transaction body always serializes")
     }
@@ -236,16 +305,16 @@ impl Transaction {
         for &object_id in reads {
             inputs.push(TransactionInput {
                 object_id,
-                expected_version: 0,
-                content_hash: Hash256::ZERO,
+                expected_version: None,
+                content_hash: None,
                 access_type: InputAccessType::Read,
             });
         }
         for &object_id in writes {
             inputs.push(TransactionInput {
                 object_id,
-                expected_version: 0,
-                content_hash: Hash256::ZERO,
+                expected_version: None,
+                content_hash: None,
                 access_type: InputAccessType::ReadWrite,
             });
         }
@@ -262,7 +331,6 @@ impl Transaction {
             max_gas_price: GasPrice::ZERO,
             value: Amount::ZERO,
             payload,
-            required_security_level: SecurityLevel::Minimal,
             privacy_level: PrivacyLevel::Public,
             metadata: Vec::new(),
         };
@@ -323,13 +391,15 @@ impl SignedTransaction {
 // ============================================================
 
 /// What became of a transaction the network has processed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransactionOutcome {
     /// The height of the round that processed it.
     pub height: u64,
     /// Whether it took effect. A failed transaction changed nothing but used up
     /// its nonce, so sending it again needs a new one.
     pub succeeded: bool,
+    /// The sender's note ([`Transaction::metadata`]).
+    pub metadata: Vec<(String, Vec<u8>)>,
 }
 
 /// The lifecycle status of a submitted transaction.
@@ -445,15 +515,45 @@ mod tests {
         let key = MultiPublicKey { scheme: crate::crypto::SignatureSchemeId::Ed25519, bytes: vec![1; 32] };
         let object = ObjectId(Hash256([2; 32]));
         let base = Transaction::new_simple(key, Nonce(0), &[], &[object], vec![3]);
-        let mut altered = vec![base.clone(); 5];
+        let mut altered = vec![base.clone(); 9];
         altered[0].value = Amount::from_nano(1);
         altered[1].tx_type = TransactionType::Unstake;
         altered[2].gas_limit = GasAmount(7);
         altered[3].max_gas_price = GasPrice(9);
         altered[4].inputs[0].access_type = InputAccessType::Read;
+        altered[5].inputs[0].expected_version = Some(0);
+        altered[6].inputs[0].content_hash = Some(Hash256::ZERO);
+        altered[7].outputs.push(TransactionOutput::HandOver { object_id: object, owner: Address([1; 32]) });
+        altered[8].metadata.push(("reference".into(), b"42".to_vec()));
         for tx in altered {
             assert_ne!(tx.signing_bytes(), base.signing_bytes());
         }
+    }
+
+    #[test]
+    fn ids_of_new_objects_are_known_before_signing_and_never_repeat() {
+        let (alice, contract) = (Address([7; 32]), Address([9; 32]));
+        let id = |maker: &Address, signer: &Address, nonce, index| created_object_id(maker, signer, Nonce(nonce), index);
+        let mut seen = std::collections::HashSet::new();
+        for maker in [alice, contract] {
+            for nonce in 0..3 {
+                for index in 0..3 {
+                    let id = id(&maker, &alice, nonce, index);
+                    assert_eq!(id.0 .0[..2], maker.0[..2], "in its maker's partition");
+                    assert!(seen.insert(id));
+                }
+            }
+        }
+        // Somebody else signing the same thing gets other ids.
+        assert!(seen.insert(id(&contract, &contract, 0, 0)));
+
+        let key = MultiPublicKey { scheme: crate::crypto::SignatureSchemeId::Ed25519, bytes: vec![1; 32] };
+        let mut tx = Transaction::new_simple(key, Nonce(5), &[], &[], vec![]);
+        tx.sender = alice;
+        let new = |kind| TransactionOutput::Create { kind, data: vec![], privacy_level: PrivacyLevel::Public, owner: contract };
+        let other = ObjectId(Hash256([3; 32]));
+        tx.outputs = vec![new(1), TransactionOutput::HandOver { object_id: other, owner: contract }, new(2)];
+        assert_eq!(tx.declared_write_set(), [id(&alice, &alice, 5, 0), other, id(&alice, &alice, 5, 1)]);
     }
 
     #[test]
@@ -506,7 +606,6 @@ mod tests {
             max_gas_price: GasPrice::ZERO,
             value: Amount::ZERO,
             payload: vec![],
-            required_security_level: SecurityLevel::Basic,
             privacy_level: PrivacyLevel::Public,
             metadata: vec![],
         };

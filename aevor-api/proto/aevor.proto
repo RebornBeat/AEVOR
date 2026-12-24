@@ -39,4 +39,13 @@ message QueryObjectRequest {
 message QueryObjectResponse {
   bool found = 1;
   string value_hex = 2;
+  string owner_hex = 3;
+  // The contract whose code alone may change it; empty if there is none.
+  string maker_hex = 4;
+  uint64 kind = 5;
+  bool locked = 6;
+  bool deleted = 7;
+  string privacy_level = 8;
+  uint64 version = 9;
+  string fingerprint_hex = 10;
 }

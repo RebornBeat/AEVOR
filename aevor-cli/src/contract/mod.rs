@@ -73,6 +73,14 @@ pub struct CallArgs {
     /// Keys (64 hex chars each) the call writes in the contract's own storage.
     #[arg(long = "write-slot")]
     pub write_slots: Vec<String>,
+    /// How many objects the contract creates in this call. Their ids are
+    /// declared and shown.
+    #[arg(long, default_value_t = 0)]
+    pub creates: u64,
+    /// Only run if the contract's code still has this fingerprint, as shown by
+    /// `status object`. Protects against an upgrade in the meantime.
+    #[arg(long)]
+    pub code_fingerprint: Option<String>,
     /// The caller identity's key-file path.
     #[arg(long)]
     pub key_file: Option<std::path::PathBuf>,
@@ -123,6 +131,9 @@ struct ContractDeploySubmitted {
 #[derive(Debug, Serialize)]
 struct ContractInvokeSubmitted {
     tx_hash_hex: String,
+    /// Ids of the objects it creates, if it succeeds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    created_hex: Vec<String>,
     note: String,
 }
 
@@ -149,11 +160,11 @@ impl ContractCommand {
                 let mut conn = ctx.network.connect()?;
                 let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 let tx = build_upgrade_transaction(crate::chain_id(ctx)?, limit, &wallet, payload);
-                submit_signed(&mut conn, output, &tx)
+                submit_signed(&mut conn, output, &tx, &[])
             }
             Self::Invoke(args) => {
                 let bytecode = read_bytecode(&args.bytecode_file)?;
-                send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, args.key_file.as_ref())
+                send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, 0, None, args.key_file.as_ref())
             }
             Self::Call(args) => {
                 let target = aevor_core::primitives::Address(crate::parse_hex32("address", &args.address)?);
@@ -170,7 +181,8 @@ impl ContractCommand {
                 };
                 let reads = slots("--read-slot", &args.read_slots, &args.reads)?;
                 let writes = slots("--write-slot", &args.write_slots, &args.writes)?;
-                send_call(ctx, output, &args.address, payload, &reads, &writes, args.key_file.as_ref())
+                let code = args.code_fingerprint.as_deref().map(|f| crate::parse_hex32("code_fingerprint", f)).transpose()?;
+                send_call(ctx, output, &args.address, payload, &reads, &writes, args.creates, code, args.key_file.as_ref())
             }
         }
     }
@@ -198,8 +210,9 @@ fn build_upgrade_transaction(
     aevor_crypto::agility::sign_without_program(tx, wallet)
 }
 
-/// Sign and submit `payload`, declaring the contract's code and the given
-/// objects.
+/// Sign and submit `payload`, declaring the contract's code, the given objects
+/// and the first `creates` objects the contract creates.
+#[allow(clippy::too_many_arguments)]
 fn send_call(
     ctx: &CliContext,
     output: &OutputWriter,
@@ -207,6 +220,8 @@ fn send_call(
     payload: Vec<u8>,
     reads: &[String],
     writes: &[String],
+    creates: u64,
+    code_fingerprint: Option<[u8; 32]>,
     key_file: Option<&std::path::PathBuf>,
 ) -> CliResult<()> {
     use aevor_core::primitives::{Address, Hash256, ObjectId};
@@ -223,7 +238,20 @@ fn send_call(
     let writes = ids("--write", writes)?;
     let wallet = crate::validator::load_wallet(key_file)?;
     let mut conn = ctx.network.connect()?;
-    submit_invoke_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, payload, &declared, &writes)
+    let chain = crate::chain_id(ctx)?;
+    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+    let mut tx = build_invoke_transaction(chain, limit, &wallet, payload, &declared, &writes).transaction;
+    let new_ids: Vec<_> =
+        (0..creates).map(|n| aevor_core::transaction::created_object_id(&target, &tx.sender, tx.nonce, n)).collect();
+    tx.inputs.extend(new_ids.iter().map(|id| aevor_core::transaction::TransactionInput {
+        object_id: *id,
+        expected_version: None,
+        content_hash: None,
+        access_type: aevor_core::transaction::InputAccessType::ReadWrite,
+    }));
+    // The contract's code is the first thing declared.
+    tx.inputs[0].content_hash = code_fingerprint.map(Hash256);
+    submit_signed(&mut conn, output, &aevor_crypto::agility::sign_transaction(tx, &wallet), &new_ids)
 }
 
 /// Build the signed `Deploy` transaction [`submit_deploy_transaction`]
@@ -284,23 +312,11 @@ fn build_invoke_transaction(
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
 
-fn submit_invoke_transaction(
-    chain: aevor_core::primitives::ChainId,
-    conn: &mut aevor_client::transport::TcpNodeConnection,
-    output: &OutputWriter,
-    wallet: &aevor_wallet::Wallet,
-    bytecode: Vec<u8>,
-    reads: &[aevor_core::primitives::ObjectId],
-    writes: &[aevor_core::primitives::ObjectId],
-) -> CliResult<()> {
-    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-    submit_signed(conn, output, &build_invoke_transaction(chain, limit, wallet, bytecode, reads, writes))
-}
-
-fn submit_signed(
+pub(crate) fn submit_signed(
     conn: &mut aevor_client::transport::TcpNodeConnection,
     output: &OutputWriter,
     signed: &aevor_core::transaction::SignedTransaction,
+    created: &[aevor_core::primitives::ObjectId],
 ) -> CliResult<()> {
     use aevor_client::exec::NodeConnection;
     let response = conn
@@ -313,6 +329,7 @@ fn submit_signed(
     }
     output.print(&ContractInvokeSubmitted {
         tx_hash_hex: hex::encode(response.tx_hash.0),
+        created_hex: created.iter().map(|id| hex::encode(id.0 .0)).collect(),
         note: "admitted to the mempool -- this call takes effect once the transaction is included in a block, the same as any other transaction".to_string(),
     });
     Ok(())

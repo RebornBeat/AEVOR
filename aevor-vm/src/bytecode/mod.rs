@@ -93,6 +93,12 @@ impl BytecodeCodec {
     const OP_RETURN_WORD: u8 = 0x33;
     const OP_SLOT_READ: u8 = 0x34;
     const OP_SLOT_WRITE: u8 = 0x35;
+    const OP_OBJ_CREATE: u8 = 0x36;
+    const OP_OBJ_HAND_OVER: u8 = 0x37;
+    const OP_OBJ_DELETE: u8 = 0x38;
+    const OP_OBJ_READ_AT: u8 = 0x39;
+    const OP_OBJ_WRITE_AT: u8 = 0x3A;
+    const OP_OBJ_INFO: u8 = 0x3B;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -145,6 +151,12 @@ impl BytecodeCodec {
                 Instruction::ReturnWord => out.push(Self::OP_RETURN_WORD),
                 Instruction::SlotRead => out.push(Self::OP_SLOT_READ),
                 Instruction::SlotWrite => out.push(Self::OP_SLOT_WRITE),
+                Instruction::ObjCreate => out.push(Self::OP_OBJ_CREATE),
+                Instruction::ObjHandOver => out.push(Self::OP_OBJ_HAND_OVER),
+                Instruction::ObjDelete => out.push(Self::OP_OBJ_DELETE),
+                Instruction::ObjReadAt => out.push(Self::OP_OBJ_READ_AT),
+                Instruction::ObjWriteAt => out.push(Self::OP_OBJ_WRITE_AT),
+                Instruction::ObjInfo => out.push(Self::OP_OBJ_INFO),
                 Instruction::Revert => out.push(Self::OP_REVERT),
                 Instruction::BlockRound => out.push(Self::OP_BLOCK_ROUND),
                 Instruction::ChainId => out.push(Self::OP_CHAIN_ID),
@@ -229,6 +241,12 @@ impl BytecodeCodec {
                 Self::OP_RETURN_WORD => Instruction::ReturnWord,
                 Self::OP_SLOT_READ => Instruction::SlotRead,
                 Self::OP_SLOT_WRITE => Instruction::SlotWrite,
+                Self::OP_OBJ_CREATE => Instruction::ObjCreate,
+                Self::OP_OBJ_HAND_OVER => Instruction::ObjHandOver,
+                Self::OP_OBJ_DELETE => Instruction::ObjDelete,
+                Self::OP_OBJ_READ_AT => Instruction::ObjReadAt,
+                Self::OP_OBJ_WRITE_AT => Instruction::ObjWriteAt,
+                Self::OP_OBJ_INFO => Instruction::ObjInfo,
                 Self::OP_REVERT => Instruction::Revert,
                 Self::OP_BLOCK_ROUND => Instruction::BlockRound,
                 Self::OP_CHAIN_ID => Instruction::ChainId,

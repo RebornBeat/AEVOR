@@ -270,6 +270,15 @@ impl<'m> Lowering<'m> {
                 self.nodes(salt.nodes());
                 self.out.push(Instruction::DeployFromMemory);
             }
+            IrNode::ObjectCreate { owner, kind, flags, start_index, bytes } => {
+                self.nodes(owner.nodes());
+                self.node(kind);
+                self.node(flags);
+                self.node(start_index);
+                self.out.extend([Instruction::Ld(self.frame()), Instruction::Add]);
+                self.node(bytes);
+                self.out.push(Instruction::ObjCreate);
+            }
             IrNode::Discard(value) => {
                 self.node(value);
                 self.pop(self.module.words(value).unwrap_or(0));
@@ -399,6 +408,11 @@ fn simple_instruction(node: &IrNode) -> (Instruction, bool) {
         IrNode::SlotWrite { .. } => Instruction::SlotWrite,
         IrNode::ObjectRead(_) => Instruction::ObjRead,
         IrNode::ObjectWrite { .. } => Instruction::ObjWrite,
+        IrNode::ObjectReadAt { .. } => Instruction::ObjReadAt,
+        IrNode::ObjectInfo { .. } => Instruction::ObjInfo,
+        IrNode::ObjectWriteAt { .. } => return (Instruction::ObjWriteAt, false),
+        IrNode::ObjectHandOver { .. } => return (Instruction::ObjHandOver, false),
+        IrNode::ObjectDelete(_) => return (Instruction::ObjDelete, false),
         IrNode::CallContract(_) => Instruction::CallContract,
         IrNode::Arg(_) => Instruction::Arg,
         IrNode::ReturnWord(_) => Instruction::ReturnWord,
@@ -429,6 +443,7 @@ fn simple_instruction(node: &IrNode) -> (Instruction, bool) {
         | IrNode::Call { .. }
         | IrNode::CallWithArgs { .. }
         | IrNode::DeployFromMemory { .. }
+        | IrNode::ObjectCreate { .. }
         | IrNode::Discard(_) => unreachable!("lowered in `instructions`"),
     };
     (instruction, true)
@@ -621,12 +636,12 @@ mod tests {
                     0,
                     Box::new(IrNode::BinOp(
                         IrBinOp::Add,
-                        Box::new(IrNode::ObjectRead(counter_object_id())),
+                        Box::new(IrNode::SlotRead(counter_object_id())),
                         Box::new(IrNode::IntLiteral(1)),
                     )),
                 ))),
-                IrNode::Discard(Box::new(IrNode::ObjectWrite {
-                    id: counter_object_id(),
+                IrNode::Discard(Box::new(IrNode::SlotWrite {
+                    key: counter_object_id(),
                     value: Box::new(IrNode::LocalGet(0)),
                 })),
                 IrNode::Return(Some(Box::new(IrNode::LocalGet(0)))),
@@ -645,11 +660,9 @@ mod tests {
         bytecode: &[Instruction],
         store: &mut aevor_storage::objects::ObjectStore,
     ) -> u64 {
-        let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
-            let mut b = [0u8; 32];
-            b[24..32].copy_from_slice(&42u64.to_be_bytes());
-            b
-        }));
+        let mut key = [0u8; 32];
+        key[24..32].copy_from_slice(&42u64.to_be_bytes());
+        let counter_id = aevor_vm::cross_contract::slot_object_id(&aevor_core::primitives::Address([7u8; 32]), &key);
         let declared = aevor_dag::dependency::ReadWriteSet {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
@@ -729,11 +742,11 @@ mod tests {
             return_count: 1,
             signature: None,
             required_privacy: aevor_core::privacy::PrivacyLevel::Public,
-            body: vec![IrNode::Discard(Box::new(IrNode::LocalSet(0, Box::new(IrNode::ObjectRead(counter_object_id()))))), IrNode::If {
+            body: vec![IrNode::Discard(Box::new(IrNode::LocalSet(0, Box::new(IrNode::SlotRead(counter_object_id()))))), IrNode::If {
                 cond: Box::new(IrNode::BinOp(IrBinOp::Lt, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(cap)))),
                 then_branch: vec![
-                    IrNode::Discard(Box::new(IrNode::ObjectWrite {
-                        id: counter_object_id(),
+                    IrNode::Discard(Box::new(IrNode::SlotWrite {
+                        key: counter_object_id(),
                         value: Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(1)))),
                     })),
                     IrNode::Return(Some(Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::LocalGet(0)), Box::new(IrNode::IntLiteral(1)))))),
@@ -769,9 +782,9 @@ mod tests {
             body: vec![
                 IrNode::Discard(Box::new(IrNode::LocalSet(
                     0,
-                    Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::ObjectRead(counter_object_id())), Box::new(IrNode::IntLiteral(1)))),
+                    Box::new(IrNode::BinOp(IrBinOp::Add, Box::new(IrNode::SlotRead(counter_object_id())), Box::new(IrNode::IntLiteral(1)))),
                 ))),
-                IrNode::Discard(Box::new(IrNode::ObjectWrite { id: counter_object_id(), value: Box::new(IrNode::LocalGet(0)) })),
+                IrNode::Discard(Box::new(IrNode::SlotWrite { key: counter_object_id(), value: Box::new(IrNode::LocalGet(0)) })),
                 // topic=1 is this contract's own chosen convention for
                 // "counter incremented" -- an off-chain indexer watching
                 // for topic=1 events knows exactly what data to expect,
@@ -800,11 +813,9 @@ mod tests {
         let module = build_emitting_counter_module();
         verify::verify_module(&module).expect("the emitting-counter module must pass real verification");
         let bytecode = lower_module(&module).unwrap();
-        let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
-            let mut b = [0u8; 32];
-            b[24..32].copy_from_slice(&42u64.to_be_bytes());
-            b
-        }));
+        let mut key = [0u8; 32];
+        key[24..32].copy_from_slice(&42u64.to_be_bytes());
+        let counter_id = aevor_vm::cross_contract::slot_object_id(&aevor_core::primitives::Address([7u8; 32]), &key);
         let declared = aevor_dag::dependency::ReadWriteSet {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
@@ -865,11 +876,9 @@ mod tests {
         // The 4th call: 3 is not < 3, so this must genuinely revert with
         // this contract's own chosen code (1) -- not silently increment
         // to 4, not panic, not a VM-internal ContractAbort code.
-        let counter_id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256({
-            let mut b = [0u8; 32];
-            b[24..32].copy_from_slice(&42u64.to_be_bytes());
-            b
-        }));
+        let mut key = [0u8; 32];
+        key[24..32].copy_from_slice(&42u64.to_be_bytes());
+        let counter_id = aevor_vm::cross_contract::slot_object_id(&aevor_core::primitives::Address([7u8; 32]), &key);
         let declared = aevor_dag::dependency::ReadWriteSet {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
@@ -903,7 +912,7 @@ mod tests {
         // this check can't accidentally re-trigger the same revert path
         // and mask a real corruption.
         let read_only = vec![
-            Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(42), Instruction::ObjRead,
+            Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(0), Instruction::Ld(42), Instruction::SlotRead,
         ];
         assert_eq!(
             run_against_real_objects(&read_only, &mut store),
@@ -1167,7 +1176,7 @@ mod tests {
 
     impl ExecuteCode for Interpreter {
         fn execute_code(mut self, code: &[Instruction]) -> Result<u64, Option<u64>> {
-            let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
+            let store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::new()));
             let declared = aevor_dag::dependency::ReadWriteSet {
                 transaction: aevor_core::primitives::Hash256([1; 32]),
                 reads: vec![],

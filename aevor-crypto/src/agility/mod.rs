@@ -214,8 +214,8 @@ pub fn derive_address(pubkey: &MultiPublicKey) -> aevor_core::primitives::Addres
     aevor_core::primitives::Address(*blake3::hash(&input).as_bytes())
 }
 
-/// Sign a transaction that runs no program (a transfer, stake, deployment or
-/// report), with exactly the gas it needs as its limit. The network sets the
+/// Sign a transaction that runs no program (a transfer, stake, deployment,
+/// report or action on objects), with exactly the gas it needs as its limit. The network sets the
 /// whole limit aside first, so a higher one would lock money for nothing.
 #[must_use]
 pub fn sign_without_program<S: Signer>(
@@ -223,7 +223,8 @@ pub fn sign_without_program<S: Signer>(
     wallet: &S,
 ) -> aevor_core::transaction::SignedTransaction {
     // The limit is a fixed-size number, so it does not change the size.
-    transaction.gas_limit = aevor_core::primitives::GasAmount(sign_transaction(transaction.clone(), wallet).basic_gas());
+    let size = sign_transaction(transaction.clone(), wallet).basic_gas();
+    transaction.gas_limit = aevor_core::primitives::GasAmount(size + transaction.object_gas());
     sign_transaction(transaction, wallet)
 }
 

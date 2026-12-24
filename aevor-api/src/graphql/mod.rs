@@ -40,12 +40,23 @@ pub struct SubmitResult {
 }
 
 /// The result of an `object` query.
-#[derive(SimpleObject)]
+#[derive(Default, SimpleObject)]
 pub struct ObjectResult {
     /// Whether a verified value was found (`false` for a proven absence).
     pub found: bool,
     /// Hex-encoded object value, present only when `found` is `true`.
     pub value_hex: Option<String>,
+    pub owner_hex: Option<String>,
+    /// The contract whose code alone may change it.
+    pub maker_hex: Option<String>,
+    /// As text: it may be larger than GraphQL's numbers.
+    pub kind: Option<String>,
+    pub locked: Option<bool>,
+    pub deleted: Option<bool>,
+    pub privacy_level: Option<String>,
+    /// As text, like `kind`.
+    pub version: Option<String>,
+    pub fingerprint_hex: Option<String>,
 }
 
 /// Generic over [`NodeConnection`] for the same reason [`RestBridge`] and the
@@ -68,9 +79,18 @@ impl<C: NodeConnection + Send + Sync + 'static> Query<C> {
             .query_object_async(ObjectId(Hash256(bytes)))
             .await
             .map_err(|e| GqlError::new(e.to_string()))?;
-        Ok(match reply.value {
-            Some(v) => ObjectResult { found: true, value_hex: Some(hex::encode(v)) },
-            None => ObjectResult { found: false, value_hex: None },
+        let Some((value, about)) = reply.value.zip(reply.about) else { return Ok(ObjectResult::default()) };
+        Ok(ObjectResult {
+            found: true,
+            value_hex: Some(hex::encode(value)),
+            owner_hex: Some(about.owner_hex),
+            maker_hex: about.maker_hex,
+            kind: Some(about.kind.to_string()),
+            locked: Some(about.locked),
+            deleted: Some(about.deleted),
+            privacy_level: Some(about.privacy_level),
+            version: Some(about.version.to_string()),
+            fingerprint_hex: Some(about.fingerprint_hex),
         })
     }
 }
@@ -174,7 +194,6 @@ mod tests {
             max_gas_price: GasPrice(100),
             value: Amount::ZERO,
             payload: vec![],
-            required_security_level: SecurityLevel::Basic,
             privacy_level: PrivacyLevel::Public,
             metadata: vec![],
         };
@@ -232,10 +251,11 @@ mod tests {
                 },
             })
         }
-        fn query_object(&self, _id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
+        fn query_object(&self, id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
             if self.verifying {
                 let key = vec![1u8];
-                let value = b"hello-graphql".to_vec();
+                let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello-graphql".to_vec());
+                let value = object.to_state();
                 let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
                 Ok(Some(MerkleProof {
                     key: StorageKey(key),

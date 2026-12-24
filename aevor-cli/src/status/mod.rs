@@ -73,15 +73,7 @@ pub enum StatusCommand {
     Balance(BalanceArgs),
     /// Which block processed a transaction, and whether it took effect.
     Transaction(TransactionArgs),
-    /// An arbitrary object's raw stored value by id (§17.204/Part 9.3 —
-    /// this command genuinely did not exist: `query_object` was already
-    /// real and wired on `NodeConnection`, returning a full `MerkleProof`
-    /// whose own `value: StorageValue` field already carries the real
-    /// bytes, but nothing surfaced it at the CLI). This is what makes it
-    /// possible to actually confirm a deployed contract's on-chain value
-    /// end to end, once block production lands the transaction that
-    /// wrote it — printed as hex since a raw object's value has no
-    /// self-describing type at this layer.
+    /// An object: its data (hex), owner, maker, kind, version and fingerprint.
     Object(ObjectArgs),
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record
@@ -122,6 +114,7 @@ struct TransactionReport {
     hash_hex: String,
     included_at_height: Option<u64>,
     succeeded: Option<bool>,
+    note: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(serde::Serialize)]
@@ -129,6 +122,34 @@ struct ObjectReport {
     id_hex: String,
     found: bool,
     value_hex: Option<String>,
+    owner_hex: Option<String>,
+    /// The contract whose code alone may change it.
+    maker_hex: Option<String>,
+    kind: Option<u64>,
+    locked: Option<bool>,
+    deleted: Option<bool>,
+    privacy_level: Option<String>,
+    version: Option<u64>,
+    fingerprint_hex: Option<String>,
+}
+
+impl ObjectReport {
+    fn of(id: aevor_core::primitives::ObjectId, object: Option<&aevor_storage::objects::ObjectRecord>) -> Self {
+        let about = object.map(|o| &o.metadata);
+        Self {
+            id_hex: hex::encode(id.0 .0),
+            found: object.is_some(),
+            value_hex: object.map(|o| hex::encode(&o.data)),
+            owner_hex: about.map(|m| hex::encode(m.owner.0)),
+            maker_hex: about.and_then(|m| m.maker).map(|maker| hex::encode(maker.0)),
+            kind: about.map(|m| m.kind),
+            locked: about.map(|m| m.locked),
+            deleted: about.map(|m| m.deleted),
+            privacy_level: about.map(|m| format!("{:?}", m.privacy_level)),
+            version: about.map(|m| m.version),
+            fingerprint_hex: about.map(|m| hex::encode(m.content_hash.0)),
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -194,8 +215,9 @@ impl StatusCommand {
                 let outcome = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&TransactionReport {
                     hash_hex: hex::encode(hash.0),
-                    included_at_height: outcome.map(|o| o.height),
-                    succeeded: outcome.map(|o| o.succeeded),
+                    included_at_height: outcome.as_ref().map(|o| o.height),
+                    succeeded: outcome.as_ref().map(|o| o.succeeded),
+                    note: outcome.as_ref().map(aevor_client::exec::readable_note).unwrap_or_default(),
                 });
                 Ok(())
             }
@@ -210,14 +232,11 @@ impl StatusCommand {
                 };
                 let conn = ctx.network.connect()?;
                 let proof = conn.query_object(id).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                // `is_inclusion: false` (or no proof at all) both genuinely
-                // mean "nothing is stored at this id" -- not an error, and
-                // not conflated with a real, found-but-empty value.
-                let (found, value_hex) = match proof {
-                    Some(p) if p.is_inclusion => (true, Some(hex::encode(&p.value.0))),
-                    _ => (false, None),
-                };
-                output.print(&ObjectReport { id_hex: hex::encode(id.0.0), found, value_hex });
+                let object = proof
+                    .map(|p| aevor_client::exec::object_in(&p, id))
+                    .transpose()
+                    .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                output.print(&ObjectReport::of(id, object.as_ref()));
                 Ok(())
             }
             Self::Events(args) => {

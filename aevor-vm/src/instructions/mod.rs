@@ -133,6 +133,27 @@ pub enum Instruction {
     SlotRead,
     /// Like [`Self::ObjWrite`], for a key in the running contract's own storage.
     SlotWrite,
+    /// Create an object from memory. Push its owner (4 words), its kind, flags,
+    /// the first memory index and its length in bytes. Flag bit 0 locks it: only
+    /// the running contract can then hand it over or delete it. The bits from 8
+    /// up are its privacy level. Pushes the new id as 4 words; the transaction
+    /// has to declare it ([`aevor_core::transaction::created_object_id`]).
+    ObjCreate,
+    /// Give an object to somebody else. Push its id, then the new owner, 4 words
+    /// each.
+    ObjHandOver,
+    /// Delete an object (its id as 4 words). It stays, marked as deleted.
+    ObjDelete,
+    /// Push the word at a position of an object. Push the id, then the position.
+    ObjReadAt,
+    /// Change the word at a position of an object, which grows if needed. Push
+    /// the value, the id, then the position.
+    ObjWriteAt,
+    /// Push one word about an object. Push the id, then the field: 0 state (0
+    /// none, 1 exists, 2 deleted), 1 version, 2 length in bytes, 3 kind, 4
+    /// locked, 5 privacy level, 6 to 9 owner, 10 to 13 maker, 14 to 17
+    /// fingerprint.
+    ObjInfo,
     // ── Block context (§6.4c7/block) ──────────────────────────
     /// Push the current block height onto the stack. Real time-based
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
@@ -326,7 +347,11 @@ impl Instruction {
             Self::Alloc                        => 300,
             Self::Free                         => 100,
             Self::ObjRead | Self::SlotRead | Self::CallContract | Self::CallWithArgs => 800,
-            Self::ObjWrite | Self::SlotWrite   => 5000,
+            Self::ObjWrite | Self::SlotWrite
+                | Self::ObjCreate | Self::ObjHandOver | Self::ObjDelete => aevor_core::transaction::OBJECT_ACTION_GAS,
+            // The first look or change of an object costs more; the gate adds it.
+            Self::ObjReadAt | Self::ObjInfo    => 100,
+            Self::ObjWriteAt                   => 200,
             Self::CurrentHeight                =>  50,
             // Environment reads are cheap (comparable to CurrentHeight) --
             // Caller and TxValue read a wider value (4 words / 2 words)

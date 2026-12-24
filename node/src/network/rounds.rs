@@ -1538,12 +1538,15 @@ mod tests {
 
     #[test]
     fn object_writes_and_staking_execute_identically_everywhere() {
-        use aevor_core::primitives::{Hash256, ObjectId};
+        use aevor_core::primitives::ObjectId;
         use aevor_core::transaction::{Transaction, TransactionType};
         use aevor_crypto::agility::{sign_transaction, Signer};
         let (_net, mut nodes) = network("mixed", 4, 4);
         let (key, sender) = funded();
-        let object = ObjectId(Hash256([5; 32]));
+        let object = aevor_vm::cross_contract::slot_object_id(&sender, &[5; 32]);
+        let word = aevor_vm::instructions::Instruction::Ld(u64::from_be_bytes([5; 8]));
+        let program = [aevor_vm::instructions::Instruction::Ld(7), word, word, word, word, aevor_vm::instructions::Instruction::SlotWrite];
+        let program = aevor_vm::bytecode::BytecodeCodec::encode(&program);
         let signed = |nonce: u64, writes: &[ObjectId], payload: &[u8], kind: TransactionType, value: u128| {
             let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), &[], writes, payload.to_vec());
             tx.tx_type = kind;
@@ -1551,8 +1554,8 @@ mod tests {
             sign_transaction(tx, &key)
         };
         let kind = Transaction::new_simple(key.public_key_multi(), Nonce(0), &[], &[], Vec::new()).tx_type;
-        // An empty program writing one object, and a payload that is no program.
-        let write = signed(1, &[object], &[], kind, 0);
+        // A program writing one object, and a payload that is no program.
+        let write = signed(1, &[object], &program, kind, 0);
         let garbage = signed(2, &[], b"data", kind, 0);
         let holder = |nodes: &[Node]| {
             nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender)).unwrap_or(0)
@@ -1574,6 +1577,77 @@ mod tests {
             let e = read_lock(&node.engine);
             assert_eq!(e.ledger_digest(), first.ledger_digest());
             assert_eq!(e.state_root(), first.state_root());
+        }
+    }
+
+    /// Created, handed over with conditions, and deleted, across four validators
+    /// that each run only their own lane. Everyone ends with the same objects.
+    #[test]
+    fn objects_live_and_change_hands_identically_everywhere() {
+        use aevor_core::privacy::PrivacyLevel;
+        use aevor_core::transaction::{created_object_id, InputAccessType, Transaction, TransactionInput, TransactionOutput};
+        use aevor_crypto::agility::{sign_without_program, Signer};
+        let (_net, mut nodes) = network("objects", 4, 4);
+        let (key, sender) = funded();
+        let bob = aevor_core::primitives::Address([0xB0; 32]);
+        let id = |n| created_object_id(&sender, &sender, Nonce(1), n);
+        let new = |data: &[u8], level| TransactionOutput::Create { kind: 4, data: data.to_vec(), privacy_level: level, owner: sender };
+        let act = |nonce, inputs: Vec<TransactionInput>, outputs: Vec<TransactionOutput>| {
+            let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), &[], &[], Vec::new());
+            (tx.inputs, tx.outputs) = (inputs, outputs);
+            tx.metadata.push(("reference".into(), format!("no. {nonce}").into_bytes()));
+            tx
+        };
+        let on = |id, version, access_type| TransactionInput { object_id: id, expected_version: version, content_hash: None, access_type };
+        let give = |id| TransactionOutput::HandOver { object_id: id, owner: bob };
+
+        run(&mut nodes, 1);
+        let submit = |nodes: &[Node], tx: Transaction| {
+            let signed = sign_without_program(tx, &key);
+            nodes.iter().filter(|n| write_lock(&n.engine).submit(signed.clone())).count()
+        };
+        // What cannot be kept, or would do nothing, is not let in anywhere.
+        let mut long_note = act(1, vec![], vec![new(b"a", PrivacyLevel::Public)]);
+        long_note.metadata[0].1 = vec![0; 1024];
+        let mut with_program = act(1, vec![], vec![new(b"a", PrivacyLevel::Public)]);
+        with_program.payload = vec![0];
+        let mut paying = act(1, vec![], vec![new(b"a", PrivacyLevel::Public)]);
+        paying.tx_type = aevor_core::transaction::TransactionType::Transfer;
+        for refused in [act(1, vec![], vec![]), act(1, vec![], vec![new(b"a", PrivacyLevel::Private)]), long_note, with_program, paying] {
+            assert_eq!(submit(&nodes, refused), 0);
+        }
+
+        assert_eq!(submit(&nodes, act(1, vec![], vec![new(b"house", PrivacyLevel::Public), new(b"car", PrivacyLevel::Public)])), 1);
+        run(&mut nodes, 3);
+        // The car is given away; giving the house insists on a version it does not have.
+        assert_eq!(submit(&nodes, act(2, vec![on(id(1), Some(0), InputAccessType::ReadWrite)], vec![give(id(1))])), 1);
+        assert_eq!(submit(&nodes, act(3, vec![on(id(0), Some(9), InputAccessType::ReadWrite)], vec![give(id(0))])), 1);
+        run(&mut nodes, 5);
+        assert_eq!(submit(&nodes, act(4, vec![on(id(0), None, InputAccessType::Consume)], vec![])), 1);
+        // No longer the sender's.
+        assert_eq!(submit(&nodes, act(5, vec![on(id(1), None, InputAccessType::Consume)], vec![])), 1);
+        run(&mut nodes, 8);
+
+        let look = |node: &Node, n| {
+            let proof = read_lock(&node.engine).prove_object(&id(n)).unwrap().unwrap();
+            aevor_client::exec::object_in(&proof, id(n)).unwrap()
+        };
+        let (house, car) = (look(&nodes[0], 0), look(&nodes[0], 1));
+        assert_eq!((house.metadata.owner, house.metadata.version, house.metadata.deleted, &house.data[..]), (sender, 1, true, &b"house"[..]));
+        assert_eq!((car.metadata.owner, car.metadata.version, car.metadata.deleted, &car.data[..]), (bob, 1, false, &b"car"[..]));
+        let root = read_lock(&nodes[0].engine).state_root();
+        for node in &nodes {
+            assert_eq!((look(node, 0), look(node, 1)), (house.clone(), car.clone()));
+            let engine = read_lock(&node.engine);
+            assert_eq!(engine.state_root(), root);
+            for (nonce, succeeded) in [(1, true), (2, true), (3, false), (4, true), (5, false)] {
+                let block = (1..=engine.height()).filter_map(|h| engine.block(h)).flat_map(|b| b.transactions);
+                let found: Vec<_> = block
+                    .filter_map(|t| engine.transaction_outcome(t.hash))
+                    .filter(|o| o.metadata == [("reference".to_string(), format!("no. {nonce}").into_bytes())])
+                    .collect();
+                assert_eq!((found.len(), found[0].succeeded), (1, succeeded), "{nonce}");
+            }
         }
     }
 

@@ -5,8 +5,7 @@
 //! scheme signs it via [`sign_transaction`]) and shared with the node engine.
 //!
 //! [`Client`] builds and signs transactions with a wallet and submits them over
-//! a [`NodeConnection`], and it **verifies the Merkle proof** on every queried
-//! object before trusting the data. `NodeConnection` is the seam a real
+//! a [`NodeConnection`]. `NodeConnection` is the seam a real
 //! transport (HTTP/gRPC/QUIC) implements; an in-process implementation exercises
 //! the full path in tests.
 
@@ -15,8 +14,11 @@ use std::time::{Duration, Instant};
 
 use aevor_core::primitives::{Address, Amount, ChainId, GasPrice, Nonce, ObjectId, TransactionHash};
 use aevor_core::storage::MerkleProof;
-use aevor_core::transaction::{SignedTransaction, Transaction, TransactionOutcome, TransactionType};
+use aevor_core::transaction::{
+    created_object_id, SignedTransaction, Transaction, TransactionInput, TransactionOutcome, TransactionOutput, TransactionType,
+};
 use aevor_crypto::agility::{sign_transaction, sign_without_program, Signer};
+use aevor_storage::objects::ObjectRecord;
 
 use crate::verification::MerkleVerifier;
 use crate::{ClientError, ClientResult};
@@ -95,6 +97,34 @@ pub trait NodeConnection {
     fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse>;
 }
 
+/// The note its sender put on a transaction. Values that are not text are given
+/// in hex.
+#[must_use]
+pub fn readable_note(outcome: &TransactionOutcome) -> std::collections::BTreeMap<String, String> {
+    let text = |bytes: &Vec<u8>| String::from_utf8(bytes.clone()).unwrap_or_else(|_| format!("0x{}", hex::encode(bytes)));
+    outcome.metadata.iter().map(|(name, value)| (name.clone(), text(value))).collect()
+}
+
+/// The object that `proof` answers for `id`.
+///
+/// This checks the answer in itself: the object belongs to the root the proof
+/// names, and is undamaged. **It does not show that the network has this root**,
+/// so a dishonest node could still make up both (CHECKLIST R-115).
+///
+/// # Errors
+/// [`ClientError::VerificationFailed`] if it does not hold together.
+pub fn object_in(proof: &MerkleProof, id: ObjectId) -> ClientResult<ObjectRecord> {
+    let failed = |reason: &str| ClientError::VerificationFailed { reason: reason.to_string() };
+    if !proof.is_inclusion || !MerkleVerifier::verify(proof) {
+        return Err(failed("object Merkle proof did not verify"));
+    }
+    let record = ObjectRecord::from_state(&proof.value.0).ok_or_else(|| failed("the answer is not an object"))?;
+    if record.metadata.id != id {
+        return Err(failed("the answer is another object"));
+    }
+    Ok(record)
+}
+
 /// A client that submits transactions and queries verified state from a node.
 pub struct Client<C: NodeConnection, S: Signer> {
     wallet: S,
@@ -131,24 +161,31 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
         self.send(tx)
     }
 
-    /// Query an object and **verify its Merkle proof** before returning the
-    /// data. Returns `None` if the object is not present.
+    /// An object with everything the network knows about it. `None` if there is
+    /// none with this id.
     ///
     /// # Errors
-    /// Returns [`ClientError::VerificationFailed`] if the returned proof does not
-    /// verify, or a transport error.
-    pub fn get_object(&self, id: ObjectId) -> ClientResult<Option<Vec<u8>>> {
-        match self.connection.query_object(id)? {
-            Some(proof) => {
-                if !proof.is_inclusion || !MerkleVerifier::verify(&proof) {
-                    return Err(ClientError::VerificationFailed {
-                        reason: "object Merkle proof did not verify".to_string(),
-                    });
-                }
-                Ok(Some(proof.value.0.clone()))
-            }
-            None => Ok(None),
-        }
+    /// As [`object_in`], or a transport error.
+    pub fn get_object(&self, id: ObjectId) -> ClientResult<Option<ObjectRecord>> {
+        self.connection.query_object(id)?.map(|proof| object_in(&proof, id)).transpose()
+    }
+
+    /// Create objects, hand them over or delete them. The ids of new ones follow
+    /// from [`Self::created_id`].
+    ///
+    /// # Errors
+    /// As [`Self::submit`].
+    pub fn act_on_objects(&mut self, outputs: Vec<TransactionOutput>, inputs: Vec<TransactionInput>) -> ClientResult<SubmitResponse> {
+        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce(self.nonce), &[], &[], Vec::new());
+        (tx.outputs, tx.inputs) = (outputs, inputs);
+        self.send(tx)
+    }
+
+    /// The id of the `index`-th object the next transaction creates.
+    #[must_use]
+    pub fn created_id(&self, index: u64) -> ObjectId {
+        let me = aevor_crypto::agility::derive_address(&self.wallet.public_key_multi());
+        created_object_id(&me, &me, Nonce(self.nonce), index)
     }
 
     /// Send transactions for this network, paying at most `max_gas_price`, with
@@ -175,7 +212,7 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
         tx.chain_id = self.chain;
         tx.max_gas_price = self.max_gas_price;
         self.nonce += 1;
-        let signed = if tx.tx_type == TransactionType::Call {
+        let signed = if tx.tx_type == TransactionType::Call && !tx.acts_on_objects() {
             sign_transaction(tx, &self.wallet)
         } else {
             sign_without_program(tx, &self.wallet)

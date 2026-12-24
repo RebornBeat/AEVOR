@@ -14,6 +14,8 @@
 //! below). This is the interpreter that the rest of the VM (contract deploy /
 //! lookup) and the execution pipeline build on.
 
+pub mod object_ops;
+
 use crate::gas::GasMeter;
 use crate::instructions::Instruction;
 use crate::vm::VmState;
@@ -410,7 +412,9 @@ impl Interpreter {
                 Instruction::Free => {
                     self.pop()?;
                 }
-                Instruction::ObjRead | Instruction::ObjWrite | Instruction::SlotRead | Instruction::SlotWrite => {
+                Instruction::ObjRead | Instruction::SlotRead | Instruction::ObjWrite | Instruction::SlotWrite
+                | Instruction::ObjCreate | Instruction::ObjHandOver | Instruction::ObjDelete
+                | Instruction::ObjReadAt | Instruction::ObjWriteAt | Instruction::ObjInfo => {
                     return Err(VmError::ContractAbort {
                         code: 5,
                         message: "object access requires execute_with_objects".into(),
@@ -795,26 +799,15 @@ impl Interpreter {
                 Instruction::Free => {
                     self.pop()?;
                 }
-                Instruction::ObjRead | Instruction::SlotRead => {
-                    let w3 = self.pop()?;
-                    let w2 = self.pop()?;
-                    let w1 = self.pop()?;
-                    let w0 = self.pop()?;
-                    let mut id = Self::words_to_object_id(w0, w1, w2, w3);
-                    let slot = instr == Instruction::SlotRead;
-                    let me = cross_call.as_ref().and_then(|c| c.current_contract).unwrap_or(tx_context.sender);
-                    if slot {
-                        id = crate::cross_contract::slot_object_id(&me, &id.0 .0);
-                    }
-                    let found = objects.read(&id)?.filter(|record| !slot || record.metadata.owner == me);
-                    let value = match found {
-                        Some(record) => {
-                            Self::check_privacy_gate(&record, self.state.tee_active)?;
-                            Self::leading_u64(&record.data)
-                        }
-                        None => 0,
+                Instruction::ObjRead | Instruction::SlotRead | Instruction::ObjWrite | Instruction::SlotWrite
+                | Instruction::ObjCreate | Instruction::ObjHandOver | Instruction::ObjDelete
+                | Instruction::ObjReadAt | Instruction::ObjWriteAt | Instruction::ObjInfo => {
+                    let actor = object_ops::Actor {
+                        contract: cross_call.as_ref().and_then(|c| c.current_contract),
+                        signer: tx_context.sender,
                     };
-                    self.stack.push(value);
+                    self.run_on_objects(instr, objects, actor, tx_context.nonce)?;
+                    written_objects.extend(objects.take_last_change());
                 }
                 Instruction::BlockHashAt => {
                     let height = self.pop()?;
@@ -949,23 +942,8 @@ impl Interpreter {
                     }
 
                     let bytecode = crate::cross_contract::stored_code(&bytecode);
-                    let content_hash = {
-                        let mut h = aevor_crypto::hash::Blake3Hasher::new();
-                        h.update(&bytecode);
-                        h.finalize().0
-                    };
-                    objects.write(&aevor_storage::objects::ObjectRecord {
-                        metadata: aevor_storage::objects::ObjectMetadata {
-                            id: code_id,
-                            owner: deployer,
-                            privacy_level: aevor_core::privacy::PrivacyLevel::Public,
-                            version: 0,
-                            content_hash,
-                            size_bytes: bytecode.len(),
-                        },
-                        data: bytecode,
-                    })?;
-                    written_objects.push(code_id);
+                    objects.write(&aevor_storage::objects::ObjectRecord::new(code_id, deployer, bytecode))?;
+                    written_objects.extend(objects.take_last_change());
 
                     // Push the new contract's real address as 4 words, so
                     // the deploying contract can immediately CallContract
@@ -975,63 +953,6 @@ impl Interpreter {
                     self.stack.push(u64::from_be_bytes(addr_bytes[8..16].try_into().unwrap_or_default()));
                     self.stack.push(u64::from_be_bytes(addr_bytes[16..24].try_into().unwrap_or_default()));
                     self.stack.push(u64::from_be_bytes(addr_bytes[24..32].try_into().unwrap_or_default()));
-                }
-                Instruction::ObjWrite | Instruction::SlotWrite => {
-                    if self.read_only {
-                        return Err(VmError::ReadOnlyViolation);
-                    }
-                    let w3 = self.pop()?;
-                    let w2 = self.pop()?;
-                    let w1 = self.pop()?;
-                    let w0 = self.pop()?;
-                    let value = self.pop()?;
-                    let mut id = Self::words_to_object_id(w0, w1, w2, w3);
-                    // A contract acts for itself, a transaction for its signer.
-                    // Calling a contract gives it no power over the caller's
-                    // objects.
-                    let me = cross_call.as_ref().and_then(|c| c.current_contract).unwrap_or(tx_context.sender);
-                    let slot = instr == Instruction::SlotWrite;
-                    if slot {
-                        id = crate::cross_contract::slot_object_id(&me, &id.0 .0);
-                    }
-                    // Preserve real owner/privacy/version if the object
-                    // already exists (see the "known limitation" doc above) —
-                    // reading here is covered by the same declared-reads gate
-                    // ObjRead itself uses, via `objects.read`.
-                    let existing = objects.read(&id)?;
-                    if !slot && existing.as_ref().is_some_and(|prev| prev.metadata.owner != me) {
-                        return Err(VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
-                    }
-                    // Someone else's object in this slot does not count.
-                    let existing = existing.filter(|prev| prev.metadata.owner == me);
-                    if let Some(prev) = &existing {
-                        Self::check_privacy_gate(prev, self.state.tee_active)?;
-                    }
-                    let data = value.to_be_bytes().to_vec();
-                    let content_hash = aevor_core::primitives::Hash256(
-                        *blake3::hash(&data).as_bytes(),
-                    );
-                    let metadata = match &existing {
-                        Some(prev) => aevor_storage::objects::ObjectMetadata {
-                            id,
-                            owner: prev.metadata.owner,
-                            privacy_level: prev.metadata.privacy_level,
-                            version: prev.metadata.version.saturating_add(1),
-                            content_hash,
-                            size_bytes: data.len(),
-                        },
-                        None => aevor_storage::objects::ObjectMetadata {
-                            id,
-                            owner: me,
-                            privacy_level: aevor_core::privacy::PrivacyLevel::Public,
-                            version: 0,
-                            content_hash,
-                            size_bytes: data.len(),
-                        },
-                    };
-                    objects.write(&aevor_storage::objects::ObjectRecord { metadata, data })?;
-                    written_objects.push(id);
-                    self.stack.push(1);
                 }
                 Instruction::Arg | Instruction::ReturnWord => {
                     let index = usize::try_from(self.pop()?).unwrap_or(usize::MAX);
@@ -1268,16 +1189,6 @@ impl Interpreter {
         aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(bytes))
     }
 
-    /// The first 8 bytes of `data` as a big-endian `u64` (0-padded if
-    /// shorter) — the minimal single-slot value model `ObjRead`/`ObjWrite`
-    /// use.
-    fn leading_u64(data: &[u8]) -> u64 {
-        let mut buf = [0u8; 8];
-        let n = data.len().min(8);
-        buf[..n].copy_from_slice(&data[..n]);
-        u64::from_be_bytes(buf)
-    }
-
     /// Refuse access to an object whose privacy level requires a TEE context
     /// (§6.4c7/privacy: `Private`, `Confidential`, `SecretShared` per
     /// [`aevor_core::privacy::PrivacyLevel::requires_tee`]) when the
@@ -1335,7 +1246,7 @@ mod tests {
     use crate::instructions::Instruction::{
         Add, Alloc, And, BlockHashAt, BlockRound, Call, Arg, ArgCount, CallContract, CallWithArgs, Caller, ChainId, CurrentHeight, ImmediateCaller, ReturnWord,
         DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
-        Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjRead, ObjWrite, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
+        Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjCreate, ObjDelete, ObjHandOver, ObjInfo, ObjRead, ObjReadAt, ObjWrite, ObjWriteAt, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
         Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
     };
     use aevor_dag::dependency::ReadWriteSet;
@@ -1725,38 +1636,232 @@ mod tests {
         }
     }
 
-    // --- CAPABILITY ---
+    /// A plain object that belongs to account `[owner; 32]`.
+    fn owned(id: aevor_core::primitives::ObjectId, owner: u8) -> aevor_storage::objects::ObjectRecord {
+        aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([owner; 32]), vec![0; 8])
+    }
 
-    fn confidential_record(id: aevor_core::primitives::ObjectId, value: u64) -> aevor_storage::objects::ObjectRecord {
-        aevor_storage::objects::ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id,
-                owner: aevor_core::primitives::Address([0xAA; 32]),
-                privacy_level: aevor_core::privacy::PrivacyLevel::Confidential,
-                version: 0,
-                content_hash: aevor_core::primitives::Hash256(
-                    *blake3::hash(&value.to_be_bytes()).as_bytes(),
-                ),
-                size_bytes: 8,
-            },
-            data: value.to_be_bytes().to_vec(),
+    // --- WHO MAY DO WHAT ---
+
+    const ALICE: aevor_core::primitives::Address = aevor_core::primitives::Address([0xA1; 32]);
+    const BOB: aevor_core::primitives::Address = aevor_core::primitives::Address([0xB0; 32]);
+    const SHOP: aevor_core::primitives::Address = aevor_core::primitives::Address([0x50; 32]);
+    const THIEF: aevor_core::primitives::Address = aevor_core::primitives::Address([0x7F; 32]);
+
+    fn words(bytes: &[u8; 32]) -> Vec<Instruction> {
+        bytes.chunks(8).map(|w| Ld(u64::from_be_bytes(w.try_into().unwrap()))).collect()
+    }
+
+    /// Run `program` as contract `me`, or as the transaction's own program, and
+    /// store its changes if it succeeds. Everything named is declared.
+    fn act(
+        store: &mut ObjectStore,
+        me: Option<aevor_core::primitives::Address>,
+        signer: aevor_core::primitives::Address,
+        ids: &[aevor_core::primitives::ObjectId],
+        program: &[Instruction],
+    ) -> VmResult<Vec<u64>> {
+        let declared = rw(ids.to_vec(), ids.to_vec());
+        let mut gate = fresh_gated(store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+        let mut next_call_index = 0;
+        let cross_call = crate::cross_contract::CrossCallState {
+            caller: None,
+            current_contract: me,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([1; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let context = crate::context::TransactionContext {
+            sender: signer,
+            nonce: aevor_core::primitives::Nonce(7),
+            ..sender_ctx(0)
+        };
+        let mut vm = Interpreter::new(GasAmount(10_000_000), 16);
+        vm.execute_with_objects_and_tracing(program, &mut gate, &context, &generous_heap(), &block_ctx(1), Some(cross_call))?;
+        let writes = gate.into_writes();
+        for record in writes {
+            store.put(&record).unwrap();
+        }
+        Ok(vm.stack)
+    }
+
+    /// Create an object of kind 3 holding two words, 11 and 12, for `owner`.
+    fn create(owner: aevor_core::primitives::Address, flags: u64) -> Vec<Instruction> {
+        let staged = [Ld(11), Ld(0), St, Ld(12), Ld(1), St];
+        [&staged[..], &words(&owner.0), &[Ld(3), Ld(flags), Ld(0), Ld(16), ObjCreate]].concat()
+    }
+
+    fn on(id: &aevor_core::primitives::ObjectId, before: &[Instruction], after: &[Instruction]) -> Vec<Instruction> {
+        [before, &words(&id.0 .0), after].concat()
+    }
+
+    /// The table in [`object_ops`], every case through the interpreter.
+    #[test]
+    fn only_those_named_in_the_rules_may_touch_an_object() {
+        let hand_over = |id| [words(&oid_of(id)), words(&THIEF.0), vec![ObjHandOver]].concat();
+        fn oid_of(id: aevor_core::primitives::ObjectId) -> [u8; 32] { id.0 .0 }
+        // Who made it, its owner, whether it is locked.
+        for (maker, owner, locked) in [
+            (None, ALICE, 0), (None, SHOP, 0),
+            (Some(SHOP), ALICE, 0), (Some(SHOP), ALICE, 1), (Some(SHOP), SHOP, 0), (Some(SHOP), SHOP, 1),
+        ] {
+            // Who runs, who signed.
+            for (me, signer) in [(None, ALICE), (None, BOB), (Some(SHOP), ALICE), (Some(SHOP), BOB), (Some(THIEF), ALICE), (Some(THIEF), BOB)] {
+                let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+                let id = aevor_core::transaction::created_object_id(&maker.unwrap_or(ALICE), &ALICE, aevor_core::primitives::Nonce(7), 0);
+                act(&mut store, maker, ALICE, &[id], &create(owner, locked)).unwrap();
+                let running = me.unwrap_or(signer);
+                let as_maker = maker.is_some() && me == maker && (owner == SHOP || owner == signer);
+                let change = if maker.is_none() { running == owner } else { as_maker };
+                let dispose = as_maker || running == owner && locked == 0;
+                let tries = [
+                    (on(&id, &[Ld(9)], &[ObjWrite]), change),
+                    (on(&id, &[Ld(9)], &[Ld(1), ObjWriteAt]), change),
+                    (hand_over(id), dispose),
+                    (on(&id, &[], &[ObjDelete]), dispose),
+                ];
+                for (program, allowed) in tries {
+                    let mut copy = ObjectStore::new(Box::new(MemoryBackend::default()));
+                    let before = store.get(&id).unwrap().unwrap();
+                    copy.put(&before).unwrap();
+                    let done = act(&mut copy, me, signer, &[id], &program);
+                    assert_eq!(done.is_ok(), allowed, "maker {maker:?} owner {owner:?} locked {locked} run by {me:?} signed by {signer:?} {:?}", program.last());
+                    if !allowed {
+                        assert!(matches!(done, Err(VmError::UnauthorizedAccess { .. })), "{done:?}");
+                        assert_eq!(copy.get(&id).unwrap().unwrap(), before);
+                    }
+                }
+            }
         }
     }
 
-    fn secret_shared_record(id: aevor_core::primitives::ObjectId, value: u64) -> aevor_storage::objects::ObjectRecord {
-        aevor_storage::objects::ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id,
-                owner: aevor_core::primitives::Address([0xAA; 32]),
-                privacy_level: aevor_core::privacy::PrivacyLevel::SecretShared,
-                version: 0,
-                content_hash: aevor_core::primitives::Hash256(
-                    *blake3::hash(&value.to_be_bytes()).as_bytes(),
-                ),
-                size_bytes: 8,
-            },
-            data: value.to_be_bytes().to_vec(),
+    #[test]
+    fn an_object_tells_everything_about_itself() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = aevor_core::transaction::created_object_id(&SHOP, &ALICE, aevor_core::primitives::Nonce(7), 0);
+        let pushed = act(&mut store, Some(SHOP), ALICE, &[id], &create(BOB, 1)).unwrap();
+        assert_eq!(pushed, words(&id.0 .0).iter().map(|w| if let Ld(v) = w { *v } else { 0 }).collect::<Vec<_>>());
+        let record = store.get(&id).unwrap().unwrap();
+        assert_eq!((record.metadata.maker, record.metadata.owner, record.metadata.kind, record.metadata.locked), (Some(SHOP), BOB, 3, true));
+        let ask = |store: &mut ObjectStore, field| act(store, None, THIEF, &[id], &on(&id, &[], &[Ld(field), ObjInfo])).unwrap()[0];
+        let word = |bytes: [u8; 32], at: usize| u64::from_be_bytes(bytes[at * 8..at * 8 + 8].try_into().unwrap());
+        assert_eq!((0..6).map(|f| ask(&mut store, f)).collect::<Vec<_>>(), [1, 0, 16, 3, 1, 0]);
+        for at in 0..4 {
+            assert_eq!(ask(&mut store, 6 + at as u64), word(BOB.0, at));
+            assert_eq!(ask(&mut store, 10 + at as u64), word(SHOP.0, at));
+            assert_eq!(ask(&mut store, 14 + at as u64), word(record.metadata.content_hash.0, at));
         }
+        assert_eq!(ask(&mut store, 99), 0);
+        let read = |store: &mut ObjectStore, at| act(store, None, THIEF, &[id], &on(&id, &[], &[Ld(at), ObjReadAt])).unwrap()[0];
+        assert_eq!([read(&mut store, 0), read(&mut store, 1), read(&mut store, 2), read(&mut store, u64::MAX)], [11, 12, 0, 0]);
+    }
+
+    #[test]
+    fn a_deleted_object_stays_and_its_id_is_never_used_again() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = aevor_core::transaction::created_object_id(&ALICE, &ALICE, aevor_core::primitives::Nonce(7), 0);
+        act(&mut store, None, ALICE, &[id], &create(ALICE, 0)).unwrap();
+        act(&mut store, None, ALICE, &[id], &on(&id, &[], &[ObjDelete])).unwrap();
+        let gone = store.get(&id).unwrap().unwrap();
+        assert!(gone.metadata.deleted && gone.metadata.version == 1 && gone.data.len() == 16);
+        for program in [
+            on(&id, &[], &[ObjRead]),
+            on(&id, &[], &[Ld(0), ObjReadAt]),
+            on(&id, &[Ld(1)], &[ObjWrite]),
+            on(&id, &[Ld(1)], &[Ld(0), ObjWriteAt]),
+            on(&id, &[], &[ObjDelete]),
+            [words(&id.0 .0), words(&BOB.0), vec![ObjHandOver]].concat(),
+        ] {
+            let result = act(&mut store, None, ALICE, &[id], &program);
+            assert!(matches!(result, Err(VmError::ObjectDeleted { .. })), "{result:?}");
+        }
+        assert!(act(&mut store, None, ALICE, &[id], &create(ALICE, 0)).is_err());
+        assert_eq!(act(&mut store, None, BOB, &[id], &on(&id, &[], &[Ld(0), ObjInfo])).unwrap(), [2]);
+        assert_eq!(store.get(&id).unwrap().unwrap(), gone);
+    }
+
+    #[test]
+    fn objects_exist_only_where_the_network_put_them() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        // Nobody can take an id by writing to it, not even a contract's code id.
+        for id in [oid(9), crate::cross_contract::contract_code_object_id(&SHOP)] {
+            let result = act(&mut store, None, ALICE, &[id], &on(&id, &[Ld(1)], &[ObjWrite]));
+            assert!(matches!(result, Err(VmError::ObjectNotFound { .. })), "{result:?}");
+        }
+        // The id of a new object has to be declared, like any other.
+        assert!(matches!(act(&mut store, None, ALICE, &[], &create(ALICE, 0)), Err(VmError::UndeclaredObjectAccess { .. })));
+        // Two in one transaction get two ids; a contract and its caller count apart.
+        let id = |maker, n| aevor_core::transaction::created_object_id(&maker, &ALICE, aevor_core::primitives::Nonce(7), n);
+        let twice = [create(ALICE, 0), create(BOB, 0)].concat();
+        act(&mut store, None, ALICE, &[id(ALICE, 0), id(ALICE, 1)], &twice).unwrap();
+        act(&mut store, Some(SHOP), ALICE, &[id(SHOP, 0)], &create(BOB, 0)).unwrap();
+        for (id, owner) in [(id(ALICE, 0), ALICE), (id(ALICE, 1), BOB), (id(SHOP, 0), BOB)] {
+            assert_eq!(store.get(&id).unwrap().unwrap().metadata.owner, owner);
+        }
+        // Levels above public are refused, not silently published; so are levels
+        // that do not exist, and creating inside a read-only call.
+        for level in 1..7u64 {
+            let result = act(&mut store, None, BOB, &[], &create(BOB, level << 8));
+            assert!(matches!(result, Err(VmError::PrivacyViolation { .. })), "{result:?}");
+        }
+        let in_static = [vec![EnterStatic], create(BOB, 0)].concat();
+        assert!(matches!(act(&mut store, None, BOB, &[], &in_static), Err(VmError::ReadOnlyViolation)));
+    }
+
+    #[test]
+    fn an_object_grows_up_to_its_limit_and_every_word_is_paid_for() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = aevor_core::transaction::created_object_id(&ALICE, &ALICE, aevor_core::primitives::Nonce(7), 0);
+        act(&mut store, None, ALICE, &[id], &create(ALICE, 0)).unwrap();
+        let last = (object_ops::MAX_OBJECT_BYTES / 8 - 1) as u64;
+        let write = |at| on(&id, &[Ld(5)], &[Ld(at), ObjWriteAt]);
+        assert!(matches!(act(&mut store, None, ALICE, &[id], &write(last + 1)), Err(VmError::ObjectTooLarge)));
+        assert!(matches!(act(&mut store, None, ALICE, &[id], &write(u64::MAX)), Err(VmError::ObjectTooLarge)));
+        let gas = |store: &mut ObjectStore, program: &[Instruction]| {
+            let declared = rw(vec![], vec![id]);
+            let mut gate = fresh_gated(store, &declared);
+            let mut vm = Interpreter::new(GasAmount(10_000_000), 16);
+            vm.execute_with_objects(program, &mut gate, &sender_ctx(0xA1), &generous_heap(), &block_ctx(1)).unwrap();
+            vm.gas_used().0
+        };
+        let within = gas(&mut store, &write(1));
+        assert_eq!(gas(&mut store, &write(last)) - within, (last - 1) * 200);
+        act(&mut store, None, ALICE, &[id], &write(last)).unwrap();
+        let record = store.get(&id).unwrap().unwrap();
+        assert_eq!((record.data.len(), record.metadata.version), (object_ops::MAX_OBJECT_BYTES, 1));
+        // Reading something large costs more than reading something small.
+        let look = on(&id, &[], &[ObjRead]);
+        assert_eq!(gas(&mut store, &look) as usize, 804 + (object_ops::MAX_OBJECT_BYTES - 64) / 4);
+    }
+
+    #[test]
+    fn contract_code_can_change_hands_but_not_content() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let id = crate::cross_contract::contract_code_object_id(&SHOP);
+        let code = crate::cross_contract::stored_code(&[0; 8]);
+        store.put(&aevor_storage::objects::ObjectRecord::new(id, ALICE, code.clone())).unwrap();
+        for program in [on(&id, &[Ld(1)], &[ObjWrite]), on(&id, &[Ld(1)], &[Ld(0), ObjWriteAt]), on(&id, &[], &[ObjDelete])] {
+            assert!(act(&mut store, None, ALICE, &[id], &program).is_err());
+        }
+        act(&mut store, None, ALICE, &[id], &[words(&id.0 .0), words(&BOB.0), vec![ObjHandOver]].concat()).unwrap();
+        let record = store.get(&id).unwrap().unwrap();
+        assert_eq!((record.metadata.owner, record.data), (BOB, code));
+    }
+
+    // --- CAPABILITY ---
+
+    fn confidential_record(id: aevor_core::primitives::ObjectId, value: u64) -> aevor_storage::objects::ObjectRecord {
+        let mut record = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([0xAA; 32]), value.to_be_bytes().to_vec());
+        record.metadata.privacy_level = aevor_core::privacy::PrivacyLevel::Confidential;
+        record.sealed()
+    }
+
+    fn secret_shared_record(id: aevor_core::primitives::ObjectId, value: u64) -> aevor_storage::objects::ObjectRecord {
+        let mut record = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([0xAA; 32]), value.to_be_bytes().to_vec());
+        record.metadata.privacy_level = aevor_core::privacy::PrivacyLevel::SecretShared;
+        record.sealed()
     }
 
     #[test]
@@ -2196,6 +2301,7 @@ mod tests {
     fn exit_static_genuinely_restores_writability() {
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let id = words_to_object_id_for_test(1, 2, 3, 4);
+        store.put(&owned(id, 0xAA)).unwrap();
         let declared = rw(vec![id], vec![id]);
         let mut gate = fresh_gated(&mut store, &declared);
         // Enter, immediately exit, then write -- must succeed, proving
@@ -2888,17 +2994,7 @@ mod tests {
         for (address, code) in contracts {
             let id = contract_code_object_id(address);
             let data = stored_code(&crate::bytecode::BytecodeCodec::encode(code));
-            store.put(&aevor_storage::objects::ObjectRecord {
-                metadata: aevor_storage::objects::ObjectMetadata {
-                    id,
-                    owner: *address,
-                    privacy_level: aevor_core::privacy::PrivacyLevel::Public,
-                    version: 0,
-                    content_hash: aevor_core::primitives::Hash256::ZERO,
-                    size_bytes: data.len(),
-                },
-                data,
-            }).unwrap();
+            store.put(&aevor_storage::objects::ObjectRecord::new(id, *address, data)).unwrap();
             ids.push(id);
         }
         let declared = rw(ids.clone(), ids);
@@ -3220,9 +3316,9 @@ mod tests {
     #[test]
     fn a_public_object_is_completely_unaffected_by_the_privacy_gate() {
         // The gate must not become a blanket TEE requirement for everything —
-        // ordinary Public objects (the only kind ObjWrite can currently
-        // create) must keep working exactly as m80 established.
+        // ordinary public objects must keep working.
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        store.put(&owned(oid(34), 0xAA)).unwrap();
         let declared = rw(vec![], vec![oid(34)]);
         let mut gate = fresh_gated(&mut store, &declared);
         let mut prog = vec![Ld(9)]; // NO TeeEnter
@@ -3258,71 +3354,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_objects_owner_is_the_real_sender_not_a_placeholder() {
-        // The actual property §6.4c7 exists to prove — a prior version used
-        // Address([0u8; 32]) unconditionally; this must now be the real
-        // sender from tx_context, and different senders must produce
-        // different owners (not a single hardcoded value that happens to
-        // not be zero).
-        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
-        let declared = rw(vec![], vec![oid(20)]);
-        let mut gate = fresh_gated(&mut store, &declared);
-        let mut prog = vec![Ld(1)];
-        prog.extend(oid_words(20));
-        prog.push(ObjWrite);
-        Interpreter::new(GasAmount(1_000_000), 16)
-            .execute_with_objects(&prog, &mut gate, &sender_ctx(0xCC), &generous_heap(), &block_ctx(100))
-            .expect("write should succeed");
-        // ep1: writes are buffered in the gate — apply them (the executor's
-        // PASS 3) before anything inspects the store.
-        for record in gate.into_writes() {
-            store.put(&record).expect("applying buffered writes must succeed");
-        }
-        let owner = store.get(&oid(20)).unwrap().unwrap().metadata.owner;
-        assert_eq!(
-            owner,
-            aevor_core::primitives::Address([0xCC; 32]),
-            "a new object's owner must be the real transaction sender"
-        );
-        assert_ne!(
-            owner,
-            aevor_core::primitives::Address([0u8; 32]),
-            "must not be the old zero placeholder"
-        );
-    }
-
-    #[test]
-    fn a_new_object_can_be_written_then_read_back() {
-        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
-        let declared = rw(vec![], vec![oid(7)]);
-        let mut gate = fresh_gated(&mut store, &declared);
-
-        // Write 42 to object 7: value, then 4 id words, then ObjWrite.
-        let mut prog = vec![Ld(42)];
-        prog.extend(oid_words(7));
-        prog.push(ObjWrite);
-        let out = Interpreter::new(GasAmount(1_000_000), 16)
-            .execute_with_objects(&prog, &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(100))
-            .expect("write should succeed");
-        assert_eq!(out.return_value, 1, "ObjWrite pushes 1 on success");
-        // ep1: writes are buffered in the gate — apply them (the executor's
-        // PASS 3) before anything inspects the store.
-        for record in gate.into_writes() {
-            store.put(&record).expect("applying buffered writes must succeed");
-        }
-
-        // Now read it back (needs read declared too — re-declare read+write).
-        let declared2 = rw(vec![oid(7)], vec![]);
-        let mut gate2 = fresh_gated(&mut store, &declared2);
-        let mut read_prog = oid_words(7).to_vec();
-        read_prog.push(ObjRead);
-        let out2 = Interpreter::new(GasAmount(1_000_000), 16)
-            .execute_with_objects(&read_prog, &mut gate2, &sender_ctx(0xAA), &generous_heap(), &block_ctx(100))
-            .expect("read should succeed");
-        assert_eq!(out2.return_value, 42, "the value written must be the value read back");
-    }
-
-    #[test]
     fn reading_a_nonexistent_object_returns_zero_not_an_error() {
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         let declared = rw(vec![oid(9)], vec![]);
@@ -3338,6 +3369,7 @@ mod tests {
     #[test]
     fn writing_to_an_existing_object_preserves_its_owner() {
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        store.put(&owned(oid(3), 0xAA)).unwrap();
         let declared = rw(vec![], vec![oid(3)]);
 
         let mut gate1 = fresh_gated(&mut store, &declared);
@@ -3374,7 +3406,7 @@ mod tests {
         }
         let record = store.get(&oid(3)).unwrap().unwrap();
         assert_eq!(record.metadata.owner, first_owner, "owner must be preserved across a re-write");
-        assert_eq!(record.metadata.version, 1, "version must advance on the second write");
+        assert_eq!(record.metadata.version, 2, "one more for each transaction that changed it");
     }
 
     // --- SECURITY / NEGATIVE ---
@@ -3443,6 +3475,7 @@ mod tests {
         // Re-proves GatedObjectStore's core property end-to-end through real
         // bytecode, not just the gate's own unit tests.
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        store.put(&owned(oid(6), 0xAA)).unwrap();
         let declared = rw(vec![oid(6)], vec![]); // READ only
         let mut gate = fresh_gated(&mut store, &declared);
         let mut prog = vec![Ld(1)];
@@ -3490,17 +3523,7 @@ mod tests {
     fn deploy_bytecode(store: &mut ObjectStore, address: aevor_core::primitives::Address, program: &[Instruction]) {
         let code_id = crate::cross_contract::contract_code_object_id(&address);
         let data = crate::cross_contract::stored_code(&crate::bytecode::BytecodeCodec::encode(program));
-        store.put(&aevor_storage::objects::ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id: code_id,
-                owner: address,
-                privacy_level: aevor_core::privacy::PrivacyLevel::Public,
-                version: 0,
-                content_hash: aevor_core::primitives::Hash256(*blake3::hash(&data).as_bytes()),
-                size_bytes: data.len(),
-            },
-            data,
-        }).unwrap();
+        store.put(&aevor_storage::objects::ObjectRecord::new(code_id, address, data)).unwrap();
     }
 
     #[test]

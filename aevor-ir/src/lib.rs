@@ -117,8 +117,22 @@ pub enum IrNode {
     Return(Option<Box<IrNode>>),
     /// Read a persisted object's value (`m7` — the object model).
     ObjectRead(IrObjectId),
-    /// Write `value` to a persisted object (`m7`).
+    /// Replace what an existing object holds with `value`.
     ObjectWrite { id: IrObjectId, value: Box<IrNode> },
+    /// Create an object from local slots, `start_index` being the first and
+    /// `bytes` its length. See `aevor-vm`'s `ObjCreate` for `flags`. Yields its
+    /// id as four words.
+    ObjectCreate { owner: IrObjectId, kind: Box<IrNode>, flags: Box<IrNode>, start_index: Box<IrNode>, bytes: Box<IrNode> },
+    /// Give an object to `owner`.
+    ObjectHandOver { id: IrObjectId, owner: IrObjectId },
+    /// Delete an object. It stays, marked as deleted.
+    ObjectDelete(IrObjectId),
+    /// The word at `index` of an object.
+    ObjectReadAt { id: IrObjectId, index: Box<IrNode> },
+    /// Change the word at `index` of an object, which grows if needed.
+    ObjectWriteAt { id: IrObjectId, index: Box<IrNode>, value: Box<IrNode> },
+    /// One word about an object; the fields are those of `aevor-vm`'s `ObjInfo`.
+    ObjectInfo { id: IrObjectId, field: Box<IrNode> },
     /// Read a key of the running contract's own storage; 0 if never written.
     SlotRead(IrObjectId),
     /// Write a key of the running contract's own storage.
@@ -260,7 +274,19 @@ impl IrNode {
                 std::iter::once(&**cond).chain(then_branch).chain(else_branch).collect()
             }
             Self::While { cond, body } => std::iter::once(&**cond).chain(body).collect(),
-            Self::ObjectRead(id) | Self::SlotRead(id) | Self::CallContract(id) => id.nodes().collect(),
+            Self::ObjectRead(id) | Self::SlotRead(id) | Self::CallContract(id) | Self::ObjectDelete(id) => {
+                id.nodes().collect()
+            }
+            Self::ObjectCreate { owner, kind, flags, start_index, bytes } => {
+                owner.nodes().chain([&**kind, &**flags, &**start_index, &**bytes]).collect()
+            }
+            Self::ObjectHandOver { id, owner } => id.nodes().chain(owner.nodes()).collect(),
+            Self::ObjectReadAt { id, index: last } | Self::ObjectInfo { id, field: last } => {
+                id.nodes().chain(std::iter::once(&**last)).collect()
+            }
+            Self::ObjectWriteAt { id, index, value } => {
+                std::iter::once(&**value).chain(id.nodes()).chain(std::iter::once(&**index)).collect()
+            }
             Self::ObjectWrite { id, value } | Self::SlotWrite { key: id, value } => {
                 std::iter::once(&**value).chain(id.nodes()).collect()
             }
@@ -344,6 +370,7 @@ impl IrModule {
             | IrNode::ImmediateCaller
             | IrNode::Entropy
             | IrNode::BlockHashAt(_)
+            | IrNode::ObjectCreate { .. }
             | IrNode::DeployFromMemory { .. } => Some(4),
             IrNode::TxValue | IrNode::SelfBalance => Some(2),
             IrNode::Call { function, .. } => Some(self.functions.get(*function as usize).map_or(1, |f| f.return_count)),

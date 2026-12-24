@@ -1230,7 +1230,7 @@ fn bench_round_constant_breakdown() {
         std::collections::HashSet::new();
     let mut accounts: std::collections::HashSet<Address> = std::collections::HashSet::new();
     for l in &lanes {
-        for (o, ..) in &l.delta.objects {
+        for o in l.delta.objects.iter().map(|r| &r.metadata.id) {
             objects.insert(*o);
         }
         for (a, _) in &l.delta.balances {

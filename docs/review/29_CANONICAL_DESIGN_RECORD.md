@@ -207,17 +207,20 @@ that no money is created; that the changes match the signed commitments; that pr
 **The network's clock.** With independent lanes there is no common block height. Contracts, waiting periods for stake, penalties and prices that need a time use the number and time of the newest checkpoint the lane
 names, which never goes backwards within a lane. `CurrentHeight` means that number, `BlockHashAt` the checkpoint's hash. A person sees a transaction by its lane and position, and which checkpoint covers it.
 
+**Until lanes are independent (owner, 2026-12-24):** every height has a vote anyway, so the root goes into it: the vote of a height covers the root after the one before. No extra messages. Measured: 5 ms for 3,000 changes among a million entries.
+
 **How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
-proven, and it is harmless here: **no transaction ever waits for it.** Starting value: about every 10 seconds. By stake, because votes per validator could be bought by splitting into many small
+proven, and it is harmless here: **no transaction ever waits for it.** Starting value: the next one begins when the last is decided, at least 1 second apart (it said about every 10 seconds). Waiting times below that count checkpoints were chosen for 10 seconds and are to be restated in seconds. By stake, because votes per validator could be bought by splitting into many small
 ones; delegated stake counts once, for the validator it backs (R-57).
 
 **Moves take two checkpoints** (lane keys, partitions). The first closes the old: checkers who know it approve that producer's lanes only if they name it, and each says in its own lane which position it approved last. The second needs such statements from
 more than half of the group, so it cannot miss a certified lane; it records the last position and opens the new home from there.
 
 **A new or returning node (O-4)** follows the checkpoints from genesis or from one younger than the waiting time for stake, fetches the partitions of the newest one from several peers, each checked against the state root, and then the lanes since. For this every node keeps the state of the two newest checkpoints.
-Checkpoints are kept forever. Full lanes are kept by the drawn group until the second next checkpoint, then split into pieces by the existing Reed-Solomon code and spread over all validators: a third of the pieces restores them. Kept for 30 days; archive nodes keep everything.
+Checkpoints are kept forever, their signatures only for the newest and wherever the validators change, since each covers the ones before.
+**History (owner, 2026-12-24; replaces "30 days").** Each node chooses how long it keeps full lanes: all, which is the default, or a number of days, at least 30. The network keeps all of them for ever: a validator that keeps less stores its share of the pieces made by the existing Reed-Solomon code, any third of which restores a lane, is asked for random pieces, and earns nothing without an answer. With fewer than 10 validators everyone keeps everything. The state itself is never discarded.
 
-**Quantum computers (O-11).** Checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
+**Quantum computers (O-11).** About once a minute checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid); at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
 Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
 
 **If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
@@ -302,6 +305,24 @@ of running them in order (§1.5). Whether that is faster than today's way is a q
 lane while its other users see failures that are not their fault. The cost of ordering is that calls to one object do not run in parallel, which is true either way.
 
 **Three words, used strictly.** *Refused*: never ran, costs nothing. *Failed*: ran, stored nothing, pays gas. *Final*: is not undone. "Rolled back" is not used for transactions.
+
+### 1.12 Objects
+**Canonical. Approved by the owner on 2026-12-24, built the same day (R-106).** It restores the design of April 2025 (`84c6db1`, `cd6b182`) and adds what is marked +.
+
+An object has an owner, a kind, data, a privacy level and a version. + It also records its **maker**, the contract that created it.
+
+| | Rule |
+|---|---|
+| Contents | Changed only by the maker's code, if that contract owns the object or its owner signed the transaction (+). Without a maker, by the owner |
+| Hand over, delete | The owner, unless the maker locked the object (+); or the maker's code under the same condition as above |
+| New ids | Only the network gives them out, from maker, signer, nonce and a counter. An id begins like its maker's address, so an object lives in its maker's partition (§1.4), a person's object in that person's (+). Handing over changes the owner, not the home |
+| Deleted | Marked, not erased; the id is never used again (+) |
+| Size | 256 KB (+, starting value) |
+| Contract code | Can be handed over, and with it the right to upgrade; not changed or deleted by a program |
+| Conditions | A transaction may insist on the version or the fingerprint its sender saw. It is judged at the object's home, when the transaction's turn comes; the transaction *fails* (§1.11), never the lane |
+| State root | Covers the object whole, not only its data |
+
+People create, hand over and delete without a contract by a transaction with an empty program. Tokens that are money are balances, not objects (§5.2). A transaction may carry a note of up to 1 KB (+) that everyone can read. The security level is not part of a transaction: it is what a transaction *has reached* (§1.10).
 
 ---
 
@@ -625,7 +646,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-1 Rollback | None. Ordered within a lane; trial run; a whole contract can be declared (§1.5, §1.11) | Rollback between nodes: it would undo signed evidence and everything built on it. Refusing the second transaction: same work, worse for users |
 | F-2 One lane per position | Lane key in the enclave; operator key only for checkpoint votes (§1.6) | A vote per lane: slow, and a drawn group cannot guarantee it |
 | F-3 Who certifies | 64 places by stake on the same platform, verdicts signed inside the enclave (§1.7) | All validators: does not grow. Verdicts signed outside: someone could own a small platform |
-| F-4 Votes | Checkpoints, by stake, about every 10 seconds (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
+| F-4 Votes | Checkpoints, by stake, one after the other, at least 1 second apart; until then the vote of each height (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
@@ -644,7 +665,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-1 | Delay and favouritism | Encrypted to the enclave; order set by the code; holding back costs the partition (§1.5) |
 | O-2 | One owner stops a small platform | Silent checkers are not drawn; partitions move to other platforms (§1.7) |
 | O-3 | Lending and moving | Counts once named; moves need statements from half the group (§1.5, §1.8) |
-| O-4 | Catching up, old transactions | From checkpoints; pieces kept 30 days (§1.8) |
+| O-4 | Catching up, old transactions | From checkpoints; each node chooses what it keeps, the network keeps all (§1.8) |
 | O-5 | How lanes travel | Reed-Solomon pieces (§2.7) |
 | O-6 | Splitting the state | 64 keepers per part, only if needed (§2.2) |
 | O-7 | Subnets | Own networks that follow each other's checkpoints (§7) |
@@ -666,7 +687,7 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | Privacy | Five levels per object and per transaction, mixed; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b) | Changed what three levels mean, left out mixing and prices, and put it last (§6) | ☑ Levels and mixing restored; ☐ the additions marked + wait for the owner (§6) |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
-**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
+**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1 second, 1 minute, 30 days, 10 validators, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.
 
 **What this review could not test:** nothing here has been built. The rules in §1.5 passed two small models, which is not a proof; T-5 has to try the real code in many orders of arrival, including moves, which the models leave out. An outside expert should read §1.5 to §1.8 before mainnet.

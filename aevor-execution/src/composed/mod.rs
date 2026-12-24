@@ -16,12 +16,11 @@
 //! → record failures`, over any storage backend.
 
 use aevor_core::primitives::{Address, ObjectId};
-use aevor_core::privacy::PrivacyLevel;
 use aevor_core::storage::MerkleRoot;
-use aevor_crypto::hash::Blake3Hasher;
+use aevor_core::transaction::{InputAccessType, TransactionInput, TransactionOutput};
 use aevor_dag::dependency::{DependencyAnalyzer, ReadWriteSet};
 use aevor_storage::backend::MemoryBackend;
-use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
+use aevor_storage::objects::{ObjectRecord, ObjectStore};
 use aevor_vm::context::{BlockContext, TransactionContext};
 use aevor_vm::memory::PrivateHeap;
 use aevor_vm::objects::GatedObjectStore;
@@ -74,9 +73,65 @@ struct Ran {
     buffered: Vec<ObjectRecord>,
 }
 
-/// A transaction to execute: its declared objects, program, sender, value and
-/// the sender's balance.
-type Program = (ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount);
+/// A transaction to execute.
+#[derive(Clone, Debug)]
+pub struct Program {
+    /// The objects it declared, those it creates included.
+    pub declared: ReadWriteSet,
+    /// What it runs. Empty for one that acts on objects itself.
+    pub code: Vec<u8>,
+    /// Who signed it.
+    pub sender: Address,
+    /// Its nonce, from which the ids of new objects follow.
+    pub nonce: aevor_core::primitives::Nonce,
+    /// The money sent along.
+    pub value: aevor_core::primitives::Amount,
+    /// The sender's balance before the batch.
+    pub sender_balance: aevor_core::primitives::Amount,
+    /// Declared objects that must still be as the sender saw them, or that are
+    /// to be deleted.
+    pub inputs: Vec<TransactionInput>,
+    /// Objects it creates or hands over without a program.
+    pub outputs: Vec<TransactionOutput>,
+}
+
+impl Program {
+    /// One that runs `code`, without conditions.
+    #[must_use]
+    pub fn new(
+        declared: ReadWriteSet,
+        code: Vec<u8>,
+        sender: Address,
+        value: aevor_core::primitives::Amount,
+        sender_balance: aevor_core::primitives::Amount,
+    ) -> Self {
+        let nonce = aevor_core::primitives::Nonce(0);
+        Self { declared, code, sender, nonce, value, sender_balance, inputs: Vec::new(), outputs: Vec::new() }
+    }
+
+    /// What `tx` asks for.
+    #[must_use]
+    pub fn of(tx: aevor_core::transaction::Transaction, sender_balance: aevor_core::primitives::Amount) -> Self {
+        let declared =
+            ReadWriteSet { transaction: tx.hash, reads: tx.declared_read_set(), writes: tx.declared_write_set() };
+        Self {
+            declared,
+            code: tx.payload,
+            sender: tx.sender,
+            nonce: tx.nonce,
+            value: tx.value,
+            sender_balance,
+            inputs: tx.inputs,
+            outputs: tx.outputs,
+        }
+    }
+
+    fn says_nothing(&self) -> bool {
+        self.code.is_empty()
+            && self.outputs.is_empty()
+            && !self.inputs.iter().any(|i| i.access_type == InputAccessType::Consume)
+    }
+}
 
 /// A composed executor wiring DAG conflict detection, BLAKE3 hashing, and
 /// object storage into a single write path.
@@ -100,8 +155,6 @@ pub struct ComposedExecutor {
     /// for other reasons.
     store: ObjectStore,
     rejections: RejectionLog,
-    owner: Address,
-    privacy: PrivacyLevel,
     /// Real hardware-resource limit on concurrent TEE-requiring execution
     /// (WU-08 `v3b`, §17.190) — defaults to 4, matching
     /// `crate::scheduler::ResourceBudget`'s own default `max_tee_slots`,
@@ -111,15 +164,11 @@ pub struct ComposedExecutor {
 
 impl ComposedExecutor {
     /// Create a composed executor backed by in-memory storage.
-    ///
-    /// `owner` and `privacy` are applied to objects this executor writes.
     #[must_use]
-    pub fn new(owner: Address, privacy: PrivacyLevel) -> Self {
+    pub fn new() -> Self {
         Self {
             store: ObjectStore::new(Box::new(MemoryBackend::new())),
             rejections: RejectionLog::new(),
-            owner,
-            privacy,
             tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
         }
     }
@@ -128,58 +177,12 @@ impl ComposedExecutor {
     /// (e.g. a durable `LogBackend` in a running node, or `MemoryBackend` in
     /// tests). This is how durable persistence is wired into the pipeline.
     #[must_use]
-    pub fn with_backend(
-        backend: Box<dyn aevor_storage::backend::StorageBackend>,
-        owner: Address,
-        privacy: PrivacyLevel,
-    ) -> Self {
+    pub fn with_backend(backend: Box<dyn aevor_storage::backend::StorageBackend>) -> Self {
         Self {
             store: ObjectStore::new(backend),
             rejections: RejectionLog::new(),
-            owner,
-            privacy,
             tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
         }
-    }
-
-    /// Persist (create or update) a single object written by `tx`.
-    fn write_object(
-        &mut self,
-        id: ObjectId,
-        tx: aevor_core::primitives::TransactionHash,
-        owner: Address,
-    ) -> crate::ExecutionResult<()> {
-        // Next version = previous version + 1 (or 0 for a new object).
-        let previous = self
-            .store
-            .get(&id)
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-        let version = previous.map_or(0, |record| record.metadata.version + 1);
-
-        // Payload for this integration edge: the producing transaction hash.
-        let data = tx.0.to_vec();
-
-        // Real BLAKE3 content hash of the persisted data (wires aevor-crypto).
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&data);
-        let content_hash = hasher.finalize().0;
-
-        let record = ObjectRecord {
-            metadata: ObjectMetadata {
-                id,
-                owner,
-                privacy_level: self.privacy,
-                version,
-                content_hash,
-                size_bytes: data.len(),
-            },
-            data,
-        };
-
-        self.store
-            .put(&record)
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))?;
-        Ok(())
     }
 
     /// Number of transactions rejected so far across all processed batches.
@@ -223,34 +226,12 @@ impl ComposedExecutor {
         deployer: Address,
     ) -> crate::ExecutionResult<()> {
         let id = aevor_vm::cross_contract::contract_code_object_id(&address);
-        let bytecode = aevor_vm::cross_contract::stored_code(bytecode);
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&bytecode);
-        let content_hash = hasher.finalize().0;
-        let guard = &mut self.store;
-        // Real version increment on redeploy (WU-08 v6, §17.186 finding B),
-        // matching write_object's own established pattern exactly — this
-        // was previously hardcoded to 0 unconditionally, inconsistent with
-        // how every other object's redeploy/overwrite already behaves.
-        let previous = guard
-            .get(&id)
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-        let version = previous.map_or(0, |r| r.metadata.version + 1);
-        let record = ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id,
-                owner: deployer,
-                privacy_level: PrivacyLevel::Public,
-                version,
-                content_hash,
-                size_bytes: bytecode.len(),
-            },
-            data: bytecode,
+        let code = aevor_vm::cross_contract::stored_code(bytecode);
+        let record = match self.object(&id)? {
+            Some(before) => before.changed(|r| (r.metadata.owner, r.data) = (deployer, code)),
+            None => ObjectRecord::new(id, deployer, code),
         };
-        guard
-            .put(&record)
-            .map(|_| ())
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+        self.put_object(&record)
     }
 
     /// Upgrade a previously-deployed contract's bytecode **in place, at the
@@ -276,11 +257,7 @@ impl ComposedExecutor {
         upgrader: Address,
     ) -> crate::ExecutionResult<()> {
         let id = aevor_vm::cross_contract::contract_code_object_id(&address);
-        let guard = &mut self.store;
-        let previous = guard
-            .get(&id)
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-        let Some(previous) = previous else {
+        let Some(previous) = self.object(&id)? else {
             return Err(crate::ExecutionError::VmFailed(format!(
                 "cannot upgrade: no contract is currently deployed at {address:?}"
             )));
@@ -293,129 +270,17 @@ impl ComposedExecutor {
         if aevor_vm::cross_contract::code_in(&previous.data).is_none() {
             return Err(crate::ExecutionError::VmFailed(format!("cannot upgrade: {address:?} is not a contract")));
         }
-        let new_bytecode = aevor_vm::cross_contract::stored_code(new_bytecode);
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&new_bytecode);
-        let content_hash = hasher.finalize().0;
-        let record = ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id,
-                owner: previous.metadata.owner,
-                privacy_level: previous.metadata.privacy_level,
-                version: previous.metadata.version + 1,
-                content_hash,
-                size_bytes: new_bytecode.len(),
-            },
-            data: new_bytecode,
-        };
-        guard
-            .put(&record)
-            .map(|_| ())
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+        let code = aevor_vm::cross_contract::stored_code(new_bytecode);
+        self.put_object(&previous.changed(|r| r.data = code))
     }
 
-    /// The verifying-validator counterpart to [`Self::deploy_contract_code`]/
-    /// [`Self::upgrade_contract_code`]: writes contract code directly by its
-    /// already-computed `code_id` and its real, carried owner, for a
-    /// validator that is applying a *received* delta (from
-    /// `apply_owned_delta`/`apply_foreign_lanes`) rather than processing
-    /// the `Deploy`/`Upgrade` transaction itself. A verifying validator only
-    /// ever has the id — `contract_code_object_id`'s hash is one-way, so it
-    /// cannot recover the original address to call either of those methods
-    /// directly (Subject 6 / WU-23 follow-up, §17.182: found and fixed
-    /// after confirming directly that `apply_owned_delta` never wrote
-    /// anything into this executor's own store at all, for *any* object,
-    /// only into `self.state` — meaning a validator that did not itself
-    /// process a `Deploy` transaction could never locally execute
-    /// `CallContract` into that contract, in *any* sharding mode).
-    ///
-    /// `owner` is now an explicit, carried parameter (§17.188 follow-up),
-    /// not a null placeholder: without the real owner, a verifying
-    /// validator's own copy of any contract would never match `v6.2`'s
-    /// ownership check, silently rejecting every legitimate upgrade
-    /// attempted on any validator other than the original deployer — a real
-    /// bug, caught while re-checking this mechanism after wiring `Upgrade`
-    /// dispatch, not shipped.
+    /// Store an object exactly as another validator's lane left it.
     ///
     /// # Errors
     /// Returns an error if the storage write fails.
-    pub fn write_contract_code_by_id(
-        &mut self,
-        code_id: ObjectId,
-        bytecode: Vec<u8>,
-        owner: Address,
-    ) -> crate::ExecutionResult<()> {
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&bytecode);
-        let content_hash = hasher.finalize().0;
-        let guard = &mut self.store;
-        let previous = guard
-            .get(&code_id)
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-        let version = previous.map_or(0, |r| r.metadata.version + 1);
-        let record = ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id: code_id,
-                owner,
-                privacy_level: PrivacyLevel::Public,
-                version,
-                content_hash,
-                size_bytes: bytecode.len(),
-            },
-            data: bytecode,
-        };
-        guard
-            .put(&record)
-            .map(|_| ())
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
-    }
-
-    /// The verifying-validator counterpart for **any regular object** — the
-    /// generic version of [`Self::write_contract_code_by_id`] (§17.191):
-    /// found while investigating `WU-16`'s sharded-mode scope, the exact
-    /// same bug class `§17.182` found and fixed for contract code
-    /// specifically applies to every regular object. `apply_owned_delta`/
-    /// `apply_attested_batch` previously only ever wrote a received object
-    /// into `self.state`, never into this executor's own store — meaning a
-    /// validator that only ever applied another producer's attestation
-    /// could never itself read an object it didn't write locally, in *any*
-    /// deployment, including the default `Monolithic` one. Confirmed
-    /// directly with a real, two-genuinely-separate-`NodeEngine` test
-    /// before this fix: reading a cross-validator-received object came
-    /// back `0` (not found) instead of the real value.
-    ///
-    /// Takes the full metadata explicitly — `owner`, `privacy_level`, and
-    /// `version` — rather than defaulting any of it, since a wrong
-    /// `privacy_level` in particular would be a genuine security gap (the
-    /// interpreter's own privacy gate checks this field), not just a
-    /// cosmetic mismatch.
-    ///
-    /// # Errors
-    /// Returns an error if the storage write fails.
-    pub fn write_object_by_id(
-        &mut self,
-        id: ObjectId,
-        data: Vec<u8>,
-        owner: Address,
-        privacy_level: PrivacyLevel,
-        version: u64,
-    ) -> crate::ExecutionResult<()> {
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&data);
-        let content_hash = hasher.finalize().0;
-        let record = ObjectRecord {
-            metadata: aevor_storage::objects::ObjectMetadata {
-                id,
-                owner,
-                privacy_level,
-                version,
-                content_hash,
-                size_bytes: data.len(),
-            },
-            data,
-        };
+    pub fn put_object(&mut self, record: &ObjectRecord) -> crate::ExecutionResult<()> {
         self.store
-            .put(&record)
+            .put(record)
             .map(|_| ())
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
     }
@@ -463,24 +328,12 @@ impl ComposedExecutor {
         self.store.end_trial();
     }
 
-    /// The owner recorded on objects written from now on.
-    pub fn set_owner(&mut self, owner: Address) {
-        self.owner = owner;
-    }
-
     /// Committed objects, for rebuilding the state tree.
     ///
     /// # Errors
     /// Returns an error if the backend scan fails.
-    pub fn committed_objects(&self) -> crate::ExecutionResult<Vec<(ObjectId, Vec<u8>)>> {
-        let records = self
-            .store
-            .all_records()
-            .map_err(|e| crate::ExecutionError::VmFailed(format!("storage scan failed: {e}")))?;
-        Ok(records
-            .into_iter()
-            .map(|r| (r.metadata.id, r.data))
-            .collect())
+    pub fn committed_objects(&self) -> crate::ExecutionResult<Vec<ObjectRecord>> {
+        self.store.all_records().map_err(|e| crate::ExecutionError::VmFailed(format!("storage scan failed: {e}")))
     }
 
     /// Process a batch where each accepted transaction also **executes a
@@ -492,8 +345,8 @@ impl ComposedExecutor {
     /// if execution **fails** (out of gas, abort,
     /// etc.) the transaction is rejected and **no state is committed** (never a
     /// partial commit); only on a verified successful execution are its writes
-    /// persisted. Transactions with empty bytecode are treated as pure
-    /// state-writes (no VM step).
+    /// persisted. A transaction without a program can create, hand over and
+    /// delete objects itself; declaring an object changes nothing.
     ///
     /// # `store` locking (§6.4c6/v7)
     ///
@@ -573,7 +426,7 @@ impl ComposedExecutor {
 
         // The order is fixed before anything runs, from the declared objects
         // alone, so every node that runs this batch gets the same result.
-        let waves = DependencyAnalyzer::execution_waves(txs.iter().map(|tx| &tx.0));
+        let waves = DependencyAnalyzer::execution_waves(txs.iter().map(|tx| &tx.declared));
         let mut results: Vec<Option<(Ran, Vec<ObjectId>)>> = std::iter::repeat_with(|| None).take(txs.len()).collect();
         for wave in waves {
             // Nothing in a wave touches what another of the wave writes.
@@ -583,7 +436,7 @@ impl ComposedExecutor {
                 .collect();
             // Stored before the next wave starts, which may read it.
             for (at, mut ran) in wave.into_iter().zip(ran) {
-                let written = self.store_writes(&txs[at], &mut ran)?;
+                let written = self.store_writes(&mut ran);
                 results[at] = Some((ran, written));
             }
         }
@@ -602,7 +455,7 @@ impl ComposedExecutor {
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
         let mut listed = std::collections::HashSet::new();
         // Reported in the order submitted, whatever the waves were.
-        for ((rw, ..), (ran, written)) in txs.iter().zip(results.into_iter().flatten()) {
+        for (rw, (ran, written)) in txs.iter().map(|tx| &tx.declared).zip(results.into_iter().flatten()) {
             batch_tracer.merge(&ran.tracer);
             if !ran.ok {
                 outcome.rejected += 1;
@@ -629,7 +482,7 @@ impl ComposedExecutor {
     /// aside, so a failure leaves nothing behind.
     fn run_program(
         &self,
-        (rw, bytecode, sender, value, sender_balance): &Program,
+        tx: &Program,
         gas_limit: GasAmount,
         block_context: &BlockContext,
         seed: [u8; 32],
@@ -643,10 +496,25 @@ impl ComposedExecutor {
             events: Vec::new(),
             buffered: Vec::new(),
         };
-        if bytecode.is_empty() {
+        if !self.still_as_expected(&tx.inputs) {
+            return nothing(false);
+        }
+        if tx.says_nothing() {
             return nothing(true);
         }
-        let Ok(program) = aevor_vm::abi::program_of(bytecode) else {
+        let rw = &tx.declared;
+        if tx.code.is_empty() {
+            let mut gate = GatedObjectStore::new(&self.store, rw);
+            let mut meter = aevor_vm::gas::GasMeter::system(gas_limit);
+            let done = act_on_objects(tx, &mut gate, &mut meter);
+            let gas_used = meter.consumed().0;
+            if done.is_err() {
+                return Ran { gas_used, ..nothing(false) };
+            }
+            let buffered = gate.into_writes();
+            return Ran { gas_used, written: buffered.iter().map(|r| r.metadata.id).collect(), buffered, ..nothing(true) };
+        }
+        let Ok(program) = aevor_vm::abi::program_of(&tx.code) else {
             return nothing(false);
         };
         let vm_config = VmConfig::default();
@@ -658,13 +526,12 @@ impl ComposedExecutor {
             .then(|| self.tee_slots.acquire());
         let heap = PrivateHeap::new(vm_config.max_memory_bytes);
         let tx_context = TransactionContext {
-            sender: *sender,
-            // No instruction reads the nonce.
-            nonce: aevor_core::primitives::Nonce(0),
+            sender: tx.sender,
+            nonce: tx.nonce,
             gas_limit,
-            value: *value,
+            value: tx.value,
             entropy_seed: seed,
-            sender_balance: *sender_balance,
+            sender_balance: tx.sender_balance,
         };
         let mut gate = GatedObjectStore::new(&self.store, rw);
         let mut tracer = aevor_vm::cross_contract::CrossContractTracer::new();
@@ -696,39 +563,84 @@ impl ComposedExecutor {
         }
     }
 
+    /// Whether every object the sender set a condition for still meets it.
+    fn still_as_expected(&self, inputs: &[TransactionInput]) -> bool {
+        inputs.iter().filter(|i| i.expected_version.is_some() || i.content_hash.is_some()).all(|input| {
+            let Ok(Some(object)) = self.store.get(&input.object_id) else { return false };
+            input.expected_version.is_none_or(|v| v == object.metadata.version)
+                && input.content_hash.is_none_or(|h| h == object.metadata.content_hash)
+        })
+    }
+
     /// Store what a successful transaction wrote and return the objects
     /// changed.
-    fn store_writes(&mut self, (rw, _, sender, _, _): &Program, ran: &mut Ran) -> crate::ExecutionResult<Vec<ObjectId>> {
-        let mut changed = Vec::new();
+    fn store_writes(&mut self, ran: &mut Ran) -> Vec<ObjectId> {
         if !ran.ok {
-            return Ok(changed);
+            return Vec::new();
         }
         // A disk fault here is this node's own and is repaired when it
         // restarts; refusing a block the others accept would be worse.
         for record in ran.buffered.drain(..) {
             let _ = self.store.put(&record);
         }
-        for object_id in &rw.writes {
-            // A declared object the program did not write stays as it is.
-            // Without a program, declaring the write is the write: it stores
-            // the transaction's hash, in the sender's own object or a new one.
-            if !ran.written.contains(object_id) {
-                if ran.executed {
-                    continue;
-                }
-                let previous = self
-                    .store
-                    .get(object_id)
-                    .map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))?;
-                if previous.is_some_and(|record| record.metadata.owner != *sender) {
-                    continue;
-                }
-                self.write_object(*object_id, rw.transaction, *sender)?;
-            }
-            changed.push(*object_id);
-        }
-        Ok(changed)
+        let mut seen = std::collections::HashSet::new();
+        ran.written.iter().copied().filter(|id| seen.insert(*id)).collect()
     }
+}
+
+impl Default for ComposedExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Create, hand over and delete what a transaction without a program names, in
+/// that order: outputs as listed, then deletions. The same rules hold as for a
+/// program the sender runs.
+fn act_on_objects(
+    tx: &Program,
+    gate: &mut GatedObjectStore<'_>,
+    meter: &mut aevor_vm::gas::GasMeter,
+) -> aevor_vm::VmResult<()> {
+    use aevor_vm::instructions::Instruction;
+    use aevor_vm::interpreter::object_ops::{permit, Actor, MAX_OBJECT_BYTES};
+    use aevor_vm::VmError;
+
+    let me = Actor { contract: None, signer: tx.sender };
+    let missing = |id: &ObjectId| VmError::ObjectNotFound { object_id: format!("{id:?}") };
+    for output in &tx.outputs {
+        match output {
+            // Its bytes are paid for as part of the transaction, like deployed code.
+            TransactionOutput::Create { kind, data, privacy_level, owner } => {
+                meter.charge(GasAmount(Instruction::ObjCreate.base_gas()))?;
+                if data.len() > MAX_OBJECT_BYTES {
+                    return Err(VmError::ObjectTooLarge);
+                }
+                let id = gate.next_created_id(&me, tx.nonce);
+                if gate.load(&id, meter)?.is_some() {
+                    return Err(VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
+                }
+                let mut record = ObjectRecord::new(id, *owner, data.clone());
+                record.metadata.kind = *kind;
+                record.metadata.privacy_level = *privacy_level;
+                gate.write(&record)?;
+            }
+            TransactionOutput::HandOver { object_id, owner } => {
+                meter.charge(GasAmount(Instruction::ObjHandOver.base_gas()))?;
+                let record = gate.load(object_id, meter)?.ok_or_else(|| missing(object_id))?;
+                permit(record, me.may_hand_over(record))?;
+                gate.change(object_id, |record| record.metadata.owner = *owner)?;
+            }
+        }
+    }
+    for input in tx.inputs.iter().filter(|i| i.access_type == InputAccessType::Consume) {
+        let id = &input.object_id;
+        meter.charge(GasAmount(Instruction::ObjDelete.base_gas()))?;
+        let record = gate.load(id, meter)?.ok_or_else(|| missing(id))?;
+        permit(record, me.may_delete(record))?;
+        gate.change(id, |record| record.metadata.deleted = true)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -761,49 +673,148 @@ mod tests {
     }
 
     fn executor() -> ComposedExecutor {
-        ComposedExecutor::new(Address::from_bytes([1u8; 32]), PrivacyLevel::Public)
+        ComposedExecutor::new()
     }
 
-    /// Run transactions that only declare writes, all from one sender.
-    fn run_sets(exec: &mut ComposedExecutor, sets: Vec<ReadWriteSet>) -> ProgramOutcome {
+    const OWNER: Address = Address([0xD1; 32]);
+
+    /// A program of `OWNER`'s that writes its own number into each object named.
+    fn writing(t: u8, reads: &[u8], writes: &[u8]) -> Program {
+        use aevor_vm::instructions::Instruction::{Ld, ObjWrite};
         let zero = aevor_core::primitives::Amount::ZERO;
-        let batch: Vec<Program> = sets.into_iter().map(|set| (set, vec![], Address([0xD1; 32]), zero, zero)).collect();
-        exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap()
+        let code: Vec<_> = writes
+            .iter()
+            .flat_map(|n| {
+                let word = Ld(u64::from_be_bytes([*n; 8]));
+                [Ld(u64::from(t)), word, word, word, word, ObjWrite]
+            })
+            .collect();
+        Program::new(rw(t, reads, writes), aevor_vm::bytecode::BytecodeCodec::encode(&code), OWNER, zero, zero)
+    }
+
+    /// An executor in which `OWNER` has the objects named.
+    fn with_objects(ids: &[u8]) -> ComposedExecutor {
+        let mut exec = executor();
+        for id in ids {
+            exec.put_object(&ObjectRecord::new(obj(*id), OWNER, vec![0; 8])).unwrap();
+        }
+        exec
+    }
+
+    fn run(exec: &mut ComposedExecutor, batch: &[Program]) -> ProgramOutcome {
+        exec.process_program_batch(batch, GasAmount(100_000), &block_context(), [9u8; 32]).unwrap()
     }
 
     #[test]
     fn disjoint_transactions_all_accepted_and_persisted() {
-        let mut exec = executor();
-        // Three transactions writing disjoint objects — no conflicts.
-        let batch = vec![
-            rw(1, &[], &[10]),
-            rw(2, &[], &[20]),
-            rw(3, &[], &[30]),
-        ];
-        let outcome = run_sets(&mut exec, batch);
-        assert_eq!(outcome.accepted, 3);
-        assert_eq!(outcome.rejected, 0);
-        assert_eq!(outcome.objects_written, 3);
-        // Each written object is retrievable from storage.
-        assert!(exec.object(&obj(10)).unwrap().is_some());
-        assert!(exec.object(&obj(20)).unwrap().is_some());
-        assert!(exec.object(&obj(30)).unwrap().is_some());
+        let mut exec = with_objects(&[10, 20, 30]);
+        let outcome = run(&mut exec, &[writing(1, &[], &[10]), writing(2, &[], &[20]), writing(3, &[], &[30])]);
+        assert_eq!((outcome.accepted, outcome.rejected, outcome.objects_written), (3, 0, 3));
+        for (id, by) in [(10, 1u64), (20, 2), (30, 3)] {
+            assert_eq!(exec.object(&obj(id)).unwrap().unwrap().data, by.to_be_bytes());
+        }
     }
 
     /// Two transactions that write one object both take effect, in the order
     /// they were submitted.
     #[test]
     fn writers_of_one_object_run_in_order() {
-        let mut exec = executor();
-        let outcome = run_sets(&mut exec, vec![rw(1, &[], &[10]), rw(2, &[], &[10, 11]), rw(3, &[10], &[12])]);
+        let mut exec = with_objects(&[10, 11, 12]);
+        let outcome = run(&mut exec, &[writing(1, &[], &[10]), writing(2, &[], &[10, 11]), writing(3, &[10], &[12])]);
         assert_eq!((outcome.accepted, outcome.rejected, outcome.objects_written), (3, 0, 4));
         assert_eq!(exec.rejection_count(), 0);
         let record = exec.object(&obj(10)).unwrap().unwrap();
-        assert_eq!((record.data, record.metadata.version), (vec![2; 32], 1));
+        assert_eq!((record.data, record.metadata.version), (2u64.to_be_bytes().to_vec(), 2));
         // Shipped once, however often it was written.
         assert_eq!(outcome.written_object_ids, vec![obj(10), obj(11), obj(12)]);
         let order: Vec<_> = outcome.accepted_tx_gas.iter().map(|(hash, _)| *hash).collect();
         assert_eq!(order, vec![tx(1), tx(2), tx(3)]);
+    }
+
+    /// What a sender without a program can do, and what it cannot.
+    #[test]
+    fn a_person_creates_hands_over_and_deletes_objects() {
+        use aevor_core::primitives::Nonce;
+        use aevor_core::transaction::created_object_id;
+        let (alice, bob) = (OWNER, Address([0xB0; 32]));
+        let zero = aevor_core::primitives::Amount::ZERO;
+        let mut exec = executor();
+        let act = |exec: &mut ComposedExecutor, who: Address, nonce, inputs: Vec<TransactionInput>, outputs: Vec<TransactionOutput>| {
+            let mut key = aevor_core::crypto::MultiPublicKey::new(aevor_core::crypto::SignatureSchemeId::Ed25519, vec![1; 32]);
+            key.bytes[0] = u8::try_from(nonce).unwrap();
+            let mut tx = aevor_core::transaction::Transaction::new_simple(key, Nonce(nonce), &[], &[], vec![]);
+            (tx.sender, tx.inputs, tx.outputs) = (who, inputs, outputs);
+            tx.hash = Hash256([u8::try_from(nonce).unwrap(); 32]);
+            run(exec, &[Program::of(tx, zero)])
+        };
+        let new = |kind, data: &[u8], owner| TransactionOutput::Create {
+            kind, data: data.to_vec(), privacy_level: aevor_core::privacy::PrivacyLevel::Public, owner,
+        };
+        let input = |object_id, access_type| TransactionInput { object_id, expected_version: None, content_hash: None, access_type };
+        let first = created_object_id(&alice, &alice, Nonce(1), 0);
+        let second = created_object_id(&alice, &alice, Nonce(1), 1);
+
+        // Create one for herself and one for Bob.
+        let out = act(&mut exec, alice, 1, vec![], vec![new(5, b"deed", alice), new(6, b"gift", bob)]);
+        assert_eq!((out.accepted, out.objects_written, out.programs_executed), (1, 2, 0));
+        assert_eq!(out.total_gas_used, 10_000);
+        let deed = exec.object(&first).unwrap().unwrap();
+        assert_eq!((deed.metadata.owner, deed.metadata.kind, deed.metadata.maker, &deed.data[..]), (alice, 5, None, &b"deed"[..]));
+        assert_eq!(exec.object(&second).unwrap().unwrap().metadata.owner, bob);
+
+        // Only the owner hands over or deletes.
+        let give = |object_id, owner| TransactionOutput::HandOver { object_id, owner };
+        assert_eq!(act(&mut exec, bob, 2, vec![], vec![give(first, bob)]).rejected, 1);
+        assert_eq!(act(&mut exec, alice, 3, vec![input(second, InputAccessType::Consume)], vec![]).rejected, 1);
+        assert_eq!(act(&mut exec, alice, 4, vec![], vec![give(first, bob)]).accepted, 1);
+        let deed = exec.object(&first).unwrap().unwrap();
+        assert_eq!((deed.metadata.owner, deed.metadata.version, &deed.data[..]), (bob, 1, &b"deed"[..]));
+        assert_eq!(act(&mut exec, alice, 5, vec![], vec![give(first, alice)]).rejected, 1);
+
+        // One that fails leaves nothing of the rest behind.
+        let half = act(&mut exec, alice, 6, vec![], vec![new(1, b"x", alice), give(first, alice)]);
+        assert_eq!((half.rejected, half.objects_written), (1, 0));
+        assert!(exec.object(&created_object_id(&alice, &alice, Nonce(6), 0)).unwrap().is_none());
+
+        // Deleting keeps the object, marked; nothing can be done with it after.
+        assert_eq!(act(&mut exec, bob, 7, vec![input(first, InputAccessType::Consume)], vec![]).accepted, 1);
+        let gone = exec.object(&first).unwrap().unwrap();
+        assert!(gone.metadata.deleted && gone.data == b"deed");
+        assert_eq!(act(&mut exec, bob, 8, vec![], vec![give(first, alice)]).rejected, 1);
+        assert_eq!(act(&mut exec, bob, 9, vec![input(first, InputAccessType::Consume)], vec![]).rejected, 1);
+        assert_eq!(exec.object(&first).unwrap().unwrap(), gone);
+
+        let large = vec![0; aevor_vm::interpreter::object_ops::MAX_OBJECT_BYTES + 1];
+        assert_eq!(act(&mut exec, alice, 10, vec![], vec![new(1, &large, alice)]).rejected, 1);
+    }
+
+    /// A condition is judged when the transaction's turn comes, and a failed one
+    /// changes nothing.
+    #[test]
+    fn a_transaction_can_insist_on_what_its_sender_saw() {
+        let mut exec = with_objects(&[10, 11]);
+        let seen = exec.object(&obj(10)).unwrap().unwrap().metadata;
+        let insisting = |t, version, hash| {
+            let mut tx = writing(t, &[10], &[11]);
+            tx.inputs = vec![TransactionInput {
+                object_id: obj(10), expected_version: version, content_hash: hash, access_type: InputAccessType::Read,
+            }];
+            tx
+        };
+        let (v, h) = (Some(seen.version), Some(seen.content_hash));
+        for (version, hash, holds) in [
+            (v, h, true), (v, None, true), (None, h, true), (Some(seen.version + 1), None, false), (None, Some(Hash256([0; 32])), false),
+        ] {
+            assert_eq!(run(&mut exec, &[insisting(1, version, hash)]).accepted, usize::from(holds));
+        }
+        // Changed by the one before it in the same batch.
+        let out = run(&mut exec, &[writing(2, &[], &[10]), insisting(3, v, None), insisting(4, None, h)]);
+        assert_eq!((out.accepted, out.rejected), (1, 2));
+        assert_eq!(exec.object(&obj(11)).unwrap().unwrap().data, 1u64.to_be_bytes());
+        // Something that does not exist meets no condition.
+        let mut absent = insisting(5, Some(0), None);
+        absent.inputs[0].object_id = obj(99);
+        assert_eq!(run(&mut exec, &[absent]).rejected, 1);
     }
 
     /// Each run sees what the one before it stored, and a failed one leaves
@@ -812,18 +823,17 @@ mod tests {
     fn calls_on_one_object_see_each_others_writes() {
         use aevor_vm::bytecode::BytecodeCodec;
         use aevor_vm::instructions::Instruction::{Add, Div, Ld, ObjRead, ObjWrite};
-        let mut exec = executor();
+        let mut exec = with_objects(&[10]);
         let word = |n: u8| Ld(u64::from_be_bytes([n; 8]));
         let id = [word(10), word(10), word(10), word(10)];
         let store = |value: u64| BytecodeCodec::encode(&[&[Ld(value)][..], &id, &[ObjWrite]].concat());
         let increment = BytecodeCodec::encode(&[&id[..], &[ObjRead, Ld(1), Add], &id, &[ObjWrite]].concat());
         let fails = BytecodeCodec::encode(&[&[Ld(99)][..], &id, &[ObjWrite, Ld(1), Ld(0), Div]].concat());
         let zero = aevor_core::primitives::Amount::ZERO;
-        let owner = Address([0xD4; 32]);
         let batch: Vec<Program> = [store(5), increment.clone(), fails, increment.clone(), vec![0xFF], increment]
             .into_iter()
             .zip(1u8..)
-            .map(|(code, n)| (rw(n, &[], &[10]), code, owner, zero, zero))
+            .map(|(code, n)| Program::new(rw(n, &[], &[10]), code, OWNER, zero, zero))
             .collect();
         let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
         assert_eq!((out.accepted, out.rejected), (4, 2));
@@ -835,49 +845,25 @@ mod tests {
     fn read_only_transactions_never_conflict() {
         let mut exec = executor();
         // Many transactions reading the same object — read-read sharing is safe.
-        let batch = vec![rw(1, &[7], &[]), rw(2, &[7], &[]), rw(3, &[7], &[])];
-        let outcome = run_sets(&mut exec, batch);
+        let outcome = run(&mut exec, &[writing(1, &[7], &[]), writing(2, &[7], &[]), writing(3, &[7], &[])]);
         assert_eq!(outcome.accepted, 3);
         assert_eq!(outcome.rejected, 0);
         assert_eq!(outcome.objects_written, 0);
     }
 
     #[test]
-    fn updating_same_object_across_batches_increments_version() {
-        let mut exec = executor();
-        run_sets(&mut exec, vec![rw(1, &[], &[42])]);
-        let v0 = exec.object(&obj(42)).unwrap().unwrap().metadata.version;
-        run_sets(&mut exec, vec![rw(2, &[], &[42])]);
-        let v1 = exec.object(&obj(42)).unwrap().unwrap().metadata.version;
-        assert_eq!(v0, 0);
-        assert_eq!(v1, 1);
-    }
-
-    #[test]
-    fn content_hash_is_real_blake3_of_data() {
-        let mut exec = executor();
-        run_sets(&mut exec, vec![rw(9, &[], &[99])]);
-        let record = exec.object(&obj(99)).unwrap().unwrap();
-        // Recompute the expected BLAKE3 hash of the stored data.
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(&record.data);
-        let expected = hasher.finalize().0;
-        assert_eq!(record.metadata.content_hash, expected);
-    }
-
-    #[test]
     fn program_batch_executes_bytecode_and_persists() {
         use aevor_vm::bytecode::BytecodeCodec;
         use aevor_vm::instructions::Instruction::{Add, Ld, ObjWrite};
-        let mut exec = executor();
+        let mut exec = with_objects(&[10, 20]);
         // Each program stores 2 + 3 in its own object.
         let store_sum = |n: u8| {
             let word = u64::from_be_bytes([n; 8]);
             BytecodeCodec::encode(&[Ld(2), Ld(3), Add, Ld(word), Ld(word), Ld(word), Ld(word), ObjWrite])
         };
         let batch = vec![
-            (rw(1, &[], &[10]), store_sum(10), Address([0xD1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-            (rw(2, &[], &[20]), store_sum(20), Address([0xD2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            Program::new(rw(1, &[], &[10]), store_sum(10), OWNER, aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
+            Program::new(rw(2, &[], &[20]), store_sum(20), OWNER, aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
         ];
         let out = exec.process_program_batch(&batch, GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
         assert_eq!(out.accepted, 2);
@@ -889,33 +875,23 @@ mod tests {
 
     }
 
-    /// Declaring a write must not change an object that belongs to someone
-    /// else, nor one the program did not write.
     #[test]
-    fn a_declared_write_cannot_touch_another_accounts_object() {
-        let mut exec = executor();
-        let (owner, attacker) = (Address([0xD1; 32]), Address([0xD2; 32]));
+    fn a_declared_write_changes_nothing_by_itself() {
+        let mut exec = with_objects(&[10]);
+        let before = exec.object(&obj(10)).unwrap();
         let zero = aevor_core::primitives::Amount::ZERO;
-        let mut run = |t: u8, code: Vec<u8>, who: Address, target: ObjectId| {
-            let set = ReadWriteSet { transaction: tx(t), reads: vec![], writes: vec![target] };
-            exec.process_program_batch(&[(set, code, who, zero, zero)], GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
-            exec.object(&target).unwrap()
-        };
-        let mine = run(1, vec![], owner, obj(10)).unwrap();
-        assert_eq!(mine.metadata.owner, owner);
-        assert_eq!(run(2, vec![], attacker, obj(10)).unwrap().data, mine.data);
         let idle = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(1)]);
-        assert_eq!(run(3, idle.clone(), owner, obj(10)).unwrap().data, mine.data);
-        assert!(run(4, idle, owner, obj(11)).is_none());
-        assert_ne!(run(5, vec![], owner, obj(10)).unwrap().data, mine.data);
-
-        let contract = Address([0xC0; 32]);
-        let code_id = aevor_vm::cross_contract::contract_code_object_id(&contract);
-        exec.deploy_contract_code(contract, &[1, 2, 3], owner).unwrap();
-        let set = ReadWriteSet { transaction: tx(6), reads: vec![], writes: vec![code_id] };
-        exec.process_program_batch(&[(set, vec![], attacker, zero, zero)], GasAmount(10_000), &block_context(), [9u8; 32]).unwrap();
-        let stored = exec.object(&code_id).unwrap().unwrap().data;
-        assert_eq!(aevor_vm::cross_contract::code_in(&stored), Some(&[1, 2, 3][..]));
+        for (who, code) in [(OWNER, vec![]), (OWNER, idle.clone()), (Address([0xD2; 32]), vec![]), (Address([0xD2; 32]), idle)] {
+            let out = run(&mut exec, &[Program::new(rw(1, &[], &[10, 11]), code, who, zero, zero)]);
+            assert_eq!((out.accepted, out.objects_written), (1, 0));
+            assert_eq!(exec.object(&obj(10)).unwrap(), before);
+            assert!(exec.object(&obj(11)).unwrap().is_none());
+        }
+        // Somebody else's program that does write fails.
+        let mut foreign = writing(2, &[], &[10]);
+        foreign.sender = Address([0xD2; 32]);
+        assert_eq!(run(&mut exec, &[foreign]).rejected, 1);
+        assert_eq!(exec.object(&obj(10)).unwrap(), before);
     }
 
     /// An object someone placed at the code id of an address they do not own
@@ -925,7 +901,7 @@ mod tests {
         let mut exec = executor();
         let (victim, attacker) = (Address([0xE1; 32]), Address([0xE2; 32]));
         let code_id = aevor_vm::cross_contract::contract_code_object_id(&victim);
-        exec.write_object_by_id(code_id, vec![0; 8], attacker, PrivacyLevel::Public, 0).unwrap();
+        exec.put_object(&ObjectRecord::new(code_id, attacker, vec![0; 8])).unwrap();
         assert!(exec.upgrade_contract_code(victim, &[0], attacker).is_err());
     }
 
@@ -937,7 +913,7 @@ mod tests {
         // Division by zero → execution fails → transaction rejected, no write.
         let bad = BytecodeCodec::encode(&[Ld(1), Ld(0), Div]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), bad, Address([0xD3; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10_000), &block_context(), [9u8; 32])
+            .process_program_batch(&[Program::new(rw(1, &[], &[10]), bad, Address([0xD3; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10_000), &block_context(), [9u8; 32])
             .unwrap();
         assert_eq!(out.accepted, 0);
         assert_eq!(out.rejected, 1);
@@ -954,7 +930,7 @@ mod tests {
         // Alloc costs 300 gas; a tiny limit cannot afford it → execution fails.
         let prog = BytecodeCodec::encode(&[Alloc]);
         let out = exec
-            .process_program_batch(&[(rw(1, &[], &[10]), prog, Address([0xD6; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10), &block_context(), [9u8; 32])
+            .process_program_batch(&[Program::new(rw(1, &[], &[10]), prog, Address([0xD6; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)], GasAmount(10), &block_context(), [9u8; 32])
             .unwrap();
         assert_eq!(out.rejected, 1);
         assert_eq!(out.accepted, 0);

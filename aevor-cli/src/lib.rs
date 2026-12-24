@@ -50,6 +50,7 @@ pub mod node;
 /// Validator commands: register, deregister, stake, unstake, monitor.
 pub mod validator;
 pub mod contract;
+pub mod object;
 /// Sending tokens.
 pub mod transfer;
 

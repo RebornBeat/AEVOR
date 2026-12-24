@@ -186,10 +186,21 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
                 .await
                 .map_err(|e| Status::internal(e.to_string()))?
         };
-        Ok(match reply.value {
-            Some(v) => Response::new(QueryObjectResponse { found: true, value_hex: hex::encode(v) }),
-            None => Response::new(QueryObjectResponse { found: false, value_hex: String::new() }),
-        })
+        let Some((value, about)) = reply.value.zip(reply.about) else {
+            return Ok(Response::new(QueryObjectResponse::default()));
+        };
+        Ok(Response::new(QueryObjectResponse {
+            found: true,
+            value_hex: hex::encode(value),
+            owner_hex: about.owner_hex,
+            maker_hex: about.maker_hex.unwrap_or_default(),
+            kind: about.kind,
+            locked: about.locked,
+            deleted: about.deleted,
+            privacy_level: about.privacy_level,
+            version: about.version,
+            fingerprint_hex: about.fingerprint_hex,
+        }))
     }
 }
 
@@ -299,7 +310,6 @@ mod tests {
             max_gas_price: GasPrice(100),
             value: Amount::ZERO,
             payload: vec![],
-            required_security_level: SecurityLevel::Basic,
             privacy_level: PrivacyLevel::Public,
             metadata: vec![],
         };
@@ -357,10 +367,11 @@ mod tests {
                 },
             })
         }
-        fn query_object(&self, _id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
+        fn query_object(&self, id: ObjectIdT) -> ClientResult<Option<MerkleProof>> {
             if self.verifying {
                 let key = vec![1u8];
-                let value = b"hello-grpc".to_vec();
+                let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello-grpc".to_vec());
+                let value = object.to_state();
                 let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
                 Ok(Some(MerkleProof {
                     key: StorageKey(key),

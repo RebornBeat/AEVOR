@@ -107,6 +107,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: aevor_cli::contract::ContractCommand,
     },
+    /// Create objects, give them to somebody and delete them.
+    Object {
+        /// Object subcommand.
+        #[command(subcommand)]
+        cmd: aevor_cli::object::ObjectCommand,
+    },
     /// The network as the node sees it.
     Network {
         /// Network subcommand.
@@ -195,6 +201,7 @@ fn dispatch(
         Commands::Validator { cmd } => cmd.run(ctx, output),
         Commands::Transfer(args) => args.run(ctx, output),
         Commands::Contract { cmd } => cmd.run(ctx, output),
+        Commands::Object { cmd } => cmd.run(ctx, output),
         Commands::Network { cmd } => cmd.run(ctx, output),
         Commands::Tee { cmd } => cmd.run(ctx, output),
         Commands::Keys { cmd } => cmd.run(ctx, output),

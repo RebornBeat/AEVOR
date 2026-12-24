@@ -16,8 +16,50 @@ use aevor_vm::instructions::Instruction::{Add, Div, Ld};
 
 use node::engine::{CommitteeMember, LaneBlock, MerkleBackend, NodeEngine, SignedTransaction};
 
+/// A contract that everyone may write to, in every test node from the start: it
+/// stores its first argument at the key in the next four.
+const BOARD: Address = Address([0xBD; 32]);
+
+/// What the board holds at key `[n; 32]`. The same for every sender, so that
+/// transactions of different senders can meet on it.
 fn obj(n: u8) -> ObjectId {
-    ObjectId(Hash256([n; 32]))
+    at_key([n; 32])
+}
+
+fn at_key(key: [u8; 32]) -> ObjectId {
+    aevor_vm::cross_contract::slot_object_id(&BOARD, &key)
+}
+
+fn board_code() -> ObjectId {
+    aevor_vm::cross_contract::contract_code_object_id(&BOARD)
+}
+
+/// Put the word on top of the stack on the board at `key`.
+fn to_board(key: [u8; 32]) -> Vec<aevor_vm::instructions::Instruction> {
+    let mut program: Vec<_> = words_be(key).map(Ld).to_vec();
+    program.push(Ld(5));
+    program.extend(words_be(BOARD.0).map(Ld));
+    program.push(aevor_vm::instructions::Instruction::CallWithArgs);
+    program
+}
+
+/// Give a new data folder the board.
+fn with_board(dir: &std::path::Path) {
+    use aevor_vm::instructions::Instruction::{Arg, SlotWrite};
+    let mut code: Vec<_> = (0..5).flat_map(|n| [Ld(n), Arg]).collect();
+    code.push(SlotWrite);
+    let code = aevor_vm::cross_contract::stored_code(&BytecodeCodec::encode(&code));
+    std::fs::create_dir_all(dir).unwrap();
+    let config = aevor_storage::backend::BackendConfig { path: dir.join("state.log"), ..Default::default() };
+    let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::LogBackend::open(config).unwrap()));
+    store.put(&aevor_storage::objects::ObjectRecord::new(board_code(), Address::ZERO, code)).unwrap();
+    store.flush().unwrap();
+}
+
+/// The word stored in the object that `proof` is for.
+fn word_in(proof: &aevor_core::storage::MerkleProof) -> u64 {
+    let object = aevor_storage::objects::ObjectRecord::from_state(&proof.value.0).unwrap();
+    u64::from_be_bytes(object.data[..8].try_into().unwrap())
 }
 
 /// Genesis allocation for tests: transactions built with `new_simple` all share
@@ -41,18 +83,15 @@ fn genesis_fund(node: &mut NodeEngine) {
     }
 }
 
-/// `program`, then a write of 1 to each of `objects`. Declaring a write does
-/// nothing unless the program performs it. Empty programs, and those that write
-/// for themselves, stay as they are.
-fn storing(mut program: Vec<u8>, objects: &[ObjectId]) -> Vec<u8> {
+/// `program`, then a write of 1 to the board at each of `keys`. Declaring a
+/// write does nothing unless the program performs it. Programs that write for
+/// themselves stay as they are.
+fn storing(mut program: Vec<u8>, keys: &[[u8; 32]]) -> Vec<u8> {
     let writes = BytecodeCodec::decode(&program)
-        .is_ok_and(|p| p.contains(&aevor_vm::instructions::Instruction::ObjWrite));
-    if !program.is_empty() && !writes {
-        for object in objects {
-            let mut write = vec![Ld(1)];
-            write.extend(words_be(object.0 .0).map(Ld));
-            write.push(aevor_vm::instructions::Instruction::ObjWrite);
-            program.extend(BytecodeCodec::encode(&write));
+        .is_ok_and(|p| p.contains(&aevor_vm::instructions::Instruction::CallWithArgs));
+    if !writes {
+        for key in keys {
+            program.extend(BytecodeCodec::encode(&[vec![Ld(1)], to_board(*key)].concat()));
         }
     }
     program
@@ -67,8 +106,9 @@ fn signed_tx(
     writes: &[u8],
     bytecode: Vec<u8>,
 ) -> SignedTransaction {
-    let reads: Vec<ObjectId> = reads.iter().map(|&n| obj(n)).collect();
-    let writes: Vec<ObjectId> = writes.iter().map(|&n| obj(n)).collect();
+    let reads: Vec<ObjectId> = std::iter::once(board_code()).chain(reads.iter().map(|&n| obj(n))).collect();
+    let keys: Vec<[u8; 32]> = writes.iter().map(|&n| [n; 32]).collect();
+    let writes: Vec<ObjectId> = keys.iter().map(|key| at_key(*key)).collect();
     // Build the canonical rich transaction (nonce carries `tx_id` so distinct
     // ids are distinct transactions) and sign it with the wallet (any scheme).
     let tx = aevor_core::transaction::Transaction::new_simple(
@@ -76,7 +116,7 @@ fn signed_tx(
         aevor_core::primitives::Nonce(u64::from(tx_id)),
         &reads,
         &writes,
-        storing(bytecode, &writes),
+        storing(bytecode, &keys),
     );
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
@@ -87,8 +127,8 @@ fn signed_tx(
 fn tamper(tx: &mut SignedTransaction) {
     tx.transaction.inputs.push(aevor_core::transaction::TransactionInput {
         object_id: obj(99),
-        expected_version: 0,
-        content_hash: Hash256::ZERO,
+        expected_version: None,
+        content_hash: None,
         access_type: aevor_core::transaction::InputAccessType::ReadWrite,
     });
 }
@@ -104,6 +144,7 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
             .unwrap()
             .as_nanos()
     ));
+    with_board(&d);
     d
 }
 
@@ -452,7 +493,7 @@ fn client_submits_and_queries_verified_state() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, EngineConnection::new(&mut node));
-        let resp = client.submit(&[], &[obj(10)], storing(prog, &[obj(10)])).unwrap();
+        let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction");
     }
 
@@ -557,7 +598,7 @@ fn client_submits_and_queries_over_real_socket() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, TcpNodeConnection::connect(server_addr));
-        let resp = client.submit(&[], &[obj(10)], storing(prog, &[obj(10)])).unwrap();
+        let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction over TCP");
     }
 
@@ -663,8 +704,14 @@ fn pou_verify_by_attestation_reproduces_state_without_reexecuting() {
     let dir_v2 = temp_dir("pou-v2");
     let mut v2 = open_node(&dir_v2);
     let mut bad = delta.clone();
-    bad.objects[0].1 = vec![0xFFu8; 8];
+    bad.objects[0].data = vec![0xFFu8; 8];
     assert!(v2.apply_attested_batch(&attestation, &bad).is_err(), "corrupted delta rejected");
+
+    // Nor does one that only gives an object to somebody else.
+    let mut stolen = delta.clone();
+    stolen.objects[0] = stolen.objects[0].clone().changed(|r| r.metadata.owner = Address([0xEE; 32]));
+    let mut v3 = open_node(&temp_dir("pou-v3"));
+    assert!(v3.apply_attested_batch(&attestation, &stolen).is_err(), "a false owner is rejected");
 
     // A tampered BALANCE delta does not match the attested balance commitment → rejected.
     let dir_vb = temp_dir("pou-vb");
@@ -1009,13 +1056,13 @@ fn signed_tx_from_id(
     let mut bytes = [0u8; 32];
     bytes[0..4].copy_from_slice(&object_id.to_le_bytes());
     bytes[4] = 0xA5;
-    let write = ObjectId(Hash256(bytes));
+    let write = at_key(bytes);
     let tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(u64::from(nonce)),
-        &[],
+        &[board_code()],
         &[write],
-        storing(bytecode, &[write]),
+        storing(bytecode, &[bytes]),
     );
     aevor_crypto::agility::sign_transaction(tx, wallet)
 }
@@ -1719,7 +1766,8 @@ fn apply_foreign_lanes_producer_flow_converges() {
     let mut a = producer_a.unwrap();
     let own = lanes[0].clone();
     let foreign = vec![lanes[1].clone(), lanes[2].clone()];
-    let out_a = a.apply_foreign_lanes([0u8; 32], &own, &foreign).unwrap();
+    let base = own.attestation.prior_root;
+    let out_a = a.apply_foreign_lanes(base, &own, &foreign).unwrap();
     assert_eq!(out_a.lanes_applied, 3);
 
     // A fresh verifier applies the whole round from genesis.
@@ -1917,7 +1965,7 @@ fn cross_shard_delta_ships_all_writes_while_storing_only_owned() {
     let owned_in_delta = delta
         .objects
         .iter()
-        .filter(|(id, ..)| assignment.shard_of_object(id) == 0)
+        .filter(|r| assignment.shard_of_object(&r.metadata.id) == 0)
         .count();
     assert!(owned_in_delta <= delta.objects.len());
     // Every object it wrote and owns is readable from its state; the rest are not
@@ -2252,16 +2300,13 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
         caller_program.push(Ld(w));
     }
     caller_program.push(aevor_vm::instructions::Instruction::CallContract);
-    for w in words_be(observable.0 .0) {
-        caller_program.push(Ld(w));
-    }
-    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    caller_program.extend(to_board([50; 32]));
     let caller_bytecode = BytecodeCodec::encode(&caller_program);
     let call_nonce = 2u64;
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(call_nonce),
-        &[code_id],
+        &[code_id, board_code()],
         &[observable],
         caller_bytecode,
     );
@@ -2281,10 +2326,8 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
     // Merkle-proven state — not just that CallContract didn't error.
     let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist after a successful write");
     assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
     assert_eq!(
-        u64::from_be_bytes(value_bytes), 77,
+        word_in(&proof), 77,
         "the caller's stored value must be the callee's own return value (77), proving the callee's own bytecode genuinely ran through the real node"
     );
 }
@@ -2472,14 +2515,11 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
         caller_program.push(Ld(w));
     }
     caller_program.push(aevor_vm::instructions::Instruction::CallContract);
-    for w in words_be(observable.0 .0) {
-        caller_program.push(Ld(w));
-    }
-    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    caller_program.extend(to_board([51; 32]));
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[code_id],
+        &[code_id, board_code()],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2498,10 +2538,8 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
 
     let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
     assert!(proof.is_inclusion, "the observable object must be a genuine inclusion proof, not an exclusion proof for an object that was never written");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
     assert_eq!(
-        u64::from_be_bytes(value_bytes), 66,
+        word_in(&proof), 66,
         "the callee's own bytecode must have genuinely run on the verifier's own executor, proving its code was truly synced, not just a state-tree entry proving existence"
     );
 }
@@ -2552,7 +2590,7 @@ fn a_contract_takes_arguments_and_only_it_can_change_its_storage() {
     let total = |node: &NodeEngine| {
         let proof = node.prove_object(&slot).unwrap().unwrap();
         assert!(proof.is_inclusion);
-        u64::from_be_bytes(proof.value.0[..8].try_into().unwrap())
+        word_in(&proof)
     };
 
     let (outcome, attestation, delta) = first.produce_attested_batch(vec![deploy, add(2, 5)]).unwrap();
@@ -2628,14 +2666,11 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
         caller_program.push(Ld(w));
     }
     caller_program.push(aevor_vm::instructions::Instruction::CallContract);
-    for w in words_be(observable.0 .0) {
-        caller_program.push(Ld(w));
-    }
-    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    caller_program.extend(to_board([60; 32]));
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(3u64),
-        &[code_id],
+        &[code_id, board_code()],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2645,10 +2680,8 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
 
     let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
     assert!(proof.is_inclusion);
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
     assert_eq!(
-        u64::from_be_bytes(value_bytes), 22,
+        word_in(&proof), 22,
         "calling the contract after a genuine upgrade must run the NEW bytecode (22), not the original (11) -- proving the upgrade genuinely replaced it in place, at the same address"
     );
 }
@@ -2702,23 +2735,18 @@ fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
         caller_program.push(Ld(w));
     }
     caller_program.push(aevor_vm::instructions::Instruction::CallContract);
-    for w in words_be(observable.0 .0) {
-        caller_program.push(Ld(w));
-    }
-    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    caller_program.extend(to_board([61; 32]));
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         real_owner_wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[code_id],
+        &[code_id, board_code()],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
     let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &real_owner_wallet);
     node.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
     let proof = node.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
-    assert_eq!(value_bytes, 11u64.to_be_bytes(), "the contract must still run its ORIGINAL bytecode (11) -- the attacker's rejected upgrade must not have touched it at all");
+    assert_eq!(word_in(&proof), 11, "the contract must still run its ORIGINAL bytecode (11) -- the attacker's rejected upgrade must not have touched it at all");
 }
 
 #[test]
@@ -2787,23 +2815,18 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
         caller_program.push(Ld(w));
     }
     caller_program.push(aevor_vm::instructions::Instruction::CallContract);
-    for w in words_be(observable.0 .0) {
-        caller_program.push(Ld(w));
-    }
-    caller_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    caller_program.extend(to_board([62; 32]));
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(3u64),
-        &[code_id],
+        &[code_id, board_code()],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
     let call_tx = aevor_crypto::agility::sign_transaction(call_tx, &wallet);
     verifier.produce_attested_batch(vec![call_tx]).expect("call batch must apply");
     let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
-    assert_eq!(u64::from_be_bytes(value_bytes), 200, "the upgraded bytecode (200) must genuinely run, proving the upgrade took effect through the real cross-validator path");
+    assert_eq!(word_in(&proof), 200, "the upgraded bytecode (200) must genuinely run, proving the upgrade took effect through the real cross-validator path");
 }
 
 // ===== WU-16 investigation: does the §17.182 class of bug (self.executor
@@ -2822,14 +2845,11 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     // nothing to do with Deploy/contract code at all.
     let target = obj(70);
     let mut write_program = vec![Ld(42)];
-    for w in words_be(target.0 .0) {
-        write_program.push(Ld(w));
-    }
-    write_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    write_program.extend(to_board([70; 32]));
     let write_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(1u64),
-        &[],
+        &[board_code()],
         &[target],
         BytecodeCodec::encode(&write_program),
     );
@@ -2852,14 +2872,11 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
         read_program.push(Ld(w));
     }
     read_program.push(aevor_vm::instructions::Instruction::ObjRead);
-    for w in words_be(observable.0 .0) {
-        read_program.push(Ld(w));
-    }
-    read_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    read_program.extend(to_board([71; 32]));
     let read_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[target],
+        &[target, board_code()],
         &[observable],
         BytecodeCodec::encode(&read_program),
     );
@@ -2867,10 +2884,8 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     verifier.produce_attested_batch(vec![read_tx]).expect("verifier's own read batch must apply");
 
     let proof = verifier.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
     assert_eq!(
-        u64::from_be_bytes(value_bytes), 42,
+        word_in(&proof), 42,
         "a regular object written by one validator must be genuinely readable by another that only applied its attestation -- if this reads back 0, self.executor never received the object, only self.state did (the same bug class as §17.182, but for regular objects)"
     );
 }
@@ -2893,7 +2908,6 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
     let assignment = node::sharding::ShardAssignment::new(total);
     let shard0_n = (0..=255u8).find(|&n| assignment.shard_of_object(&obj(n)) == 0).expect("some id must land in shard 0");
     let shard1_n = (0..=255u8).find(|&n| assignment.shard_of_object(&obj(n)) == 1).expect("some id must land in shard 1");
-    let shard0_obj = obj(shard0_n);
     let shard1_obj = obj(shard1_n);
 
     let wallet = Ed25519KeyPair::from_seed([240u8; 32]);
@@ -2909,15 +2923,9 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
     // and 222 to the shard-1 object, in one transaction. Shard 0 is the
     // coordinator (owns the lowest-id write) and executes it.
     let mut program = vec![Ld(111)];
-    for w in words_be(shard0_obj.0 .0) {
-        program.push(Ld(w));
-    }
-    program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    program.extend(to_board([shard0_n; 32]));
     program.push(Ld(222));
-    for w in words_be(shard1_obj.0 .0) {
-        program.push(Ld(w));
-    }
-    program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    program.extend(to_board([shard1_n; 32]));
     let cross_shard_tx = signed_tx(&wallet, 1, &[], &[shard0_n, shard1_n], BytecodeCodec::encode(&program));
 
     let (outcome, attestation, delta) = shard0_engine.produce_attested_batch(vec![cross_shard_tx]).expect("shard 0 must coordinate and execute this");
@@ -2951,19 +2959,14 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
         read_program.push(Ld(w));
     }
     read_program.push(aevor_vm::instructions::Instruction::ObjRead);
-    for w in words_be(observable.0 .0) {
-        read_program.push(Ld(w));
-    }
-    read_program.push(aevor_vm::instructions::Instruction::ObjWrite);
+    read_program.extend(to_board([observable_n; 32]));
     let read_tx = signed_tx(&wallet, 2, &[shard1_n], &[observable_n], BytecodeCodec::encode(&read_program));
     let (read_outcome, _a, _d) = shard1_engine.produce_attested_batch(vec![read_tx]).expect("shard 1's own read-back batch must apply");
     assert_eq!(read_outcome.rejected, 0, "shard 1 must genuinely be able to read the object it owns from the cross-shard delta: {read_outcome:?}");
 
     let proof = shard1_engine.prove_object(&observable).expect("prove_object must not error").expect("the observable object must exist");
-    let mut value_bytes = [0u8; 8];
-    value_bytes.copy_from_slice(&proof.value.0[..8]);
     assert_eq!(
-        u64::from_be_bytes(value_bytes), 222,
+        word_in(&proof), 222,
         "shard 1 must genuinely read back its own real value (222) from the cross-shard delta shard 0 shipped -- not 0, which would mean only self.state received it, not shard 1's own executor"
     );
 }

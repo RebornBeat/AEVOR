@@ -37,29 +37,102 @@ fn meta_key(purpose: &[u8]) -> StorageKey {
 }
 
 /// Metadata about a stored blockchain object.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectMetadata {
     /// Unique object identifier.
     pub id: ObjectId,
     /// Current owner of this object.
     pub owner: Address,
+    /// The contract that created it, whose code alone may change its contents.
+    /// `None` when no contract was involved: then its owner may.
+    pub maker: Option<Address>,
+    /// What sort of object it is, as its maker numbers them.
+    pub kind: u64,
+    /// Whether only the maker's code may hand it over or delete it.
+    pub locked: bool,
+    /// Whether it was deleted. It stays, so that its id is never used again.
+    pub deleted: bool,
     /// Privacy level controlling visibility.
     pub privacy_level: PrivacyLevel,
-    /// Monotonically increasing version counter.
+    /// Goes up by one with every change.
     pub version: u64,
-    /// BLAKE3 hash of the object content.
+    /// Fingerprint of everything above except id and version, and of the data.
     pub content_hash: Hash256,
     /// Size of the serialized object data in bytes.
     pub size_bytes: usize,
 }
 
 /// A full object record including its data.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectRecord {
     /// Metadata about the object.
     pub metadata: ObjectMetadata,
     /// Raw object data (may be encrypted for private objects).
     pub data: Vec<u8>,
+}
+
+impl ObjectRecord {
+    /// A new public object of no particular kind, made without a contract.
+    #[must_use]
+    pub fn new(id: ObjectId, owner: Address, data: Vec<u8>) -> Self {
+        let metadata = ObjectMetadata {
+            id,
+            owner,
+            maker: None,
+            kind: 0,
+            locked: false,
+            deleted: false,
+            privacy_level: PrivacyLevel::Public,
+            version: 0,
+            content_hash: Hash256::ZERO,
+            size_bytes: 0,
+        };
+        Self { metadata, data }.sealed()
+    }
+
+    /// The same object after `change`, one version on.
+    #[must_use]
+    pub fn changed(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        change(&mut self);
+        self.metadata.version = self.metadata.version.saturating_add(1);
+        self.sealed()
+    }
+
+    /// With size and fingerprint worked out from the rest.
+    ///
+    /// # Panics
+    /// Never in practice: the fields are plain data that always serialize.
+    #[must_use]
+    pub fn sealed(mut self) -> Self {
+        let m = &self.metadata;
+        let body = (b"aevor-object", m.owner, m.maker, m.kind, m.locked, m.deleted, m.privacy_level, &self.data);
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(&bincode::serialize(&body).expect("an object always serializes"));
+        self.metadata.content_hash = hasher.finalize().0;
+        self.metadata.size_bytes = self.data.len();
+        self
+    }
+
+    /// Whether size and fingerprint belong to the rest.
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
+        self.clone().sealed() == *self
+    }
+
+    /// The form covered by the state root: owner and all, not only the data.
+    ///
+    /// # Panics
+    /// As [`Self::sealed`].
+    #[must_use]
+    pub fn to_state(&self) -> Vec<u8> {
+        bincode::serialize(self).expect("an object always serializes")
+    }
+
+    /// Read what [`Self::to_state`] wrote. `None` if it is damaged.
+    #[must_use]
+    pub fn from_state(bytes: &[u8]) -> Option<Self> {
+        bincode::deserialize::<Self>(bytes).ok().filter(Self::is_sealed)
+    }
 }
 
 /// A lightweight version descriptor (no data).
@@ -225,9 +298,10 @@ impl ObjectStore {
     pub fn all_records(&self) -> StorageResult<Vec<ObjectRecord>> {
         let mut records = Vec::new();
         for (_key, value) in self.backend.scan_prefix(&StorageKey::domain_tag(OBJECT_DOMAIN))? {
-            if let Ok(record) = bincode::deserialize::<ObjectRecord>(&value.0) {
-                records.push(record);
-            }
+            // Leaving one out would give this node another state than the rest.
+            records.push(ObjectRecord::from_state(&value.0).ok_or_else(|| {
+                StorageError::SerializationError("a stored object is damaged".into())
+            })?);
         }
         Ok(records)
     }
@@ -295,17 +369,7 @@ mod tests {
     use aevor_core::privacy::PrivacyLevel;
 
     fn make_record(id_byte: u8) -> ObjectRecord {
-        ObjectRecord {
-            metadata: ObjectMetadata {
-                id: ObjectId(Hash256([id_byte; 32])),
-                owner: Address([id_byte; 32]),
-                privacy_level: PrivacyLevel::Public,
-                version: 1,
-                content_hash: Hash256([id_byte; 32]),
-                size_bytes: 64,
-            },
-            data: vec![id_byte; 64],
-        }
+        ObjectRecord::new(ObjectId(Hash256([id_byte; 32])), Address([id_byte; 32]), vec![id_byte; 64]).changed(|_| {})
     }
 
     #[test]
@@ -379,5 +443,39 @@ mod tests {
         let result = store.put(&record).unwrap();
         assert_eq!(result.new_version, expected_version);
         assert_eq!(result.new_hash, expected_hash);
+    }
+
+    #[test]
+    fn the_fingerprint_covers_everything_but_id_and_version() {
+        let base = make_record(1);
+        assert!(base.is_sealed());
+        let changes: [fn(&mut ObjectRecord); 7] = [
+            |r| r.metadata.owner = Address([9; 32]),
+            |r| r.metadata.maker = Some(Address([9; 32])),
+            |r| r.metadata.kind = 9,
+            |r| r.metadata.locked = true,
+            |r| r.metadata.deleted = true,
+            |r| r.metadata.privacy_level = PrivacyLevel::Private,
+            |r| r.data.push(0),
+        ];
+        for change in changes {
+            let other = base.clone().changed(change);
+            assert_ne!(other.metadata.content_hash, base.metadata.content_hash);
+            assert_eq!(other.metadata.version, base.metadata.version + 1);
+        }
+        assert_eq!(base.clone().changed(|_| {}).metadata.content_hash, base.metadata.content_hash);
+        assert_eq!(ObjectRecord::from_state(&base.to_state()), Some(base.clone()));
+        let mut forged = base;
+        forged.metadata.owner = Address([9; 32]);
+        assert_eq!(ObjectRecord::from_state(&forged.to_state()), None);
+    }
+
+    #[test]
+    fn a_damaged_object_is_reported_and_not_left_out() {
+        let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
+        store.put(&make_record(1)).unwrap();
+        assert_eq!(store.all_records().unwrap().len(), 1);
+        store.write(object_key(&ObjectId(Hash256([2; 32]))), aevor_core::storage::StorageValue(vec![1, 2])).unwrap();
+        assert!(store.all_records().is_err());
     }
 }

@@ -276,8 +276,9 @@ impl NodeEngine {
                 }));
             }
             self.persist_emitted_events(&lane.txs.events);
-            self.record_outcomes(lane.txs.included.iter().copied(), true);
-            self.record_outcomes(lane.txs.failed.iter().copied(), false);
+            let notes = Self::notes_on(&lane.txs.all);
+            self.record_outcomes(lane.txs.included.iter().copied(), &notes, true);
+            self.record_outcomes(lane.txs.failed.iter().copied(), &notes, false);
         }
         let block_hash = block.finalize().0;
         self.persist_block_hash(self.height, block_hash);

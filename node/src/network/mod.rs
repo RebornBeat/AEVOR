@@ -373,8 +373,8 @@ mod tests {
                     wallet.public_key_multi(),
                     aevor_core::primitives::Nonce(0),
                     &[],
-                    &[aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([200u8; 32]))],
-                    Vec::new(),
+                    &[],
+                    vec![0], // one `Nop`
                 ),
                 &wallet,
             )

@@ -236,6 +236,24 @@ pub enum VmError {
     },
 
     /// Attempted to access an object without proper authorization.
+    #[error("object {object_id} does not exist")]
+    ObjectNotFound {
+        /// The object.
+        object_id: String,
+    },
+
+    /// The object was deleted. Its id cannot be used again.
+    #[error("object {object_id} was deleted")]
+    ObjectDeleted {
+        /// The object.
+        object_id: String,
+    },
+
+    /// An object would hold more than it may.
+    #[error("an object holds at most {} bytes", crate::interpreter::object_ops::MAX_OBJECT_BYTES)]
+    ObjectTooLarge,
+
+    /// The object is not this program's to use.
     #[error("unauthorized object access: object {object_id}")]
     UnauthorizedAccess {
         /// Identifier of the object that was illegally accessed.

@@ -437,13 +437,10 @@ impl NodeServer {
                 })
             }
             NodeRequest::Stake(req) => Self::process_stake(engine, &req),
-            NodeRequest::RegisterTeeProvider(req) => {
-                NodeResponse::RegisterTeeProvider(engine.register_tee_provider(&req))
+            // Nothing would run, be paid or be known to other nodes (CHECKLIST P-18).
+            NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => {
+                NodeResponse::Error("TEE services are not available yet".to_string())
             }
-            NodeRequest::AllocateTeeService(req) => match engine.allocate_tee_service(&req) {
-                Ok(response) => NodeResponse::AllocateTeeService(response),
-                Err(e) => NodeResponse::Error(e.to_string()),
-            },
             NodeRequest::SlashReport(evidence) => match engine.submit_verified_slashing_evidence(evidence) {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
@@ -598,19 +595,14 @@ mod tests {
         assert_eq!(zero, Amount::ZERO, "a never-funded address must genuinely return zero over the real connection");
     }
 
+    /// Neither request can lead to a service, so neither is accepted, however
+    /// well it is signed.
     #[test]
-    fn a_genuine_tee_provider_registers_and_a_client_allocates_from_it_over_a_real_tcp_connection() {
-        // z12 (§17.200): TEE-as-a-Service, genuinely wired end to end --
-        // signed registration, then a real allocation matching the exact
-        // capability that was registered, over a real connection, not
-        // just in-process.
+    fn tee_services_are_refused_until_they_exist() {
         use aevor_client::exec::NodeConnection;
-        let (addr, _engine) = start_server("tee-real");
-        let provider_wallet = Ed25519KeyPair::from_seed([201u8; 32]);
-        let provider_address = aevor_crypto::agility::derive_address(&provider_wallet.public_key_multi());
-
+        let (addr, _engine) = start_server("tee-refused");
         let register = aevor_client::transport::SignedTeeProviderRequest::sign(
-            &provider_wallet,
+            &Ed25519KeyPair::from_seed([201u8; 32]),
             aevor_core::tee::TeeServiceType::Compute,
             aevor_core::tee::TeePlatform::IntelSgx,
             256 * 1024,
@@ -618,11 +610,7 @@ mod tests {
             50,
             1,
         );
-        let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let registered = conn.register_tee_provider(&register).expect("registration round-trip must succeed");
-        assert!(registered, "a genuinely, correctly signed TEE provider registration must succeed");
-
-        let alloc_req = aevor_tee::service::TeeServiceRequest {
+        let allocate = aevor_tee::service::TeeServiceRequest {
             service_type: aevor_core::tee::TeeServiceType::Compute,
             strategy: aevor_tee::service::AllocationStrategy::BestAvailable,
             min_memory_bytes: 128 * 1024,
@@ -630,38 +618,10 @@ mod tests {
             max_price_nano: 100,
             requestor: Address::from_bytes([0x77; 32]),
         };
-        let response = conn.allocate_tee_service(&alloc_req).expect("allocation must succeed against the real registered provider");
-        assert_eq!(response.provider_validator.0, provider_address.0, "the allocation must report the genuine, signature-verified provider, not a placeholder");
-        assert_eq!(response.platform, aevor_core::tee::TeePlatform::IntelSgx);
-
-        // A second, identical-shape allocation must get a genuinely
-        // different handle -- the real bug this session found and fixed
-        // in TeeServiceAllocator (§17.199), proven here through the full
-        // stack, not just the allocator in isolation.
-        let response2 = conn.allocate_tee_service(&alloc_req).expect("a second allocation must also succeed");
-        assert_ne!(response.handle.id, response2.handle.id, "two genuinely separate allocations must never share a handle id, even over the real wire");
-    }
-
-    #[test]
-    fn tee_provider_registration_with_a_tampered_signature_is_rejected() {
-        use aevor_client::exec::NodeConnection;
-        let (addr, _engine) = start_server("tee-tampered");
-        let wallet = Ed25519KeyPair::from_seed([202u8; 32]);
-        let mut register = aevor_client::transport::SignedTeeProviderRequest::sign(
-            &wallet,
-            aevor_core::tee::TeeServiceType::Storage,
-            aevor_core::tee::TeePlatform::AmdSev,
-            64 * 1024,
-            2,
-            10,
-            1,
-        );
-        // Tamper with a declared field after signing -- the signature was
-        // computed over the original values, so this must be rejected.
-        register.price_per_request_nano = 1;
         let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let registered = conn.register_tee_provider(&register).expect("the round trip itself must still succeed");
-        assert!(!registered, "a tampered TEE provider registration must be rejected, not silently accepted with the tampered value");
+        for error in [conn.register_tee_provider(&register).unwrap_err(), conn.allocate_tee_service(&allocate).unwrap_err()] {
+            assert!(error.to_string().contains("not available yet"), "{error}");
+        }
     }
 
     #[test]

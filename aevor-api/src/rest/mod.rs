@@ -30,7 +30,6 @@ use std::sync::Mutex;
 
 use aevor_client::exec::NodeConnection;
 use aevor_client::transport::TcpNodeConnection;
-use aevor_client::verification::MerkleVerifier;
 use aevor_client::{ClientError, ClientResult};
 use aevor_core::primitives::{Hash256, ObjectId};
 use aevor_core::transaction::SignedTransaction;
@@ -85,8 +84,40 @@ pub struct SubmitReply {
 /// The body of a `GET /object/{id}` response.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QueryReply {
-    /// The object's value, if present and its proof verified.
+    /// The object's data, if there is an object with this id.
     pub value: Option<Vec<u8>>,
+    /// The rest of what is known about it.
+    pub about: Option<ObjectAbout>,
+}
+
+/// What is known about an object besides its data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectAbout {
+    pub owner_hex: String,
+    /// The contract whose code alone may change it.
+    pub maker_hex: Option<String>,
+    pub kind: u64,
+    /// Whether only its maker may hand it over or delete it.
+    pub locked: bool,
+    pub deleted: bool,
+    pub privacy_level: String,
+    pub version: u64,
+    pub fingerprint_hex: String,
+}
+
+impl From<&aevor_storage::objects::ObjectMetadata> for ObjectAbout {
+    fn from(m: &aevor_storage::objects::ObjectMetadata) -> Self {
+        Self {
+            owner_hex: hex::encode(m.owner.0),
+            maker_hex: m.maker.map(|maker| hex::encode(maker.0)),
+            kind: m.kind,
+            locked: m.locked,
+            deleted: m.deleted,
+            privacy_level: format!("{:?}", m.privacy_level),
+            version: m.version,
+            fingerprint_hex: hex::encode(m.content_hash.0),
+        }
+    }
 }
 
 /// The body of a `GET /balance/{address}` response (Subject 2, §17.196).
@@ -104,6 +135,18 @@ pub struct TransactionStatusReply {
     pub included_at_height: Option<u64>,
     /// Whether it took effect. A failed one needs a new nonce to be sent again.
     pub succeeded: Option<bool>,
+    /// The sender's note, by name. Values that are not text are in hex.
+    #[serde(default)]
+    pub note: std::collections::BTreeMap<String, String>,
+}
+
+fn status_reply(outcome: Option<&aevor_core::transaction::TransactionOutcome>) -> TransactionStatusReply {
+    let note = outcome.map(aevor_client::exec::readable_note).unwrap_or_default();
+    TransactionStatusReply {
+        included_at_height: outcome.map(|o| o.height),
+        succeeded: outcome.map(|o| o.succeeded),
+        note,
+    }
 }
 
 /// The body of a `GET /block/{height}` response.
@@ -255,16 +298,10 @@ impl<C: NodeConnection> RestBridge<C> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match conn.query_object(id)? {
             Some(proof) => {
-                if !proof.is_inclusion || !MerkleVerifier::verify(&proof) {
-                    return Err(ClientError::VerificationFailed {
-                        reason: "object Merkle proof did not verify".to_string(),
-                    });
-                }
-                Ok(QueryReply {
-                    value: Some(proof.value.0.clone()),
-                })
+                let object = aevor_client::exec::object_in(&proof, id)?;
+                Ok(QueryReply { about: Some((&object.metadata).into()), value: Some(object.data) })
             }
-            None => Ok(QueryReply { value: None }),
+            None => Ok(QueryReply { value: None, about: None }),
         }
     }
 
@@ -943,7 +980,7 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
     };
     let hash = Hash256(bytes);
     match bridge.transaction_status_async(hash).await {
-        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionStatusReply { included_at_height: outcome.map(|o| o.height), succeeded: outcome.map(|o| o.succeeded) }, success: true })).into_response(),
+        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref()), success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1433,6 +1470,7 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let parsed: JsonResponse<TransactionStatusReply> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.data.included_at_height, Some(777), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
+        assert_eq!(parsed.data.note, [("reference".to_string(), "order 42".to_string())].into());
     }
 
     #[tokio::test]
@@ -1881,7 +1919,6 @@ mod tests {
             max_gas_price: GasPrice(100),
             value: Amount::ZERO,
             payload: vec![],
-            required_security_level: SecurityLevel::Basic,
             privacy_level: PrivacyLevel::Public,
             metadata: vec![],
         };
@@ -1920,7 +1957,7 @@ mod tests {
             // A distinctive, non-None stub -- same reasoning as balance's
             // 424_242 above: None would let a genuinely broken route pass
             // a test asserting "not found" by accident.
-            Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true }))
+            Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true, metadata: vec![("reference".into(), b"order 42".to_vec())] }))
         }
 
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
@@ -1954,13 +1991,14 @@ mod tests {
             })
         }
 
-        fn query_object(&self, _id: ObjectId) -> ClientResult<Option<MerkleProof>> {
+        fn query_object(&self, id: ObjectId) -> ClientResult<Option<MerkleProof>> {
             if self.verifying {
                 // A GENUINELY valid single-leaf proof: no siblings, so the leaf
                 // hash IS the root. Constructed with the same canonical hash
                 // function the real prover uses, not asserted to pass.
                 let key = vec![1u8];
-                let value = b"hello".to_vec();
+                let object = aevor_storage::objects::ObjectRecord::new(id, aevor_core::primitives::Address([7; 32]), b"hello".to_vec());
+                let value = object.to_state();
                 let root = aevor_core::storage::merkle_leaf_hash(&key, &value);
                 Ok(Some(MerkleProof {
                     key: StorageKey(key),
@@ -2003,6 +2041,11 @@ mod tests {
         let bridge = RestBridge::new(FakeConnection { verifying: true });
         let reply = bridge.query_object(object_id(1)).expect("query");
         assert_eq!(reply.value, Some(b"hello".to_vec()));
+        let about = reply.about.unwrap();
+        assert_eq!((about.owner_hex, about.maker_hex, about.version, about.deleted), ("07".repeat(32), None, 0, false));
+        // An honest proof for another object is no answer.
+        assert!(aevor_client::exec::object_in(&FakeConnection { verifying: true }.query_object(object_id(1)).unwrap().unwrap(), object_id(2)).is_err());
+
     }
 
     #[test]

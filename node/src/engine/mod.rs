@@ -34,11 +34,12 @@ use aevor_crypto::hash::Blake3Hasher;
 use aevor_vm::context::BlockContext;
 use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
-use aevor_dag::dependency::ReadWriteSet;
 use aevor_dag::macro_dag::LaneAssignment;
-use aevor_execution::composed::ComposedExecutor;
+use aevor_core::transaction::TransactionOutput;
+use aevor_execution::composed::{ComposedExecutor, Program};
 use aevor_storage::backend::{BackendConfig, LogBackend};
 use aevor_storage::merkle::MerkleProver;
+use aevor_storage::objects::ObjectRecord;
 
 use crate::{NodeError, NodeResult};
 
@@ -52,17 +53,8 @@ pub use replay::{LaneEffects, VerifiedLane};
 pub use aevor_client::exec::{NodeConnection, SubmitResponse};
 pub use aevor_core::transaction::SignedTransaction;
 
-/// Derive the DAG read/write set from a transaction body: reads from the
-/// declared read set, writes from the declared write set, keyed by the
-/// transaction hash. This is how the canonical rich transaction feeds the
-/// engine's conflict-detection + execution pipeline.
-fn read_write_set_of(tx: &aevor_core::transaction::Transaction) -> ReadWriteSet {
-    ReadWriteSet {
-        transaction: tx.hash,
-        reads: tx.declared_read_set(),
-        writes: tx.declared_write_set(),
-    }
-}
+/// The notes senders put on their transactions, by transaction.
+type Notes = std::collections::HashMap<Hash256, Vec<(String, Vec<u8>)>>;
 
 /// A member of the finalizing committee: a validator keypair and its weight.
 pub struct CommitteeMember<'a> {
@@ -580,23 +572,9 @@ impl std::fmt::Display for ConservationReport {
 /// would impose (measured at +112–136% on the verify path).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StateDelta {
-    /// Written object id -> bytes, plus the metadata needed to genuinely
-    /// reconstruct it on a receiving validator: owner, privacy level, and
-    /// version (reproduces the object state root).
-    ///
-    /// Extended from a plain `(ObjectId, Vec<u8>)` (§17.191) — found while
-    /// investigating `WU-16`'s sharded-mode scope, not assumed: the same
-    /// bug class `§17.182` found and fixed for contract code specifically
-    /// applies to *every* regular object. `apply_owned_delta`/
-    /// `apply_attested_batch` only ever wrote objects into `self.state`,
-    /// never into the executing engine's own `ComposedExecutor` store —
-    /// meaning a validator that only ever applied another producer's
-    /// attestation could never itself read an object it didn't write
-    /// locally, in *any* deployment, including the default `Monolithic`
-    /// one. Confirmed directly with a real, two-genuinely-separate-
-    /// `NodeEngine` test before this fix, which failed reading back `0`
-    /// instead of the real value.
-    pub objects: Vec<(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)>,
+    /// The objects the lane changed, whole: owner, version and the rest as well
+    /// as the data. The state root covers all of it.
+    pub objects: Vec<ObjectRecord>,
     /// Changed account -> new absolute balance (nano), canonically sorted by
     /// address. Committed via `ExecutionAttestation::balance_commitment`.
     pub balances: Vec<(Address, u128)>,
@@ -636,19 +614,9 @@ pub struct StateDelta {
     /// cannot get a replay accepted just by getting the commitment hash
     /// right.
     pub nonces: Vec<(Address, u64)>,
-    /// Deployed/redeployed contract code this delta carries, `(code_object_id,
-    /// bytecode)` — separate from the generic `objects` field deliberately
-    /// (§17.182): contract code needs to be applied by *every* validator
-    /// unconditionally, regardless of sharding ownership, and needs to be
-    /// written into the executing engine's own `ComposedExecutor` store
-    /// (via `write_contract_code_by_id`), not only into `self.state` —
-    /// neither of which the generic `objects` path does. Closes a real,
-    /// confirmed bug: without this, a validator that did not itself process
-    /// a `Deploy` transaction could never locally execute `CallContract`
-    /// into that contract, in any sharding mode, including the default
-    /// `Monolithic` one, since `apply_owned_delta` previously had no path
-    /// into `self.executor` at all.
-    pub contract_code: Vec<(ObjectId, Vec<u8>, Address)>,
+    /// Contract code deployed or upgraded. Apart from `objects` because every
+    /// validator stores it, whichever part of the state it keeps.
+    pub contract_code: Vec<ObjectRecord>,
     /// Object ids this lane's transactions declared as **reads** (rc10) —
     /// distinct from `objects`, which carries only writes. Enables
     /// cross-lane read-write conflict detection: two lanes writing
@@ -879,18 +847,13 @@ impl StateDelta {
         h.finalize().0 .0
     }
 
-    /// BLAKE3 commitment over contract-code changes (canonical id order) —
-    /// same real security property, applied to deployed code (§17.182).
-    /// Hashes the full bytecode and owner, not just the id, so a producer
-    /// cannot claim a code commitment for different bytecode or a
-    /// different owner than it actually recorded.
+    /// BLAKE3 commitment over contract code: every byte of it, its owner and
+    /// version.
     #[must_use]
-    pub fn contract_code_commitment(contract_code: &[(ObjectId, Vec<u8>, Address)]) -> [u8; 32] {
+    pub fn contract_code_commitment(contract_code: &[ObjectRecord]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        for (id, bytecode, owner) in contract_code {
-            h.update(&id.0 .0);
-            h.update(bytecode);
-            h.update(&owner.0);
+        for record in contract_code {
+            h.update(&record.to_state());
         }
         h.finalize().0 .0
     }
@@ -1124,7 +1087,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 17; // 17: the signed gas limit is set aside at the highest signed price
+pub const PROTOCOL_RULES_VERSION: u32 = 18; // 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
 
 /// Where slashed stake goes. No key can produce this address, so what it holds
 /// is out of circulation, and anyone can see how much that is.
@@ -2298,7 +2261,7 @@ impl NodeEngine {
                 subsystem: "storage".to_string(),
                 reason: e.to_string(),
             })?;
-        let executor = ComposedExecutor::with_backend(Box::new(backend), owner, privacy);
+        let executor = ComposedExecutor::with_backend(Box::new(backend));
 
         // Reconstruct the authenticated state tree from durable storage so the
         // state root survives a restart (not just the value store).
@@ -2325,8 +2288,8 @@ impl NodeEngine {
         // written, growing linearly with chain history — `committed_objects`
         // now reads only the object domain, so that cost no longer includes
         // metadata at all.
-        for (id, data) in committed {
-            state.insert(&Self::state_key(&id), StorageValue::from_bytes(data));
+        for record in committed {
+            state.insert(&Self::state_key(&record.metadata.id), StorageValue::from_bytes(record.to_state()));
         }
 
         // Height and every reserved engine-state blob are read directly from
@@ -2980,11 +2943,18 @@ impl NodeEngine {
     }
 
     /// Remember what became of these transactions, for anyone who asks.
-    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = Hash256>, succeeded: bool) {
-        let outcome = aevor_core::transaction::TransactionOutcome { height: self.height, succeeded };
+    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = Hash256>, notes: &Notes, succeeded: bool) {
         for hash in txs {
+            let metadata = notes.get(&hash).cloned().unwrap_or_default();
+            let outcome = aevor_core::transaction::TransactionOutcome { height: self.height, succeeded, metadata };
             Self::persist_state_blob(&mut self.executor, &Self::outcome_purpose(hash), &outcome);
         }
+    }
+
+    /// The notes their senders put on `txs`.
+    fn notes_on<'a>(txs: impl IntoIterator<Item = &'a SignedTransaction>) -> Notes {
+        let with_note = txs.into_iter().filter(|tx| !tx.transaction.metadata.is_empty());
+        with_note.map(|tx| (tx.transaction.hash, tx.transaction.metadata.clone())).collect()
     }
 
     /// What the block at `height` contains, if this node applied it.
@@ -3749,8 +3719,7 @@ impl NodeEngine {
         let mut mine = Vec::with_capacity(txs.len());
         let mut foreign = 0usize;
         for tx in txs {
-            let rw = read_write_set_of(&tx.transaction);
-            if self.sharding.is_responsible_for(&rw.writes) {
+            if self.sharding.is_responsible_for(&tx.transaction.declared_write_set()) {
                 mine.push(tx);
             } else {
                 foreign += 1;
@@ -3795,30 +3764,33 @@ impl NodeEngine {
         true
     }
 
+    /// Take over an object as another validator's lane left it: into the state
+    /// tree, and into the store from which this node's own programs read.
+    fn apply_object(&mut self, record: &ObjectRecord) {
+        self.state.insert(&Self::state_key(&record.metadata.id), StorageValue::from_bytes(record.to_state()));
+        let _ = self.executor.put_object(record);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_owned_delta(
         &mut self,
-        objects: &[(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)],
+        objects: &[ObjectRecord],
         balances: &[(Address, u128)],
         stakes: &[(Address, u128)],
         delegations: &[(Address, Address)],
         nonces: &[(Address, u64)],
-        contract_code: &[(ObjectId, Vec<u8>, Address)],
+        contract_code: &[ObjectRecord],
     ) -> usize {
         let mut stored = 0usize;
-        for (object_id, data, owner, privacy_level, version) in objects {
-            if self.sharding.owns_object(object_id) {
-                self.state
-                    .insert(&Self::state_key(object_id), StorageValue::from_bytes(data.clone()));
-                // Real bug fix (§17.191), same class as §17.182's
-                // contract-code-specific one: without this, a validator
-                // that only ever applies another producer's attestation
-                // could never itself read an object it didn't write
-                // locally, in any deployment, including the default
-                // Monolithic one.
-                let _ = self.executor.write_object_by_id(*object_id, data.clone(), *owner, *privacy_level, *version);
+        for record in objects {
+            if self.sharding.owns_object(&record.metadata.id) {
+                self.apply_object(record);
                 stored += 1;
             }
+        }
+        for record in contract_code {
+            self.apply_object(record);
+            stored += 1;
         }
         for (account, new_balance) in balances {
             if self.sharding.owns_account(account) {
@@ -3850,24 +3822,6 @@ impl NodeEngine {
         for (account, new_nonce) in nonces {
             if self.sharding.owns_account(account) {
                 self.tx_nonces.insert(*account, *new_nonce);
-            }
-        }
-        // Deliberately NOT gated by sharding (§17.182) — this is the fix,
-        // not an oversight. Confirmed real bug this closes: without it, a
-        // validator that did not itself process a `Deploy` transaction
-        // could never locally execute `CallContract` into that contract,
-        // since this function previously had no path into `self.executor`
-        // at all, only `self.state` (and even that was sharding-gated).
-        // Contract code is meant to be publicly callable by any
-        // transaction network-wide by design — unlike an account's own
-        // balance/stake/data, which only that account's owning shard needs
-        // — so every validator applies every deployed contract's code,
-        // regardless of its own sharding assignment for regular objects.
-        for (code_id, bytecode, owner) in contract_code {
-            self.state
-                .insert(&Self::state_key(code_id), StorageValue::from_bytes(bytecode.clone()));
-            if self.executor.write_contract_code_by_id(*code_id, bytecode.clone(), *owner).is_ok() {
-                stored += 1;
             }
         }
         // §17.207: persist every field this function may have genuinely
@@ -4066,6 +4020,22 @@ impl NodeEngine {
         }
         if body.privacy_level != PrivacyLevel::Public {
             return Some("private transactions are not supported yet and would be published");
+        }
+        if body.outputs.iter().any(|o| matches!(o, TransactionOutput::Create { privacy_level, .. } if *privacy_level != PrivacyLevel::Public)) {
+            return Some("objects cannot be kept private yet and would be published");
+        }
+        let runs = body.tx_type == Type::Call && !body.payload.is_empty();
+        if body.acts_on_objects() && (runs || body.tx_type != Type::Call) {
+            return Some("only a transaction without a program creates, hands over or deletes objects itself");
+        }
+        if body.has_conditions() && body.tx_type != Type::Call {
+            return Some("conditions on objects are only kept for calls and for acting on objects");
+        }
+        if body.tx_type == Type::Call && body.payload.is_empty() && !body.acts_on_objects() {
+            return Some("it does nothing");
+        }
+        if body.metadata_bytes() > aevor_core::transaction::MAX_METADATA_BYTES {
+            return Some("its note is too long");
         }
         if body.value != Amount::ZERO && !matches!(body.tx_type, Type::Transfer | Type::Stake | Type::Unstake) {
             return Some("a contract cannot receive money yet");
@@ -4602,8 +4572,6 @@ impl NodeEngine {
     /// end-of-round effects wait for every lane.
     pub fn set_in_rounds(&mut self) {
         self.in_rounds = true;
-        // The same on every node, so re-executing a lane writes identical records.
-        self.executor.set_owner(Address::from_bytes([0; 32]));
     }
 
     /// Make this a full node: it follows the chain and answers queries, and
@@ -4728,6 +4696,7 @@ impl NodeEngine {
         // transactions it coordinates (monolithic executes all).
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
         let Admitted { txs, set_aside, insufficient_funds, .. } = self.admit(txs, false);
+        let notes = Self::notes_on(&txs);
         let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
 
         let applied = self.verify_execute_commit(txs)?;
@@ -4745,8 +4714,8 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| *h), true);
-        self.record_outcomes(applied.failed_tx_gas.iter().map(|(h, _)| *h), false);
+        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| *h), &notes, true);
+        self.record_outcomes(applied.failed_tx_gas.iter().map(|(h, _)| *h), &notes, false);
         let state_root = self.state.root();
 
         // 4. Compute the block hash committing to height, state root, and txs.
@@ -5078,11 +5047,11 @@ impl NodeEngine {
             .map(|tx| GasAmount(tx.transaction.gas_limit.0.saturating_sub(tx.basic_gas()).min(self.gas_limit_per_tx.0)))
             .collect();
         // A program sees its sender's balance as it was before the batch.
-        let valid: Vec<(ReadWriteSet, Vec<u8>, Address, Amount, Amount)> = txs
+        let valid: Vec<Program> = txs
             .into_iter()
             .map(|tx| {
-                let sender = tx.transaction.sender;
-                (read_write_set_of(&tx.transaction), tx.transaction.payload, sender, tx.transaction.value, self.balance_of(sender))
+                let balance = self.balance_of(tx.transaction.sender);
+                Program::of(tx.transaction, balance)
             })
             .collect();
 
@@ -5117,8 +5086,8 @@ impl NodeEngine {
         // conflict-detection batch-size threshold elsewhere in this file.
         let mut seed_hasher = Blake3Hasher::new();
         seed_hasher.update(&self.height.to_le_bytes());
-        for (rw, _, _, _, _) in &valid {
-            seed_hasher.update(&rw.transaction.0);
+        for tx in &valid {
+            seed_hasher.update(&tx.declared.transaction.0);
         }
         let seed = seed_hasher.finalize().0.0;
         let determinism = self.runtime.determinism_for(seed);
@@ -5164,7 +5133,7 @@ impl NodeEngine {
                 })?;
             if let Some(record) = record {
                 self.state
-                    .insert(&Self::state_key(object_id), StorageValue::from_bytes(record.data));
+                    .insert(&Self::state_key(object_id), StorageValue::from_bytes(record.to_state()));
             }
         }
 
@@ -5172,8 +5141,8 @@ impl NodeEngine {
         let succeeded: std::collections::HashSet<Hash256> = outcome.accepted_tx_gas.iter().map(|(h, _)| *h).collect();
         let tx_senders: Vec<(Hash256, Address)> = valid
             .iter()
-            .filter(|(rw, ..)| succeeded.contains(&rw.transaction))
-            .map(|(rw, _, sender, _, _)| (rw.transaction, *sender))
+            .filter(|tx| succeeded.contains(&tx.declared.transaction))
+            .map(|tx| (tx.declared.transaction, tx.sender))
             .collect();
         let tx_hashes: Vec<Hash256> = tx_senders.iter().map(|(h, _)| *h).collect();
 
@@ -5257,6 +5226,7 @@ impl NodeEngine {
         let Admitted { txs, set_aside, nonces, insufficient_funds } = admitted;
         let nonces: Vec<(Address, u64)> = nonces.into_iter().collect();
         let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).collect();
+        let notes = Self::notes_on(&txs);
         let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
@@ -5290,8 +5260,7 @@ impl NodeEngine {
         let applied = self.verify_execute_commit(txs)?;
         // metadata needed to genuinely reconstruct it elsewhere) for
         // shipment.
-        let mut objects: Vec<(ObjectId, Vec<u8>, Address, PrivacyLevel, u64)> =
-            Vec::with_capacity(applied.written_object_ids.len());
+        let mut objects: Vec<ObjectRecord> = Vec::with_capacity(applied.written_object_ids.len());
         for object_id in &applied.written_object_ids {
             if let Some(record) = self.executor.object(object_id).map_err(|e| {
                 NodeError::SubsystemCrash {
@@ -5299,7 +5268,7 @@ impl NodeEngine {
                     reason: e.to_string(),
                 }
             })? {
-                objects.push((*object_id, record.data, record.metadata.owner, record.metadata.privacy_level, record.metadata.version));
+                objects.push(record);
             }
         }
         // Deployed contract code (Subject 6 / WU-23, s6.4) rides in its own
@@ -5309,7 +5278,7 @@ impl NodeEngine {
         // unconditionally, and written into the receiving validator's own
         // `ComposedExecutor` store (not only `self.state`) — see
         // `apply_owned_delta`'s own doc for the real bug this closes.
-        let mut contract_code: Vec<(ObjectId, Vec<u8>, Address)> = Vec::new();
+        let mut contract_code: Vec<ObjectRecord> = Vec::new();
         for (_, result) in &deploy_results {
             if let DeployTxResult::Accepted { address } = result {
                 let code_id = aevor_vm::cross_contract::contract_code_object_id(address);
@@ -5325,8 +5294,8 @@ impl NodeEngine {
                     // directly here, so the producer's own state_root()
                     // genuinely reflects this deployment rather than
                     // silently lagging behind what self.executor already has.
-                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.data.clone()));
-                    contract_code.push((code_id, record.data, record.metadata.owner));
+                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.to_state()));
+                    contract_code.push(record);
                 }
             }
         }
@@ -5341,8 +5310,8 @@ impl NodeEngine {
                     subsystem: "storage".to_string(),
                     reason: e.to_string(),
                 })? {
-                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.data.clone()));
-                    contract_code.push((code_id, record.data, record.metadata.owner));
+                    self.state.insert(&Self::state_key(&code_id), StorageValue::from_bytes(record.to_state()));
+                    contract_code.push(record);
                 }
             }
         }
@@ -5402,8 +5371,8 @@ impl NodeEngine {
             .collect();
         let done: std::collections::HashSet<Hash256> = included.iter().copied().collect();
         let failed: Vec<Hash256> = attempted.into_iter().filter(|h| !done.contains(h)).collect();
-        self.record_outcomes(included.iter().copied(), true);
-        self.record_outcomes(failed.iter().copied(), false);
+        self.record_outcomes(included.iter().copied(), &notes, true);
+        self.record_outcomes(failed.iter().copied(), &notes, false);
         let tx_commitment = Hash256(transactions_commitment(&included, &failed, &applied.emitted_events));
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;
@@ -5712,27 +5681,8 @@ impl NodeEngine {
         // Also into self.executor (§17.191, same bug class as §17.182):
         // without it, this validator could never itself read an object it
         // only ever received via another producer's attestation.
-        for (object_id, data, owner, privacy_level, version) in &delta.objects {
-            self.state
-                .insert(&Self::state_key(object_id), StorageValue::from_bytes(data.clone()));
-            let _ = self.executor.write_object_by_id(*object_id, data.clone(), *owner, *privacy_level, *version);
-        }
-        // Deployed contract code — applied into BOTH self.state (so
-        // prove_object/REST queries see it) AND self.executor's own store
-        // (so THIS validator's own CallContract dispatch can actually find
-        // and run it). Confirmed real bug this closes (§17.182): this
-        // function previously only ever wrote to self.state, for objects
-        // only — a verifying validator that applied another producer's
-        // batch containing a Deploy transaction could never itself
-        // subsequently execute a call into that contract, regardless of
-        // sharding mode, since nothing here ever touched self.executor at
-        // all. Unconditional, not sharding-gated, by the same reasoning
-        // apply_owned_delta now uses: contract code is meant to be
-        // publicly callable network-wide, unlike an account's own data.
-        for (code_id, bytecode, owner) in &delta.contract_code {
-            self.state
-                .insert(&Self::state_key(code_id), StorageValue::from_bytes(bytecode.clone()));
-            let _ = self.executor.write_contract_code_by_id(*code_id, bytecode.clone(), *owner);
+        for record in delta.objects.iter().chain(&delta.contract_code) {
+            self.apply_object(record);
         }
         self.height += 1;
         self.persist_height();
@@ -5993,7 +5943,7 @@ impl NodeEngine {
         //     rejects a round violating that invariant (maliciously or by bug).
         let mut written: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
         for lane in &lanes {
-            for (object_id, ..) in &lane.delta.objects {
+            for object_id in lane.delta.objects.iter().map(|r| &r.metadata.id) {
                 if !written.insert(*object_id) {
                     return Err(NodeError::SubsystemCrash {
                         subsystem: "macro_dag".to_string(),
@@ -6201,7 +6151,7 @@ impl NodeEngine {
             // state an earlier lane wrote — each checked against the
             // incrementally-built sets, so a lane's own reads/writes never
             // false-positive against each other.
-            for (object_id, ..) in &lane.delta.objects {
+            for object_id in lane.delta.objects.iter().map(|r| &r.metadata.id) {
                 if reads_seen.contains(object_id) {
                     return Err(NodeError::SubsystemCrash {
                         subsystem: "macro_dag".to_string(),
@@ -6218,7 +6168,7 @@ impl NodeEngine {
                 }
             }
             reads_seen.extend(lane.delta.reads.iter().copied());
-            writes_seen.extend(lane.delta.objects.iter().map(|(o, ..)| *o));
+            writes_seen.extend(lane.delta.objects.iter().map(|r| r.metadata.id));
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
             ordered_lanes.push(lane.lane_id);
@@ -6407,7 +6357,7 @@ impl NodeEngine {
         // `own`) *read*, or this lane *reading* state an earlier lane
         // wrote — either way, the two lanes are not actually
         // independent, even though neither wrote the same object twice.
-        for (object_id, ..) in &lane.delta.objects {
+        for object_id in lane.delta.objects.iter().map(|r| &r.metadata.id) {
             if sets.reads.contains(object_id) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "macro_dag".to_string(),
@@ -6424,7 +6374,7 @@ impl NodeEngine {
             }
         }
         sets.reads.extend(lane.delta.reads.iter().copied());
-        for (object_id, ..) in &lane.delta.objects {
+        for object_id in lane.delta.objects.iter().map(|r| &r.metadata.id) {
             if !sets.objects.insert(*object_id) {
                 return Err(NodeError::SubsystemCrash {
                     subsystem: "macro_dag".to_string(),
@@ -6724,7 +6674,7 @@ impl NodeEngine {
         round_base: [u8; 32],
     ) -> NodeResult<()> {
         let mut sets = RoundConflictSets {
-            objects: own.delta.objects.iter().map(|(o, ..)| *o).collect(),
+            objects: own.delta.objects.iter().map(|r| r.metadata.id).collect(),
             reads: own.delta.reads.iter().copied().collect(),
             accounts: own.delta.balances.iter().map(|(a, _)| *a).collect(),
             stake_accounts: own.delta.stakes.iter().map(|(a, _)| *a).collect(),
@@ -6762,7 +6712,7 @@ impl NodeEngine {
         foreign: &[LaneBlock],
     ) -> NodeResult<LaneRoundOutcome> {
         let mut sets = RoundConflictSets {
-            objects: own.delta.objects.iter().map(|(o, ..)| *o).collect(),
+            objects: own.delta.objects.iter().map(|r| r.metadata.id).collect(),
             reads: own.delta.reads.iter().copied().collect(),
             accounts: own.delta.balances.iter().map(|(a, _)| *a).collect(),
             stake_accounts: own.delta.stakes.iter().map(|(a, _)| *a).collect(),
@@ -6858,7 +6808,7 @@ impl NodeEngine {
                 lane.delta
                     .objects
                     .iter()
-                    .map(move |(object_id, ..)| (*object_id, lane.lane_id))
+                    .map(move |r| (r.metadata.id, lane.lane_id))
             })
             .filter(|(object_id, _)| sharding.owns_object(object_id))
             .collect();
@@ -7100,7 +7050,7 @@ impl NodeEngine {
     /// is trivially true for any non-empty delta — correct: an unsharded
     /// validator owns everything and must apply every lane.
     fn lane_touches_owned_state(&self, lane: &LaneBlock) -> bool {
-        lane.delta.objects.iter().any(|(id, ..)| self.sharding.owns_object(id))
+        lane.delta.objects.iter().any(|r| self.sharding.owns_object(&r.metadata.id))
             || lane.delta.balances.iter().any(|(a, _)| self.sharding.owns_account(a))
             || lane.delta.credits.iter().any(|(a, _)| self.sharding.owns_account(a))
             || lane.delta.stakes.iter().any(|(a, _)| self.sharding.owns_account(a))
@@ -9290,7 +9240,7 @@ mod event_pipeline_tests {
                 aevor_core::primitives::Nonce(0),
                 &[],
                 &[],
-                Vec::new(),
+                vec![0], // one `Nop`
             ),
             wallet,
         )
@@ -9594,7 +9544,7 @@ mod transaction_nonce_tracking_tests {
     }
 
     fn transfer_tx(wallet: &Ed25519KeyPair, nonce: u64) -> SignedTransaction {
-        let tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(nonce), &[], &[], Vec::new());
+        let tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(nonce), &[], &[], vec![0]);
         sign_transaction(tx, wallet)
     }
 

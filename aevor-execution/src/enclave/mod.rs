@@ -34,19 +34,17 @@
 //!   valid, the report to be fresh, and the bound digest to equal the digest of
 //!   the outcome actually being verified.
 
-use aevor_core::primitives::{Address, Hash256};
-use aevor_core::privacy::PrivacyLevel;
+use aevor_core::primitives::Hash256;
 use aevor_core::tee::{AttestationReport, TeePlatform};
 use aevor_dag::execution_dag::ExecutionDag;
 use aevor_vm::context::BlockContext;
 use aevor_crypto::hash::Blake3Hasher;
-use aevor_dag::dependency::ReadWriteSet;
 use aevor_tee::attestation::{seal, AttestationVerifier};
 use aevor_tee::runtime::TeeRuntime;
 
 use aevor_core::primitives::GasAmount;
 
-use crate::composed::{ComposedExecutor, ProgramOutcome};
+use crate::composed::{Program, ComposedExecutor, ProgramOutcome};
 use crate::{ExecutionError, ExecutionResult};
 
 /// Domain-separation tag for execution-outcome digests, so an outcome digest
@@ -140,17 +138,14 @@ impl EnclaveExecutor {
     /// Create an enclave-backed executor over in-memory storage.
     ///
     /// `platform` and `code_measurement` identify the enclave the execution
-    /// runs in; `owner` and `privacy` are applied to objects written, exactly
-    /// as for [`ComposedExecutor::new`].
+    /// runs in.
     #[must_use]
     pub fn new(
         platform: TeePlatform,
         code_measurement: Hash256,
-        owner: Address,
-        privacy: PrivacyLevel,
     ) -> Self {
         Self {
-            inner: ComposedExecutor::new(owner, privacy),
+            inner: ComposedExecutor::new(),
             runtime: TeeRuntime::new(platform, code_measurement),
             signer_measurement: code_measurement,
             is_production: true,
@@ -165,11 +160,9 @@ impl EnclaveExecutor {
         backend: Box<dyn aevor_storage::backend::StorageBackend>,
         platform: TeePlatform,
         code_measurement: Hash256,
-        owner: Address,
-        privacy: PrivacyLevel,
     ) -> Self {
         Self {
-            inner: ComposedExecutor::with_backend(backend, owner, privacy),
+            inner: ComposedExecutor::with_backend(backend),
             runtime: TeeRuntime::new(platform, code_measurement),
             signer_measurement: code_measurement,
             is_production: true,
@@ -194,8 +187,6 @@ impl EnclaveExecutor {
         config: &aevor_config::tee::TeeConfig,
         detected: TeePlatform,
         code_measurement: Hash256,
-        owner: Address,
-        privacy: PrivacyLevel,
     ) -> Self {
         use aevor_config::tee::PlatformPreference;
         let platform = match config.platform_preference {
@@ -209,7 +200,7 @@ impl EnclaveExecutor {
             }
             PlatformPreference::Require(p) => p,
         };
-        let mut ex = Self::new(platform, code_measurement, owner, privacy);
+        let mut ex = Self::new(platform, code_measurement);
         ex.svn = config.attestation.min_svn.max(1);
         ex
     }
@@ -277,7 +268,7 @@ impl EnclaveExecutor {
     /// if the underlying execution fails.
     pub fn execute_attested(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
+        txs: &[Program],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         block_context: &BlockContext,
@@ -329,7 +320,7 @@ impl EnclaveExecutor {
     /// Same conditions as [`execute_attested`](Self::execute_attested).
     pub fn execute_attested_with_flow(
         &mut self,
-        txs: &[(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)],
+        txs: &[Program],
         gas_limit_per_tx: GasAmount,
         nonce: [u8; 32],
         flow: &ExecutionDag,
@@ -455,19 +446,23 @@ pub fn verify_attested_outcome_production(attested: &AttestedOutcome) -> Executi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::ObjectId;
+    use aevor_core::primitives::{Address, ObjectId};
+    use aevor_dag::dependency::ReadWriteSet;
 
     fn oid(n: u8) -> ObjectId {
         ObjectId(Hash256([n; 32]))
     }
 
-    fn rw(writes: &[u8]) -> ReadWriteSet {
-        let tag = writes.first().copied().unwrap_or(1);
-        ReadWriteSet {
-            transaction: Hash256([tag; 32]),
-            reads: Default::default(),
-            writes: writes.iter().map(|&n| oid(n)).collect(),
-        }
+    /// A program of account `who` that writes into its own storage at `key`.
+    fn writing(key: u8, who: u8) -> Program {
+        use aevor_vm::instructions::Instruction::{Ld, SlotWrite};
+        let sender = Address([who; 32]);
+        let word = Ld(u64::from_be_bytes([key; 8]));
+        let slot = aevor_vm::cross_contract::slot_object_id(&sender, &oid(key).0 .0);
+        let declared = ReadWriteSet { transaction: Hash256([key; 32]), reads: vec![], writes: vec![slot] };
+        let code = aevor_vm::bytecode::BytecodeCodec::encode(&[Ld(1), word, word, word, word, SlotWrite]);
+        let zero = aevor_core::primitives::Amount::ZERO;
+        Program::new(declared, code, sender, zero, zero)
     }
 
     fn gas() -> GasAmount {
@@ -478,16 +473,11 @@ mod tests {
         EnclaveExecutor::new(
             TeePlatform::IntelSgx,
             Hash256([7u8; 32]),
-            Address::from_bytes([1u8; 32]),
-            PrivacyLevel::Public,
         )
     }
 
-    fn batch() -> Vec<(ReadWriteSet, Vec<u8>, Address, aevor_core::primitives::Amount, aevor_core::primitives::Amount)> {
-        vec![
-            (rw(&[1]), Vec::new(), Address([0xA1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-            (rw(&[2]), Vec::new(), Address([0xA2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-        ]
+    fn batch() -> Vec<Program> {
+        vec![writing(1, 0xA1), writing(2, 0xA2)]
     }
 
     fn block_context() -> BlockContext {
@@ -648,8 +638,6 @@ mod tests {
             let mut ex = EnclaveExecutor::new(
                 platform,
                 Hash256([7u8; 32]),
-                Address::from_bytes([1u8; 32]),
-                PrivacyLevel::Public,
             );
             let out = ex
                 .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
@@ -665,10 +653,7 @@ mod tests {
     fn transactions_on_one_object_all_run_inside_the_enclave() {
         let mut ex = executor();
         // Both name object 1, so the second runs after the first.
-        let txs = vec![
-            (rw(&[1]), Vec::new(), Address([0xB1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-            (rw(&[1]), Vec::new(), Address([0xB2; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO),
-        ];
+        let txs = vec![writing(1, 0xB1), writing(1, 0xB1)];
         let out = ex
             .execute_attested(&txs, gas(), [9u8; 32], &block_context())
             .expect("attested execution");
@@ -776,8 +761,6 @@ mod tests {
         let mut ex = EnclaveExecutor::new(
             TeePlatform::IntelSgx,
             Hash256::ZERO,
-            Address::from_bytes([1u8; 32]),
-            PrivacyLevel::Public,
         );
         let out = ex
             .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
@@ -820,8 +803,6 @@ mod tests {
             &cfg,
             TeePlatform::IntelSgx, // detected differs
             Hash256([7u8; 32]),
-            Address::from_bytes([1u8; 32]),
-            PrivacyLevel::Public,
         );
         assert_eq!(
             ex.platform(),
@@ -837,8 +818,6 @@ mod tests {
             &cfg,
             TeePlatform::RiscvKeystone,
             Hash256([7u8; 32]),
-            Address::from_bytes([1u8; 32]),
-            PrivacyLevel::Public,
         );
         assert_eq!(ex.platform(), TeePlatform::RiscvKeystone);
     }
@@ -851,8 +830,6 @@ mod tests {
             &cfg,
             TeePlatform::IntelSgx,
             Hash256([7u8; 32]),
-            Address::from_bytes([1u8; 32]),
-            PrivacyLevel::Public,
         );
         let out = ex
             .execute_attested(&batch(), gas(), [9u8; 32], &block_context())
@@ -870,7 +847,7 @@ mod tests {
             .expect("a");
         let ob = b
             .execute_attested(
-                &[(rw(&[1]), Vec::new(), Address([0xC1; 32]), aevor_core::primitives::Amount::ZERO, aevor_core::primitives::Amount::ZERO)],
+                &[writing(1, 0xC1)],
                 gas(),
                 [9u8; 32],
                 &block_context(),

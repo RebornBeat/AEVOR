@@ -4,7 +4,7 @@ use aevor_core::execution::{
     ExecutionContext, ExecutionEnvironment, ExecutionLane, ObjectAccessTracker,
 };
 use aevor_core::primitives::BlockHeight;
-use aevor_core::transaction::SignedTransaction;
+use aevor_core::transaction::{SignedTransaction, TransactionOutput};
 
 pub struct ContextFactory;
 
@@ -66,7 +66,9 @@ impl ContextFactory {
             // object model expresses a transfer as an owned output rather than
             // an address field. `value` is taken from the transaction the sender
             // actually signed — never synthesised.
-            receiver: inner.outputs.first().map(|o| o.owner),
+            receiver: inner.outputs.first().map(|output| match output {
+                TransactionOutput::Create { owner, .. } | TransactionOutput::HandOver { owner, .. } => *owner,
+            }),
             value: inner.value,
             input_data: inner.payload.clone(),
             environment,
@@ -130,7 +132,6 @@ mod tests {
             max_gas_price: GasPrice(100),
             value: Amount::ZERO,
             payload: vec![],
-            required_security_level: aevor_core::consensus::SecurityLevel::Basic,
             privacy_level: PrivacyLevel::Public,
             metadata: vec![],
         };

@@ -109,21 +109,37 @@ pub struct GatedObjectStore<'a> {
     /// backend is `StorageBackend: Send + Sync`.
     store: &'a aevor_storage::objects::ObjectStore,
     declared: &'a aevor_dag::dependency::ReadWriteSet,
-    /// This transaction's writes, in order, not yet applied to `store`.
-    ///
-    /// **Read-through, and that is load-bearing.** `read`/`exists` consult
-    /// this buffer before the store, because a transaction genuinely reads
-    /// its own earlier writes within the same execution: `ObjWrite` derives
-    /// `version = prev.version + 1` and preserves `owner`/`privacy_level`
-    /// from the prior record, and `DeployFromMemory` reads the code object
-    /// to detect a collision before writing it. Without read-through, a
-    /// transaction writing the same object twice would stop incrementing
-    /// versions and gate privacy against stale metadata.
-    buffered: Vec<aevor_storage::objects::ObjectRecord>,
+    /// Objects this transaction has looked at, as it sees them now. Its own
+    /// changes are here, so it reads them back; nothing reaches `store` before
+    /// it has succeeded.
+    held: std::collections::HashMap<aevor_core::primitives::ObjectId, Held>,
+    /// The objects it changed, in the order of their first change.
+    changed: Vec<aevor_core::primitives::ObjectId>,
+    last_change: Option<aevor_core::primitives::ObjectId>,
+    /// How many objects each maker has created in this transaction.
+    created: std::collections::HashMap<aevor_core::primitives::Address, u64>,
     /// Contracts already decoded for this transaction. Their code cannot
     /// change while it runs: a deployment never replaces one.
     programs: std::collections::HashMap<aevor_core::primitives::Address, std::sync::Arc<[crate::instructions::Instruction]>>,
 }
+
+/// One object during a transaction.
+struct Held {
+    /// As the transaction left it so far. `None` if it does not exist.
+    now: Option<aevor_storage::objects::ObjectRecord>,
+    /// Its version before the transaction.
+    version: Option<u64>,
+    changed: bool,
+}
+
+/// Bytes of an object read for one unit of gas, after the first ones.
+const OBJECT_BYTES_PER_GAS: usize = 4;
+/// Bytes of an object covered by the price of the instruction.
+const OBJECT_BYTES_INCLUDED: usize = 64;
+/// What `ObjReadAt` and `ObjInfo` pay on top for an object not yet read.
+const FIRST_LOOK_GAS: u64 = 700;
+/// What `ObjWriteAt` pays on top for an object not yet changed.
+const FIRST_CHANGE_GAS: u64 = 4_800;
 
 /// Bytes of a contract's code read and decoded for one unit of gas.
 const CODE_BYTES_PER_GAS: usize = 4;
@@ -136,20 +152,124 @@ impl<'a> GatedObjectStore<'a> {
         store: &'a aevor_storage::objects::ObjectStore,
         declared: &'a aevor_dag::dependency::ReadWriteSet,
     ) -> Self {
-        Self { store, declared, buffered: Vec::new(), programs: std::collections::HashMap::new() }
+        Self {
+            store,
+            declared,
+            held: std::collections::HashMap::new(),
+            changed: Vec::new(),
+            last_change: None,
+            created: std::collections::HashMap::new(),
+            programs: std::collections::HashMap::new(),
+        }
     }
 
-    /// This transaction's buffered writes, in order. Consumes the gate so a
-    /// buffer cannot be drained twice or read after being handed off.
+    /// What the transaction changed, in the order of first change, each object
+    /// one version on. Consumes the gate so that nothing is stored twice.
     #[must_use]
-    pub fn into_writes(self) -> Vec<aevor_storage::objects::ObjectRecord> {
-        self.buffered
+    pub fn into_writes(mut self) -> Vec<aevor_storage::objects::ObjectRecord> {
+        let mut writes = Vec::with_capacity(self.changed.len());
+        for id in &self.changed {
+            let Some(Held { now: Some(mut record), version, .. }) = self.held.remove(id) else { continue };
+            record.metadata.version = version.map_or(0, |v| v.saturating_add(1));
+            writes.push(record.sealed());
+        }
+        writes
     }
 
-    /// Most recent buffered write for `id`, if any. Last write wins within
-    /// one transaction, so scan from the back.
-    fn buffered_get(&self, id: &aevor_core::primitives::ObjectId) -> Option<&aevor_storage::objects::ObjectRecord> {
-        self.buffered.iter().rev().find(|r| r.metadata.id == *id)
+    /// The object the last instruction changed, if it changed one.
+    pub fn take_last_change(&mut self) -> Option<aevor_core::primitives::ObjectId> {
+        self.last_change.take()
+    }
+
+    fn declared(&self, id: &aevor_core::primitives::ObjectId, access: &'static str) -> crate::VmResult<()> {
+        let allowed = self.declared.writes.contains(id) || access == "read" && self.declared.reads.contains(id);
+        if allowed {
+            return Ok(());
+        }
+        Err(crate::VmError::UndeclaredObjectAccess { id: format!("{id:?}"), access })
+    }
+
+    /// An object as this transaction sees it. The first time, reading it is
+    /// paid for by its size.
+    ///
+    /// # Errors
+    /// It was not declared, cannot be read, or `meter` runs out.
+    pub fn load(
+        &mut self,
+        id: &aevor_core::primitives::ObjectId,
+        meter: &mut crate::gas::GasMeter,
+    ) -> crate::VmResult<Option<&aevor_storage::objects::ObjectRecord>> {
+        self.declared(id, "read")?;
+        if !self.held.contains_key(id) {
+            let now = self.store.get(id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
+            let bytes = now.as_ref().map_or(0, |r| r.data.len()).saturating_sub(OBJECT_BYTES_INCLUDED);
+            meter.charge(aevor_core::primitives::GasAmount(bytes.div_ceil(OBJECT_BYTES_PER_GAS) as u64))?;
+            let version = now.as_ref().map(|r| r.metadata.version);
+            self.held.insert(*id, Held { now, version, changed: false });
+        }
+        Ok(self.held.get(id).and_then(|held| held.now.as_ref()))
+    }
+
+    /// Change an object that was [loaded](Self::load) and exists.
+    ///
+    /// # Errors
+    /// It was not declared for writing.
+    pub fn change(
+        &mut self,
+        id: &aevor_core::primitives::ObjectId,
+        change: impl FnOnce(&mut aevor_storage::objects::ObjectRecord),
+    ) -> crate::VmResult<()> {
+        self.declared(id, "write")?;
+        let Some(held) = self.held.get_mut(id) else { return Ok(()) };
+        if let Some(record) = &mut held.now {
+            change(record);
+            self.last_change = Some(*id);
+            if !std::mem::replace(&mut held.changed, true) {
+                self.changed.push(*id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Charge for the first look at an object.
+    ///
+    /// # Errors
+    /// `meter` runs out.
+    pub fn pay_first_look(
+        &self,
+        id: &aevor_core::primitives::ObjectId,
+        meter: &mut crate::gas::GasMeter,
+    ) -> crate::VmResult<()> {
+        if self.held.contains_key(id) {
+            return Ok(());
+        }
+        meter.charge(aevor_core::primitives::GasAmount(FIRST_LOOK_GAS))
+    }
+
+    /// Charge for the first change of an object.
+    ///
+    /// # Errors
+    /// `meter` runs out.
+    pub fn pay_first_change(
+        &self,
+        id: &aevor_core::primitives::ObjectId,
+        meter: &mut crate::gas::GasMeter,
+    ) -> crate::VmResult<()> {
+        if self.held.get(id).is_some_and(|held| held.changed) {
+            return Ok(());
+        }
+        meter.charge(aevor_core::primitives::GasAmount(FIRST_CHANGE_GAS))
+    }
+
+    /// The id of the next object `actor` creates in this transaction.
+    pub fn next_created_id(
+        &mut self,
+        actor: &crate::interpreter::object_ops::Actor,
+        nonce: aevor_core::primitives::Nonce,
+    ) -> aevor_core::primitives::ObjectId {
+        let index = self.created.entry(actor.address()).or_default();
+        *index += 1;
+        aevor_core::transaction::created_object_id(&actor.address(), &actor.signer, nonce, *index - 1)
     }
 
     /// The program of the contract at `address`. The first call in a
@@ -201,14 +321,9 @@ impl<'a> GatedObjectStore<'a> {
         &self,
         id: &aevor_core::primitives::ObjectId,
     ) -> crate::VmResult<Option<aevor_storage::objects::ObjectRecord>> {
-        if !self.declared.reads.contains(id) && !self.declared.writes.contains(id) {
-            return Err(crate::VmError::UndeclaredObjectAccess {
-                id: format!("{id:?}"),
-                access: "read",
-            });
-        }
-        if let Some(record) = self.buffered_get(id) {
-            return Ok(Some(record.clone()));
+        self.declared(id, "read")?;
+        if let Some(held) = self.held.get(id) {
+            return Ok(held.now.clone());
         }
         self.store
             .get(id)
@@ -219,22 +334,25 @@ impl<'a> GatedObjectStore<'a> {
     /// **specifically** writes, not reads: an object declared only for
     /// reading must not become writable just because it was touched.
     ///
-    /// Buffered, not applied immediately (ep1) — kept as an append rather
-    /// than an in-place replace so the transaction's write *order* survives
-    /// to the applying pass; `buffered_get`'s reverse scan gives
-    /// last-write-wins for reads in the meantime.
+    /// Replaces the object whole. Its version is set when the transaction ends.
     ///
     /// # Errors
     /// [`VmError::UndeclaredObjectAccess`] if `id` is not declared for
     /// writing.
     pub fn write(&mut self, record: &aevor_storage::objects::ObjectRecord) -> crate::VmResult<()> {
-        if !self.declared.writes.contains(&record.metadata.id) {
-            return Err(crate::VmError::UndeclaredObjectAccess {
-                id: format!("{:?}", record.metadata.id),
-                access: "write",
-            });
+        let id = record.metadata.id;
+        self.declared(&id, "write")?;
+        if !self.held.contains_key(&id) {
+            let before = self.store.get(&id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
+            self.held.insert(id, Held { version: before.map(|r| r.metadata.version), now: None, changed: false });
         }
-        self.buffered.push(record.clone());
+        if let Some(held) = self.held.get_mut(&id) {
+            held.now = Some(record.clone());
+            self.last_change = Some(id);
+            if !std::mem::replace(&mut held.changed, true) {
+                self.changed.push(id);
+            }
+        }
         Ok(())
     }
 
@@ -245,14 +363,9 @@ impl<'a> GatedObjectStore<'a> {
     /// # Errors
     /// Same conditions as [`Self::read`].
     pub fn exists(&self, id: &aevor_core::primitives::ObjectId) -> crate::VmResult<bool> {
-        if !self.declared.reads.contains(id) && !self.declared.writes.contains(id) {
-            return Err(crate::VmError::UndeclaredObjectAccess {
-                id: format!("{id:?}"),
-                access: "read",
-            });
-        }
-        if self.buffered_get(id).is_some() {
-            return Ok(true);
+        self.declared(id, "read")?;
+        if let Some(held) = self.held.get(id) {
+            return Ok(held.now.is_some());
         }
         self.store
             .exists(id)
@@ -264,10 +377,9 @@ impl<'a> GatedObjectStore<'a> {
 mod tests {
     use super::*;
     use aevor_core::primitives::{Address, Hash256, ObjectId as CoreObjectId};
-    use aevor_core::privacy::PrivacyLevel;
     use aevor_dag::dependency::ReadWriteSet;
     use aevor_storage::backend::MemoryBackend;
-    use aevor_storage::objects::{ObjectMetadata, ObjectRecord, ObjectStore};
+    use aevor_storage::objects::{ObjectRecord, ObjectStore};
 
     fn coin_type() -> ObjectType { ObjectType::new("0x1", "coin", "Coin") }
 
@@ -282,17 +394,7 @@ mod tests {
     }
 
     fn record(id: CoreObjectId) -> ObjectRecord {
-        ObjectRecord {
-            metadata: ObjectMetadata {
-                id,
-                owner: Address([1u8; 32]),
-                privacy_level: PrivacyLevel::Public,
-                version: 0,
-                content_hash: Hash256([0u8; 32]),
-                size_bytes: 4,
-            },
-            data: vec![1, 2, 3, 4],
-        }
+        ObjectRecord::new(id, Address([1u8; 32]), vec![1, 2, 3, 4])
     }
 
     fn rw_set(reads: Vec<CoreObjectId>, writes: Vec<CoreObjectId>) -> ReadWriteSet {

@@ -73,6 +73,14 @@ pub enum PrivacyLevel {
 }
 
 impl PrivacyLevel {
+    /// The level with this number, as contracts name it.
+    #[must_use]
+    pub fn from_number(number: u64) -> Option<Self> {
+        [Self::Public, Self::Protected, Self::Private, Self::Confidential, Self::SecretShared]
+            .into_iter()
+            .find(|level| u64::from(*level as u8) == number)
+    }
+
     /// Returns `true` if TEE execution is required for this privacy level.
     pub fn requires_tee(&self) -> bool {
         matches!(self, Self::Private | Self::Confidential | Self::SecretShared)
