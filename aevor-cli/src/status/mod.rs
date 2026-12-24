@@ -145,8 +145,7 @@ impl StatusCommand {
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
         match self {
             Self::Block(args) => {
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 let block = conn.block(args.height).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&BlockReport {
                     height: args.height,
@@ -183,8 +182,7 @@ impl StatusCommand {
             Self::Balance(args) => {
                 let address_bytes = crate::parse_hex32("address", &args.address)?;
                 let address = aevor_core::primitives::Address(address_bytes);
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 let balance = conn.balance(address).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&BalanceReport { address_hex: hex::encode(address.0), nano: balance.0 });
                 Ok(())
@@ -192,8 +190,7 @@ impl StatusCommand {
             Self::Transaction(args) => {
                 let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
                 let hash = aevor_core::primitives::Hash256(hash_bytes);
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 let outcome = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&TransactionReport {
                     hash_hex: hex::encode(hash.0),
@@ -211,8 +208,7 @@ impl StatusCommand {
                     }
                     None => aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id_bytes)),
                 };
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 let proof = conn.query_object(id).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 // `is_inclusion: false` (or no proof at all) both genuinely
                 // mean "nothing is stored at this id" -- not an error, and
@@ -227,21 +223,18 @@ impl StatusCommand {
             Self::Events(args) => {
                 let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
                 let hash = aevor_core::primitives::Hash256(hash_bytes);
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 let events = conn.events_for_transaction(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&EventsReport { hash_hex: hex::encode(hash.0), events });
                 Ok(())
             }
             Self::Node | Self::Network | Self::Consensus => {
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 output.print(&conn.node_status().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?);
                 Ok(())
             }
             Self::Validators => {
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let conn = ctx.network.connect()?;
                 output.print(&conn.list_validators().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?);
                 Ok(())
             }

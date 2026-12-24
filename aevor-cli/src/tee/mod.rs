@@ -125,16 +125,14 @@ impl TeeCommand {
                     nonce,
                 );
                 let provider_address = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let mut conn = ctx.network.connect()?;
                 let registered = conn.register_tee_provider(&register).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 output.print(&RegisterReport { registered, provider_address_hex: hex::encode(provider_address.0) });
                 Ok(())
             }
             Self::Allocate(args) => {
                 let service_type = parse_service_type(&args.service_type)?;
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let mut conn = ctx.network.connect()?;
                 let request = aevor_tee::service::TeeServiceRequest {
                     service_type,
                     strategy: aevor_tee::service::AllocationStrategy::BestAvailable,

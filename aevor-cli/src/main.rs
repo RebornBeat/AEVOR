@@ -50,6 +50,11 @@ struct Cli {
     #[arg(short, long, value_name = "URL", global = true)]
     endpoint: Option<String>,
 
+    /// Fingerprint of the node's certificate (64 hex characters), which a node
+    /// started with `--tls` prints. Encrypts the connection; needed for `https://`.
+    #[arg(long, value_name = "HEX", global = true)]
+    node_fingerprint: Option<String>,
+
     /// Network to operate on (mainnet, testnet, devnet, or subnet ID).
     #[arg(short, long, value_name = "NETWORK", global = true)]
     network: Option<String>,
@@ -222,7 +227,10 @@ fn build_context(cli: &Cli) -> CliResult<CliContext> {
         .unwrap_or_else(|| "http://127.0.0.1:26658".to_string());
     let network = cli.network.clone().or(settings.network).unwrap_or_else(|| "mainnet".to_string());
 
-    CliContext::new(NetworkContext::new(&network, &endpoint)?, config_path, cli.no_confirm)
+    let mut target = NetworkContext::new(&network, &endpoint)?;
+    target.node_fingerprint =
+        cli.node_fingerprint.as_deref().map(|hex| aevor_cli::parse_hex32("--node-fingerprint", hex)).transpose()?;
+    CliContext::new(target, config_path, cli.no_confirm)
 }
 
 // ============================================================

@@ -36,4 +36,7 @@ Within a few seconds you should see `AEVOR node started successfully`, then a li
 
 - Always pass `--key-file`. Without it the node invents a new identity at every start.
 - For more detail add `-l debug` before `validator`. (`log_level` in the file does not change this.)
+- Started with `--tls`, the node prints the fingerprint of its certificate. Give it to every command:
+  `aevor -e https://<IP>:26658 --node-fingerprint <fingerprint> ...` (the faucet takes `--node-fingerprint`, the
+  API server `--node-tls-fingerprint`). An `https://` address without it is refused.
 - To start over, stop the node and delete `~/aevor-test/data`.

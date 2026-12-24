@@ -346,7 +346,7 @@ mod tests {
     use crate::faucet::{Faucet, FaucetConfig};
 
     fn test_faucet() -> Faucet {
-        Faucet::new(FaucetConfig { network: "testnet".into(), node_endpoint: "http://localhost:8080".into(), distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }).unwrap()
+        Faucet::new(FaucetConfig { network: "testnet".into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }).unwrap()
     }
 
     fn http_config() -> HttpConfig {

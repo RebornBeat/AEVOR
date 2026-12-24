@@ -202,7 +202,7 @@ pub const CLI_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// malformed input. Previously duplicated between `contract` and `status`
 /// (a real redundancy, not a stylistic nit) — promoted here rather than
 /// left in place.
-pub(crate) fn parse_hex32(field: &str, s: &str) -> CliResult<[u8; 32]> {
+pub fn parse_hex32(field: &str, s: &str) -> CliResult<[u8; 32]> {
     let bytes = hex::decode(s).map_err(|e| CliError::InvalidArgument {
         arg: field.to_string(),
         reason: format!("'{s}' is not valid hex: {e}"),

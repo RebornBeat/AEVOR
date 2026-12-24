@@ -463,7 +463,42 @@ pub struct TcpNodeConnection {
     stream: std::sync::Mutex<Option<PersistentStream>>,
 }
 
+/// The `host:port` in a node's address, such as `http://10.0.0.1:26658`.
+/// `encrypted` says whether the caller will encrypt the connection.
+///
+/// # Errors
+/// An `https://` address that would not be encrypted.
+pub fn host_of(endpoint: &str, encrypted: bool) -> ClientResult<&str> {
+    if endpoint.starts_with("https://") && !encrypted {
+        return Err(ClientError::ConnectionFailed {
+            endpoint: endpoint.to_string(),
+            reason: "an https address needs the fingerprint of the node's certificate, which the node prints when \
+                     started with --tls; without it the connection would not be encrypted"
+                .into(),
+        });
+    }
+    let host = ["http://", "https://", "grpc://"].iter().find_map(|scheme| endpoint.strip_prefix(scheme));
+    Ok(host.unwrap_or(endpoint).trim_end_matches('/'))
+}
+
 impl TcpNodeConnection {
+    /// Connect to `endpoint`: encrypted when the fingerprint of the node's
+    /// certificate is given, and then only to the node that has it.
+    ///
+    /// # Errors
+    /// An `https://` address without a fingerprint, or one that is no IP
+    /// address with a port.
+    pub fn to_endpoint(endpoint: &str, fingerprint: Option<[u8; 32]>) -> ClientResult<Self> {
+        let failed = |reason: String| ClientError::ConnectionFailed { endpoint: endpoint.to_string(), reason };
+        let address = host_of(endpoint, fingerprint.is_some())?
+            .parse()
+            .map_err(|_| failed("not an IP address with a port; host names are not looked up here".into()))?;
+        Ok(match fingerprint {
+            Some(pinned) => Self::connect_tls(address, crate::tls::pinned_client_config(pinned).map_err(failed)?),
+            None => Self::connect(address),
+        })
+    }
+
     /// Create a connection targeting a node's request/response address.
     #[must_use]
     pub fn connect(addr: SocketAddr) -> Self {
@@ -827,5 +862,18 @@ mod tests {
         let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
         let derived = req.verify_and_derive_address().expect("a real ML-DSA-65 signature must verify");
         assert_eq!(derived, aevor_crypto::agility::derive_address(&wallet.public_key_multi()));
+    }
+
+    #[test]
+    fn https_is_encrypted_or_refused() {
+        assert_eq!(host_of("http://10.0.0.1:5/", false).unwrap(), "10.0.0.1:5");
+        assert_eq!(host_of("10.0.0.1:5", false).unwrap(), "10.0.0.1:5");
+        assert!(host_of("https://10.0.0.1:5", false).unwrap_err().to_string().contains("fingerprint"));
+        assert!(TcpNodeConnection::to_endpoint("https://10.0.0.1:5", None).is_err());
+        assert!(TcpNodeConnection::to_endpoint("https://10.0.0.1:5", Some([1; 32])).unwrap().tls_config.is_some());
+        // Whoever gives a fingerprint wants encryption, whatever the prefix.
+        assert!(TcpNodeConnection::to_endpoint("10.0.0.1:5", Some([1; 32])).unwrap().tls_config.is_some());
+        assert!(TcpNodeConnection::to_endpoint("http://10.0.0.1:5", None).unwrap().tls_config.is_none());
+        assert!(TcpNodeConnection::to_endpoint("http://node.example:5", None).is_err());
     }
 }

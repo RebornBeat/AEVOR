@@ -99,8 +99,7 @@ impl ValidatorCommand {
     /// (e.g. insufficient balance, below the configured minimum stake), or
     /// [`CliError::IoError`] if key-file loading/generation fails.
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
-        let addr = parse_endpoint(&ctx.network.endpoint)?;
-        let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let mut conn = ctx.network.connect()?;
         match self {
             Self::Register(args) => {
                 let wallet = load_wallet(args.key_file.as_ref())?;
@@ -193,26 +192,6 @@ impl ValidatorCommand {
             }
         }
     }
-}
-
-/// Parse a node endpoint string (`"http://host:port"`, or bare
-/// `"host:port"`) into a real [`std::net::SocketAddr`].
-///
-/// # Errors
-/// Returns [`CliError::InvalidArgument`] if the endpoint is not a parseable
-/// `host:port` address — the same honest limitation
-/// `MultiNetworkApi::connect` documents: DNS hostnames are not resolved
-/// here.
-pub(crate) fn parse_endpoint(endpoint: &str) -> CliResult<std::net::SocketAddr> {
-    let without_scheme = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .or_else(|| endpoint.strip_prefix("grpc://"))
-        .unwrap_or(endpoint);
-    without_scheme.parse().map_err(|e| CliError::InvalidArgument {
-        arg: "network.endpoint".to_string(),
-        reason: format!("'{endpoint}' is not a valid host:port address ({e}) — DNS hostnames are not yet resolvable here, use an IP address"),
-    })
 }
 
 fn default_key_file() -> std::path::PathBuf {
@@ -525,41 +504,8 @@ mod tests {
 
     // ===== §17.151 — the real building blocks behind ValidatorCommand::run =====
 
-    // --- parse_endpoint ---
-
-    #[test]
-    fn parse_endpoint_accepts_http_scheme() {
-        let addr = parse_endpoint("http://127.0.0.1:8080").unwrap();
-        assert_eq!(addr.port(), 8080);
-    }
-
-    #[test]
-    fn parse_endpoint_accepts_https_and_grpc_schemes() {
-        assert!(parse_endpoint("https://127.0.0.1:8443").is_ok());
-        assert!(parse_endpoint("grpc://127.0.0.1:9090").is_ok());
-    }
-
-    #[test]
-    fn parse_endpoint_accepts_bare_host_port_with_no_scheme() {
-        let addr = parse_endpoint("127.0.0.1:7000").unwrap();
-        assert_eq!(addr.port(), 7000);
-    }
-
-    #[test]
-    fn parse_endpoint_rejects_a_hostname_honestly() {
-        // The same stated limitation as MultiNetworkApi::connect: DNS
-        // hostnames don't resolve to a SocketAddr here.
-        let result = parse_endpoint("http://rpc.aevor.io:8080");
-        assert!(result.is_err(), "a hostname endpoint must fail closed, not be silently mishandled");
-    }
-
-    #[test]
-    fn parse_endpoint_rejects_garbage() {
-        assert!(parse_endpoint("not an address at all").is_err());
-    }
-
     // --- slash-report: hex-parsing failure modes, testable without a live server ---
-    // (parse_endpoint + TcpNodeConnection::connect are lazy — connect() only
+    // (Connecting is lazy: it only
     // stores the address, no real dialing happens until a request is
     // actually sent — so these malformed-input cases surface before any
     // network I/O is attempted.)

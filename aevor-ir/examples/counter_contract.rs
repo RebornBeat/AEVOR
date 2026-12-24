@@ -30,7 +30,7 @@ fn build_counter_module() -> IrModule {
         local_count: 1,
         param_count: 0,
         return_count: 1,
-        signature: None,
+        signature: Some("increment()".into()),
         required_privacy: aevor_core::privacy::PrivacyLevel::Public,
         body: vec![
             // local[0] = SlotRead(key) + 1

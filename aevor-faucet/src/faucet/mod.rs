@@ -11,6 +11,8 @@ use crate::{FaucetError, FaucetResult};
 pub struct FaucetConfig {
     pub network: String,
     pub node_endpoint: String,
+    /// Fingerprint of the node's certificate. With it, the connection is encrypted.
+    pub node_fingerprint: Option<[u8; 32]>,
     pub distribution_amount: u64,
     pub cooldown_seconds: u64,
     pub pow_difficulty: u32,
@@ -61,11 +63,9 @@ impl FaucetAccount {
             .map_err(|e| fail(format!("cannot open '{}': {e}", path.display())))?;
         let chain = ChainId::for_network(&config.network)
             .ok_or_else(|| fail(format!("unknown network '{}'", config.network)))?;
-        let endpoint = config.node_endpoint.trim_start_matches("http://").trim_end_matches('/');
-        let address = endpoint
-            .parse()
-            .map_err(|_| fail(format!("node endpoint '{endpoint}' is not an IP:port address")))?;
-        Ok(Self { wallet, chain, node: TcpNodeConnection::connect(address), last_nonce: 0 })
+        let node = TcpNodeConnection::to_endpoint(&config.node_endpoint, config.node_fingerprint)
+            .map_err(|e| fail(e.to_string()))?;
+        Ok(Self { wallet, chain, node, last_nonce: 0 })
     }
 
     /// The account tokens are sent from.
@@ -141,7 +141,7 @@ mod tests {
     use aevor_core::primitives::Amount;
 
     fn cfg(network: &str) -> FaucetConfig {
-        FaucetConfig { network: network.into(), node_endpoint: "http://localhost:8080".into(), distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }
+        FaucetConfig { network: network.into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }
     }
 
     #[test]

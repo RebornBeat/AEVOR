@@ -130,11 +130,8 @@ impl MultiNetworkApi {
     }
 
     fn parse_socket_addr(endpoint: &str) -> crate::ApiResult<SocketAddr> {
-        let without_scheme = endpoint
-            .strip_prefix("http://")
-            .or_else(|| endpoint.strip_prefix("https://"))
-            .or_else(|| endpoint.strip_prefix("grpc://"))
-            .unwrap_or(endpoint);
+        let without_scheme = aevor_client::transport::host_of(endpoint, false)
+            .map_err(|e| crate::ApiError::InvalidRequest { reason: e.to_string() })?;
         without_scheme.parse::<SocketAddr>().map_err(|e| crate::ApiError::InvalidRequest {
             reason: format!(
                 "endpoint '{endpoint}' is not a valid host:port address ({e}) — DNS hostnames are not yet resolvable here, use an IP address"

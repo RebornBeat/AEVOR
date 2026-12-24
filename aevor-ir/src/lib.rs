@@ -299,7 +299,8 @@ pub struct IrFunction {
     /// that may be called from outside. It is chosen by its selector (guide
     /// 10.30 §3) and gets the argument words as its parameters. Words of a
     /// `bytes` argument and all after it are read with [`IrNode::Arg`].
-    /// Without any such function, a call from outside runs the first one.
+    /// Without any such function, the first one runs when the contract is called
+    /// without arguments, as the program of a transaction is.
     pub signature: Option<String>,
     /// Number of local variable slots this function uses (including
     /// parameters, which occupy the first `param_count` slots).

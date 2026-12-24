@@ -39,6 +39,11 @@ struct Cli {
     #[arg(short = 'n', long, default_value = "http://127.0.0.1:26658")]
     node_endpoint: String,
 
+    /// Fingerprint of the node's certificate (64 hex characters), which a node
+    /// started with `--tls` prints. Encrypts the connection; needed for `https://`.
+    #[arg(long, value_name = "HEX")]
+    node_fingerprint: Option<String>,
+
     /// Network to serve (testnet, devnet — faucet refuses to run on mainnet).
     #[arg(long, default_value = "testnet")]
     network: String,
@@ -150,9 +155,18 @@ fn request(faucet: SocketAddr, recipient: &str) -> i32 {
 fn run_faucet_inner(cli: Cli) -> FaucetResult<()> {
     info!(network = %cli.network, listen = %cli.listen, "Starting AEVOR Faucet Server");
     // Build faucet configuration.
+    let node_fingerprint = match cli.node_fingerprint.as_deref() {
+        None => None,
+        Some(hex) => Some(hex::decode(hex).ok().and_then(|bytes| bytes.try_into().ok()).ok_or_else(|| {
+            aevor_faucet::FaucetError::Configuration {
+                reason: "--node-fingerprint must be 64 hex characters".into(),
+            }
+        })?),
+    };
     let faucet_config = FaucetConfig {
         network: cli.network.clone(),
         node_endpoint: cli.node_endpoint.clone(),
+        node_fingerprint,
         distribution_amount: cli.distribution_amount,
         cooldown_seconds: cli.cooldown_seconds,
         pow_difficulty: cli.pow_difficulty,

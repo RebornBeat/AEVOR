@@ -242,7 +242,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     // The node's real wire-protocol address — shared by REST (q1/q8) and gRPC
     // (q3), so both transports bridge to the identical node rather than each
     // parsing `cli.backend` independently.
-    let backend_addr = resolve_backend(&cli.backend)?;
+    let backend_addr = resolve_backend(&cli.backend, cli.node_tls_fingerprint.is_some())?;
 
     // Real, opt-in TLS for the backend connection (`RestBridge::over_tls`) —
     // shared by REST and gRPC exactly as `backend_addr` is, since both go
@@ -404,11 +404,12 @@ fn parse_node_tls_fingerprint(hex_str: Option<&str>) -> ApiResult<Option<[u8; 32
 /// The node's address, from `host:port` with or without `http://`.
 ///
 /// # Errors
-/// The address has no port, or the host name is unknown.
-fn resolve_backend(backend: &str) -> ApiResult<SocketAddr> {
+/// The address has no port, the host name is unknown, or it is `https://` and
+/// no `--node-tls-fingerprint` is given.
+fn resolve_backend(backend: &str, encrypted: bool) -> ApiResult<SocketAddr> {
     use std::net::ToSocketAddrs;
-    let host = backend.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
     let unusable = |why: String| aevor_api::ApiError::InternalError(format!("--backend '{backend}': {why}"));
+    let host = aevor_client::transport::host_of(backend, encrypted).map_err(|e| unusable(e.to_string()))?;
     let found: Vec<SocketAddr> = host.to_socket_addrs().map_err(|e| unusable(e.to_string()))?.collect();
     // Nodes listen on IPv4 unless told otherwise.
     found.iter().find(|a| a.is_ipv4()).or(found.first()).copied().ok_or_else(|| unusable("no address found".into()))
@@ -449,8 +450,10 @@ mod tests {
     #[test]
     fn the_backend_may_be_a_host_name_and_is_never_guessed() {
         let default = Cli::parse_from(["aevor-api"]).backend;
-        assert_eq!(resolve_backend(&default).unwrap(), "127.0.0.1:9000".parse().unwrap());
-        assert!(resolve_backend("http://127.0.0.1").is_err(), "no port");
+        assert_eq!(resolve_backend(&default, false).unwrap(), "127.0.0.1:9000".parse().unwrap());
+        assert!(resolve_backend("http://127.0.0.1", false).is_err(), "no port");
+        assert!(resolve_backend("https://127.0.0.1:1", false).is_err(), "would not be encrypted");
+        assert!(resolve_backend("https://127.0.0.1:1", true).is_ok());
         assert!(Cli::try_parse_from(["aevor-api", "--require-api-key"]).is_err(), "needs a key file");
     }
 

@@ -2,7 +2,12 @@
 use crate::CliResult;
 
 #[derive(Clone)]
-pub struct NetworkContext { pub network: String, pub endpoint: String }
+pub struct NetworkContext {
+    pub network: String,
+    pub endpoint: String,
+    /// Fingerprint of the node's certificate. With it, connections are encrypted.
+    pub node_fingerprint: Option<[u8; 32]>,
+}
 impl NetworkContext {
     /// Create a new network context.
     ///
@@ -10,7 +15,17 @@ impl NetworkContext {
     /// Currently always succeeds; the `Result` type allows future validation
     /// of the network name and endpoint URL format.
     pub fn new(network: &str, endpoint: &str) -> CliResult<Self> {
-        Ok(Self { network: network.to_string(), endpoint: endpoint.to_string() })
+        Ok(Self { network: network.to_string(), endpoint: endpoint.to_string(), node_fingerprint: None })
+    }
+
+    /// A connection to the node.
+    ///
+    /// # Errors
+    /// The address is not usable, or is `https://` and no fingerprint is given.
+    pub fn connect(&self) -> CliResult<aevor_client::transport::TcpNodeConnection> {
+        aevor_client::transport::TcpNodeConnection::to_endpoint(&self.endpoint, self.node_fingerprint).map_err(|e| {
+            crate::CliError::InvalidArgument { arg: "--endpoint".to_string(), reason: format!("{e} (see --node-fingerprint)") }
+        })
     }
 }
 

@@ -8,7 +8,8 @@
 //! **One stream.** `aevor-vm`'s `Call` jumps to a position of the running
 //! program, so all functions of a module are laid out one after the other. The
 //! program begins with an entry that picks the function by its selector (guide
-//! 10.30 §3), or takes the first one if none has a signature.
+//! 10.30 §3). If none has a signature, the first one runs, but only for a call
+//! without any arguments.
 //!
 //! **Calls.** The caller leaves the argument words on the stack. The function
 //! moves them into its parameters, clears its other locals, and leaves its
@@ -175,6 +176,14 @@ impl<'m> Lowering<'m> {
         if public {
             self.out.extend([Instruction::Ld(UNKNOWN_FUNCTION), Instruction::Revert]);
         } else {
+            // Without signatures there is nothing to choose by. Running the first
+            // function for a call that names another one would do the wrong
+            // thing silently, so it runs only when called with nothing at all.
+            let run = self.new_label();
+            self.load_label(run);
+            self.out.extend([Instruction::ArgCount, Instruction::Jz]);
+            self.out.extend([Instruction::Ld(UNKNOWN_FUNCTION), Instruction::Revert]);
+            self.set(run);
             self.load_label(0);
             self.out.push(Instruction::Call);
             self.jump(end);
@@ -462,18 +471,12 @@ mod tests {
             body: nodes,
         };
         let bytecode = lower_module(&IrModule { name: "m".into(), functions: vec![func] }).unwrap();
-        let outcome = Interpreter::new(GasAmount(1_000_000), 16)
-            .execute(&bytecode)
-            .unwrap_or_else(|e| panic!("lowered bytecode must genuinely execute, not abort: {e:?}\nbytecode: {bytecode:?}"));
-        outcome.return_value
+        Interpreter::new(GasAmount(1_000_000), 16).execute_code(&bytecode).expect("no revert")
     }
 
     fn run_module(module: &IrModule) -> u64 {
         let bytecode = lower_module(module).unwrap();
-        let outcome = Interpreter::new(GasAmount(1_000_000), 16)
-            .execute(&bytecode)
-            .unwrap_or_else(|e| panic!("lowered module bytecode must genuinely execute, not abort: {e:?}\nbytecode: {bytecode:?}"));
-        outcome.return_value
+        Interpreter::new(GasAmount(1_000_000), 16).execute_code(&bytecode).expect("no revert")
     }
 
     #[test]
@@ -1148,6 +1151,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_contract_without_public_functions_runs_only_when_called_with_nothing() {
+        let code = lower_module(&module(vec![function(0, 0, vec![give(lit(5))])])).unwrap();
+        let run = |words: Vec<u64>| Interpreter::new(GasAmount(1_000), 16).with_call_data(words).execute_code(&code);
+        assert_eq!(run(vec![]), Ok(5));
+        assert_eq!(run(vec![123]), Err(Some(UNKNOWN_FUNCTION)), "a selector it does not have");
+        assert_eq!(run(vec![123, 1]), Err(Some(UNKNOWN_FUNCTION)));
+    }
+
     /// Runs contract code as a called contract does, with arguments.
     trait ExecuteCode {
         fn execute_code(self, code: &[Instruction]) -> Result<u64, Option<u64>>;
@@ -1175,7 +1187,7 @@ mod tests {
                 timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
                 chain_id: aevor_core::primitives::ChainId(1),
             };
-            let heap = aevor_vm::memory::PrivateHeap::new(4096);
+            let heap = aevor_vm::memory::PrivateHeap::new(1 << 20);
             self.execute_with_objects(code, &mut gate, &tx, &heap, &block).map(|out| out.return_value).map_err(|e| match e {
                 aevor_vm::VmError::Reverted { code } => Some(code),
                 other => panic!("{other:?}"),
@@ -1344,9 +1356,9 @@ mod tests {
             let Ok(expected) = reference.call(0, &[]) else { continue };
             let code = lower_module(&program).unwrap();
             let out = Interpreter::new(GasAmount(10_000_000), 64)
-                .execute(&code)
+                .execute_code(&code)
                 .unwrap_or_else(|e| panic!("seed {seed}: {e:?}\n{program:#?}"));
-            assert_eq!(out.return_value, expected, "seed {seed}\n{program:#?}");
+            assert_eq!(out, expected, "seed {seed}\n{program:#?}");
             compared += 1;
             with_calls += u32::from(code.iter().filter(|i| **i == Instruction::Call).count() > 1);
         }

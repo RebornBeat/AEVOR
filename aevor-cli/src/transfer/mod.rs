@@ -61,8 +61,7 @@ impl TransferArgs {
             return Err(CliError::InvalidArgument { arg: "amount".into(), reason: "must be above zero".into() });
         }
         let wallet = crate::validator::load_wallet(self.key_file.as_ref())?;
-        let address = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-        let mut node = aevor_client::transport::TcpNodeConnection::connect(address);
+        let mut node = ctx.network.connect()?;
         // Milliseconds since the epoch: increasing across invocations, as the
         // node's per-sender nonce rule requires.
         let nonce = std::time::SystemTime::now()

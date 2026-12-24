@@ -138,8 +138,7 @@ impl ContractCommand {
                 let bytecode = read_bytecode(&args.bytecode_file)?;
 
                 let wallet = crate::validator::load_wallet(args.key_file.as_ref())?;
-                let addr = crate::validator::parse_endpoint(&ctx.network.endpoint)?;
-                let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                let mut conn = ctx.network.connect()?;
                 submit_deploy_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, bytecode)
             }
             Self::Upgrade(args) => {
@@ -147,7 +146,7 @@ impl ContractCommand {
                 let mut payload = crate::parse_hex32("address", &args.address)?.to_vec();
                 payload.extend(bytecode);
                 let wallet = crate::validator::load_wallet(args.key_file.as_ref())?;
-                let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
+                let mut conn = ctx.network.connect()?;
                 let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
                 let tx = build_upgrade_transaction(crate::chain_id(ctx)?, limit, &wallet, payload);
                 submit_signed(&mut conn, output, &tx)
@@ -223,7 +222,7 @@ fn send_call(
     declared.extend(ids("--read", reads)?);
     let writes = ids("--write", writes)?;
     let wallet = crate::validator::load_wallet(key_file)?;
-    let mut conn = aevor_client::transport::TcpNodeConnection::connect(crate::validator::parse_endpoint(&ctx.network.endpoint)?);
+    let mut conn = ctx.network.connect()?;
     submit_invoke_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, payload, &declared, &writes)
 }
 

@@ -41,7 +41,11 @@ impl CliSettings {
             }
         }
         if let Some(endpoint) = &self.endpoint {
-            crate::validator::parse_endpoint(endpoint)?;
+            // `https://` is fine here: the fingerprint comes with each command.
+            let usable = aevor_client::transport::host_of(endpoint, true).is_ok_and(|h| h.parse::<std::net::SocketAddr>().is_ok());
+            if !usable {
+                return invalid("endpoint", format!("'{endpoint}' is not an IP address with a port"));
+            }
         }
         Ok(())
     }
