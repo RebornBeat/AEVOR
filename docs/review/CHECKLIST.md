@@ -451,7 +451,7 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-16 Balances per owner and asset** (`29` §5.2). Contracts hold and send money, create assets, and plain payments in any asset run in the sender's lane. Closes R-50 and R-99.
 - ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
 - ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26.
-- ☐ **P-19 Privacy levels one after another** (`29` §6): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
+- ☐ **P-19 Privacy levels one after another** (`29` §6, **reopened: do not build before the owner has decided**): refuse all but Public now; then Private, Protected, Confidential, Secret-shared. Needs P-15.
 - ☐ **P-20 Settings and accepted code change by a stake vote in a checkpoint,** after a waiting time (`29` §7; k-items).
 - ☐ **P-22 Encrypted submission, listing of held-back transactions** (O-1, `29` §1.5) · step 6
 - ☐ **P-23 Silent checkers are not drawn; partitions leave a stalled platform** (O-2, §1.7) · step 6
@@ -1936,6 +1936,7 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 4 | One new state tree, never measured | Keep both trees, choose by workload | ☐ Measure before step 2 |
 | 5 | Remove all of `aevor-security` | Most of it is needed; connect it | ☐ Compare before step 0c |
 | 6 | Keep only the slashing rules of `aevor-consensus` | Connect the rest | ☐ Compare before step 0c |
+| 7 | Rewrote privacy (`29` §6): changed what Protected, Private and Confidential mean, left out mixed transactions, public and private pathways, hybrid contracts and prices, and moved it to the last step. Then reported "as §6 says" to the owner, quoting my own text as if it were the design | Five levels per object and per transaction, mixed freely, public and private work side by side (`WHITEPAPER` §5, guide 02.06) | ☐ Reopened, owner decides. Found by the owner |
 
 **Why:** I worked from summaries and memory, did not open the section an item names, and reported "final review done" without checking the new decisions against the old ones. Rules against it: §0.0, "For every fix".
 | R-91, R-92, the flush of R-60 (`29` §4.2) | `LogBackend` repaired: damage to saved data stops the start and deletes nothing, only writes never forced to disk are cut off; every value is checked when read; a failed write is taken back; rewriting works in pieces and keeps the old file until the new one is safe; opening reads one group at a time. The node forces each height to disk, without which damage could not be told from an unfinished write. One process per data folder. The file format is new: older logs are refused and left alone. Needs Rust 1.89 | All of `backend`, start and restart in `engine` and `orchestrator` | Added 7 in `backend` (every damaged byte, every cut, full disk), `a_node_does_not_start_on_a_damaged_log`, `a_data_folder_belongs_to_one_running_node`. Two tests in `orchestrator` shared one fixed folder: now one each. Tried with real node processes: a second one is refused; damage at 76 places, refused each time |

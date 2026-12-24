@@ -508,7 +508,24 @@ old key gains nothing.
 ---
 
 ## 6. Privacy
-**Canonical (final review, F-8).** A level is offered only when it is enforced. Until then a transaction or object asking for it is **refused**, not published.
+> **☐ REOPENED 2026-12-23, waiting for the owner.** This section changed the original design without saying so (§9.2). The original stands until the owner decides: `WHITEPAPER` §5, guides 02.06 and 02.06b, and the whitepaper of June 2025. Build nothing from the text below.
+>
+> | | Original | What this section made of it |
+> |---|---|---|
+> | Mixing | Per object **and** per transaction; one transaction may use several levels | Not mentioned |
+> | Public and private work | Run side by side in the same system on **public and private pathways**, which meet only when a transaction needs both | Left out |
+> | Contracts | Public; protected (public code, private state); private; **hybrid** (several levels) | Left out |
+> | Protected | Existence and shape visible, chosen fields shown to chosen parties. The level below Private | "Private, plus proofs": above Private |
+> | Private | Owner **and people the owner allows** can read | Owner and own contracts only |
+> | Confidential | Nobody reads it, not even the validator; used only inside an enclave | Private, plus hiding who used it and when |
+> | Secret-shared | Two kinds: built into objects, and any computation an application defines | Sums only, the second kind "not promised" |
+> | Price | Public 1, Protected 2, Private 4, Confidential 8, Secret-shared 16 | Left out |
+> | Subnets | May demand a lowest level | Cannot work while everything but Public is refused |
+> | When | Main feature | Last step (13) |
+>
+> Agrees with the original: a level that cannot be kept leads to refusal, never to silent publication. So the refusal in the code (`90e201e`) is a **temporary guard**, not the design.
+
+**Final review, F-8 (reopened).** A level is offered only when it is enforced. Until then a transaction or object asking for it is **refused**, not published.
 
 | Level | What it promises | When |
 |---|---|---|
@@ -586,7 +603,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
-| F-8 Privacy | Refuse what is not enforced; Private first (§6) | Offering levels in name only |
+| F-8 Privacy (☐ reopened, §6) | Refuse what is not enforced; Private first (§6) | Offering levels in name only |
 | F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
 | F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
@@ -619,6 +636,7 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
 | State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree, never measured (§4.1) | ☐ Step 2: measure all three on checkpoint-sized batches |
 | `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☐ Step 0c: compare module by module |
+| Privacy | Five levels per object and per transaction, mixed; public and private pathways side by side; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b, whitepaper of June 2025) | Changed what three levels mean, left out mixing, pathways and prices, and put it last (§6) | ☐ Now: owner decides |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7). R-74 names real faults, but the earlier plan is not answered here | ☐ Step 0c: compare module by module |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
