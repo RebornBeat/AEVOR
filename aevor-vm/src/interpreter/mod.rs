@@ -87,11 +87,18 @@ pub struct Interpreter {
     read_only: bool,
     /// Read-only because the caller is: this program cannot lift it.
     read_only_inherited: bool,
+    /// Memory words held by the programs that called this one.
+    memory_of_callers: usize,
     /// Argument words of the current call.
     call_data: Vec<u64>,
     /// What the last call left on its stack.
     returned: Vec<u64>,
 }
+
+/// Gas for each 8 bytes of memory a program starts to use.
+const GAS_PER_MEMORY_WORD: u64 = 1;
+/// Memory of a program run without a configured heap, in words.
+const DEFAULT_MEMORY_WORDS: usize = 1_000_000;
 
 impl Interpreter {
     /// Create an interpreter with a gas limit and a maximum call depth.
@@ -113,6 +120,7 @@ impl Interpreter {
             max_steps: 1_000_000,
             read_only: false,
             read_only_inherited: false,
+            memory_of_callers: 0,
             call_data: Vec::new(),
             returned: Vec::new(),
         }
@@ -140,6 +148,24 @@ impl Interpreter {
     #[must_use]
     pub fn gas_used(&self) -> GasAmount {
         self.meter.consumed()
+    }
+
+    /// Make `index` a valid memory index. Every new word is paid for, and the
+    /// words of all programs running in this transaction count together.
+    fn reach_memory(&mut self, index: usize, capacity_words: usize) -> VmResult<()> {
+        if index < self.memory.len() {
+            return Ok(());
+        }
+        let requested = self.memory_of_callers.saturating_add(index).saturating_add(1);
+        if requested > capacity_words {
+            return Err(VmError::MemoryCapacityExceeded {
+                requested: requested as u64,
+                capacity: capacity_words as u64,
+            });
+        }
+        self.meter.charge(GasAmount((index + 1 - self.memory.len()) as u64 * GAS_PER_MEMORY_WORD))?;
+        self.memory.resize(index + 1, 0);
+        Ok(())
     }
 
     fn pop(&mut self) -> VmResult<u64> {
@@ -213,15 +239,7 @@ impl Interpreter {
                     let index = self.pop()?;
                     let value = self.pop()?;
                     let idx = usize::try_from(index).unwrap_or(usize::MAX);
-                    if idx >= self.memory.len() {
-                        if idx > 1_000_000 {
-                            return Err(VmError::ContractAbort {
-                                code: 9,
-                                message: "memory index too large".into(),
-                            });
-                        }
-                        self.memory.resize(idx + 1, 0);
-                    }
+                    self.reach_memory(idx, DEFAULT_MEMORY_WORDS)?;
                     self.memory[idx] = value;
                 }
                 Instruction::Ldm => {
@@ -615,15 +633,7 @@ impl Interpreter {
                     let index = self.pop()?;
                     let value = self.pop()?;
                     let idx = usize::try_from(index).unwrap_or(usize::MAX);
-                    if idx >= self.memory.len() {
-                        if idx > 1_000_000 {
-                            return Err(VmError::ContractAbort {
-                                code: 9,
-                                message: "memory index too large".into(),
-                            });
-                        }
-                        self.memory.resize(idx + 1, 0);
-                    }
+                    self.reach_memory(idx, private_heap.capacity() / 8)?;
                     self.memory[idx] = value;
                 }
                 Instruction::Ldm => {
@@ -778,19 +788,8 @@ impl Interpreter {
                     }
                 }
                 Instruction::Alloc => {
-                    // §6.4c8: refuse rather than grow without bound. Each
-                    // slot is 8 bytes (one u64); capacity is configured in
-                    // bytes, so the slot ceiling is capacity / 8.
-                    let capacity_slots = (private_heap.capacity() / 8) as u64;
-                    let requested = self.memory.len() as u64 + 1;
-                    if requested > capacity_slots {
-                        return Err(VmError::MemoryCapacityExceeded {
-                            requested,
-                            capacity: capacity_slots,
-                        });
-                    }
                     let handle = u64::try_from(self.memory.len()).unwrap_or(u64::MAX);
-                    self.memory.push(0);
+                    self.reach_memory(self.memory.len(), private_heap.capacity() / 8)?;
                     self.stack.push(handle);
                 }
                 Instruction::Free => {
@@ -916,6 +915,11 @@ impl Interpreter {
                     // written.
                     crate::bytecode::BytecodeCodec::decode(&bytecode)?;
 
+                    // The running contract deploys, not whoever signed: else a
+                    // hostile contract could take an address its caller wants,
+                    // and the signer could replace a factory's code. Only a
+                    // program sent directly deploys for its signer.
+                    let deployer = cross_call.as_ref().and_then(|c| c.current_contract).unwrap_or(tx_context.sender);
                     // Deterministic, salt-derived address (this system's
                     // own CREATE2-style analogue, §17.214/WU-26 `ea13`) --
                     // the deploying contract supplies and controls its own
@@ -928,7 +932,7 @@ impl Interpreter {
                     salt_bytes[24..32].copy_from_slice(&salt_w3.to_be_bytes());
                     let mut addr_hasher = aevor_crypto::hash::Blake3Hasher::new();
                     addr_hasher.update(b"aevor-contract-deploy-v1");
-                    addr_hasher.update(&tx_context.sender.0);
+                    addr_hasher.update(&deployer.0);
                     addr_hasher.update(&salt_bytes);
                     let new_address = aevor_core::primitives::Address(addr_hasher.finalize().0.0);
 
@@ -953,7 +957,7 @@ impl Interpreter {
                     objects.write(&aevor_storage::objects::ObjectRecord {
                         metadata: aevor_storage::objects::ObjectMetadata {
                             id: code_id,
-                            owner: tx_context.sender,
+                            owner: deployer,
                             privacy_level: aevor_core::privacy::PrivacyLevel::Public,
                             version: 0,
                             content_hash,
@@ -1085,23 +1089,7 @@ impl Interpreter {
                         });
                     }
 
-                    let code_id = crate::cross_contract::contract_code_object_id(&callee);
-                    let record = match objects.read(&code_id) {
-                        Ok(r) => r,
-                        Err(e) => {
-                            state.depth_guard.exit();
-                            return Err(e);
-                        }
-                    };
-                    let Some(record) = record else {
-                        state.depth_guard.exit();
-                        return Err(VmError::ModuleNotFound {
-                            module_id: format!("{callee:?}"),
-                        });
-                    };
-                    let code = crate::cross_contract::code_in(&record.data)
-                        .ok_or_else(|| VmError::ModuleNotFound { module_id: format!("{callee:?}") });
-                    let callee_program = match code.and_then(crate::bytecode::BytecodeCodec::decode) {
+                    let callee_program = match objects.program(&callee, &mut self.meter) {
                         Ok(p) => p,
                         Err(e) => {
                             state.depth_guard.exit();
@@ -1135,6 +1123,7 @@ impl Interpreter {
                     let mut nested = Self::new(remaining_gas, self.max_call_depth)
                         .with_read_only(self.read_only)
                         .with_call_data(call_data);
+                    nested.memory_of_callers = self.memory_of_callers + self.memory.len();
                     let nested_result = {
                         // The callee's own recursive record_call chain
                         // treats *this* call's hash as its parent, and its
@@ -1533,7 +1522,7 @@ mod tests {
     #[test]
     fn store_at_an_absurd_index_aborts_rather_than_allocating_unboundedly() {
         let err = run(&[Ld(1), Ld(2_000_000), St], 1000).unwrap_err();
-        assert!(matches!(err, VmError::ContractAbort { code: 9, .. }));
+        assert!(matches!(err, VmError::MemoryCapacityExceeded { .. }));
     }
 
     #[test]
@@ -2880,6 +2869,136 @@ mod tests {
             .execute_with_objects_and_tracing(&deploy_and_call, &mut gate, &tx_context, &generous_heap(), &block_ctx(1), Some(cross_call))
             .expect("deploying and immediately calling the new contract should succeed");
         assert_eq!(out.return_value, 424_242, "the call must genuinely execute the just-deployed code, not some other or default value");
+    }
+
+    const SIGNER: aevor_core::primitives::Address = aevor_core::primitives::Address([0xCC; 32]);
+
+    /// Run `program` as a transaction of `SIGNER` that may touch `ids`, on
+    /// contracts already deployed.
+    fn run_with_contracts(
+        contracts: &[(aevor_core::primitives::Address, Vec<Instruction>)],
+        ids: Vec<aevor_core::primitives::ObjectId>,
+        program: &[Instruction],
+        gas: u64,
+        heap: &crate::memory::PrivateHeap,
+    ) -> (VmResult<ExecutionOutcome>, u64, Vec<aevor_storage::objects::ObjectRecord>) {
+        use crate::cross_contract::{contract_code_object_id, stored_code};
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let mut ids = ids;
+        for (address, code) in contracts {
+            let id = contract_code_object_id(address);
+            let data = stored_code(&crate::bytecode::BytecodeCodec::encode(code));
+            store.put(&aevor_storage::objects::ObjectRecord {
+                metadata: aevor_storage::objects::ObjectMetadata {
+                    id,
+                    owner: *address,
+                    privacy_level: aevor_core::privacy::PrivacyLevel::Public,
+                    version: 0,
+                    content_hash: aevor_core::primitives::Hash256::ZERO,
+                    size_bytes: data.len(),
+                },
+                data,
+            }).unwrap();
+            ids.push(id);
+        }
+        let declared = rw(ids.clone(), ids);
+        let mut gate = fresh_gated(&mut store, &declared);
+        let mut depth_guard = crate::cross_contract::CallDepthGuard::new(64);
+        let mut next_call_index = 0u64;
+        let cross_call = crate::cross_contract::CrossCallState {
+            current_contract: None,
+            caller: None,
+            depth_guard: &mut depth_guard,
+            parent: aevor_core::primitives::Hash256([2u8; 32]),
+            next_call_index: &mut next_call_index,
+            tracer: None,
+        };
+        let mut vm = Interpreter::new(GasAmount(gas), 64);
+        let tx = crate::context::TransactionContext {
+            sender: SIGNER,
+            nonce: aevor_core::primitives::Nonce(0),
+            gas_limit: GasAmount(gas),
+            value: aevor_core::primitives::Amount::ZERO,
+            entropy_seed: [0u8; 32],
+            sender_balance: aevor_core::primitives::Amount::ZERO,
+        };
+        let result = vm.execute_with_objects_and_tracing(program, &mut gate, &tx, heap, &block_ctx(1), Some(cross_call));
+        (result, vm.gas_used().0, gate.into_writes())
+    }
+
+    fn call_to(address: aevor_core::primitives::Address) -> Vec<Instruction> {
+        let mut code: Vec<Instruction> =
+            address.0.chunks(8).map(|w| Ld(u64::from_be_bytes(w.try_into().unwrap()))).collect();
+        code.push(CallContract);
+        code
+    }
+
+    #[test]
+    fn memory_is_paid_for_and_limited_over_the_whole_transaction() {
+        // 999 new words cost more than one.
+        let cost = |index| {
+            let mut vm = Interpreter::new(GasAmount(10_000), 4);
+            vm.execute(&[Ld(1), Ld(index), St]).unwrap();
+            vm.gas_used().0
+        };
+        assert_eq!(cost(999) - cost(0), 999);
+        let mut vm = Interpreter::new(GasAmount(1_000), 4);
+        assert!(matches!(vm.execute(&[Ld(1), Ld(500_000), St]), Err(VmError::OutOfGas { .. })));
+
+        // A contract that takes 60 words, then calls itself: each level alone
+        // is within the 100 words, two together are not.
+        let me = aevor_core::primitives::Address([7; 32]);
+        let mut code = vec![Ld(1), Ld(59), St];
+        code.extend(call_to(me));
+        let heap = crate::memory::PrivateHeap::new(800);
+        let (result, ..) = run_with_contracts(&[(me, code)], vec![], &call_to(me), 1_000_000, &heap);
+        assert!(matches!(result, Err(VmError::MemoryCapacityExceeded { requested: 120, capacity: 100 })), "{result:?}");
+        // Memory given back by a finished call may be used again.
+        let one = [(me, vec![Ld(1), Ld(59), St])];
+        let twice: Vec<_> = call_to(me).into_iter().chain(call_to(me)).collect();
+        assert!(run_with_contracts(&one, vec![], &twice, 1_000_000, &heap).0.is_ok());
+    }
+
+    #[test]
+    fn a_call_pays_for_the_size_of_the_code_once_per_transaction() {
+        let (small, large) = (aevor_core::primitives::Address([7; 32]), aevor_core::primitives::Address([8; 32]));
+        // Same work done, but a long tail that is never reached.
+        let code = |tail: usize| {
+            let mut c = vec![Ld(4), Jmp, Nop, Nop];
+            c.resize(4 + tail, Nop);
+            c[1] = Jmp;
+            c[0] = Ld(3 + tail as u64);
+            c
+        };
+        let contracts = [(small, code(0)), (large, code(40_000))];
+        let used = |program: &[Instruction]| {
+            let (result, gas, _) = run_with_contracts(&contracts, vec![], program, 1_000_000, &generous_heap());
+            result.unwrap();
+            gas
+        };
+        let once = used(&call_to(large));
+        assert!(once - used(&call_to(small)) >= 10_000);
+        let twice: Vec<_> = call_to(large).into_iter().chain(call_to(large)).collect();
+        assert!(used(&twice) < once + 2_000, "the decoded program is kept");
+        // Too little gas for the code: refused, and all of it is paid.
+        let (result, gas, _) = run_with_contracts(&contracts, vec![], &call_to(large), 5_000, &generous_heap());
+        assert!(matches!(result, Err(VmError::OutOfGas { .. })));
+        assert_eq!(gas, 5_000);
+    }
+
+    #[test]
+    fn what_a_contract_deploys_belongs_to_that_contract() {
+        let factory = aevor_core::primitives::Address([9; 32]);
+        // One word of code: Ld is 9 bytes, so eight Nops do.
+        let deploy = vec![Ld(0), Ld(0), St, Ld(0), Ld(1), Ld(1), Ld(2), Ld(3), Ld(4), DeployFromMemory];
+        let address = expected_deploy_address(factory, [1, 2, 3, 4]);
+        let id = crate::cross_contract::contract_code_object_id(&address);
+        let (result, _, writes) =
+            run_with_contracts(&[(factory, deploy)], vec![id], &call_to(factory), 1_000_000, &generous_heap());
+        result.unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!((writes[0].metadata.id, writes[0].metadata.owner), (id, factory));
+        assert_ne!(address, expected_deploy_address(SIGNER, [1, 2, 3, 4]));
     }
 
     #[test]

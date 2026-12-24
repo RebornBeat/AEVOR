@@ -309,8 +309,8 @@ impl Instruction {
     #[allow(clippy::match_same_arms)] // one row per case
     pub fn base_gas(&self) -> u64 {
         match self {
-            Self::Nop                          =>   0,
-            Self::Pop | Self::Ld(_)            =>   1,
+            // Nothing is free, so gas alone bounds the steps of a transaction.
+            Self::Nop | Self::Pop | Self::Ld(_) =>   1,
             Self::Mul                          =>   5,
             Self::Div | Self::Mod              =>   8,
             // St/Ldm/Add/Sub, bitwise, comparison, and logical ops are
@@ -400,8 +400,8 @@ mod tests {
     }
 
     #[test]
-    fn nop_costs_zero_gas() {
-        assert_eq!(Instruction::Nop.base_gas(), 0);
+    fn even_doing_nothing_costs_gas() {
+        assert_eq!(Instruction::Nop.base_gas(), 1);
     }
 
     #[test]

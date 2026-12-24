@@ -120,7 +120,13 @@ pub struct GatedObjectStore<'a> {
     /// transaction writing the same object twice would stop incrementing
     /// versions and gate privacy against stale metadata.
     buffered: Vec<aevor_storage::objects::ObjectRecord>,
+    /// Contracts already decoded for this transaction. Their code cannot
+    /// change while it runs: a deployment never replaces one.
+    programs: std::collections::HashMap<aevor_core::primitives::Address, std::sync::Arc<[crate::instructions::Instruction]>>,
 }
+
+/// Bytes of a contract's code read and decoded for one unit of gas.
+const CODE_BYTES_PER_GAS: usize = 4;
 
 impl<'a> GatedObjectStore<'a> {
     /// Build a gate over `store`, enforcing `declared` for every access made
@@ -130,7 +136,7 @@ impl<'a> GatedObjectStore<'a> {
         store: &'a aevor_storage::objects::ObjectStore,
         declared: &'a aevor_dag::dependency::ReadWriteSet,
     ) -> Self {
-        Self { store, declared, buffered: Vec::new() }
+        Self { store, declared, buffered: Vec::new(), programs: std::collections::HashMap::new() }
     }
 
     /// This transaction's buffered writes, in order. Consumes the gate so a
@@ -144,6 +150,29 @@ impl<'a> GatedObjectStore<'a> {
     /// one transaction, so scan from the back.
     fn buffered_get(&self, id: &aevor_core::primitives::ObjectId) -> Option<&aevor_storage::objects::ObjectRecord> {
         self.buffered.iter().rev().find(|r| r.metadata.id == *id)
+    }
+
+    /// The program of the contract at `address`. The first call in a
+    /// transaction pays for its size, later ones use the decoded copy.
+    ///
+    /// # Errors
+    /// Fails when the contract was not declared, does not exist or cannot be
+    /// decoded, or when `meter` has too little gas for its size.
+    pub fn program(
+        &mut self,
+        address: &aevor_core::primitives::Address,
+        meter: &mut crate::gas::GasMeter,
+    ) -> crate::VmResult<std::sync::Arc<[crate::instructions::Instruction]>> {
+        if let Some(program) = self.programs.get(address) {
+            return Ok(program.clone());
+        }
+        let missing = || crate::VmError::ModuleNotFound { module_id: format!("{address:?}") };
+        let record = self.read(&crate::cross_contract::contract_code_object_id(address))?.ok_or_else(missing)?;
+        let code = crate::cross_contract::code_in(&record.data).ok_or_else(missing)?;
+        meter.charge(aevor_core::primitives::GasAmount(code.len().div_ceil(CODE_BYTES_PER_GAS) as u64))?;
+        let program: std::sync::Arc<[_]> = crate::bytecode::BytecodeCodec::decode(code)?.into();
+        self.programs.insert(*address, program.clone());
+        Ok(program)
     }
 
     /// Read an engine-metadata blob directly, bypassing the object-domain

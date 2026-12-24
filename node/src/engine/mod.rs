@@ -1097,7 +1097,7 @@ fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::Atte
     body
 }
 
-pub const PROTOCOL_RULES_VERSION: u32 = 14; // 14: every transaction pays, failed programs too, and the producer receives it
+pub const PROTOCOL_RULES_VERSION: u32 = 16; // 16: strict signatures everywhere
 
 /// Where slashed stake goes. No key can produce this address, so what it holds
 /// is out of circulation, and anyone can see how much that is.
@@ -4475,7 +4475,7 @@ impl NodeEngine {
     /// nonce from an address is always accepted) — a fast, admission-time
     /// rejection of an obviously stale resubmission. This is a **read-only**
     /// check: it does not itself record anything, deliberately, because
-    /// [`Self::produce_attested_batch`] (via [`Self::check_and_apply_nonces`])
+    /// [`Self::produce_attested_batch`] (via [`Self::admit`])
     /// is the sole authoritative writer of nonce state (§17.172) — a
     /// transaction that clears this admission check still gets the real,
     /// consensus-verified check when it is actually processed into a batch.
@@ -5764,61 +5764,30 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// sh5: one Ed25519 batch equation over every lane attestation in a round,
-    /// replacing N per-lane signature verifications with one on the hot path.
-    ///
-    /// Returns `true` only when **every** lane in `lanes` took the
-    /// Simulation/`None` signature branch of [`ExecutionAttestation::verify`]
-    /// and the batch equation accepted all `(producer, body, signature)`
-    /// triples together. Any hardware-evidence lane, any malformed signature
-    /// length, or a failed batch equation returns `false`, which makes callers
-    /// fall back to the ordinary per-lane `verify()` — so the failure path
-    /// pays full cost in exchange for naming the exact offending lane, and
-    /// only the success path changes behaviour. Fail-closed by construction:
-    /// there is no input for which the batch result lets an unverified
-    /// signature through.
-    ///
-    /// Hardware-evidence lanes are excluded here, not merely skipped: their
-    /// verification is platform-specific (Nitro document, SGX quote, …) and
-    /// binds the body via the evidence's own `user_data`, so they must always
-    /// take the per-lane path regardless of the batch outcome.
-    fn attestation_batch_signature_verifies<'a>(lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
-        let mut items: Vec<([u8; 32], Vec<u8>, [u8; 64])> = Vec::new();
-        for lane in lanes {
-            let att = &lane.attestation;
-            if matches!(
-                &att.tee_evidence,
-                Some(ev) if ev.platform() != aevor_core::tee::TeePlatform::Simulation
-            ) {
-                return false;
-            }
-            let Ok(sig) = <[u8; 64]>::try_from(att.signature.as_slice()) else {
-                return false;
-            };
-            // Reconstruct the canonical body from the attestation's own stored
-            // fields — the identical 14-field body `verify()` reconstructs, so
-            // a signature that verifies here is byte-for-byte the signature
-            // `verify()` would have accepted per lane.
-            items.push((
-                att.producer.0,
-                signed_message(att.own_body(), att.tee_evidence.as_ref()),
-                sig,
-            ));
-        }
-        aevor_crypto::signatures::Ed25519KeyPair::verify_batch(&items)
+    /// Whether every software TEE signature among `lanes` is valid, checked on
+    /// all cores. Each one gets the same strict check as when it comes alone.
+    /// If this fails, the lanes are checked one by one to name the bad one.
+    /// Hardware evidence is not covered: it is always checked per lane.
+    fn software_signatures_verify<'a>(&self, lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
+        use rayon::prelude::*;
+        let lanes: Vec<&LaneBlock> = lanes.into_iter().collect();
+        lanes
+            .into_par_iter()
+            .filter(|lane| lane.attestation.platform() == aevor_core::tee::TeePlatform::Simulation)
+            .all(|lane| lane.attestation.verify(&self.trust_roots))
     }
 
     /// Refuse a lane whose evidence is not accepted: neither certified by the
     /// validators of its platform ([`Self::accept_certified`]) nor checked here.
-    /// `batch_signatures_ok` says that one batch equation already covered every
-    /// software TEE signature of the round; hardware evidence never skips.
-    fn require_accepted_evidence(&self, lane: &LaneBlock, batch_signatures_ok: bool, max_age_ms: u64) -> NodeResult<()> {
+    /// `software_checked` says that every software TEE signature of the round was
+    /// already checked; hardware evidence never skips.
+    fn require_accepted_evidence(&self, lane: &LaneBlock, software_checked: bool, max_age_ms: u64) -> NodeResult<()> {
         if !self.certified_lanes.is_empty() && self.certified_lanes.contains(&lane.digest()) {
             return Ok(());
         }
         let refused = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
         let hardware = lane.attestation.platform() != aevor_core::tee::TeePlatform::Simulation;
-        if (hardware || !batch_signatures_ok) && !lane.attestation.verify(&self.trust_roots) {
+        if (hardware || !software_checked) && !lane.attestation.verify(&self.trust_roots) {
             return Err(refused(format!("lane {} attestation failed verification", lane.lane_id)));
         }
         let now_ms = std::time::SystemTime::now()
@@ -5865,8 +5834,8 @@ impl NodeEngine {
         let base = self.state.root().0 .0;
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
-        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, batch_signatures_ok, &mut sets))
+        let software_checked = self.software_signatures_verify(ordered.iter().copied());
+        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, software_checked, &mut sets))
     }
 
     /// Apply a round the network has already decided, when catching up. The
@@ -5925,10 +5894,7 @@ impl NodeEngine {
         }
         let round_base = self.state.root().0 .0;
 
-        // sh5: batch pre-pass — one equation for every Simulation/None
-        // signature in the round. On failure the per-lane `verify()` calls
-        // below still run for every lane and name the offender.
-        let batch_signatures_ok = Self::attestation_batch_signature_verifies(lanes.iter());
+        let software_checked = self.software_signatures_verify(lanes.iter());
 
         // 1. Verify every lane's PoU attestation and that each forked from the
         //    same round base (concurrent production from one prior state).
@@ -5955,7 +5921,7 @@ impl NodeEngine {
                     ),
                 });
             }
-            self.require_accepted_evidence(lane, batch_signatures_ok, self.attestation_max_age_ms())?;
+            self.require_accepted_evidence(lane, software_checked, self.attestation_max_age_ms())?;
             // The lane's claimed producer must be the one bound into the signed
             // attestation. Otherwise producer is attacker-mutable metadata and a
             // forged lane could be attributed to a victim validator (who would
@@ -6279,7 +6245,7 @@ impl NodeEngine {
         &self,
         lane: &LaneBlock,
         round_base: [u8; 32],
-        batch_signatures_ok: bool,
+        software_checked: bool,
         sets: &mut RoundConflictSets,
     ) -> NodeResult<()> {
         // Admission-time platform check (ep5.7) — runs BEFORE
@@ -6307,7 +6273,7 @@ impl NodeEngine {
                 ),
             });
         }
-        self.require_accepted_evidence(lane, batch_signatures_ok, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
+        self.require_accepted_evidence(lane, software_checked, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
         if lane.producer != lane.attestation.producer {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
@@ -6499,7 +6465,7 @@ impl NodeEngine {
     pub fn verify_lane_verdicts(&self, lanes: &[LaneBlock], round_base: [u8; 32]) -> Vec<LaneVerdictReport> {
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+        let software_checked = self.software_signatures_verify(ordered.iter().copied());
 
         let mut reports = Vec::with_capacity(ordered.len());
         let mut sets = RoundConflictSets {
@@ -6524,7 +6490,7 @@ impl NodeEngine {
             // had this lane never been in the round.
             let mut lane_sets = sets.clone();
             let verdict = self
-                .check_foreign_lane(lane, round_base, batch_signatures_ok, &mut lane_sets)
+                .check_foreign_lane(lane, round_base, software_checked, &mut lane_sets)
                 .is_ok();
             if verdict {
                 sets = lane_sets;
@@ -6738,9 +6704,9 @@ impl NodeEngine {
         };
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+        let software_checked = self.software_signatures_verify(ordered.iter().copied());
         for lane in ordered {
-            self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
+            self.check_foreign_lane(lane, round_base, software_checked, &mut sets)?;
         }
         Ok(())
     }
@@ -6782,11 +6748,11 @@ impl NodeEngine {
         // signature among the foreign lanes (own was already verified by its
         // producer path). On failure the per-lane `verify()` calls below
         // still run for every lane and name the offender.
-        let batch_signatures_ok = Self::attestation_batch_signature_verifies(ordered.iter().copied());
+        let software_checked = self.software_signatures_verify(ordered.iter().copied());
 
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
-            self.check_foreign_lane(lane, round_base, batch_signatures_ok, &mut sets)?;
+            self.check_foreign_lane(lane, round_base, software_checked, &mut sets)?;
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
         }
@@ -7995,52 +7961,27 @@ mod delegated_staking_tests {
     }
 
     #[test]
-    fn sh5_batch_prepass_accepts_a_genuine_multi_producer_set() {
-        let (lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-accept-a", "sh5-accept-b");
-        assert!(
-            NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
-            "two valid signatures from two distinct producers must verify as one batch equation"
-        );
-    }
-
-    #[test]
-    fn sh5_batch_prepass_rejects_a_tampered_member_signature() {
-        let (mut lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-tamper-a", "sh5-tamper-b");
-        lane_a.attestation.signature[0] ^= 0xff;
-        assert!(
-            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
-            "one tampered signature must fail the whole batch — the round then falls back to per-lane verification to name the offender"
-        );
-    }
-
-    #[test]
-    fn sh5_batch_prepass_refuses_hardware_evidence_and_malformed_signatures() {
-        let (lane_a, mut lane_b) = sh5_two_disjoint_lanes("sh5-scope-a", "sh5-scope-b");
-
-        // Hardware evidence is platform-specific verification that binds the
-        // body via the evidence's own user_data — it can never be covered by
-        // the Ed25519 batch, so the helper must refuse the whole set rather
-        // than quietly verifying only the sim lanes while the caller skips
-        // the hardware lane's per-lane check.
-        lane_b.attestation.tee_evidence =
+    fn signatures_checked_together_and_alone_agree() {
+        let (good, mut other) = sh5_two_disjoint_lanes("sh5-agree-a", "sh5-agree-b");
+        let node = open("sh5-agree-checker");
+        assert!(node.software_signatures_verify([&good, &other]));
+        // Hardware evidence is never covered here, only checked per lane.
+        let mut hardware = other.clone();
+        hardware.attestation.tee_evidence =
             Some(aevor_tee::evidence::AttestationEvidence::Nitro { document: Vec::new() });
-        assert!(
-            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &lane_b]),
-            "a hardware-evidence lane must force the full per-lane path for the entire set"
-        );
-
-        // A signature that cannot even be parsed as 64 bytes must not be
-        // silently dropped from the batch: refusal, not omission.
-        let (_, mut unparseable) = sh5_two_disjoint_lanes("sh5-scope-c", "sh5-scope-d");
-        unparseable.attestation.signature = vec![0u8; 63];
-        assert!(
-            !NodeEngine::attestation_batch_signature_verifies([&lane_a, &unparseable]),
-            "a malformed signature must force the full per-lane path, where it fails closed"
-        );
+        assert!(node.software_signatures_verify([&good, &hardware]));
+        assert!(node.require_accepted_evidence(&hardware, true, 60_000).is_err());
+        other.attestation.signature.pop();
+        assert!(!node.software_signatures_verify([&good, &other]), "not 64 bytes");
+        other = good.clone();
+        other.attestation.signature[0] ^= 0xff;
+        assert!(!node.software_signatures_verify([&good, &other]));
+        assert!(node.require_accepted_evidence(&other, false, 60_000).is_err());
+        assert!(node.require_accepted_evidence(&good, false, 60_000).is_ok());
     }
 
     #[test]
-    fn sh5_a_multi_producer_round_applies_through_the_batch_path() {
+    fn sh5_a_round_of_several_producers_applies() {
         let (lane_a, lane_b) = sh5_two_disjoint_lanes("sh5-round-a", "sh5-round-b");
         let mut verifier = open("sh5-round-verifier");
         let wallet_a = Ed25519KeyPair::from_seed([71u8; 32]);

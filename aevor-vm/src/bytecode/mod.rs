@@ -166,8 +166,12 @@ impl BytecodeCodec {
     ///
     /// # Errors
     /// Returns [`crate::VmError::BytecodeVerificationFailed`] on an unknown
-    /// opcode or a truncated `Ld` operand.
+    /// opcode, a truncated `Ld` operand, or more than
+    /// [`crate::MAX_MODULE_SIZE_BYTES`].
     pub fn decode(bytes: &[u8]) -> crate::VmResult<Vec<Instruction>> {
+        if bytes.len() > crate::MAX_MODULE_SIZE_BYTES {
+            return Err(crate::VmError::BytecodeVerificationFailed("program too large".into()));
+        }
         let mut program = Vec::new();
         let mut i = 0usize;
         while i < bytes.len() {

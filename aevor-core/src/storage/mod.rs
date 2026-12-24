@@ -196,24 +196,13 @@ impl MerkleProof {
         hash == self.root.0
     }
 
-    /// Verify this proof against a specific root hash and leaf value.
+    /// Whether this proves that `key` holds `value` under `trusted_root`.
     ///
-    /// Recomputes the Merkle root from `leaf` using the sibling hashes,
-    /// then compares to `expected_root`. Returns `true` if they match.
-    ///
-    /// Full cryptographic verification is implemented in `aevor-crypto::merkle`.
-    /// This provides structural consistency checking that is sufficient for
-    /// light-client verification where the expected root is already trusted.
-    pub fn verify_against(&self, expected_root: &crate::primitives::Hash256, leaf: &[u8]) -> bool {
-        if self.siblings.is_empty() {
-            return false;
-        }
-        // The proof root must match the expected root.
-        if self.root.0 != *expected_root {
-            return false;
-        }
-        // Structural check: siblings count is within tree depth bounds.
-        self.siblings.len() <= 256 && !leaf.is_empty()
+    /// Everything it checks against must come from the caller. [`Self::verify`]
+    /// alone only shows that the proof agrees with the root it brings along.
+    #[must_use]
+    pub fn verify_against(&self, trusted_root: &crate::primitives::Hash256, key: &StorageKey, value: &[u8]) -> bool {
+        self.root.0 == *trusted_root && self.key == *key && self.value.0 == value && self.verify()
     }
 
     /// Returns `true` if this is a proof of presence (not absence).

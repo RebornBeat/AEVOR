@@ -34,15 +34,18 @@ impl<T: Serialize + Clone> VerifiedResponse<T> {
 pub struct MerkleVerifier;
 
 impl MerkleVerifier {
-    /// Verify a Merkle proof.
-    ///
-    /// Returns `true` if the proof is structurally valid.
-    /// Full root-based verification requires `verify_against`.
+    /// Whether the proof agrees with the root it names itself. That says
+    /// nothing about the network: see [`Self::verify_against`].
     pub fn verify(proof: &MerkleProof) -> bool { proof.verify() }
 
-    /// Verify a Merkle proof against a specific state root and leaf value.
-    pub fn verify_against(proof: &MerkleProof, root: &aevor_core::primitives::Hash256, leaf: &[u8]) -> bool {
-        proof.verify_against(root, leaf)
+    /// Whether `key` holds `value` under a root the caller trusts.
+    pub fn verify_against(
+        proof: &MerkleProof,
+        trusted_root: &aevor_core::primitives::Hash256,
+        key: &aevor_core::storage::StorageKey,
+        value: &[u8],
+    ) -> bool {
+        proof.verify_against(trusted_root, key, value)
     }
 }
 
@@ -74,12 +77,13 @@ pub struct ResponseVerifier;
 impl ResponseVerifier {
     /// Verify a response that includes an optional Merkle proof.
     ///
-    /// If `root` is provided and a proof exists, full Merkle verification
-    /// is performed. Otherwise the response is returned as unverified.
+    /// With a trusted root and a proof, checks that `key` holds `data` there.
+    /// Otherwise the response is returned as unverified.
     ///
     /// # Errors
     /// Returns an error if the data cannot be serialized for leaf hash computation.
     pub fn verify<T: Serialize + Clone + serde::de::DeserializeOwned>(
+        key: &aevor_core::storage::StorageKey,
         data: T,
         proof: Option<MerkleProof>,
         root: Option<&aevor_core::primitives::Hash256>,
@@ -88,7 +92,7 @@ impl ResponseVerifier {
             (Some(p), Some(r)) => {
                 let leaf_bytes = bincode::serialize(&data)
                     .map_err(|e| crate::ClientError::InvalidResponse { reason: e.to_string() })?;
-                let verified = p.verify_against(r, &leaf_bytes);
+                let verified = p.verify_against(r, key, &leaf_bytes);
                 Ok(VerifiedResponse { data, proof: Some(p), verified })
             }
             (Some(p), None) => {
@@ -186,15 +190,41 @@ mod tests {
 
     #[test]
     fn response_verifier_no_proof_returns_trusted() {
-        let resp = ResponseVerifier::verify(99u32, None, None).unwrap();
+        let resp = ResponseVerifier::verify(&StorageKey(vec![1]), 99u32, None, None).unwrap();
         assert!(!resp.is_verified());
         assert!(resp.proof.is_none());
         assert_eq!(resp.data, 99u32);
     }
 
     #[test]
+    fn a_response_is_verified_only_for_its_key_value_and_root() {
+        let key = StorageKey(vec![1]);
+        let value = bincode::serialize(&42u32).unwrap();
+        let sibling = Hash256([3; 32]);
+        let leaf = aevor_core::storage::merkle_leaf_hash(&key.0, &value);
+        let root = aevor_core::storage::merkle_node_hash(&leaf, &sibling);
+        let proof = MerkleProof {
+            key: key.clone(),
+            value: StorageValue(value),
+            siblings: vec![sibling],
+            root: MerkleRoot(root),
+            is_inclusion: true,
+        };
+        let checked = |key: &StorageKey, data: u32, proof: &MerkleProof, root: Hash256| {
+            ResponseVerifier::verify(key, data, Some(proof.clone()), Some(&root)).unwrap().is_verified()
+        };
+        assert!(checked(&key, 42, &proof, root));
+        assert!(!checked(&key, 43, &proof, root), "another value");
+        assert!(!checked(&StorageKey(vec![2]), 42, &proof, root), "another key");
+        assert!(!checked(&key, 42, &proof, Hash256([5; 32])), "another root");
+        let mut made_up = proof;
+        made_up.siblings = vec![Hash256([4; 32])];
+        assert!(!checked(&key, 42, &made_up, root), "names the right root without leading to it");
+    }
+
+    #[test]
     fn response_verifier_proof_no_root_returns_unverified() {
-        let resp = ResponseVerifier::verify(42u32, Some(empty_proof()), None).unwrap();
+        let resp = ResponseVerifier::verify(&StorageKey(vec![1]), 42u32, Some(empty_proof()), None).unwrap();
         assert!(!resp.is_verified());
         assert!(resp.proof.is_some());
     }

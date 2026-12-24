@@ -72,7 +72,7 @@ pub struct LightClientProof {
 impl LightClientProof {
     /// Verify this proof against a trusted root hash.
     pub fn verify(&self, trusted_root: &Hash256) -> bool {
-        self.merkle_proof.verify_against(trusted_root, &self.header_hash.0)
+        self.merkle_proof.verify_against(trusted_root, &self.merkle_proof.key, &self.header_hash.0)
     }
 }
 
@@ -138,6 +138,32 @@ mod tests {
     use aevor_core::primitives::Hash256;
 
     fn hash(n: u8) -> Hash256 { Hash256([n; 32]) }
+
+    #[test]
+    fn a_header_is_proven_only_by_a_real_path_to_the_trusted_root() {
+        use aevor_core::storage::{merkle_leaf_hash, merkle_node_hash, MerkleRoot, StorageKey, StorageValue};
+        let key = StorageKey(vec![1]);
+        let root = merkle_node_hash(&merkle_leaf_hash(&key.0, &hash(9).0), &hash(3));
+        let good = LightClientProof {
+            header_hash: hash(9),
+            merkle_proof: MerkleProof {
+                key,
+                value: StorageValue(hash(9).0.to_vec()),
+                siblings: vec![hash(3)],
+                root: MerkleRoot(root),
+                is_inclusion: true,
+            },
+        };
+        assert!(good.verify(&root));
+        assert!(!good.verify(&hash(5)), "another root");
+        // A server that simply names the root the client trusts.
+        let mut forged = good.clone();
+        forged.merkle_proof.siblings = vec![hash(4)];
+        assert!(!forged.verify(&root));
+        let mut other_header = good;
+        other_header.header_hash = hash(8);
+        assert!(!other_header.verify(&root));
+    }
 
     #[test]
     fn light_client_config_default_no_checkpoint() {
