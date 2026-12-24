@@ -2282,6 +2282,14 @@ impl NodeEngine {
         security_level: SecurityLevel,
         merkle_backend: MerkleBackend,
     ) -> NodeResult<Self> {
+        // `29` §6: a level is offered only once it is enforced. Objects marked
+        // private would be stored and sent in the clear and shown to anyone.
+        if privacy != PrivacyLevel::Public {
+            return Err(NodeError::InitializationFailed {
+                subsystem: "privacy".to_string(),
+                reason: format!("{privacy:?} objects are not protected yet, so they are refused; only Public is supported"),
+            });
+        }
         let folder_lock = lock_folder(&data_dir)?;
         let mut path = data_dir;
         path.push("state.log");

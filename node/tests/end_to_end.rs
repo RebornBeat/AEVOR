@@ -1067,47 +1067,24 @@ fn feeless_subnet_charges_no_fee_fee_subnet_charges_gas() {
 }
 
 #[test]
-fn subnet_privacy_baseline_rejects_below_and_stamps_at_level() {
-    // A subnet enforces a minimum privacy level, just as an object carries one.
+fn privacy_that_is_not_enforced_is_refused_at_the_start() {
+    // `29` §6. Before, such a node started, stored its "Private" objects in the
+    // clear and gave them to anyone who asked.
     use node::subnet::SubnetPolicy;
-    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
-
-    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
-
-    // A dApp deploying BELOW the baseline (Public on a Private subnet) is rejected.
-    let private_subnet = SubnetPolicy::feeless_permissioned(vec![], PrivacyLevel::Private);
-    let rejected = NodeEngine::open_on_subnet(
-        temp_dir("priv-below"),
-        owner,
-        private_subnet.clone(),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    );
-    assert!(rejected.is_err(), "below-baseline dApp deployment is rejected");
-
-    // Deploying AT the baseline succeeds; the node stamps objects at Private.
-    let at = NodeEngine::open_on_subnet(
-        temp_dir("priv-at"),
-        owner,
-        private_subnet,
-        PrivacyLevel::Private,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    assert_eq!(at.privacy(), PrivacyLevel::Private);
-    assert_eq!(at.subnet().min_privacy_level, PrivacyLevel::Private);
-
-    // Deploying ABOVE the baseline (Private dApp on a Protected subnet) is fine.
-    let protected_subnet = SubnetPolicy::feeless_permissioned(vec![], PrivacyLevel::Protected);
-    let above = NodeEngine::open_on_subnet(
-        temp_dir("prot-above"),
-        owner,
-        protected_subnet,
-        PrivacyLevel::Private,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    assert_eq!(above.privacy(), PrivacyLevel::Private, "above-baseline dApp allowed");
+    let owner = aevor_core::primitives::Address::from_bytes([1; 32]);
+    for level in [PrivacyLevel::Private, PrivacyLevel::Protected, PrivacyLevel::Confidential, PrivacyLevel::SecretShared] {
+        let alone = NodeEngine::open(temp_dir("priv-alone"), owner, level, SecurityLevel::Minimal);
+        let error = alone.err().unwrap_or_else(|| panic!("{level:?} was accepted")).to_string();
+        assert!(error.contains("not protected yet"), "{error}");
+        let subnet = SubnetPolicy::feeless_permissioned(vec![], level);
+        // Neither with the level the subnet demands, nor by going below it.
+        for dapp in [level, PrivacyLevel::Public] {
+            assert!(
+                NodeEngine::open_on_subnet(temp_dir("priv-subnet"), owner, subnet.clone(), dapp, SecurityLevel::Minimal).is_err(),
+                "{level:?} subnet, {dapp:?} dapp"
+            );
+        }
+    }
 }
 
 #[test]
