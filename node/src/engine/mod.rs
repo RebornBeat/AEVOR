@@ -466,6 +466,8 @@ pub struct NodeEngine {
     position: Option<(u64, [u8; 32])>,
     /// Whose lane is being run again; `None` when building this node's own.
     running_lane_of: Option<Address>,
+    /// Keeps every other process out of the data folder.
+    _folder_lock: std::fs::File,
     /// Double-signed positions already punished, so evidence works once.
     punished: std::collections::BTreeSet<([u8; 32], [u8; 32])>,
     /// Accepted transactions of the last batch, in commitment order.
@@ -925,6 +927,31 @@ impl LaneBlock {
         h.update(&(bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
         h.finalize().0 .0
+    }
+}
+
+/// Name of the file that shows a data folder is in use.
+pub(crate) const LOCK_FILE: &str = "lock";
+
+/// Claim a data folder for this process (`29` §4.2). Two nodes in one folder
+/// would write into one log and could sign as the same validator. The system
+/// releases the claim when the process ends, however it ends.
+pub(crate) fn lock_folder(folder: &std::path::Path) -> NodeResult<std::fs::File> {
+    let failed = |reason: String| NodeError::InitializationFailed { subsystem: "storage".to_string(), reason };
+    std::fs::create_dir_all(folder).map_err(|e| failed(e.to_string()))?;
+    let path = folder.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(failed(format!("{} is already used by a running node", folder.display())))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(failed(format!("{}: {e}", path.display()))),
     }
 }
 
@@ -2255,6 +2282,7 @@ impl NodeEngine {
         security_level: SecurityLevel,
         merkle_backend: MerkleBackend,
     ) -> NodeResult<Self> {
+        let folder_lock = lock_folder(&data_dir)?;
         let mut path = data_dir;
         path.push("state.log");
         let backend = LogBackend::open(BackendConfig { path, ..BackendConfig::default() })
@@ -2403,6 +2431,7 @@ impl NodeEngine {
             certified_lanes: std::collections::HashSet::new(),
             building_at: [0; 32],
             running_lane_of: None,
+            _folder_lock: folder_lock,
             round_validators: Vec::new(),
             position: None,
             punished: Self::load_state_blob(&reserved_blobs, b"punished").unwrap_or_default(),
@@ -2986,6 +3015,22 @@ impl NodeEngine {
         if let Err(e) = self.executor.write_metadata_by_id(&CHAIN_HEIGHT_OBJECT_ID.as_hash().0, &data) {
             tracing::warn!(error = %e, height = self.height, "failed to persist chain height — a restart before the next successful write would replay from a stale height");
         }
+        // A power cut must not take back what this node has reported, and only
+        // what is known to be on disk can be recognised as damaged later.
+        if let Err(e) = self.save() {
+            tracing::error!(error = %e, height = self.height, "restart this node");
+        }
+    }
+
+    /// Force everything stored so far to disk.
+    ///
+    /// # Errors
+    /// The disk refuses. Nothing more is stored until the node restarts.
+    pub fn save(&mut self) -> NodeResult<()> {
+        self.executor.flush().map_err(|e| NodeError::SubsystemCrash {
+            subsystem: "storage".to_string(),
+            reason: format!("could not force the state to disk: {e}"),
+        })
     }
 
     /// Persist every emitted event, grouped by the transaction that
@@ -9680,6 +9725,43 @@ mod genesis_and_height_persistence_tests {
         let engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("a genuinely fresh directory must open from genesis successfully");
         assert_eq!(engine.balance_of(owner), Amount::from_nano(1_000_000_000), "a fresh genesis must fund the owner with the real configured initial supply");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The node itself must force each height to disk: without that, the log
+    /// takes damage for an unfinished write and drops everything after it.
+    #[test]
+    fn a_node_does_not_start_on_a_damaged_log() {
+        let dir = std::env::temp_dir().join(format!("aevor-damaged-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || NodeEngine::open(dir.clone(), Address::from_bytes([1; 32]), PrivacyLevel::Public, SecurityLevel::Minimal);
+        let mut node = open().unwrap();
+        for _ in 0..3 {
+            node.process_block(Vec::new()).unwrap();
+        }
+        drop(node);
+        assert_eq!(open().unwrap().height(), 3);
+        let log = dir.join("state.log");
+        let mut bytes = std::fs::read(&log).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xFF;
+        std::fs::write(&log, &bytes).unwrap();
+        let error = open().err().expect("must not start").to_string();
+        assert!(error.contains("damaged"), "{error}");
+        assert_eq!(std::fs::read(&log).unwrap(), bytes, "and nothing is deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_data_folder_belongs_to_one_running_node() {
+        let dir = std::env::temp_dir().join(format!("aevor-folder-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || NodeEngine::open(dir.clone(), Address::from_bytes([1; 32]), PrivacyLevel::Public, SecurityLevel::Minimal);
+        let first = open().unwrap();
+        let error = open().err().expect("a second node must be refused").to_string();
+        assert!(error.contains("already used by a running node"), "{error}");
+        drop(first);
+        assert!(open().is_ok(), "free again once the first has ended");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

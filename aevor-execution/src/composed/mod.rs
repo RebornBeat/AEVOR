@@ -435,6 +435,14 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata write failed: {e}")))
     }
 
+    /// Force everything written so far to disk. Does nothing during a trial.
+    ///
+    /// # Errors
+    /// Returns an error if the storage cannot.
+    pub fn flush(&mut self) -> crate::ExecutionResult<()> {
+        self.store.flush().map_err(|e| crate::ExecutionError::VmFailed(format!("storage flush failed: {e}")))
+    }
+
     /// Read a raw engine-metadata blob written via [`Self::write_metadata_by_id`].
     ///
     /// # Errors

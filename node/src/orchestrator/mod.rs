@@ -388,6 +388,7 @@ impl NodeOrchestrator {
                 node_type: format!("{}", self.config.mode),
                 reason: format!("listen_addr '{}' is not a valid host:port address: {e}", self.config.listen_addr),
             })?;
+        engine.save()?;
         let engine = std::sync::Arc::new(std::sync::RwLock::new(engine));
         // Real, opt-in TLS (§17.163) — the identity is loaded from, or
         // generated fresh and persisted to, `data_dir` so a restarted node
@@ -531,6 +532,8 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
     if !marker.exists() {
         return Ok(());
     }
+    // Never from under a node that is still running.
+    let _claim = crate::engine::lock_folder(data_dir)?;
     let fail = |e: std::io::Error| NodeError::InitializationFailed {
         subsystem: "resync".to_string(),
         reason: format!("cannot move the old state aside: {e}"),
@@ -545,6 +548,7 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
         let name = entry.file_name();
         // Keys and earlier copies stay where they are.
         let keep = name.to_string_lossy().starts_with("set-aside-")
+            || name == crate::engine::LOCK_FILE
             || name.to_string_lossy().ends_with(".json");
         if !keep {
             std::fs::rename(entry.path(), aside.join(name)).map_err(fail)?;
@@ -641,7 +645,14 @@ mod tests {
     fn config(network: &str) -> OrchestratorConfig {
         OrchestratorConfig {
             mode: NodeMode::Full,
-            data_dir: std::path::PathBuf::from("/tmp/aevor-test"),
+            data_dir: {
+                // One per call: a folder belongs to one running node.
+                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("aevor-orch-config-{}-{n}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                dir
+            },
             network: network.into(),
             key_file: None,
             listen_addr: "127.0.0.1:0".to_string(),

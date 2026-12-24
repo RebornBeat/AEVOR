@@ -1,6 +1,6 @@
 [package]
 name = "aevor-storage"
-description = "AEVOR state storage: object store, Merkle trees, versioned state, encrypted storage, indexing, caching, RocksDB backend"
+description = "AEVOR state storage: object store, Merkle trees, versioned state, encrypted storage, indexing, caching, durable log"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

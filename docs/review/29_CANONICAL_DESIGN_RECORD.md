@@ -454,8 +454,20 @@ Rejected: the sorted tree used today, which recomputes everything (R-93); the pr
 **Canonical.** Everything a lane changes is written as one unit, together with its position. Each account and object is its own record. After a crash the node finds the last complete
 position of each lane. An unreadable record stops the node; it is never read as empty. One process per data folder.
 
-Use a proven transactional store written in Rust behind the existing `StorageBackend` interface instead of repairing `LogBackend` (R-91): that one also keeps an entry in memory for every key, which a large
-chain cannot afford. First candidate: `redb`. Check its licence and crash behaviour before adopting it.
+**`LogBackend` stays and is repaired** (owner's decision, 2026-12-23, confirming the one of 2026-07-18). The final review had said to replace it with `redb`, without naming the July decision and without measuring. Compared since on one laptop, 600,000 records:
+
+| | `LogBackend` | `redb` 5.0.1 |
+|---|---|---|
+| Save 2,000 changes, forced to disk | 12 ms | 198 ms |
+| Load all records | 2.6 s | 21 s |
+| Read one record | 1.8 µs | 5.2 µs |
+| Memory for keys | about 118 bytes each | almost none |
+| Read one partition | 974 ms | 0.01 ms |
+
+AEVOR writes far more than anything else, so the log is the right kind of store. What it lacked can be added: damage stops the start, a failed write leaves nothing behind, one process per folder (R-91, R-92); keys grouped by partition, rewriting in the background (step 2).
+
+☐ **Open question (O-12): keys out of memory.** Every key is held in memory, about 12 GB for 100 million records, and opening takes longer as the file grows. Not a problem at launch; to be answered before the chain gets that large.
+
 
 ---
 
@@ -573,7 +585,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-4 Votes | Checkpoints, by stake, about every 10 seconds (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
-| F-7 Root and storage | One root per checkpoint, over everything; proven store (§4) | Root per lane: 89% of a node's time |
+| F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
 | F-8 Privacy | Refuse what is not enforced; Private first (§6) | Offering levels in name only |
 | F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
 | F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
@@ -597,6 +609,17 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-9 | Keys of private objects | Split among 16 enclaves on two platforms (§6) |
 | O-10 | Governance | Table in §7 |
 | O-11 | Quantum computers | Checkpoint votes signed twice (§1.8). Vendors' signatures stay outside our control |
+| O-12 | Keys of the log out of memory | ☐ Open, found later (§4.2) |
+
+### 9.2 Where this review overruled an earlier decision without saying so
+Found 2026-12-23. The earlier text is to be weighed against this one **before** the step that builds or removes the part; until then neither is settled.
+
+| | Earlier | Here | Before |
+|---|---|---|---|
+| Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
+| State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree, never measured (§4.1) | ☐ Step 2: measure all three on checkpoint-sized batches |
+| `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☐ Step 0c: compare module by module |
+| `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7). R-74 names real faults, but the earlier plan is not answered here | ☐ Step 0c: compare module by module |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.

@@ -1,4 +1,4 @@
-//! Storage backend abstraction: RocksDB and in-memory implementations.
+//! Storage backends: a durable log file, and memory for tests.
 
 use serde::{Deserialize, Serialize};
 use aevor_core::storage::{StorageKey, StorageValue};
@@ -101,50 +101,109 @@ pub trait StorageBackend: Send + Sync {
 /// - **Reads** are an in-memory index lookup (`key → (offset, len)`) plus one
 ///   positioned read of the value from disk (lock-free `read_at` on Unix), so
 ///   the value bytes never sit in RAM.
-/// - **Durability & crash recovery:** every write group is followed by a commit
-///   marker carrying a CRC over the group. On open, the log is replayed and
-///   truncated at the last valid committed marker, so a torn tail from a crash
-///   is discarded atomically (all-or-nothing per batch).
+/// - **Crash recovery:** every write is one group with a checksum. Groups that
+///   were being written when the machine stopped are cut off at the next start;
+///   each applies completely or not at all.
+/// - **Damage is never hidden:** a group that had already been forced to disk
+///   and is unreadable stops the start with an error (`29` §4.2), and every
+///   value is checked when it is read.
 /// - **Compaction** ([`compact`](LogBackend::compact)) rewrites the log with
 ///   only live values, off the write path.
 ///
-/// Record framing (little-endian):
-/// - data:   `[1][key_len:u32][key][val_len:u32][value]`
-/// - delete: `[2][key_len:u32][key]`
-/// - commit: `[3][crc32:u32]` — CRC over all record bytes since the previous commit
+/// Format (little-endian): the file starts with [`FILE_MARK`]. A group is
+/// `[GROUP_MARK][synced: u64][length: u64][crc of these and the position: u32]
+/// [records][crc of the records: u32]`, where `synced` is how much of the file
+/// was known to be on disk when the group was written. Records:
+/// - data:   `[1][key_len: u32][key][value_len: u32][value crc: u32][value]`
+/// - delete: `[2][key_len: u32][key]`
 pub struct LogBackend {
     path: std::path::PathBuf,
     writer: std::fs::File,
     reader: std::fs::File,
     index: std::collections::HashMap<Vec<u8>, ValueLoc>,
     write_offset: u64,
+    /// How much of the file is known to be on disk.
+    synced: u64,
+    /// Where the file ended after the last [`flush`](StorageBackend::flush).
+    marked: u64,
+    /// Set when the file may hold something this node did not intend. Nothing
+    /// more is written then.
+    broken: bool,
 }
 
 #[derive(Clone, Copy)]
 struct ValueLoc {
     offset: u64,
     len: u32,
+    crc: u32,
+}
+
+/// A group of records as it goes into the file.
+struct Group {
+    bytes: Vec<u8>,
+    /// Per key where its value lies, or that it was deleted.
+    changes: Vec<(Vec<u8>, Option<ValueLoc>)>,
 }
 
 const TAG_DATA: u8 = 1;
 const TAG_DELETE: u8 = 2;
-const TAG_COMMIT: u8 = 3;
+const FILE_MARK: &[u8; 8] = b"AEVORLG2";
+const GROUP_MARK: [u8; 4] = [0xAE, 0x47, 0x52, 0x50];
+const GROUP_HEAD: usize = 4 + 8 + 8 + 4;
+/// Live bytes per group when the log is rewritten.
+const COMPACT_GROUP_BYTES: usize = 4 * 1024 * 1024;
 
 fn backend_err(e: &std::io::Error) -> crate::StorageError {
     crate::StorageError::BackendError(e.to_string())
 }
 
-/// CRC-32/IEEE (pure Rust, no dependency) for detecting torn log records.
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut n = 0;
+    while n < 256 {
+        #[allow(clippy::cast_possible_truncation)] // below 256
+        let mut crc = n as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+            bit += 1;
         }
+        table[n] = crc;
+        n += 1;
     }
-    !crc
+    table
+};
+
+/// CRC-32/IEEE, to detect torn and damaged records.
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(u32::MAX, |crc, &b| (crc >> 8) ^ CRC_TABLE[(crc.to_le_bytes()[0] ^ b) as usize])
+}
+
+/// Checksum of a group's head. It covers the position, so that a value that
+/// happens to contain log bytes is never taken for a group.
+fn head_crc(at: u64, synced: u64, len: u64) -> u32 {
+    let mut head = [0u8; 24];
+    head[..8].copy_from_slice(&at.to_le_bytes());
+    head[8..16].copy_from_slice(&synced.to_le_bytes());
+    head[16..].copy_from_slice(&len.to_le_bytes());
+    crc32(&head)
+}
+
+fn length_of(bytes: &[u8]) -> StorageResult<u32> {
+    u32::try_from(bytes.len()).map_err(|_| crate::StorageError::BackendError("record too large".into()))
+}
+
+/// Force the entries of a folder to disk, so that a new or renamed file is
+/// still there after a power cut.
+fn sync_folder_of(path: &std::path::Path) -> StorageResult<()> {
+    #[cfg(unix)]
+    {
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        std::fs::File::open(folder).and_then(|f| f.sync_all()).map_err(|e| backend_err(&e))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 fn take_u32(bytes: &[u8], i: &mut usize) -> Option<u32> {
@@ -156,19 +215,19 @@ fn take_u32(bytes: &[u8], i: &mut usize) -> Option<u32> {
 }
 
 fn take_slice<'a>(bytes: &'a [u8], i: &mut usize, len: usize) -> Option<&'a [u8]> {
-    let slice = bytes.get(*i..*i + len)?;
+    let slice = bytes.get(*i..i.checked_add(len)?)?;
     *i += len;
     Some(slice)
 }
 
-/// Read `len` bytes at `offset` without disturbing any cursor. Lock-free on Unix
-/// (`read_at`); portable elsewhere via a cloned handle.
-fn read_value_at(reader: &std::fs::File, offset: u64, len: usize) -> StorageResult<Vec<u8>> {
+/// Read exactly `len` bytes at `offset` without disturbing any cursor.
+/// Lock-free on Unix; portable elsewhere via a cloned handle.
+fn read_at(reader: &std::fs::File, offset: u64, len: usize) -> StorageResult<Vec<u8>> {
     let mut buf = vec![0u8; len];
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileExt;
-        reader.read_at(&mut buf, offset).map_err(|e| backend_err(&e))?;
+        reader.read_exact_at(&mut buf, offset).map_err(|e| backend_err(&e))?;
     }
     #[cfg(not(unix))]
     {
@@ -180,159 +239,219 @@ fn read_value_at(reader: &std::fs::File, offset: u64, len: usize) -> StorageResu
     Ok(buf)
 }
 
+fn read_value(reader: &std::fs::File, loc: ValueLoc) -> StorageResult<Vec<u8>> {
+    let value = read_at(reader, loc.offset, loc.len as usize)?;
+    if crc32(&value) != loc.crc {
+        return Err(crate::StorageError::BackendError(format!("damaged value at byte {} of the log", loc.offset)));
+    }
+    Ok(value)
+}
+
+impl Group {
+    /// Build the group that starts at byte `at` of the file.
+    fn new<'a>(at: u64, synced: u64, ops: impl Iterator<Item = (&'a [u8], Option<&'a [u8]>)>) -> StorageResult<Self> {
+        let mut bytes = vec![0u8; GROUP_HEAD];
+        let mut changes = Vec::new();
+        for (key, value) in ops {
+            bytes.push(if value.is_some() { TAG_DATA } else { TAG_DELETE });
+            bytes.extend_from_slice(&length_of(key)?.to_le_bytes());
+            bytes.extend_from_slice(key);
+            let loc = if let Some(value) = value {
+                let (len, crc) = (length_of(value)?, crc32(value));
+                bytes.extend_from_slice(&len.to_le_bytes());
+                bytes.extend_from_slice(&crc.to_le_bytes());
+                let offset = at + bytes.len() as u64;
+                bytes.extend_from_slice(value);
+                Some(ValueLoc { offset, len, crc })
+            } else {
+                None
+            };
+            changes.push((key.to_vec(), loc));
+        }
+        let len = (bytes.len() - GROUP_HEAD) as u64;
+        bytes[..4].copy_from_slice(&GROUP_MARK);
+        bytes[4..12].copy_from_slice(&synced.to_le_bytes());
+        bytes[12..20].copy_from_slice(&len.to_le_bytes());
+        bytes[20..24].copy_from_slice(&head_crc(at, synced, len).to_le_bytes());
+        let crc = crc32(&bytes[GROUP_HEAD..]);
+        bytes.extend_from_slice(&crc.to_le_bytes());
+        Ok(Self { bytes, changes })
+    }
+
+    /// The group at byte `at`, and how much of the file was on disk when it was
+    /// written. `None` if there is no complete, undamaged one.
+    fn read(file: &std::fs::File, at: u64, end: u64) -> StorageResult<Option<(Self, u64)>> {
+        let room = end.saturating_sub(at);
+        if room < (GROUP_HEAD + 4) as u64 {
+            return Ok(None);
+        }
+        let head = read_at(file, at, GROUP_HEAD)?;
+        let number = |from: usize| {
+            let mut n = [0u8; 8];
+            n.copy_from_slice(&head[from..from + 8]);
+            u64::from_le_bytes(n)
+        };
+        let (synced, len) = (number(4), number(12));
+        let mut i = 20;
+        let good = head[..4] == GROUP_MARK
+            && take_u32(&head, &mut i) == Some(head_crc(at, synced, len))
+            && len <= room - (GROUP_HEAD + 4) as u64;
+        let Some(len) = usize::try_from(len).ok().filter(|_| good) else { return Ok(None) };
+        let mut bytes = head;
+        bytes.extend(read_at(file, at + GROUP_HEAD as u64, len + 4)?);
+        let body = GROUP_HEAD + len;
+        let mut i = body;
+        if take_u32(&bytes, &mut i) != Some(crc32(&bytes[GROUP_HEAD..body])) {
+            return Ok(None);
+        }
+        let mut changes = Vec::new();
+        let mut i = GROUP_HEAD;
+        while i < body {
+            let Some(change) = Self::record(&bytes[..body], &mut i, at) else { return Ok(None) };
+            changes.push(change);
+        }
+        Ok(Some((Self { bytes, changes }, synced)))
+    }
+
+    fn record(bytes: &[u8], i: &mut usize, at: u64) -> Option<(Vec<u8>, Option<ValueLoc>)> {
+        let tag = *bytes.get(*i)?;
+        *i += 1;
+        let key_len = take_u32(bytes, i)?;
+        let key = take_slice(bytes, i, key_len as usize)?.to_vec();
+        match tag {
+            TAG_DATA => {
+                let (len, crc) = (take_u32(bytes, i)?, take_u32(bytes, i)?);
+                let offset = at + *i as u64;
+                take_slice(bytes, i, len as usize)?;
+                Some((key, Some(ValueLoc { offset, len, crc })))
+            }
+            TAG_DELETE => Some((key, None)),
+            _ => None,
+        }
+    }
+}
+
 impl LogBackend {
-    /// Open (or create) a log-backed database at the path in `config`, replaying
-    /// and repairing (truncating any torn tail) the existing log.
+    /// Open (or create) a log-backed database at the path in `config`.
+    /// Whatever was still being written when the machine stopped is cut off.
     ///
     /// # Errors
-    /// Returns a backend error if the path cannot be created or the log cannot
-    /// be read/opened.
+    /// The file cannot be created or read, it was written by an older version,
+    /// or data that had been saved is damaged. In the last two cases the file
+    /// is left as it is.
     #[allow(clippy::needless_pass_by_value)] // a constructor taking owned config is idiomatic
     pub fn open(config: BackendConfig) -> StorageResult<Self> {
+        use std::io::Write;
         let path = config.path.clone();
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent).map_err(|e| backend_err(&e))?;
             }
         }
-
-        let mut index = std::collections::HashMap::new();
-        let mut committed_len = 0u64;
-        if path.exists() {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            std::fs::File::open(&path)
-                .map_err(|e| backend_err(&e))?
-                .read_to_end(&mut bytes)
-                .map_err(|e| backend_err(&e))?;
-            committed_len = Self::replay(&bytes, &mut index);
-            // Discard any torn/uncommitted tail so future appends stay clean.
-            if committed_len < bytes.len() as u64 {
-                let f = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&path)
-                    .map_err(|e| backend_err(&e))?;
-                f.set_len(committed_len).map_err(|e| backend_err(&e))?;
-            }
-        }
-
-        let writer = std::fs::OpenOptions::new()
+        let mut writer = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|e| backend_err(&e))?;
         let reader = std::fs::File::open(&path).map_err(|e| backend_err(&e))?;
-        Ok(Self {
-            path,
-            writer,
-            reader,
-            index,
-            write_offset: committed_len,
-        })
-    }
+        let end = reader.metadata().map_err(|e| backend_err(&e))?.len();
 
-    /// Replay the log, applying only fully-committed batches; returns the byte
-    /// length of the valid committed prefix.
-    fn replay(bytes: &[u8], index: &mut std::collections::HashMap<Vec<u8>, ValueLoc>) -> u64 {
-        let mut i = 0usize;
-        let mut committed_end = 0usize;
-        let mut batch: Vec<(Vec<u8>, Option<ValueLoc>)> = Vec::new();
-        let mut batch_start = 0usize;
-
-        loop {
-            let rec_start = i;
-            let Some(&tag) = bytes.get(i) else { break };
-            i += 1;
-            match tag {
-                TAG_DATA => {
-                    let Some(klen) = take_u32(bytes, &mut i) else { break };
-                    let Some(key) = take_slice(bytes, &mut i, klen as usize) else { break };
-                    let Some(vlen) = take_u32(bytes, &mut i) else { break };
-                    let value_offset = i as u64;
-                    if take_slice(bytes, &mut i, vlen as usize).is_none() {
-                        break;
-                    }
-                    batch.push((
-                        key.to_vec(),
-                        Some(ValueLoc { offset: value_offset, len: vlen }),
-                    ));
-                }
-                TAG_DELETE => {
-                    let Some(klen) = take_u32(bytes, &mut i) else { break };
-                    let Some(key) = take_slice(bytes, &mut i, klen as usize) else { break };
-                    batch.push((key.to_vec(), None));
-                }
-                TAG_COMMIT => {
-                    let Some(crc) = take_u32(bytes, &mut i) else { break };
-                    let group = &bytes[batch_start..rec_start];
-                    if crc32(group) != crc {
-                        break; // corrupt group → stop; prefix up to here is valid
-                    }
-                    for (k, loc) in batch.drain(..) {
-                        match loc {
-                            Some(l) => {
-                                index.insert(k, l);
-                            }
-                            None => {
-                                index.remove(&k);
-                            }
-                        }
-                    }
-                    committed_end = i;
-                    batch_start = i;
-                }
-                _ => break,
-            }
+        let mark = FILE_MARK.len() as u64;
+        let found = read_at(&reader, 0, usize::try_from(end.min(mark)).unwrap_or(0))?;
+        let mut index = std::collections::HashMap::new();
+        let good = if found == FILE_MARK {
+            Self::replay(&reader, end, &mut index)?
+        } else if FILE_MARK.starts_with(&found) {
+            // New, or stopped while being created.
+            writer.set_len(0).map_err(|e| backend_err(&e))?;
+            writer.write_all(FILE_MARK).map_err(|e| backend_err(&e))?;
+            mark
+        } else {
+            return Err(crate::StorageError::BackendError(format!(
+                "{} is not a log of this version; it was not changed",
+                path.display()
+            )));
+        };
+        if good < end {
+            writer.set_len(good).map_err(|e| backend_err(&e))?;
         }
-        committed_end as u64
+        writer.sync_all().map_err(|e| backend_err(&e))?;
+        sync_folder_of(&path)?;
+        Ok(Self { path, writer, reader, index, write_offset: good, synced: good, marked: good, broken: false })
     }
 
-    /// Append a batch of operations as one atomically-committed group.
+    /// Read all groups in order into `index`, one at a time. Returns where the
+    /// good part ends.
+    fn replay(
+        file: &std::fs::File,
+        end: u64,
+        index: &mut std::collections::HashMap<Vec<u8>, ValueLoc>,
+    ) -> StorageResult<u64> {
+        let mut at = FILE_MARK.len() as u64;
+        while at < end {
+            let Some((group, _)) = Group::read(file, at, end)? else {
+                if Self::was_saved(file, at, end)? {
+                    return Err(crate::StorageError::BackendError(format!(
+                        "the log is damaged at byte {at}, in data that was already saved; nothing was changed. \
+                         Restore the file or rebuild this node's state from the network"
+                    )));
+                }
+                return Ok(at);
+            };
+            at += group.bytes.len() as u64;
+            Self::remember(index, group.changes);
+        }
+        Ok(at)
+    }
+
+    /// Whether an unreadable place at `at` had been forced to disk before: some
+    /// later group says so. Without one, it was still being written.
+    fn was_saved(file: &std::fs::File, at: u64, end: u64) -> StorageResult<bool> {
+        const STEP: usize = 1 << 20;
+        let mut from = at + 1;
+        while from < end {
+            let len = usize::try_from(end - from).unwrap_or(STEP).min(STEP);
+            let part = read_at(file, from, len)?;
+            for (i, window) in part.windows(GROUP_MARK.len()).enumerate() {
+                if *window == GROUP_MARK
+                    && Group::read(file, from + i as u64, end)?.is_some_and(|(_, synced)| synced > at)
+                {
+                    return Ok(true);
+                }
+            }
+            if len < STEP {
+                break;
+            }
+            // Overlap, for a mark that lies across two parts.
+            from += (len - GROUP_MARK.len() + 1) as u64;
+        }
+        Ok(false)
+    }
+
+    fn remember(index: &mut std::collections::HashMap<Vec<u8>, ValueLoc>, changes: Vec<(Vec<u8>, Option<ValueLoc>)>) {
+        for (key, loc) in changes {
+            match loc {
+                Some(loc) => index.insert(key, loc),
+                None => index.remove(&key),
+            };
+        }
+    }
+
+    /// Append a batch of operations as one group. If that fails part way, the
+    /// file is put back to where it was.
     fn append_batch(&mut self, ops: &[(Vec<u8>, Option<Vec<u8>>)]) -> StorageResult<()> {
         use std::io::Write;
-        let base = self.write_offset;
-        let mut buf: Vec<u8> = Vec::new();
-        let mut locs: Vec<(Vec<u8>, Option<ValueLoc>)> = Vec::new();
-
-        for (key, val) in ops {
-            let klen = u32::try_from(key.len())
-                .map_err(|_| crate::StorageError::BackendError("key too large".into()))?;
-            if let Some(v) = val {
-                let vlen = u32::try_from(v.len())
-                    .map_err(|_| crate::StorageError::BackendError("value too large".into()))?;
-                buf.push(TAG_DATA);
-                buf.extend_from_slice(&klen.to_le_bytes());
-                buf.extend_from_slice(key);
-                buf.extend_from_slice(&vlen.to_le_bytes());
-                let value_offset = base + buf.len() as u64;
-                buf.extend_from_slice(v);
-                locs.push((key.clone(), Some(ValueLoc { offset: value_offset, len: vlen })));
-            } else {
-                buf.push(TAG_DELETE);
-                buf.extend_from_slice(&klen.to_le_bytes());
-                buf.extend_from_slice(key);
-                locs.push((key.clone(), None));
-            }
+        if self.broken {
+            return Err(crate::StorageError::BackendError("an earlier write failed; the node must restart".into()));
         }
-
-        // Commit marker: CRC over the group's record bytes.
-        let crc = crc32(&buf);
-        buf.push(TAG_COMMIT);
-        buf.extend_from_slice(&crc.to_le_bytes());
-
-        self.writer.write_all(&buf).map_err(|e| backend_err(&e))?;
-        self.write_offset += buf.len() as u64;
-
-        for (k, loc) in locs {
-            match loc {
-                Some(l) => {
-                    self.index.insert(k, l);
-                }
-                None => {
-                    self.index.remove(&k);
-                }
-            }
+        let group =
+            Group::new(self.write_offset, self.synced, ops.iter().map(|(k, v)| (k.as_slice(), v.as_deref())))?;
+        if let Err(e) = self.writer.write_all(&group.bytes) {
+            self.broken = self.writer.set_len(self.write_offset).is_err();
+            return Err(backend_err(&e));
         }
+        self.write_offset += group.bytes.len() as u64;
+        Self::remember(&mut self.index, group.changes);
         Ok(())
     }
 
@@ -351,43 +470,38 @@ impl LogBackend {
     }
 
     /// Rewrite the log with only live values, reclaiming space from overwrites
-    /// and tombstones. Off the write path.
+    /// and tombstones. Off the write path. The old file stays in use until the
+    /// new one is complete and on disk.
     ///
     /// # Errors
-    /// Returns a backend error if the temporary log cannot be written, the
-    /// rename fails, or the reopen fails.
+    /// Returns a backend error if a live value cannot be read, or the new file
+    /// cannot be written, renamed or opened.
     pub fn compact(&mut self) -> StorageResult<()> {
         use std::io::Write;
-        // Read all live values (from disk) into a single fresh batch.
-        let mut buf: Vec<u8> = Vec::new();
-        for (k, loc) in &self.index {
-            let v = read_value_at(&self.reader, loc.offset, loc.len as usize)?;
-            let klen = u32::try_from(k.len())
-                .map_err(|_| crate::StorageError::BackendError("key too large".into()))?;
-            buf.push(TAG_DATA);
-            buf.extend_from_slice(&klen.to_le_bytes());
-            buf.extend_from_slice(k);
-            buf.extend_from_slice(&loc.len.to_le_bytes());
-            buf.extend_from_slice(&v);
-        }
-        let crc = crc32(&buf);
-        buf.push(TAG_COMMIT);
-        buf.extend_from_slice(&crc.to_le_bytes());
-
         let tmp = self.path.with_extension("compact");
         {
-            let mut f = std::fs::File::create(&tmp).map_err(|e| backend_err(&e))?;
-            f.write_all(&buf).map_err(|e| backend_err(&e))?;
-            f.sync_all().map_err(|e| backend_err(&e))?;
+            let mut file = std::fs::File::create(&tmp).map_err(|e| backend_err(&e))?;
+            file.write_all(FILE_MARK).map_err(|e| backend_err(&e))?;
+            let mut at = FILE_MARK.len() as u64;
+            let mut live = self.index.iter().peekable();
+            while live.peek().is_some() {
+                let (mut part, mut bytes) = (Vec::new(), 0);
+                while let Some((key, loc)) = live.next_if(|_| bytes < COMPACT_GROUP_BYTES) {
+                    let value = read_value(&self.reader, *loc)?;
+                    bytes += key.len() + value.len();
+                    part.push((key.as_slice(), value));
+                }
+                let group = Group::new(at, 0, part.iter().map(|(k, v)| (*k, Some(v.as_slice()))))?;
+                file.write_all(&group.bytes).map_err(|e| backend_err(&e))?;
+                at += group.bytes.len() as u64;
+            }
+            file.sync_all().map_err(|e| backend_err(&e))?;
         }
         std::fs::rename(&tmp, &self.path).map_err(|e| backend_err(&e))?;
-
-        // Reopen to rebuild the offset index against the compacted file.
-        let reopened = Self::open(BackendConfig {
-            path: self.path.clone(),
-            ..BackendConfig::default()
-        })?;
-        *self = reopened;
+        // From here on this handle still writes to the old, removed file.
+        self.broken = true;
+        sync_folder_of(&self.path)?;
+        *self = Self::open(BackendConfig { path: self.path.clone(), ..BackendConfig::default() })?;
         Ok(())
     }
 
@@ -407,11 +521,7 @@ impl LogBackend {
 impl StorageBackend for LogBackend {
     fn get(&self, key: &StorageKey) -> StorageResult<Option<StorageValue>> {
         match self.index.get(key.as_bytes()) {
-            Some(loc) => Ok(Some(StorageValue(read_value_at(
-                &self.reader,
-                loc.offset,
-                loc.len as usize,
-            )?))),
+            Some(loc) => Ok(Some(StorageValue(read_value(&self.reader, *loc)?))),
             None => Ok(None),
         }
     }
@@ -425,13 +535,27 @@ impl StorageBackend for LogBackend {
     }
 
     fn flush(&mut self) -> StorageResult<()> {
-        self.writer.sync_all().map_err(|e| backend_err(&e))
+        if self.marked == self.write_offset {
+            return Ok(());
+        }
+        if let Err(e) = self.writer.sync_all() {
+            // The system may have dropped what it could not write, and would
+            // report success the next time.
+            self.broken = true;
+            return Err(backend_err(&e));
+        }
+        self.synced = self.write_offset;
+        // An empty group that says so. Without it, damage to the last save
+        // before a stop would look like an unfinished write.
+        self.append_batch(&[])?;
+        self.marked = self.write_offset;
+        Ok(())
     }
 
     fn scan(&self) -> StorageResult<Vec<(StorageKey, StorageValue)>> {
         let mut out = Vec::with_capacity(self.index.len());
         for (key, loc) in &self.index {
-            let value = read_value_at(&self.reader, loc.offset, loc.len as usize)?;
+            let value = read_value(&self.reader, *loc)?;
             out.push((StorageKey::from_bytes(key.clone()), StorageValue(value)));
         }
         Ok(out)
@@ -591,7 +715,7 @@ mod tests {
         {
             use std::io::Write;
             let mut f = std::fs::OpenOptions::new().append(true).open(&cfg.path).unwrap();
-            f.write_all(&[TAG_DATA, 9, 9, 9, 9]).unwrap(); // truncated/garbage record
+            f.write_all(&[GROUP_MARK[0], 9, 9, 9, 9]).unwrap(); // truncated/garbage group
         }
         // Reopen must discard the torn tail and keep the committed value.
         let b = LogBackend::open(cfg.clone()).unwrap();
@@ -615,6 +739,153 @@ mod tests {
         assert_eq!(b.get(&key(0)).unwrap().unwrap().as_bytes(), &vec![0xEE; 50][..]);
         assert!(b.get(&key(5)).unwrap().is_none());
         assert_eq!(b.get(&key(9)).unwrap().unwrap().as_bytes(), &vec![9u8; 100][..]);
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    /// Three saves, each forced to disk. Where the first begins, and where
+    /// each ends in the file.
+    fn three_saves(cfg: &BackendConfig) -> [u64; 4] {
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        let mut at = [b.write_offset; 4];
+        for n in 0..3u8 {
+            b.put(key(n), StorageValue(vec![n; 50])).unwrap();
+            at[usize::from(n) + 1] = b.write_offset;
+            b.flush().unwrap();
+        }
+        at
+    }
+
+    fn damage(path: &std::path::Path, at: u64) {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[usize::try_from(at).unwrap()] ^= 0xFF;
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn damage_to_saved_data_stops_the_start_and_deletes_nothing() {
+        let cfg = temp_cfg("damaged");
+        let at = three_saves(&cfg);
+        let original = std::fs::read(&cfg.path).unwrap();
+        // Any byte, up to the end of the very last save.
+        for byte in at[0]..at[3] {
+            std::fs::write(&cfg.path, &original).unwrap();
+            damage(&cfg.path, byte);
+            let error = LogBackend::open(cfg.clone()).err().unwrap_or_else(|| panic!("byte {byte} went unnoticed"));
+            assert!(error.to_string().contains("damaged"), "{error}");
+            assert_eq!(std::fs::metadata(&cfg.path).unwrap().len(), original.len() as u64);
+        }
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    #[test]
+    fn what_was_never_forced_to_disk_may_be_lost_in_any_order() {
+        // After a power cut a later write may be there while an earlier one is
+        // not. Neither was reported as saved, so the node starts without them.
+        let cfg = temp_cfg("unsynced");
+        let (saved, end);
+        {
+            let mut b = LogBackend::open(cfg.clone()).unwrap();
+            b.put(key(1), val(1)).unwrap();
+            b.flush().unwrap();
+            saved = b.write_offset;
+            b.flush().unwrap();
+            assert_eq!(b.write_offset, saved, "nothing new, nothing written");
+            b.put(key(2), val(2)).unwrap();
+            b.put(key(3), val(3)).unwrap();
+            end = b.write_offset;
+        }
+        damage(&cfg.path, saved + 30);
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        assert_eq!((b.entry_count(), b.write_offset), (1, saved));
+        assert!(saved < end);
+        // And it goes on from there.
+        b.put(key(4), val(4)).unwrap();
+        drop(b);
+        assert_eq!(LogBackend::open(cfg.clone()).unwrap().get(&key(4)).unwrap(), Some(val(4)));
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    #[test]
+    fn a_log_cut_at_any_byte_keeps_every_complete_save() {
+        let cfg = temp_cfg("cut");
+        let at = three_saves(&cfg);
+        let original = std::fs::read(&cfg.path).unwrap();
+        for len in 0..=original.len() {
+            std::fs::write(&cfg.path, &original[..len]).unwrap();
+            let complete = at[1..].iter().filter(|end| **end <= len as u64).count();
+            assert_eq!(LogBackend::open(cfg.clone()).unwrap().entry_count(), complete, "cut at {len}");
+        }
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    #[test]
+    fn a_value_damaged_while_running_is_an_error_not_an_answer() {
+        let cfg = temp_cfg("read");
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        b.put(key(1), StorageValue(vec![7; 50])).unwrap();
+        let offset = b.index[&vec![1]].offset;
+        {
+            use std::io::{Seek, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(&cfg.path).unwrap();
+            f.seek(std::io::SeekFrom::Start(offset + 10)).unwrap();
+            f.write_all(&[8]).unwrap();
+        }
+        assert!(b.get(&key(1)).is_err());
+        assert!(b.scan().is_err());
+        assert!(b.compact().is_err());
+        // Cut short: also an error, not zeros.
+        std::fs::OpenOptions::new().write(true).open(&cfg.path).unwrap().set_len(offset + 5).unwrap();
+        assert!(b.get(&key(1)).is_err());
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    /// `/dev/full` answers every write with "no space left on device".
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn after_a_failed_write_nothing_wrong_is_stored_or_read() {
+        let cfg = temp_cfg("full");
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        b.put(key(1), val(1)).unwrap();
+        let before = b.write_offset;
+        let file = std::mem::replace(&mut b.writer, std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap());
+        assert!(b.put(key(2), val(2)).is_err());
+        assert_eq!((b.write_offset, b.entry_count()), (before, 1));
+        assert_eq!(b.get(&key(1)).unwrap(), Some(val(1)));
+        // That file could not be put back either, so no more is written.
+        b.writer = file;
+        assert!(b.broken && b.put(key(3), val(3)).is_err());
+        drop(b);
+        assert_eq!(LogBackend::open(cfg.clone()).unwrap().entry_count(), 1);
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    #[test]
+    fn a_file_of_another_kind_is_refused_and_left_alone() {
+        let cfg = temp_cfg("other");
+        std::fs::write(&cfg.path, b"\x01\x01\0\0\0older log").unwrap();
+        assert!(LogBackend::open(cfg.clone()).is_err());
+        assert_eq!(std::fs::read(&cfg.path).unwrap(), b"\x01\x01\0\0\0older log");
+        let _ = std::fs::remove_file(&cfg.path);
+    }
+
+    #[test]
+    fn a_log_larger_than_one_group_is_rewritten_completely() {
+        let cfg = temp_cfg("compact-large");
+        let mut b = LogBackend::open(cfg.clone()).unwrap();
+        for round in 0..2u8 {
+            for n in 0..10u8 {
+                b.put(key(n), StorageValue(vec![n + round; 1 << 20])).unwrap();
+            }
+        }
+        let before = std::fs::metadata(&cfg.path).unwrap().len();
+        b.compact().unwrap();
+        assert!(std::fs::metadata(&cfg.path).unwrap().len() < before * 6 / 10);
+        // Writing goes on in the new file.
+        b.put(key(99), val(9)).unwrap();
+        drop(b);
+        let b = LogBackend::open(cfg.clone()).unwrap();
+        assert_eq!(b.entry_count(), 11);
+        assert!((0..10u8).all(|n| b.get(&key(n)).unwrap().unwrap().0 == vec![n + 1; 1 << 20]));
         let _ = std::fs::remove_file(&cfg.path);
     }
 

@@ -243,6 +243,17 @@ impl ObjectStore {
         self.write(meta_key(purpose), aevor_core::storage::StorageValue::from_bytes(data.to_vec()))
     }
 
+    /// Force everything written so far to disk. Does nothing during a trial.
+    ///
+    /// # Errors
+    /// Returns an error if the backend cannot.
+    pub fn flush(&mut self) -> StorageResult<()> {
+        if self.trial.is_some() {
+            return Ok(());
+        }
+        self.backend.flush()
+    }
+
     /// Read an engine-metadata blob written via [`Self::put_meta`].
     ///
     /// # Errors
