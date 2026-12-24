@@ -13,7 +13,6 @@ Searched 2026-12-23: all 628 posts of the Sui and Mysten Labs blogs (2022 to tod
 | **2025-04-17** | **AEVOR** (repository created 2025-04-17), `87d416a` | First commit |
 | 2025-04-20 | AEVOR whitepaper, `c2a5a30` | Privacy levels, private and hybrid contracts, selective disclosure, auditor access, time-based disclosure, permissioned and hybrid networks |
 | 2025-06-17 | AEVOR README, `3e1ec17` | "object-level privacy policies that allow individual blockchain objects to specify granular privacy requirements" |
-| 2025-06-29 | AEVOR whitepaper, `17eb21e` | Public and private pathways side by side |
 
 ## 2. Object-based privacy
 

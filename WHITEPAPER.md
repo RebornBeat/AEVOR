@@ -9,7 +9,7 @@
 > **How to read this document.** Sections 1 and 2 are written for everyone — investors, operators, and newcomers — and require no technical background. Sections 3 through 12 go progressively deeper into the technology, economics, and security for readers who want the full picture. Section 13 is a candid account of what is built today versus what is on the roadmap. A plain-language glossary is included as Appendix B.
 
 > **What is not true yet** (review of 2026-12-23; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
-> privacy is **not** built: only Public objects are accepted, and public and private pathways do not exist yet; no lane has run on real TEE hardware; validators still vote on every round, so lanes do not yet run independently; validators are not paid; contracts cannot hold money;
+> privacy is **not** built: only Public objects are accepted; no lane has run on real TEE hardware; validators still vote on every round, so lanes do not yet run independently; validators are not paid; contracts cannot hold money;
 > accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler. Two transactions that touch the same object run one after the other; they are not rejected, as some passages say. No speed figure has been measured on a network.
 
 ---
@@ -194,8 +194,6 @@ As of this writing, the Execution DAG's structure, commitment scheme, and attest
 On AEVOR, the unit of state is the **object** — a token balance, a contract's data, an NFT, a record. Privacy is a property of each object, decided by its owner and enforced by the system. This is the key design decision: privacy is not a separate side-chain or an afterthought bolted onto transparent state. It lives in the core data model. Every object carries a privacy level, and the execution and hardware layers enforce whatever that level requires.
 
 Because the choice is per-object, a single application — even a single transaction — can mix public and private data freely. A trade can reveal that it happened and settle publicly while keeping the price confidential. This is **Mixed Privacy**, and it is what makes AEVOR usable for real business rather than only for fully-public applications.
-
-Public and private work run side by side. Every lane has a public and a private pathway: public transactions run directly, private ones with the extra steps that confidentiality needs, and the two meet only when a transaction uses both. Public work does not wait for private work.
 
 ### 5.2 The five levels
 

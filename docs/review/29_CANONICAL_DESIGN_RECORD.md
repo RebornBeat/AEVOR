@@ -518,7 +518,7 @@ old key gains nothing.
 ---
 
 ## 6. Privacy
-**Canonical (original design, restored and reviewed 2026-12-23).** Sources: `WHITEPAPER` §5, guides 02.06 and 02.06b, the whitepapers of April and June 2025, `LAUNCH_GUIDE` 1.1. What the review added is marked **+**.
+**Privacy per object with levels: in the whitepaper since April 2025.** The table of five levels follows `WHITEPAPER` §5 and guides 02.06 and 02.06b. What is marked **+**, and how keys are kept (§6.3), was added by a model (Claude Opus 5.6) on 2026-12-23. ☐ **The owner has not confirmed those parts; build none of them before that.**
 
 ### 6.1 What it is
 Privacy belongs to each **object** and to each **transaction**: what a transaction carries and what a dapp stores. The owner chooses. One transaction may use objects of several levels.
@@ -535,17 +535,8 @@ Privacy belongs to each **object** and to each **transaction**: what a transacti
 **A subnet** may demand a lowest level. **A level that cannot be kept leads to refusal,** never to silent publication.
 **Two kinds of joint computing:** secret-shared objects, built in; and computing that an application defines itself, with its own participants.
 
-### 6.2 Public and private work side by side
-Every lane has **two pathways**, a public and a private one, which run at the same time inside the same enclave. There are no private lanes or private validators: a transaction that needs both levels would then always have to cross lanes.
-
-| Transaction touches | Pathway |
-|---|---|
-| Only public objects | Public: runs directly |
-| Anything above Public | Private: decrypt, check who may read, run, encrypt again |
-| Both (hybrid) | Private. It meets the public pathway only at the public objects it shares with other transactions, in the lane's order |
-
-Public work is faster because it skips those extra steps, not because it avoids the TEE: all lanes run in the TEE (§1.6).
-**+ A lane never waits for private work.** What is unfinished when the lane is closed is left out and goes into a later one. Otherwise one long private transaction would hold up every public one. Nothing signed is undone (§1.11).
+### 6.2 The object decides, not the lane
+A transaction follows the levels of the objects it uses, whichever lane it is in. For each object above Public: decrypt, check who may read, run, encrypt again. There are no private lanes and no separate pathways (owner, 2026-12-23: "it was never my original idea").
 
 ### 6.3 How it is kept
 Five levels for the user need only **three mechanisms**:
@@ -569,7 +560,6 @@ Five levels for the user need only **three mechanisms**:
 | Part | Verdict |
 |---|---|
 | Five levels | **Right.** Each answers a different question, and they share three mechanisms |
-| Two pathways | **Right.** One queue of work each, over the ordering a lane needs anyway |
 | Secret-shared objects | **Right, but last.** First version: sums and joint approval. Computing without limits among several parties is a research subject; it is not promised for a date |
 | Prices 1, 2, 4, 8, 16 | Starting values. `00_CODEBASE_OVERVIEW` says TEE work costs 1.1 to 1.3 times as much, so they may be too high. To be measured at step 11 |
 | **The code** | **Too much.** `core::privacy` has about 25 types, and the same ideas exist again in `vm::privacy`, `execution::privacy_boundaries`, `storage::encrypted`, `network::privacy`. None protects anything. One implementation is needed (R-127) |
@@ -577,7 +567,7 @@ Five levels for the user need only **three mechanisms**:
 
 ### 6.5 When
 A level is offered once its mechanism works; until then it is refused (`90e201e`). That is a guard, not the design.
-Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can move keys (step 6), balances per asset (step 8). So: **step 8b** pathways, Private, Protected, hybrid contracts, and Confidential with its contents protected; **step 13** disguised use and secret-shared objects.
+Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can move keys (step 6), balances per asset (step 8). So: **step 8b** Private, Protected, hybrid contracts, and Confidential with its contents protected; **step 13** disguised use and secret-shared objects.
 
 ---
 
@@ -639,7 +629,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
-| F-8 Privacy | The original five levels, mixed freely, public and private pathways in every lane; refused until enforced (§6) | Offering levels in name only. Private lanes or validators: mixed transactions would always cross lanes |
+| F-8 Privacy | Five levels, set per object and mixed freely; refused until enforced (§6) | Offering levels in name only. Private lanes or pathways: the object decides |
 | F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
 | F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
@@ -673,7 +663,7 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
 | State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree (§4.1) | ☑ Settled: measured, the new tree is faster than both |
 | `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☑ Settled: the code goes, four protections it only named are kept as R-128 |
-| Privacy | Five levels per object and per transaction, mixed; public and private pathways side by side; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b, whitepaper of June 2025) | Changed what three levels mean, left out mixing, pathways and prices, and put it last (§6) | ☑ Settled: the original, with the gaps closed (§6) |
+| Privacy | Five levels per object and per transaction, mixed; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b) | Changed what three levels mean, left out mixing and prices, and put it last (§6) | ☑ Levels and mixing restored; ☐ the additions marked + wait for the owner (§6) |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 10 seconds, 5%, 90/10, four years. They are to be
