@@ -692,22 +692,26 @@ impl NodeEngine {
         }
     }
 
-    /// Make the oldest open checkpoint final. `decision` and the signatures are those known by
-    /// now, which may be more than when it was opened.
+    /// Make the oldest open checkpoints final, as many as there are `decisions`: each with the
+    /// signatures known by now, which may be more than when it was opened. All of them are
+    /// written together.
     ///
     /// # Errors
-    /// The disk refuses. It is still open then.
-    pub fn close_oldest(&mut self, decision: &[u8], signatures: &[([u8; 32], Vec<u8>)]) -> NodeResult<()> {
+    /// The disk refuses. They are still open then.
+    pub fn close_oldest(&mut self, decisions: &[(Vec<u8>, Vec<([u8; 32], Vec<u8>)>)]) -> NodeResult<()> {
         let states: Vec<&SignedState> = self.signed_states().collect();
-        let Some(open) = self.open.first() else { return Ok(()) };
-        let height = states[usize::from(open.before.is_some())].root.height;
-        let mut more = vec![(Self::round_purpose(height), decision.to_vec(), false)];
-        if let Some((number, handover)) = &open.handover {
-            let mut handover = handover.clone();
-            handover.answer.root.signatures = signatures.to_vec();
-            more.push((handover_record(*number), bincode::serialize(&(height, handover)).map_err(failed)?, true));
+        let first = usize::from(self.open.first().is_some_and(|open| open.before.is_some()));
+        let mut more = Vec::new();
+        for ((decision, signatures), (open, state)) in decisions.iter().zip(self.open.iter().zip(&states[first..])) {
+            let height = state.root.height;
+            more.push((Self::round_purpose(height), decision.clone(), false));
+            if let Some((number, handover)) = &open.handover {
+                let mut handover = handover.clone();
+                handover.answer.root.signatures.clone_from(signatures);
+                more.push((handover_record(*number), bincode::serialize(&(height, handover)).map_err(failed)?, true));
+            }
         }
-        self.write_oldest(&more)
+        self.write_oldest(decisions.len(), &more)
     }
 
     /// Undo the newest checkpoint that is not final. Lanes on top of it must have been taken

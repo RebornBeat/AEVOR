@@ -749,11 +749,11 @@ impl NodeEngine {
         self.write_parts()
     }
 
-    /// Put the oldest open checkpoint on disk; those on top of it, and lanes, stay as they are.
-    pub(super) fn write_oldest(&mut self, more: &[(Vec<u8>, Vec<u8>, bool)]) -> NodeResult<()> {
-        self.executor.commit_oldest(more).map_err(storage_failed)?;
-        self.open.remove(0);
-        self.units -= 1;
+    /// Put the `n` oldest open checkpoints on disk; those on top of it, and lanes, stay as they are.
+    pub(super) fn write_oldest(&mut self, n: usize, more: &[(Vec<u8>, Vec<u8>, bool)]) -> NodeResult<()> {
+        self.executor.commit_oldest(n, more).map_err(storage_failed)?;
+        self.open.drain(..n);
+        self.units -= u32::try_from(n).unwrap_or(self.units);
         let (done, events) = match (self.open.first(), &self.ahead) {
             (Some(open), _) => (open.start.mark, open.start.events),
             (None, Some(ahead)) => (ahead.start.mark, ahead.start.events),

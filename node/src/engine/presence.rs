@@ -72,7 +72,8 @@ impl NodeEngine {
         let height = self.chain.height;
         let mut out = Vec::new();
         // One that is noted already stays on the list until its removal is final.
-        let gone: std::collections::BTreeSet<[u8; 32]> = self.away().map(|seat| seat.key).collect();
+        let listed = |key: &[u8; 32]| self.chain.seats.now.iter().any(|seat| seat.key == *key);
+        let gone: std::collections::BTreeSet<[u8; 32]> = self.away().map(|seat| seat.key).filter(listed).collect();
         for seat in &self.chain.seats.now {
             if gone.contains(&seat.key) {
                 continue;

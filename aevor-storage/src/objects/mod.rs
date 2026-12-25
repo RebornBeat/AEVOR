@@ -336,22 +336,25 @@ impl ObjectStore {
         })
     }
 
-    /// Write the outermost unit to the backend while those within it stay under way.
+    /// Write the `n` outermost units to the backend, together, while those within them stay
+    /// under way.
     /// `more` is history that belongs to it as well.
     ///
     /// # Errors
     /// As [`Self::commit`].
-    pub fn commit_oldest(&mut self, more: &[(Vec<u8>, Vec<u8>, bool)]) -> StorageResult<()> {
-        if self.units.is_empty() {
+    pub fn commit_oldest(&mut self, n: usize, more: &[(Vec<u8>, Vec<u8>, bool)]) -> StorageResult<()> {
+        if n == 0 || self.units.len() < n {
             return Ok(());
         }
-        let mut changes = self.units.remove(0);
+        let before: Vec<Changes> = self.units.drain(..n).collect();
+        let mut changes = Changes::new();
+        before.iter().for_each(|unit| changes.extend(unit.iter().map(|(key, value)| (key.clone(), value.clone()))));
         for (purpose, data, permanent) in more {
             let domain = if *permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
             changes.insert(StorageKey::in_domain(domain, purpose).0, Some(aevor_core::storage::StorageValue::from_bytes(data.clone())));
         }
-        self.write_down(changes).map_err(|(changes, error)| {
-            self.units.insert(0, changes);
+        self.write_down(changes).map_err(|(_, error)| {
+            self.units.splice(..0, before);
             error
         })
     }
@@ -817,7 +820,7 @@ mod tests {
         store.begin();
         store.put(&of(1, 2)).unwrap();
         store.put(&of(2, 2)).unwrap();
-        store.commit_oldest(&[(b"first".to_vec(), vec![9], true)]).unwrap();
+        store.commit_oldest(1, &[(b"first".to_vec(), vec![9], true)]).unwrap();
         assert_eq!((data(&store, 1), data(&store, 2)), (Some(2), Some(2)), "the newer one still shows");
         store.take_back();
         assert_eq!((data(&store, 1), data(&store, 2)), (Some(1), None));
@@ -825,6 +828,16 @@ mod tests {
         let store = on_disk(&folder);
         assert_eq!((data(&store, 1), data(&store, 2)), (Some(1), None));
         assert_eq!(store.get_history(b"first", true).unwrap(), Some(vec![9]));
+        // Several together: the newest of them counts.
+        let mut store = store;
+        for n in 3..=5 {
+            store.begin();
+            store.put(&of(1, n)).unwrap();
+        }
+        store.commit_oldest(2, &[]).unwrap();
+        assert_eq!(data(&store, 1), Some(5));
+        store.take_back();
+        assert_eq!(data(&store, 1), Some(4));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

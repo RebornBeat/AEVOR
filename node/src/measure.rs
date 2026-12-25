@@ -21,7 +21,7 @@ use aevor_crypto::agility::{derive_address, sign_without_program, Signer};
 use aevor_crypto::signatures::Ed25519KeyPair;
 
 use crate::engine::NodeEngine;
-use crate::network::{RoundDriver, RoundTiming};
+use crate::network::{LaneDriver, RoundDriver, RoundTiming};
 
 const REPEATS: usize = 7;
 
@@ -146,31 +146,35 @@ fn the_steps_of_proof_of_uncorruption() {
     }
 }
 
-/// How long validators take that agree on every height, as today, against the work alone.
-/// They all share this machine, and messages take no time; between machines voting costs
-/// more, because it waits for several messages after each other. The load is five lanes for
-/// each validator, so that a pause before the first height does not decide the result.
+/// The same work three ways: with a vote on every height, as it was until December 2025; with
+/// lanes that wait for nobody and checkpoints; and by itself, with nobody asking whether the
+/// rest agrees. All validators share this machine and messages take no time. Between machines
+/// voting costs more, because it waits for several messages after each other.
 #[test]
 #[ignore = "a measurement; see the top of this file"]
 #[allow(clippy::cast_precision_loss)] // small numbers
-fn what_voting_on_every_height_adds() {
+fn voting_against_lanes_that_wait_for_nobody() {
     machine();
-    println!("A lane holds at most 4 MiB, so at one height a second no validator can do more than that, whatever its hardware.\n");
-    println!("| Validators | Transfers | Pause between heights | With voting | Per second | Heights | The work alone, without voting | Per second | Voting takes |");
-    println!("|---|---|---|---|---|---|---|---|---|");
-    let quick = RoundTiming { min_interval: Duration::ZERO, idle_interval: Duration::ZERO, ..RoundTiming::live(Duration::from_secs(1)) };
+    println!("| Validators | Transfers | Pause between heights | With voting | Lanes | The work alone | Lanes against voting | Heights with voting, with lanes |");
+    println!("|---|---|---|---|---|---|---|---|");
+    let quick = RoundTiming { min_interval: Duration::ZERO, idle_interval: Duration::from_millis(50), ..RoundTiming::live(Duration::from_secs(1)) };
     for validators in [1usize, 4, 7] {
         let accounts: Vec<_> = (0..per_lane() * validators).map(key).collect();
         let txs: Vec<_> = (1..=5).flat_map(|nonce| accounts.iter().map(move |account| transfer(account, nonce))).collect();
         let alone = without_voting(validators, &accounts, &txs);
+        let show = |took: f64| format!("{took:.0} ms, {:.0} a second", txs.len() as f64 / took * 1_000.0);
         for (pause, timing) in [("none", quick), ("1 s, as live", RoundTiming::live(Duration::from_secs(1)))] {
-            let (voting, heights) = with_voting(validators, &accounts, &txs, timing);
+            let (voting, voted) = network(validators, &accounts, &txs, |end, v| {
+                let mut driver = RoundDriver::new(end, key(usize::MAX - v), u32::try_from(v).unwrap(), None, timing);
+                Box::new(move |engine| drop(driver.tick(engine).unwrap()))
+            });
+            let (lanes, heights) = network(validators, &accounts, &txs, |end, v| {
+                let mut driver = LaneDriver::new(end, key(usize::MAX - v), u32::try_from(v).unwrap(), None, timing).unwrap();
+                Box::new(move |engine| drop(driver.tick(engine).unwrap()))
+            });
             println!(
-                "| {validators} | {} | {pause} | {voting:.0} ms | {:.0} | {heights} | {alone:.0} ms | {:.0} | {:.1} times as long |",
-                txs.len(),
-                txs.len() as f64 / voting * 1_000.0,
-                txs.len() as f64 / alone * 1_000.0,
-                voting / alone,
+                "| {validators} | {} | {pause} | {} | {} | {} | {:.1} times as fast | {voted}, {heights} |",
+                txs.len(), show(voting), show(lanes), show(alone), voting / lanes,
             );
         }
     }
@@ -232,9 +236,17 @@ fn without_voting(validators: usize, accounts: &[Ed25519KeyPair], txs: &[SignedT
     ms(at)
 }
 
-fn with_voting(validators: usize, accounts: &[Ed25519KeyPair], txs: &[SignedTransaction], timing: RoundTiming) -> (f64, u64) {
+type Tick = Box<dyn FnMut(&std::sync::RwLock<NodeEngine>)>;
+
+/// Run a network until every node has every payment. `driver` runs one validator.
+fn network(
+    validators: usize,
+    accounts: &[Ed25519KeyPair],
+    txs: &[SignedTransaction],
+    driver: impl Fn(aevor_network::gossip::LocalEndpoint, usize) -> Tick + Sync,
+) -> (f64, u64) {
     let network = aevor_network::gossip::LocalNetwork::new();
-    let engines: Vec<_> = seated("voting", validators, accounts).into_iter().map(std::sync::RwLock::new).collect();
+    let engines: Vec<_> = seated("network", validators, accounts).into_iter().map(std::sync::RwLock::new).collect();
     for engine in &engines {
         submit_all(&mut engine.write().unwrap(), txs);
     }
@@ -244,11 +256,11 @@ fn with_voting(validators: usize, accounts: &[Ed25519KeyPair], txs: &[SignedTran
     let mut took = 0.0;
     std::thread::scope(|scope| {
         for (v, (engine, end)) in engines.iter().zip(ends).enumerate() {
-            let done = &done;
+            let (done, driver) = (&done, &driver);
             scope.spawn(move || {
-                let mut driver = RoundDriver::new(end, key(usize::MAX - v), u32::try_from(v).unwrap(), None, timing);
+                let mut tick = driver(end, v);
                 while !done.load(Ordering::Relaxed) {
-                    driver.tick(engine).unwrap();
+                    tick(engine);
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });

@@ -1043,13 +1043,13 @@ impl<T: MessageTransport> LaneDriver<T> {
             .filter(|((_, id), _)| !self.bad.contains(id))
             .map(|((_, id), _)| *id)
             .collect();
-        let confirmed = here.iter().copied().find(|id| self.has_enough(height, id, &self.lists));
-        if let Some(id) = confirmed.filter(|id| self.checkpoints[&(height, *id)].base != self.base) {
-            tracing::warn!(height, checkpoint = %hex::encode(id), "most validators build on another state than this node's");
-            if self.open.is_empty() {
-                return Err(self.require_resync("this node's state is not the one the validators have confirmed"));
-            }
-            return Ok(None);
+        let on_mine = |id: &Hash| self.checkpoints[&(height, *id)].base == self.base;
+        let confirmed = here.iter().copied().find(|id| on_mine(id) && self.has_enough(height, id, &self.lists));
+        // With another state below something that is final here, one of the two is wrong. Which
+        // of several open branches to follow is decided in `go_on`.
+        let elsewhere = here.iter().any(|id| !on_mine(id) && self.has_enough(height, id, &self.lists));
+        if confirmed.is_none() && elsewhere && self.open.is_empty() {
+            return Err(self.require_resync("this node's state is not the one the validators have confirmed"));
         }
         let behind = self.seen_height > height;
         let patience = if behind { Duration::ZERO } else { self.timing.step };
@@ -1178,16 +1178,17 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     /// Make the first `n` open checkpoints final: on disk, for good.
     fn settle(&mut self, engine: &RwLock<NodeEngine>, n: usize) -> NodeResult<()> {
-        for _ in 0..n {
-            let Some(mut decision) = self.decision(&self.open[0].checkpoint) else {
+        let mut decisions = Vec::with_capacity(n);
+        for taken in &self.open[..n] {
+            let Some(mut decision) = self.decision(&taken.checkpoint) else {
                 return Err(trouble("a lane of an open checkpoint is gone"));
             };
-            decision.lists.clone_from(&self.open[0].lists);
-            let signatures: Vec<_> = decision.confirmations.iter().map(|c| (c.voter, c.signature.clone())).collect();
-            let bytes = bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?;
-            write_lock(engine).close_oldest(&bytes, &signatures)?;
-            self.newest_final = Some(self.open.remove(0));
+            decision.lists.clone_from(&taken.lists);
+            let signatures = decision.confirmations.iter().map(|c| (c.voter, c.signature.clone())).collect();
+            decisions.push((bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?, signatures));
         }
+        write_lock(engine).close_oldest(&decisions)?;
+        self.newest_final = self.open.drain(..n).next_back();
         self.forget(engine);
         Ok(())
     }
@@ -1277,6 +1278,12 @@ impl<T: MessageTransport> LaneDriver<T> {
             for wanted in (height..=present).filter(|h| *h == height || *h == present || (height + from..height + from + WINDOW).contains(h)) {
                 self.send(&Message::WantDecision(wanted));
             }
+            // And what comes after, so that it is faster than those who go on meanwhile.
+            for wanted in present + 1..=self.seen_height.min(present + WINDOW) {
+                if !self.checkpoints.range((wanted, [0; 32])..=(wanted, [255; 32])).any(|((h, id), _)| self.confirmations.contains_key(&(*h, *id))) {
+                    self.send(&Message::WantDecision(wanted));
+                }
+            }
         }
     }
 
@@ -1348,7 +1355,17 @@ impl<T: MessageTransport> LaneDriver<T> {
         } else {
             self.come_back(engine);
         }
-        let done = self.go_on(engine)?;
+        let mut done = self.go_on(engine)?;
+        // One that is behind takes several, and writes them down together.
+        for _ in 1..WINDOW {
+            if done.is_none() || self.seen_height <= self.present_height() {
+                break;
+            }
+            match self.take_next(engine)? {
+                None => break,
+                next => done = next,
+            }
+        }
         self.catch_up(engine);
         if self.ticks.is_multiple_of(REPEAT_TICKS) {
             self.repeat(engine);

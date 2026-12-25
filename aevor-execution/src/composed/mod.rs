@@ -368,13 +368,13 @@ impl ComposedExecutor {
         self.store.commit().map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
     }
 
-    /// Put the outermost unit of work on disk while those within it stay under way; `more` is
-    /// history that belongs to it: purpose, data, and whether it is kept for good.
+    /// Put the `n` outermost units of work on disk while those within them stay under way; `more`
+    /// is history that belongs to them: purpose, data, and whether it is kept for good.
     ///
     /// # Errors
     /// As [`Self::commit`].
-    pub fn commit_oldest(&mut self, more: &[(Vec<u8>, Vec<u8>, bool)]) -> crate::ExecutionResult<()> {
-        self.store.commit_oldest(more).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    pub fn commit_oldest(&mut self, n: usize, more: &[(Vec<u8>, Vec<u8>, bool)]) -> crate::ExecutionResult<()> {
+        self.store.commit_oldest(n, more).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
     }
 
     /// Store an account, or remove it.
