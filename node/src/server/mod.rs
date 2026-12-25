@@ -241,13 +241,7 @@ impl NodeServer {
             // ValidatorStatus/ListValidators requests (arriving on their
             // own threads, per-connection) no longer serialize behind each
             // other, only behind an actual mutation.
-            let response = if Self::is_read_only(&request) {
-                let engine = engine.read().unwrap_or_else(PoisonError::into_inner);
-                Self::process_read(&engine, &request).expect("is_read_only confirmed this variant has a read handler")
-            } else {
-                let mut engine = engine.write().unwrap_or_else(PoisonError::into_inner);
-                Self::process_write(&mut engine, request)
-            };
+            let response = Self::answer(&engine, request);
             let Ok(response_bytes) = bincode::serialize(&response) else { return };
             if write_frame(&mut stream, &response_bytes).is_err() {
                 return;
@@ -356,13 +350,7 @@ impl NodeServer {
             let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
                 return;
             };
-            let response = if Self::is_read_only(&request) {
-                let engine = engine.read().unwrap_or_else(PoisonError::into_inner);
-                Self::process_read(&engine, &request).expect("is_read_only confirmed this variant has a read handler")
-            } else {
-                let mut engine = engine.write().unwrap_or_else(PoisonError::into_inner);
-                Self::process_write(&mut engine, request)
-            };
+            let response = Self::answer(&engine, request);
             let Ok(response_bytes) = bincode::serialize(&response) else { return };
             if write_frame(&mut tls_stream, &response_bytes).is_err() {
                 return;
@@ -370,28 +358,8 @@ impl NodeServer {
         }
     }
 
-    /// Whether `request` only ever reads engine state — the real dividing
-    /// line [`Self::handle_connection`]/[`Self::handle_tls_connection`] use
-    /// to decide `RwLock::read()` vs `RwLock::write()` *before* touching the
-    /// engine at all, since Rust's borrow checker needs to know which one
-    /// statically. Matches exactly which `NodeEngine` methods
-    /// [`Self::process_read`] calls, all of which already take `&self`
-    /// (`prove_object`, `staked_addresses`, the read half of
-    /// `validator_status_reply`) — this function doesn't invent a new
-    /// classification, it names one the engine's own API already enforces.
-    fn is_read_only(request: &NodeRequest) -> bool {
-        matches!(
-            request,
-            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) | NodeRequest::Proven(_) | NodeRequest::ProvenBlock(_) | NodeRequest::HandoverAfter(_) | NodeRequest::FirstValidators | NodeRequest::FreshOutcome(_) | NodeRequest::AcceptedCode
-        )
-    }
-
-    /// Handle a read-only request against a *shared* engine reference — safe
-    /// to run concurrently with any number of other readers (never with a
-    /// writer; `RwLock` itself guarantees that). Returns `None` for a
-    /// request [`Self::is_read_only`] would say is not read-only; callers
-    /// route by that check first, so this is a defensive impossibility, not
-    /// a real path.
+    /// Answer a question, with the engine shared among any number of them. `None`:
+    /// the request changes something ([`Self::process_write`]).
     fn process_read(engine: &NodeEngine, request: &NodeRequest) -> Option<NodeResponse> {
         match request {
             NodeRequest::Query(id) => Some(match engine.prove_object(id) {
@@ -414,7 +382,7 @@ impl NodeServer {
             NodeRequest::NodeStatus => Some(NodeResponse::NodeStatus(engine.status_reply())),
             NodeRequest::ListValidators => {
                 let list = engine
-                    .staked_addresses()
+                    .validator_accounts()
                     .into_iter()
                     .filter_map(|addr| Self::validator_status_reply(engine, addr))
                     .collect();
@@ -427,10 +395,22 @@ impl NodeServer {
         }
     }
 
-    /// Handle a request that may mutate engine state, against an *exclusive*
-    /// engine reference — the same logic the in-process `EngineConnection`
-    /// runs. Called only for a request [`Self::is_read_only`] says is not
-    /// read-only.
+    /// Answer a request. The engine is locked no longer than needed: shared for
+    /// questions, and a signature is checked before it is locked at all.
+    fn answer(engine: &RwLock<NodeEngine>, request: NodeRequest) -> NodeResponse {
+        if let Some(response) = Self::process_read(&engine.read().unwrap_or_else(PoisonError::into_inner), &request) {
+            return response;
+        }
+        if let NodeRequest::Submit(tx) = request {
+            let tx_hash = tx.hash();
+            let genuine = aevor_crypto::agility::verify_transaction(&tx);
+            let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).submit_checked(tx);
+            return NodeResponse::Submit(SubmitResponse { admitted, tx_hash });
+        }
+        Self::process_write(&mut engine.write().unwrap_or_else(PoisonError::into_inner), request)
+    }
+
+    /// Carry out a request that changes something.
     fn process_write(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
         // These change only this node's state, which nobody votes on.
         if (engine.is_networked() || engine.is_in_rounds()) && matches!(request, NodeRequest::Stake(_) | NodeRequest::SlashReport(_)) {
@@ -455,9 +435,8 @@ impl NodeServer {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
-            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) | NodeRequest::Proven(_) | NodeRequest::ProvenBlock(_) | NodeRequest::HandoverAfter(_) | NodeRequest::FirstValidators | NodeRequest::FreshOutcome(_) | NodeRequest::AcceptedCode => {
-                unreachable!("read-only requests are routed to process_read by is_read_only, never here")
-            }
+            other => Self::process_read(engine, &other)
+                .unwrap_or_else(|| NodeResponse::Error("the node cannot answer this".to_string())),
         }
     }
 
@@ -705,12 +684,14 @@ mod tests {
     }
 
     #[test]
-    fn list_validators_over_rpc_reports_every_real_staker() {
+    fn list_validators_over_rpc_reports_validators_and_no_other_stakers() {
         let (addr, engine) = start_server("list-real");
         let (_w1, a1) = funded_wallet(&engine, 104, Amount::from_nano(1_000));
         let (_w2, a2) = funded_wallet(&engine, 105, Amount::from_nano(1_000));
-        engine.write().unwrap().stake(a1, Amount::from_nano(300)).unwrap();
-        engine.write().unwrap().stake(a2, Amount::from_nano(400)).unwrap();
+        let (_w3, a3) = funded_wallet(&engine, 108, Amount::from_nano(1_000));
+        engine.write().unwrap().register_validator(a1, Amount::from_nano(300)).unwrap();
+        engine.write().unwrap().register_validator(a2, Amount::from_nano(400)).unwrap();
+        engine.write().unwrap().stake(a3, Amount::from_nano(500)).unwrap();
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
         let list = conn.list_validators().unwrap();
         assert_eq!(list.len(), 2);
@@ -1266,21 +1247,5 @@ mod tests {
 
         // Once the reader releases, a writer must succeed.
         assert!(engine.try_write().is_ok(), "a writer must succeed once all readers have released");
-    }
-
-    #[test]
-    fn is_read_only_classifies_every_request_variant_correctly() {
-        use aevor_crypto::agility::Signer;
-        // Directly confirms the classifier NodeServer::handle_connection
-        // relies on to pick read() vs write() — matches exactly which
-        // NodeEngine methods process_read calls, all of which are &self.
-        let wallet = Ed25519KeyPair::from_seed([222u8; 32]);
-        let tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], Vec::new());
-        let signed = aevor_crypto::agility::sign_transaction(tx, &wallet);
-        assert!(!NodeServer::is_read_only(&NodeRequest::Submit(signed)));
-        assert!(NodeServer::is_read_only(&NodeRequest::Query(aevor_core::primitives::ObjectId(Hash256([0u8; 32])))));
-        assert!(NodeServer::is_read_only(&NodeRequest::ValidatorStatus(Address::from_bytes([0u8; 32]))));
-        assert!(NodeServer::is_read_only(&NodeRequest::ListValidators));
-        assert!(NodeServer::is_read_only(&NodeRequest::Balance(Address::from_bytes([0u8; 32]))));
     }
 }

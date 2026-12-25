@@ -32,7 +32,10 @@ const PEER_QUEUE: usize = 256;
 struct Identity {
     keys: Ed25519KeyPair,
     trusted: Arc<RwLock<HashSet<[u8; 32]>>>,
-    chain_id: u64,
+    /// The network: only nodes with the same one are talked to.
+    network: [u8; 32],
+    /// Settings the nodes of a network should share; a difference is reported.
+    settings: [u8; 32],
 }
 
 fn failed(what: impl std::fmt::Display) -> io::Error {
@@ -40,19 +43,21 @@ fn failed(what: impl std::fmt::Display) -> io::Error {
 }
 
 impl Identity {
-    fn statement(&self, initiator: bool, noise_key: &[u8]) -> [u8; 32] {
+    fn statement(&self, initiator: bool, noise_key: &[u8], settings: &[u8; 32]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        h.update(b"aevor-p2p-v1");
-        h.update(&self.chain_id.to_le_bytes());
+        h.update(b"aevor-p2p-v2");
+        h.update(&self.network);
+        h.update(settings);
         h.update(&[u8::from(initiator)]);
         h.update(noise_key);
         h.finalize().0 .0
     }
 
-    /// This side's proof: validator key, then its signature over the Noise key.
+    /// This side's proof: validator key, settings, then its signature over them and
+    /// the Noise key.
     fn proof(&self, initiator: bool, noise_key: &[u8]) -> Vec<u8> {
-        let signature = self.keys.sign(&self.statement(initiator, noise_key)).0 .0;
-        [&self.keys.public_key_bytes()[..], &signature[..]].concat()
+        let signature = self.keys.sign(&self.statement(initiator, noise_key, &self.settings)).0 .0;
+        [&self.keys.public_key_bytes()[..], &self.settings[..], &signature[..]].concat()
     }
 
     fn trusts(&self, key: &[u8; 32]) -> bool {
@@ -62,14 +67,20 @@ impl Identity {
     /// The validator key of the other side.
     fn check(&self, initiator: bool, noise_key: Option<&[u8]>, proof: &[u8]) -> io::Result<[u8; 32]> {
         let noise_key = noise_key.ok_or_else(|| failed("no remote key"))?;
-        let (key, signature) = proof.split_at_checked(32).ok_or_else(|| failed("short proof"))?;
+        let (key, rest) = proof.split_at_checked(32).ok_or_else(|| failed("short proof"))?;
+        let (settings, signature) = rest.split_at_checked(32).ok_or_else(|| failed("short proof"))?;
+        let settings: [u8; 32] = settings.try_into().map_err(failed)?;
         let key: [u8; 32] = key.try_into().map_err(failed)?;
         let signature: [u8; 64] = signature.try_into().map_err(failed)?;
         if !self.trusts(&key) {
             return Err(failed("not a validator of this network"));
         }
-        if !Ed25519KeyPair::verify_raw(&key, &self.statement(initiator, noise_key), &signature) {
+        if !Ed25519KeyPair::verify_raw(&key, &self.statement(initiator, noise_key, &settings), &signature) {
+            tracing::warn!(peer = %hex::encode(key), "a peer is of another network: its genesis, or its release, differs");
             return Err(failed("bad identity signature"));
+        }
+        if settings != self.settings {
+            tracing::warn!(peer = %hex::encode(key), "a peer has other [tee] settings; it will refuse lanes this node accepts, or the reverse");
         }
         Ok(key)
     }
@@ -218,7 +229,7 @@ pub struct SecureTransport {
 
 impl SecureTransport {
     /// Listen on `bind_addr` and send to `peers`. Only holders of a key in
-    /// `trusted`, on the network `chain_id`, are talked to, and those named later
+    /// `trusted`, on the same `network`, are talked to, and those named later
     /// by [`MessageTransport::set_peers`].
     ///
     /// # Errors
@@ -228,12 +239,13 @@ impl SecureTransport {
         peers: Vec<SocketAddr>,
         keys: Ed25519KeyPair,
         trusted: impl IntoIterator<Item = [u8; 32]>,
-        chain_id: u64,
+        network: [u8; 32],
+        settings: [u8; 32],
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind_addr)?;
         let local_addr = listener.local_addr()?;
         let trusted: HashSet<[u8; 32]> = trusted.into_iter().collect();
-        let identity = Identity { keys, trusted: Arc::new(RwLock::new(trusted.clone())), chain_id };
+        let identity = Identity { keys, trusted: Arc::new(RwLock::new(trusted.clone())), network, settings };
         let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
         let (inbound, accepting) = (Arc::clone(&inbox), identity.clone());
         std::thread::spawn(move || {
@@ -309,9 +321,9 @@ mod tests {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
     }
 
-    fn node(seed: u8, set: &[u8], chain: u64, peers: Vec<SocketAddr>) -> SecureTransport {
+    fn node(seed: u8, set: &[u8], chain: u8, peers: Vec<SocketAddr>) -> SecureTransport {
         let set: Vec<_> = set.iter().map(|n| keys(*n).public_key_bytes()).collect();
-        SecureTransport::bind(any(), peers, keys(seed), set, chain).unwrap()
+        SecureTransport::bind(any(), peers, keys(seed), set, [chain; 32], [0; 32]).unwrap()
     }
 
     fn receive(node: &SecureTransport, wait: Duration) -> Vec<NetworkMessage> {

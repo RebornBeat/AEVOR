@@ -82,6 +82,7 @@ impl NetworkType {
 
 /// One liquid balance created at genesis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GenesisAllocation {
     /// Account address: 64 hex characters.
     pub address: String,

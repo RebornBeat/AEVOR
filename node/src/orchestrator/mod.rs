@@ -45,6 +45,10 @@ pub struct OrchestratorConfig {
     pub validator_changes: Vec<crate::config::ValidatorChange>,
     /// See `NodeConfig::followers`.
     pub followers: Vec<String>,
+    /// See `NodeConfig::genesis_hash`.
+    pub genesis_hash: Option<String>,
+    /// See `NodeConfig::waiting_transactions`.
+    pub waiting_transactions: usize,
     /// See `NodeConfig::tee`.
     pub tee: crate::config::TeePolicy,
 }
@@ -82,6 +86,8 @@ impl OrchestratorConfig {
             genesis_allocations: cfg.genesis_allocations,
             validator_changes: cfg.validator_changes,
             followers: cfg.followers,
+            genesis_hash: cfg.genesis_hash,
+            waiting_transactions: cfg.waiting_transactions,
             tee: cfg.tee,
         })
     }
@@ -239,6 +245,9 @@ impl NodeOrchestrator {
             genesis.allocations.clone_from(&self.config.genesis_allocations);
         }
         // Without a shared validator list each node would mint its own supply.
+        if self.config.genesis_hash.is_some() {
+            genesis.genesis_hash.clone_from(&self.config.genesis_hash);
+        }
         if !self.config.peers.is_empty() && genesis.genesis_validators.is_empty() {
             return Err(NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
@@ -276,6 +285,18 @@ impl NodeOrchestrator {
             tee.require_hardware(&self.config.network)?;
         }
         tee.apply(&mut engine)?;
+        engine.check_permitted_platforms()?;
+        let known = genesis.genesis_hash.as_deref().map(str::to_lowercase);
+        if known.as_ref().is_some_and(|known| *known != hex::encode(engine.genesis_hash().0)) {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: "genesis_hash".to_string(),
+                reason: format!(
+                    "this configuration begins another network: its genesis is {}, not the one expected",
+                    hex::encode(engine.genesis_hash().0)
+                ),
+            });
+        }
+        engine.set_waiting_limit(self.config.waiting_transactions);
         match aevor_tee::evidence::detect_platform() {
             Some(platform) if engine.attests_with_hardware() => {
                 tracing::info!(platform = platform.name(), "lanes are attested by this machine's TEE");
@@ -454,13 +475,20 @@ impl NodeOrchestrator {
                         })
                     })
                     .collect::<NodeResult<_>>()?;
-                let chain_id = aevor_core::primitives::ChainId::for_network(&self.config.network).map_or(0, |c| c.0);
+                let (identity, settings) = {
+                    let engine = engine.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+                    hasher.update(self.config.network.as_bytes());
+                    hasher.update(&engine.genesis_hash().0);
+                    (hasher.finalize().0 .0, engine.tee_settings_hash())
+                };
                 let network = crate::network::ValidatorNetwork::bind_secure(
                     bind_addr,
                     peer_addrs.clone(),
                     signing_key.clone(),
                     &trusted,
-                    chain_id,
+                    identity,
+                    settings,
                 )
                     .map_err(|e| NodeError::InitializationFailed {
                         subsystem: "gossip".to_string(),
@@ -534,10 +562,9 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
     for entry in std::fs::read_dir(data_dir).map_err(fail)? {
         let entry = entry.map_err(fail)?;
         let name = entry.file_name();
-        // Keys and earlier copies stay where they are.
-        let keep = name.to_string_lossy().starts_with("set-aside-")
-            || name == crate::engine::LOCK_FILE
-            || name.to_string_lossy().ends_with(".json");
+        // Only what belongs to the state moves. Keys, certificates and whatever
+        // else the operator keeps here stay where they are.
+        let keep = name != CONSENSUS_DIR && !name.to_string_lossy().starts_with("state.log");
         if !keep {
             std::fs::rename(entry.path(), aside.join(name)).map_err(fail)?;
         }
@@ -647,7 +674,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -681,7 +708,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -727,7 +754,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -884,7 +911,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

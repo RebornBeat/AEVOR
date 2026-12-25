@@ -16,8 +16,7 @@
 //! → record failures`, over any storage backend.
 
 use aevor_core::primitives::{Address, ObjectId};
-use aevor_core::storage::MerkleRoot;
-use aevor_core::transaction::{InputAccessType, TransactionInput, TransactionOutput};
+use aevor_core::transaction::{FailureReason, InputAccessType, TransactionInput, TransactionOutput};
 use aevor_dag::dependency::{DependencyAnalyzer, ReadWriteSet};
 use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectRecord, ObjectStore};
@@ -28,7 +27,6 @@ use aevor_vm::vm::VmConfig;
 
 use aevor_core::primitives::GasAmount;
 
-use crate::rejection::{RejectionLog, RejectionReason, RejectionRecord};
 
 /// Summary of processing a batch where accepted transactions execute bytecode.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +50,8 @@ pub struct ProgramOutcome {
     pub accepted_tx_gas: Vec<(aevor_core::primitives::Hash256, u64)>,
     /// What failed transactions used before they failed. They pay for it.
     pub failed_tx_gas: Vec<(aevor_core::primitives::Hash256, u64)>,
+    /// Why each of them failed, in the same order.
+    pub failures: Vec<(aevor_core::primitives::Hash256, FailureReason)>,
     /// `(topic, data)` events genuinely emitted via `Instruction::Emit`
     /// across all accepted transactions, each entry keyed by the
     /// transaction hash that emitted it (§17.214/WU-26 `ea3`) — the same
@@ -63,7 +63,8 @@ pub struct ProgramOutcome {
 
 /// What running one transaction produced. Nothing is stored yet.
 struct Ran {
-    ok: bool,
+    /// Why it failed, if it did.
+    failure: Option<FailureReason>,
     /// Whether there was a program to run.
     executed: bool,
     gas_used: u64,
@@ -154,11 +155,8 @@ pub struct ComposedExecutor {
     /// by the existing sequential final pass, which already applies writes
     /// for other reasons.
     store: ObjectStore,
-    rejections: RejectionLog,
-    /// Real hardware-resource limit on concurrent TEE-requiring execution
-    /// (WU-08 `v3b`, §17.190) — defaults to 4, matching
-    /// `crate::scheduler::ResourceBudget`'s own default `max_tee_slots`,
-    /// which this gives its first real consumer.
+    /// Programs that use the TEE at the same time: as many as this machine runs
+    /// programs at once.
     tee_slots: crate::scheduler::TeeSlotLimiter,
 }
 
@@ -168,8 +166,7 @@ impl ComposedExecutor {
     pub fn new() -> Self {
         Self {
             store: ObjectStore::new(Box::new(MemoryBackend::new())),
-            rejections: RejectionLog::new(),
-            tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
+            tee_slots: crate::scheduler::TeeSlotLimiter::new(rayon::current_num_threads()),
         }
     }
 
@@ -180,15 +177,8 @@ impl ComposedExecutor {
     pub fn with_backend(backend: Box<dyn aevor_storage::backend::StorageBackend>) -> Self {
         Self {
             store: ObjectStore::new(backend),
-            rejections: RejectionLog::new(),
-            tee_slots: crate::scheduler::TeeSlotLimiter::new(4),
+            tee_slots: crate::scheduler::TeeSlotLimiter::new(rayon::current_num_threads()),
         }
-    }
-
-    /// Number of transactions rejected so far across all processed batches.
-    #[must_use]
-    pub fn rejection_count(&self) -> usize {
-        self.rejections.count()
     }
 
     /// Fetch a persisted object by id, if present.
@@ -462,7 +452,7 @@ impl ComposedExecutor {
                 .collect();
             // Stored before the next wave starts, which may read it.
             for (at, mut ran) in wave.into_iter().zip(ran) {
-                let written = self.store_writes(&mut ran);
+                let written = self.store_writes(&mut ran)?;
                 results[at] = Some((ran, written));
             }
         }
@@ -476,6 +466,7 @@ impl ComposedExecutor {
             written_object_ids: Vec::new(),
             accepted_tx_gas: Vec::new(),
             failed_tx_gas: Vec::new(),
+            failures: Vec::new(),
             emitted_events: Vec::new(),
         };
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
@@ -483,14 +474,10 @@ impl ComposedExecutor {
         // Reported in the order submitted, whatever the waves were.
         for (rw, (ran, written)) in txs.iter().map(|tx| &tx.declared).zip(results.into_iter().flatten()) {
             batch_tracer.merge(&ran.tracer);
-            if !ran.ok {
+            if let Some(reason) = ran.failure {
                 outcome.rejected += 1;
+                outcome.failures.push((rw.transaction, reason));
                 outcome.failed_tx_gas.push((rw.transaction, ran.gas_used));
-                self.rejections.record(RejectionRecord::new(
-                    rw.transaction,
-                    RejectionReason::ExecutionFailed,
-                    MerkleRoot::EMPTY,
-                ));
                 continue;
             }
             outcome.accepted += 1;
@@ -513,8 +500,8 @@ impl ComposedExecutor {
         block_context: &BlockContext,
         seed: [u8; 32],
     ) -> Ran {
-        let nothing = |ok| Ran {
-            ok,
+        let nothing = |failure| Ran {
+            failure,
             executed: false,
             gas_used: 0,
             tracer: aevor_vm::cross_contract::CrossContractTracer::new(),
@@ -523,10 +510,10 @@ impl ComposedExecutor {
             buffered: Vec::new(),
         };
         if !self.still_as_expected(&tx.inputs) {
-            return nothing(false);
+            return nothing(Some(FailureReason::ConditionNotMet));
         }
         if tx.says_nothing() {
-            return nothing(true);
+            return nothing(None);
         }
         let rw = &tx.declared;
         if tx.code.is_empty() {
@@ -534,14 +521,14 @@ impl ComposedExecutor {
             let mut meter = aevor_vm::gas::GasMeter::system(gas_limit);
             let done = act_on_objects(tx, &mut gate, &mut meter);
             let gas_used = meter.consumed().0;
-            if done.is_err() {
-                return Ran { gas_used, ..nothing(false) };
+            if let Err(error) = done {
+                return Ran { gas_used, ..nothing(Some(error.reason())) };
             }
             let buffered = gate.into_writes();
-            return Ran { gas_used, written: buffered.iter().map(|r| r.metadata.id).collect(), buffered, ..nothing(true) };
+            return Ran { gas_used, written: buffered.iter().map(|r| r.metadata.id).collect(), buffered, ..nothing(None) };
         }
         let Ok(program) = aevor_vm::abi::program_of(&tx.code) else {
-            return nothing(false);
+            return nothing(Some(FailureReason::BadProgram));
         };
         let vm_config = VmConfig::default();
         // Held for the whole run: when a program leaves the TEE is not known
@@ -577,7 +564,7 @@ impl ComposedExecutor {
             .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
         {
             Ok(done) => Ran {
-                ok: true,
+                failure: None,
                 executed: true,
                 gas_used: done.gas_used.0,
                 tracer,
@@ -585,7 +572,7 @@ impl ComposedExecutor {
                 events: done.events,
                 buffered: gate.into_writes(),
             },
-            Err(_) => Ran { gas_used: interpreter.gas_used().0, ..nothing(false) },
+            Err(error) => Ran { gas_used: interpreter.gas_used().0, ..nothing(Some(error.reason())) },
         }
     }
 
@@ -600,17 +587,17 @@ impl ComposedExecutor {
 
     /// Store what a successful transaction wrote and return the objects
     /// changed.
-    fn store_writes(&mut self, ran: &mut Ran) -> Vec<ObjectId> {
-        if !ran.ok {
-            return Vec::new();
+    fn store_writes(&mut self, ran: &mut Ran) -> crate::ExecutionResult<Vec<ObjectId>> {
+        if ran.failure.is_some() {
+            return Ok(Vec::new());
         }
-        // A disk fault here is this node's own and is repaired when it
-        // restarts; refusing a block the others accept would be worse.
         for record in ran.buffered.drain(..) {
-            let _ = self.store.put(&record);
+            self.store
+                .put(&record)
+                .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))?;
         }
         let mut seen = std::collections::HashSet::new();
-        ran.written.iter().copied().filter(|id| seen.insert(*id)).collect()
+        Ok(ran.written.iter().copied().filter(|id| seen.insert(*id)).collect())
     }
 }
 
@@ -748,7 +735,7 @@ mod tests {
         let mut exec = with_objects(&[10, 11, 12]);
         let outcome = run(&mut exec, &[writing(1, &[], &[10]), writing(2, &[], &[10, 11]), writing(3, &[10], &[12])]);
         assert_eq!((outcome.accepted, outcome.rejected, outcome.objects_written), (3, 0, 4));
-        assert_eq!(exec.rejection_count(), 0);
+        assert!(outcome.failures.is_empty());
         let record = exec.object(&obj(10)).unwrap().unwrap();
         assert_eq!((record.data, record.metadata.version), (2u64.to_be_bytes().to_vec(), 2));
         // Shipped once, however often it was written.

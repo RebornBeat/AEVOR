@@ -390,6 +390,8 @@ chain_state! {
     validator_registry: HashSet<Address> = HashSet::new(),
     /// The validators; covered by the state root.
     seats: aevor_client::trust::Seats = aevor_client::trust::Seats::default(),
+    /// Stands for the state and the rules the network began with.
+    genesis: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
     /// Those the network began with.
     first_seats: Vec<aevor_client::trust::Seat> = Vec::new(),
     /// Who wants to be a validator.

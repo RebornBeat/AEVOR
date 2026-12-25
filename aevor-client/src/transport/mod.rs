@@ -235,6 +235,8 @@ pub struct NodeStatusReply {
     pub networked: bool,
     /// The network's fingerprint, hex; see [`crate::trust::network_fingerprint`].
     pub network: String,
+    /// Stands for the state and the rules the network began with, hex.
+    pub genesis: String,
     /// The height of the newest checkpoint: a state the validators have signed.
     /// Today every height becomes one with the vote on the next.
     pub signed_height: Option<u64>,
@@ -295,17 +297,22 @@ pub struct BlockTransaction {
     pub sender: aevor_core::primitives::Address,
     /// Whether it took effect.
     pub succeeded: bool,
-    /// Stands for its note and its events; see [`Self::details_of`].
+    /// Stands for its note, its events and why it failed; see [`Self::details_of`].
     pub details: aevor_core::primitives::Hash256,
 }
 
 impl BlockTransaction {
-    /// What stands for a transaction's note and its events (topic and data).
+    /// What stands for a transaction's note, its events (topic and data) and the
+    /// reason it failed.
     #[must_use]
-    pub fn details_of(note: &[(String, Vec<u8>)], events: &[(u64, u64)]) -> aevor_core::primitives::Hash256 {
+    pub fn details_of(
+        note: &[(String, Vec<u8>)],
+        events: &[(u64, u64)],
+        failure: Option<aevor_core::transaction::FailureReason>,
+    ) -> aevor_core::primitives::Hash256 {
         let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
         hasher.update(b"aevor-details");
-        hasher.update(&bincode::serialize(&(note, events)).unwrap_or_default());
+        hasher.update(&bincode::serialize(&(note, events, failure)).unwrap_or_default());
         hasher.finalize().0
     }
 }

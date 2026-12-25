@@ -83,10 +83,6 @@ pub mod enclave;
 
 pub mod composed;
 
-/// Transaction rejection log: records why transactions were rejected (gas, privacy,
-/// pre-execution conflicts) without any state being unwound.
-pub mod rejection;
-
 // ============================================================
 // PRELUDE
 // ============================================================

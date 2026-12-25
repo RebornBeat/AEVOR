@@ -130,6 +130,8 @@ struct Vote {
 struct Proposal {
     height: u64,
     round: u32,
+    /// What it builds on.
+    base: Base,
     value: Value,
     /// The round in which this value last had a prevote quorum.
     valid_round: Option<u32>,
@@ -758,7 +760,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                 Message::Vote(v) => set.contains_key(&v.voter) && self.vote_is_signed(v),
                 Message::Lane(m) => set.contains_key(&m.lane.attestation.producer.0) && m.lane.attestation.signed_by_producer(),
                 Message::Verdict(v) => set.contains_key(&v.verifier) && Self::verdict_is_genuine(v),
-                Message::Proposal(p) => set.contains_key(&p.proposer),
+                Message::Proposal(p) => set.contains_key(&p.proposer) && Self::proposal_is_signed(p),
                 _ => false,
             };
             if trusted {
@@ -833,8 +835,14 @@ impl<T: MessageTransport> RoundDriver<T> {
 
     fn proposal_is_genuine(&self, p: &Proposal) -> bool {
         p.proposer == self.proposer(p.height, p.round)
+            && p.base == self.base
             && p.value.len() <= self.validators.len()
-            && signed_by(&p.proposer, &proposal_bytes(p.round, &self.id_of(p), p.valid_round), &p.signature)
+            && Self::proposal_is_signed(p)
+    }
+
+    fn proposal_is_signed(p: &Proposal) -> bool {
+        let id = value_id(p.height, &p.base, &p.value);
+        signed_by(&p.proposer, &proposal_bytes(p.round, &id, p.valid_round), &p.signature)
     }
 
     /// What a vote for this proposal names.
@@ -972,7 +980,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         };
         let id = value_id(height, &self.base, &value);
         let signature = self.keys.sign(&proposal_bytes(round, &id, valid_round)).0 .0.to_vec();
-        let proposal = Proposal { height, round, value, valid_round, proposer: self.me(), signature };
+        let proposal = Proposal { height, round, base: self.base, value, valid_round, proposer: self.me(), signature };
         self.journal.proposals.push(proposal.clone());
         self.save()?;
         self.proposals.insert(round, proposal.clone());
@@ -1885,12 +1893,15 @@ mod tests {
             let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), &[], writes, payload.to_vec());
             tx.tx_type = kind;
             tx.value = Amount::from_nano(value);
+            // The money covers all that wait together.
+            tx.gas_limit = aevor_core::primitives::GasAmount(100_000);
             sign_transaction(tx, &key)
         };
         let kind = Transaction::new_simple(key.public_key_multi(), Nonce(0), &[], &[], Vec::new()).tx_type;
         // A program writing one object, and a payload that is no program.
         let write = signed(1, &[object], &program, kind, 0);
         let garbage = signed(2, &[], b"data", kind, 0);
+        let (written, no_program) = (write.hash(), garbage.hash());
         let holder = |nodes: &[Node]| {
             nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender)).unwrap_or(0)
         };
@@ -1907,6 +1918,12 @@ mod tests {
         run(&mut nodes, 8);
         let first = read_lock(&nodes[0].engine);
         assert_eq!(first.stake_of(sender), Amount::from_nano(300));
+        for node in &nodes {
+            let e = read_lock(&node.engine);
+            let became = |hash| e.transaction_outcome(hash).map(|o| (o.succeeded, o.failure));
+            assert_eq!(became(written), Some((true, None)));
+            assert_eq!(became(no_program), Some((false, Some(aevor_core::transaction::FailureReason::BadProgram))));
+        }
         for node in &nodes[1..] {
             let e = read_lock(&node.engine);
             assert_eq!(e.ledger_digest(), first.ledger_digest());
@@ -2235,7 +2252,7 @@ mod tests {
         capped.max_gas_price = aevor_core::primitives::GasPrice(busy - 1);
         let capped = aevor_crypto::agility::sign_transaction(capped, &funded().0);
         assert!(!a.submit(capped.clone()), "too low from the start");
-        assert!(a.requeue(capped));
+        a.requeue(capped);
         assert!(a.drain_mempool().is_empty());
         assert_eq!(a.pending_count(), 1);
     }

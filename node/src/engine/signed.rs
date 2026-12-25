@@ -275,6 +275,15 @@ impl NodeEngine {
         self.chain.seats.next = next.filter(|next| *next != self.chain.seats.now);
     }
 
+    /// Everyone who has a vote or has registered for one, in the order of accounts.
+    #[must_use]
+    pub fn validator_accounts(&self) -> Vec<Address> {
+        let seats = self.chain.seats.now.iter().map(|seat| PublicKey(seat.key).to_address());
+        let all: std::collections::BTreeSet<Address> =
+            seats.chain(self.chain.offers.keys().copied()).chain(self.chain.validator_registry.iter().copied()).collect();
+        all.into_iter().filter(|account| self.ledger.own_stake(account) > Amount::ZERO || !self.is_open()).collect()
+    }
+
     /// Whom to talk to: keys, with their addresses where known. Those who want to
     /// be validators are among them, so they can catch up first.
     #[must_use]
@@ -382,7 +391,7 @@ impl NodeEngine {
     #[must_use]
     pub fn fresh_outcome(&self, hash: Hash256) -> Option<FreshOutcome> {
         let signed = self.signed.as_ref()?;
-        let of = |lane: &&Applied| lane.txs.included.contains(&hash) || lane.txs.failed.contains(&hash);
+        let of = |lane: &&Applied| lane.txs.included.contains(&hash) || lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
         let lane = signed.lanes.iter().find(of)?;
         let transaction = lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
         Some(FreshOutcome {

@@ -10,7 +10,7 @@
 use aevor_client::transport::{BlockSummary, BlockTransaction};
 use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
-use aevor_core::transaction::SignedTransaction;
+use aevor_core::transaction::{FailureReason, SignedTransaction};
 
 use super::{LaneBlock, LaneRoundOutcome, NodeEngine, StateDelta};
 use crate::{NodeError, NodeResult};
@@ -35,8 +35,8 @@ pub struct LaneTxs {
     pub all: Vec<SignedTransaction>,
     /// Hashes of the accepted ones.
     pub included: Vec<Hash256>,
-    /// Hashes of those that failed and only used up their nonce.
-    pub failed: Vec<Hash256>,
+    /// Those that failed and only used up their nonce, and why.
+    pub failed: Vec<(Hash256, FailureReason)>,
     /// Contract events they emitted: transaction, topic, data.
     pub events: Vec<(Hash256, u64, u64)>,
 }
@@ -212,7 +212,7 @@ impl NodeEngine {
             .map(|tx| (tx.transaction.hash, tx.sender()))
             .collect();
         let included: Option<Vec<_>> = txs.included.iter().map(|h| senders.get(h).map(|s| (*h, *s))).collect();
-        let (Some(included), true) = (included, committed == a.tx_commitment && txs.failed.iter().all(|h| senders.contains_key(h))) else {
+        let (Some(included), true) = (included, committed == a.tx_commitment && txs.failed.iter().all(|(h, _)| senders.contains_key(h))) else {
             return Err(mismatch("the lane's transactions are not the ones it attests"));
         };
         let effects = LaneEffects { included, reward: a.settled_fees, ..LaneEffects::default() };
@@ -263,16 +263,17 @@ impl NodeEngine {
             for (tx, topic, data) in &lane.txs.events {
                 events.entry(*tx).or_default().push((*topic, *data));
             }
-            for (list, succeeded) in [(&lane.txs.included, true), (&lane.txs.failed, false)] {
-                transactions.extend(list.iter().filter_map(|h| {
-                    let note = notes.get(h).map(Vec::as_slice).unwrap_or_default();
-                    let details = BlockTransaction::details_of(note, events.get(h).map(Vec::as_slice).unwrap_or_default());
-                    senders.get(h).map(|s| BlockTransaction { hash: *h, sender: *s, succeeded, details })
-                }));
-            }
+            let done = lane.txs.included.iter().map(|h| (*h, None));
+            let all: Vec<_> = done.chain(lane.txs.failed.iter().map(|(h, reason)| (*h, Some(*reason)))).collect();
+            transactions.extend(all.iter().filter_map(|(hash, failure)| {
+                let note = notes.get(hash).map(Vec::as_slice).unwrap_or_default();
+                let events = events.get(hash).map(Vec::as_slice).unwrap_or_default();
+                let details = BlockTransaction::details_of(note, events, *failure);
+                let succeeded = failure.is_none();
+                senders.get(hash).map(|s| BlockTransaction { hash: *hash, sender: *s, succeeded, details })
+            }));
             self.persist_emitted_events(&lane.txs.events);
-            self.record_outcomes(lane.txs.included.iter().copied(), &notes, true);
-            self.record_outcomes(lane.txs.failed.iter().copied(), &notes, false);
+            self.record_outcomes(all, &notes);
         }
         // Each block names the one before, so the newest stands for all of them.
         let previous = self.block_hash_at_height(self.chain.height.saturating_sub(1)).unwrap_or(Hash256::ZERO);

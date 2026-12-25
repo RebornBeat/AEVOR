@@ -80,7 +80,7 @@ impl SelfSignedIdentity {
             }
             std::fs::write(cert_path, identity.cert_der.as_ref())
                 .map_err(|e| format!("failed to persist TLS certificate '{}': {e}", cert_path.display()))?;
-            std::fs::write(key_path, identity.key_der.secret_der())
+            aevor_wallet::write_private(key_path, identity.key_der.secret_der())
                 .map_err(|e| format!("failed to persist TLS private key '{}': {e}", key_path.display()))?;
             Ok(identity)
         }

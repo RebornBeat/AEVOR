@@ -167,7 +167,7 @@ pub struct FreshOutcome {
     /// What the lane says about its transactions: those that took effect, those
     /// that failed, and events with transaction, topic and data.
     pub included: Vec<Hash256>,
-    pub failed: Vec<Hash256>,
+    pub failed: Vec<(Hash256, aevor_core::transaction::FailureReason)>,
     pub events: Vec<(Hash256, u64, u64)>,
 }
 
@@ -672,15 +672,17 @@ impl Trust {
         hasher.update(&fresh.transaction.signing_bytes());
         let committed = transactions_commitment(&fresh.included, &fresh.failed, &fresh.events);
         let succeeded = fresh.included.contains(&hash);
+        let failure = fresh.failed.iter().find(|(tx, _)| *tx == hash).map(|(_, reason)| *reason);
         if hasher.finalize().0 != hash
             || committed != fresh.lane.attestation.tx_commitment
-            || !(succeeded || fresh.failed.contains(&hash))
+            || succeeded == failure.is_some()
         {
             return Err(refused("the lane says something else about the transaction"));
         }
         let outcome = aevor_core::transaction::TransactionOutcome {
             height: fresh.root.height + 1,
             succeeded,
+            failure,
             metadata: fresh.transaction.metadata,
         };
         let events = fresh.events.iter().filter(|(tx, ..)| *tx == hash).map(|(_, topic, data)| (*topic, *data)).collect();
@@ -696,7 +698,7 @@ impl Trust {
         let Some(outcome) = node.transaction_status(hash)? else { return Ok(None) };
         let events = node.events_for_transaction(hash)?.unwrap_or_default();
         let Some(block) = self.ask_block(node, outcome.height)? else { return self.ask_fresh(node, hash) };
-        let details = BlockTransaction::details_of(&outcome.metadata, &events);
+        let details = BlockTransaction::details_of(&outcome.metadata, &events, outcome.failure);
         let same = |t: &BlockTransaction| t.hash == hash && t.succeeded == outcome.succeeded && t.details == details;
         if block.transactions.iter().any(same) {
             Ok(Some(ProvenOutcome { outcome, events, checkpoint: true }))
@@ -920,7 +922,7 @@ mod tests {
                 hash: tx,
                 sender: Address([6; 32]),
                 succeeded: true,
-                details: BlockTransaction::details_of(&notes, &[(1, 2)]),
+                details: BlockTransaction::details_of(&notes, &[(1, 2)], None),
             }];
             let mut block =
                 BlockSummary { height, block_hash: Hash256::ZERO, previous, state_root: Hash256([1; 32]), transactions };
@@ -947,7 +949,7 @@ mod tests {
             ProvenBlock { block: old, root: signed(&[1, 2]), older: Some((proof, vec![])) },
             ProvenBlock { root: signed(&[1, 2]), block: new.clone(), older: None },
         ];
-        let outcome = |height| aevor_core::transaction::TransactionOutcome { height, succeeded: true, metadata: notes.clone() };
+        let outcome = |height| aevor_core::transaction::TransactionOutcome { height, succeeded: true, failure: None, metadata: notes.clone() };
         let mut node = Node { blocks: honest.clone(), outcome: Some((outcome(1), vec![(1, 2)])), ..Node::default() };
         let mut trust = Trust::from_genesis(set);
         assert_eq!(trust.ask_block(&node, 1).unwrap().unwrap().height, 1);
@@ -1066,7 +1068,7 @@ mod tests {
             events,
         };
         let ask = |fresh: FreshOutcome| {
-            let stated = aevor_core::transaction::TransactionOutcome { height: 201, succeeded: true, metadata: vec![] };
+            let stated = aevor_core::transaction::TransactionOutcome { height: 201, succeeded: true, failure: None, metadata: vec![] };
             let node = Node { outcome: Some((stated, vec![])), fresh: Some(fresh), accepted: accepted(code()), ..Node::default() };
             Trust::from_genesis(set.clone()).ask_outcome(&node, tx)
         };
@@ -1076,7 +1078,7 @@ mod tests {
         let lies: [fn(&mut FreshOutcome); 4] = [
             |f| f.transaction.metadata[0].1 = b"18".to_vec(),
             |f| f.events[0].2 = 3,
-            |f| (f.failed, f.included) = (f.included.clone(), vec![]),
+            |f| (f.failed, f.included) = (vec![(f.included[0], aevor_core::transaction::FailureReason::OutOfGas)], vec![]),
             |f| f.root.signatures.truncate(1),
         ];
         for lie in lies {

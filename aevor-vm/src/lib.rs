@@ -332,6 +332,24 @@ pub enum VmError {
     },
 }
 
+impl VmError {
+    /// What the sender is told.
+    #[must_use]
+    pub fn reason(&self) -> aevor_core::transaction::FailureReason {
+        use aevor_core::transaction::FailureReason as Reason;
+        match self {
+            Self::Reverted { code } => Reason::Refused(*code),
+            Self::OutOfGas { .. } => Reason::OutOfGas,
+            Self::UnauthorizedAccess { .. } | Self::ReadOnlyViolation => Reason::NotAllowed,
+            Self::PrivacyViolation { .. } => Reason::PrivacyViolation,
+            Self::ObjectNotFound { .. } | Self::ObjectDeleted { .. } | Self::ModuleNotFound { .. } => Reason::NoSuchObject,
+            Self::UndeclaredObjectAccess { .. } => Reason::NotDeclared,
+            Self::ObjectTooLarge => Reason::TooLarge,
+            _ => Reason::BadProgram,
+        }
+    }
+}
+
 /// Convenience alias for VM results.
 pub type VmResult<T> = Result<T, VmError>;
 

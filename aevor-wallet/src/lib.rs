@@ -390,6 +390,29 @@ struct KeystoreFile {
     cipher: String,
 }
 
+/// How to open a file that only its owner may read, from the moment it exists.
+fn private_file() -> std::fs::OpenOptions {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// Write a secret to a new file, or over one that exists, readable by its owner
+/// only.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn write_private(path: &std::path::Path, secret: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = private_file().create(true).truncate(true).open(path)?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    file.write_all(secret)?;
+    file.sync_all()
+}
+
 fn default_keystore_cipher() -> String {
     "chacha20poly1305".to_string()
 }
@@ -467,7 +490,7 @@ impl Keystore {
             }
             _ => WalletError::Io(e.to_string()),
         };
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(io)?;
+        let mut file = private_file().create_new(true).open(path).map_err(io)?;
         file.write_all(json.as_bytes()).and_then(|()| file.sync_all()).map_err(|e| {
             // Half a key file, made just now, is of no use and blocks the next try.
             let _ = std::fs::remove_file(path);
@@ -548,6 +571,23 @@ impl Keystore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_are_readable_by_their_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("aevor-private-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let (key, open) = (folder.join("key"), folder.join("open"));
+        let _ = std::fs::remove_file(&key);
+        Keystore::save(&Wallet::from_seed([1; 32]), "x", &key).unwrap();
+        // One that was open to everybody is closed.
+        std::fs::write(&open, b"old and longer").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&open, b"new").unwrap();
+        assert_eq!((mode(&key), mode(&open), &std::fs::read(&open).unwrap()[..]), (0o600, 0o600, &b"new"[..]));
+    }
 
     #[test]
     fn address_is_deterministic_from_the_seed() {

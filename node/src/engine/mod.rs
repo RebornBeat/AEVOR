@@ -36,7 +36,7 @@ use aevor_vm::context::BlockContext;
 use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_dag::macro_dag::LaneAssignment;
-use aevor_core::transaction::{StakePurpose, TransactionOutput};
+use aevor_core::transaction::{FailureReason, StakePurpose, TransactionOutput};
 use aevor_execution::composed::{ComposedExecutor, Program};
 use aevor_storage::backend::{BackendConfig, LogBackend};
 use aevor_storage::merkle::StateTree;
@@ -49,6 +49,8 @@ pub use aevor_client::lane::{software_measurement, transactions_commitment, Exec
 mod ledger;
 mod replay;
 mod signed;
+mod waiting;
+pub use waiting::MAX_WAITING_PER_SENDER;
 
 pub use replay::LaneTxs;
 pub use replay::{LaneEffects, VerifiedLane};
@@ -166,7 +168,7 @@ pub struct NodeEngine {
     /// transactions have advanced height past whatever this was set to.
     was_genuinely_fresh_at_open: bool,
     gas_limit_per_tx: GasAmount,
-    mempool: Vec<SignedTransaction>,
+    mempool: waiting::WaitingList,
     /// The subnet this node participates in — governs fees, admission, and the
     /// enforced privacy baseline.
     subnet: crate::subnet::SubnetPolicy,
@@ -257,7 +259,7 @@ pub struct NodeEngine {
     /// See [`Self::plan_seats`].
     planned_seats: std::collections::BTreeMap<u64, Vec<[u8; 32]>>,
     /// Transactions of the last batch that failed.
-    last_failed: Vec<Hash256>,
+    last_failed: Vec<(Hash256, FailureReason)>,
     /// Contract events of the lane last built: transaction, topic, data.
     last_events: Vec<(Hash256, u64, u64)>,
     /// This validator's registration record (§17.139) — the rich model
@@ -638,7 +640,9 @@ impl StateDelta {
     pub fn contract_code_commitment(contract_code: &[ObjectRecord]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         for record in contract_code {
-            h.update(&record.to_state());
+            let state = record.to_state();
+            h.update(&(state.len() as u64).to_le_bytes());
+            h.update(&state);
         }
         h.finalize().0 .0
     }
@@ -791,7 +795,7 @@ pub struct LaneVerdictReport {
 
 
 /// Transactions a node holds before refusing more.
-const MAX_MEMPOOL_TRANSACTIONS: usize = 5_000;
+const MAX_MEMPOOL_TRANSACTIONS: usize = 20_000;
 /// Largest signed transaction a node admits (contract code included).
 const MAX_TRANSACTION_BYTES: u64 = 256 * 1024;
 /// Transaction bytes taken into one lane.
@@ -1473,6 +1477,7 @@ struct BatchApplied {
     accepted_tx_gas: Vec<(Hash256, u64)>,
     /// The same for programs that failed.
     failed_tx_gas: Vec<(Hash256, u64)>,
+    failures: Vec<(Hash256, FailureReason)>,
     /// `(topic, data)` events genuinely emitted via `Instruction::Emit`,
     /// each keyed by the transaction hash that emitted it (§17.214/WU-26
     /// `ea3`) — the same per-transaction-keyed shape `accepted_tx_gas`
@@ -1594,7 +1599,7 @@ impl NodeEngine {
             security_level,
             was_genuinely_fresh_at_open: fresh,
             gas_limit_per_tx: GasAmount(1_000_000),
-            mempool: Vec::new(),
+            mempool: waiting::WaitingList::new(MAX_MEMPOOL_TRANSACTIONS),
             subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
             // Not persisted (see the field's own doc) — a fresh open always
@@ -1928,6 +1933,49 @@ impl NodeEngine {
         self.keep();
     }
 
+    /// Stands for the state and the rules this network began with. Nodes that differ
+    /// in it are not of one network.
+    #[must_use]
+    pub fn genesis_hash(&self) -> Hash256 {
+        self.chain.genesis
+    }
+
+    /// Stands for the `[tee]` settings, which every node of a network must share.
+    #[must_use]
+    pub fn tee_settings_hash(&self) -> [u8; 32] {
+        let mut permitted: Vec<&str> = self.chain.permitted_platforms.iter().map(|p| p.name()).collect();
+        permitted.sort_unstable();
+        let mut hasher = Blake3Hasher::new();
+        let settings = (permitted, &self.chain.code_registry, &self.chain.trust_roots);
+        hasher.update(&bincode::serialize(&settings).unwrap_or_default());
+        hasher.finalize().0 .0
+    }
+
+    /// Whether every platform the network permits by name has enough validators to
+    /// check each other. For the first validators; later ones wait until it has.
+    ///
+    /// # Errors
+    /// One has too few.
+    pub fn check_permitted_platforms(&self) -> NodeResult<()> {
+        if self.chain.height > 0 || self.chain.seats.now.len() < 2 {
+            return Ok(());
+        }
+        for platform in &self.chain.permitted_platforms {
+            let n = self.platform_verifier_count(*platform);
+            if n > 0 && n < self.chain.min_per_platform {
+                return Err(NodeError::InitializationFailed {
+                    subsystem: "genesis".to_string(),
+                    reason: format!(
+                        "{n} validators on {}, but a TEE platform needs {} to check each other",
+                        platform.name(),
+                        self.chain.min_per_platform
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Set which TEE platforms this network accepts lanes from (ep5.6).
     ///
     /// Intended to be set once, at genesis — local config may *propose*
@@ -2208,10 +2256,11 @@ impl NodeEngine {
     }
 
     /// Remember what became of these transactions, for anyone who asks.
-    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = Hash256>, notes: &Notes, succeeded: bool) {
-        for hash in txs {
+    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = (Hash256, Option<FailureReason>)>, notes: &Notes) {
+        for (hash, failure) in txs {
             let metadata = notes.get(&hash).cloned().unwrap_or_default();
-            let outcome = aevor_core::transaction::TransactionOutcome { height: self.chain.height, succeeded, metadata };
+            let (height, succeeded) = (self.chain.height, failure.is_none());
+            let outcome = aevor_core::transaction::TransactionOutcome { height, succeeded, failure, metadata };
             self.write_record(&Self::outcome_purpose(hash), &outcome);
         }
     }
@@ -2473,8 +2522,7 @@ impl NodeEngine {
         self.ledger.stakes.values().fold(Amount::ZERO, |acc, &s| Amount(acc.0.saturating_add(s.0)))
     }
 
-    /// Every address with a currently nonzero stake — what
-    /// `NodeServer`'s `ListValidators` RPC (§17.150) reports.
+    /// Every address with a stake, validator or not.
     #[must_use]
     pub fn staked_addresses(&self) -> Vec<Address> {
         self.ledger.stakes.keys().copied().collect()
@@ -2947,14 +2995,17 @@ impl NodeEngine {
 
     /// Take over an object as another validator's lane left it: into the state
     /// tree, and into the store from which this node's own programs read.
-    fn apply_object(&mut self, record: &ObjectRecord) {
+    fn apply_object(&mut self, record: &ObjectRecord) -> NodeResult<()> {
         if let Some(replaced) = &mut self.replaced_objects {
             let executor = &self.executor;
             let before = || executor.object(&record.metadata.id).ok().flatten().map(|r| r.to_state());
             replaced.entry(record.metadata.id).or_insert_with(before);
         }
         Self::object_into(&mut self.state, record);
-        let _ = self.executor.put_object(record);
+        self.executor.put_object(record).map(drop).map_err(|e| NodeError::SubsystemCrash {
+            subsystem: "storage".to_string(),
+            reason: format!("cannot store an object of another lane: {e}"),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2966,16 +3017,16 @@ impl NodeEngine {
         delegations: &[Delegated],
         nonces: &[(Address, u64)],
         contract_code: &[ObjectRecord],
-    ) -> usize {
+    ) -> NodeResult<usize> {
         let mut stored = 0usize;
         for record in objects {
             if self.sharding.owns_object(&record.metadata.id) {
-                self.apply_object(record);
+                self.apply_object(record)?;
                 stored += 1;
             }
         }
         for record in contract_code {
-            self.apply_object(record);
+            self.apply_object(record)?;
             stored += 1;
         }
         for (account, new_balance) in balances {
@@ -3006,7 +3057,7 @@ impl NodeEngine {
                 self.ledger.tx_nonces.insert(*account, *new_nonce);
             }
         }
-        stored
+        Ok(stored)
     }
 
     /// Record another lane's new withdrawals and what slashing took from
@@ -3425,10 +3476,8 @@ impl NodeEngine {
     /// - Every genesis validator receives the *same* stake
     ///   (`min_validator_stake` exactly) — real, differentiated genesis
     ///   allocations per validator are a further increment.
-    /// - `genesis.genesis_hash` is not yet verified against anything (no
-    ///   check that this node's *own* computed genesis state matches a
-    ///   pinned, network-agreed hash) — that is a real, separate
-    ///   cross-validator consistency check, not attempted here.
+    /// The caller compares [`Self::genesis_hash`] with the one the network is known
+    /// by, if the operator has given it.
     ///
     /// # Errors
     /// Returns [`NodeError::InitializationFailed`] if any genesis validator
@@ -3529,6 +3578,18 @@ impl NodeEngine {
                 });
             }
         }
+        let rules = bincode::serialize(&(
+            consensus.min_validator_stake,
+            consensus.max_validators as u64,
+            consensus.blocks_per_epoch,
+            consensus.min_validators_per_platform as u64,
+            PROTOCOL_RULES_VERSION,
+        ));
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(b"aevor-genesis");
+        hasher.update(&self.root_now().0 .0);
+        hasher.update(&rules.unwrap_or_default());
+        self.chain.genesis = hasher.finalize().0;
         // The height marker itself must exist after genesis, even at
         // height 0 — otherwise the NEXT restart would see no height
         // object at all and incorrectly treat itself as fresh too,
@@ -3656,48 +3717,50 @@ impl NodeEngine {
     /// what's obviously already stale relative to committed state.
     #[must_use]
     pub fn submit(&mut self, tx: SignedTransaction) -> bool {
-        // Permissioned subnets admit only permitted participants; a non-permitted
-        // sender is rejected before the tx ever enters the mempool.
-        if !self.subnet.admits(tx.sender()) {
-            return false;
-        }
-        // rc3: reject before spending cycles on signature verification if
-        // this sender isn't assigned to this validator at all — cheap (one
-        // hash), and it's exactly the ordering that makes misrouting cost
-        // an attacker nothing extra: rejected before any real work runs on
-        // their behalf, not after.
-        if self.follower
-            || !self.sender_is_assigned_to_self(&tx.sender())
+        verify_transaction(&tx) && self.submit_checked(tx)
+    }
+
+    /// As [`Self::submit`], for a transaction whose signature the caller has just
+    /// checked. That needs no engine, so it is done before the engine is locked.
+    #[must_use]
+    pub fn submit_checked(&mut self, tx: SignedTransaction) -> bool {
+        let sender = tx.sender();
+        let nonce = tx.transaction.nonce.0;
+        let cost = self.most_it_can_cost(&tx).0;
+        if !self.subnet.admits(sender)
+            || self.follower
+            || !self.sender_is_assigned_to_self(&sender)
+            || tx.transaction.chain_id != self.chain_id
             || self.refusal(&tx).is_some()
-            || self.balance_of(tx.sender()) < self.most_it_can_cost(&tx)
+            || self.ledger.tx_nonces.get(&sender).is_some_and(|last| nonce <= *last)
+            || bincode::serialized_size(&tx).map_or(true, |n| n > MAX_TRANSACTION_BYTES)
+            || self.mempool.contains(&sender, nonce, &tx.hash())
+            // All that wait can cost what they may at once.
+            || self.balance_of(sender).0 < self.mempool.cost_without(&sender, nonce).saturating_add(cost)
         {
             return false;
         }
-        self.requeue(tx)
+        let price = self.offered_price(&tx);
+        self.mempool.offer(tx, price, cost)
+    }
+
+    /// What the sender of `tx` would pay per gas at most. Without a highest price,
+    /// today's.
+    fn offered_price(&self, tx: &SignedTransaction) -> u64 {
+        match tx.transaction.max_gas_price.0 {
+            0 => self.current_base_fee(),
+            highest => highest,
+        }
     }
 
     /// Take back a transaction this node accepted before, for its next lane. Its
     /// sender may meanwhile belong to another validator.
-    pub(crate) fn requeue(&mut self, tx: SignedTransaction) -> bool {
-        // A transaction signed for another network must not be replayed here.
-        if tx.transaction.chain_id != self.chain_id || !verify_transaction(&tx) {
-            return false;
+    pub(crate) fn requeue(&mut self, tx: SignedTransaction) {
+        let used = self.ledger.tx_nonces.get(&tx.sender()).is_some_and(|last| tx.transaction.nonce.0 <= *last);
+        if !used && tx.transaction.chain_id == self.chain_id {
+            let (price, cost) = (self.offered_price(&tx), self.most_it_can_cost(&tx).0);
+            self.mempool.put(tx, price, cost);
         }
-        let sender = tx.sender();
-        let nonce = tx.transaction.nonce.0;
-        if let Some(&last) = self.ledger.tx_nonces.get(&sender) {
-            if nonce <= last {
-                return false;
-            }
-        }
-        if self.mempool.len() >= MAX_MEMPOOL_TRANSACTIONS
-            || bincode::serialized_size(&tx).map_or(true, |n| n > MAX_TRANSACTION_BYTES)
-            || self.mempool.iter().any(|pending| pending.hash() == tx.hash())
-        {
-            return false;
-        }
-        self.mempool.push(tx);
-        true
     }
 
     /// Queue proof that `producer` signed two lanes for one height. The report is
@@ -3716,7 +3779,7 @@ impl NodeEngine {
         };
         let Ok(payload) = bincode::serialize(&evidence) else { return };
         let me = self.attestation_address();
-        let pending = self.mempool.iter().filter(|tx| tx.sender() == me).map(|tx| tx.transaction.nonce.0).max();
+        let pending = self.mempool.last_nonce(&me);
         let nonce = self.ledger.tx_nonces.get(&me).copied().max(pending).map_or(1, |n| n + 1);
         let mut tx = aevor_core::transaction::Transaction::new_simple(
             self.attestation_key.public_key_multi(),
@@ -3727,7 +3790,7 @@ impl NodeEngine {
         );
         tx.tx_type = aevor_core::transaction::TransactionType::Slash;
         tx.chain_id = self.chain_id;
-        self.mempool.push(aevor_crypto::agility::sign_without_program(tx, &self.attestation_key.clone()));
+        self.requeue(aevor_crypto::agility::sign_without_program(tx, &self.attestation_key.clone()));
     }
 
     /// Name the validators producing lanes at this height. Accounts are divided
@@ -3783,6 +3846,7 @@ impl NodeEngine {
             rules_version: PROTOCOL_RULES_VERSION,
             networked: self.networked,
             network: hex::encode(aevor_client::trust::network_fingerprint(&self.chain.first_seats).0),
+            genesis: hex::encode(self.chain.genesis.0),
             signed_height: self.signed_height(),
             validators: self.chain.seats.now.len() as u64,
             epoch: self.chain.height / self.chain.blocks_per_epoch,
@@ -3806,21 +3870,21 @@ impl NodeEngine {
     /// [`Self::process_block`]'s own internal drain, just exposed publicly
     /// for a caller that isn't `process_block` itself.
     pub fn drain_mempool(&mut self) -> Vec<SignedTransaction> {
-        // Oldest first, up to what fits comfortably in one lane message; the
-        // rest wait for the next round, as do those the fee has risen above.
-        let (mut ready, mut waiting): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.mempool).into_iter().partition(|tx| !self.costs_too_much(tx));
-        let mut bytes = 0u64;
-        let count = ready
-            .iter()
-            .take_while(|tx| {
-                bytes = bytes.saturating_add(bincode::serialized_size(tx).unwrap_or(u64::MAX));
-                bytes <= MAX_LANE_TRANSACTION_BYTES
-            })
-            .count();
-        waiting.extend(ready.drain(count..));
+        self.take_waiting(MAX_LANE_TRANSACTION_BYTES)
+    }
+
+    /// The transactions that go next, up to `most` bytes. Those the fee has risen
+    /// above stay.
+    fn take_waiting(&mut self, most: u64) -> Vec<SignedTransaction> {
+        let mut waiting = std::mem::replace(&mut self.mempool, waiting::WaitingList::new(0));
+        let ready = waiting.take(most, |tx| self.costs_too_much(tx));
         self.mempool = waiting;
         ready
+    }
+
+    /// How many transactions may wait at a time.
+    pub fn set_waiting_limit(&mut self, limit: usize) {
+        self.mempool.limit = limit.max(1);
     }
 
     /// Produce a block from all pending mempool transactions, executing them
@@ -3830,10 +3894,8 @@ impl NodeEngine {
     /// Returns [`NodeError::SubsystemCrash`] if execution or a storage read
     /// fails.
     pub fn produce_block(&mut self) -> NodeResult<BlockOutcome> {
-        let (pending, waiting) =
-            std::mem::take(&mut self.mempool).into_iter().partition(|tx| !self.costs_too_much(tx));
-        self.mempool = waiting;
-        self.process_block(pending)
+        let txs = self.take_waiting(u64::MAX);
+        self.process_block(txs)
     }
 
     /// Execute a block of signed transactions end-to-end and commit the results
@@ -3873,8 +3935,8 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| *h), &notes, true);
-        self.record_outcomes(applied.failed_tx_gas.iter().map(|(h, _)| *h), &notes, false);
+        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| (*h, None)), &notes);
+        self.record_outcomes(applied.failures.iter().map(|(h, reason)| (*h, Some(*reason))), &notes);
         let state_root = self.root_now();
 
         // 4. Compute the block hash committing to height, state root, and txs.
@@ -4308,6 +4370,7 @@ impl NodeEngine {
             tx_senders,
             accepted_tx_gas: outcome.accepted_tx_gas.clone(),
             failed_tx_gas: outcome.failed_tx_gas.clone(),
+            failures: outcome.failures.clone(),
             emitted_events: outcome.emitted_events.clone(),
             flow_commitment: tracer.commitment().0,
         })
@@ -4512,9 +4575,14 @@ impl NodeEngine {
             .chain(direct.accepted.iter().map(|(h, _)| *h))
             .collect();
         let done: std::collections::HashSet<Hash256> = included.iter().copied().collect();
-        let failed: Vec<Hash256> = attempted.into_iter().filter(|h| !done.contains(h)).collect();
-        self.record_outcomes(included.iter().copied(), &notes, true);
-        self.record_outcomes(failed.iter().copied(), &notes, false);
+        let reasons: std::collections::HashMap<Hash256, FailureReason> = applied.failures.iter().copied().collect();
+        let failed: Vec<(Hash256, FailureReason)> = attempted
+            .into_iter()
+            .filter(|h| !done.contains(h))
+            .map(|h| (h, reasons.get(&h).copied().unwrap_or(FailureReason::NotCarriedOut)))
+            .collect();
+        self.record_outcomes(included.iter().map(|h| (*h, None)), &notes);
+        self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))), &notes);
         let tx_commitment = Hash256(transactions_commitment(&included, &failed, &applied.emitted_events));
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;
@@ -4839,7 +4907,7 @@ impl NodeEngine {
         // without it, this validator could never itself read an object it
         // only ever received via another producer's attestation.
         for record in delta.objects.iter().chain(&delta.contract_code) {
-            self.apply_object(record);
+            self.apply_object(record)?;
         }
         self.chain.height += 1;
         self.persist_height();
@@ -5304,7 +5372,7 @@ impl NodeEngine {
             }
             reads_seen.extend(lane.delta.reads.iter().copied());
             writes_seen.extend(lane.delta.objects.iter().map(|r| r.metadata.id));
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code)?;
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
             ordered_lanes.push(lane.lane_id);
         }
@@ -5877,7 +5945,7 @@ impl NodeEngine {
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
             self.check_foreign_lane(lane, round_base, software_checked, &mut sets)?;
-            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code);
+            objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code)?;
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
         }
         // The round is complete: every absolute balance is in, so the
@@ -8757,23 +8825,26 @@ mod transaction_nonce_tracking_tests {
     }
 
     #[test]
-    fn two_mempool_candidates_with_the_same_nonce_are_both_admitted_but_only_one_survives_batching() {
-        // Before either is committed, submit() has nothing authoritative to
-        // reject against — real duplicates can coexist in the mempool. It's
-        // produce_attested_batch, not submit(), that is the actual point
-        // where only one of them can win (proven directly by
-        // produce_attested_batch_itself_rejects_a_replayed_nonce_not_just_submit
-        // in delegated_staking_tests).
+    fn of_two_with_the_same_nonce_the_one_that_pays_more_waits() {
         let mut node = open("replay-mempool-coexist");
         let wallet = Ed25519KeyPair::from_seed([208u8; 32]);
-        let tx_a = transfer_tx(&wallet, 1);
-        let tx_b = sign_transaction(
-            aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], vec![1]),
-            &wallet,
-        );
-        assert!(node.submit(tx_a), "nothing has been committed yet — this must be admitted");
-        assert!(node.submit(tx_b), "and this genuinely different (but same-nonce) transaction must also be admitted");
-        assert_eq!(node.pending_count(), 2, "the mempool may genuinely hold two same-nonce candidates until a batch decides between them");
+        let paying = |price: u64, code: u8| {
+            let mut tx = aevor_core::transaction::Transaction::new_simple(
+                wallet.public_key_multi(),
+                aevor_core::primitives::Nonce(1),
+                &[],
+                &[],
+                vec![code],
+            );
+            tx.max_gas_price = GasPrice(price);
+            sign_transaction(tx, &wallet)
+        };
+        let base = node.current_base_fee();
+        assert!(node.submit(paying(base, 0)));
+        assert!(!node.submit(paying(base, 1)), "no more than the first");
+        assert!(node.submit(paying(base + 1, 2)));
+        assert_eq!(node.pending_count(), 1);
+        assert_eq!(node.drain_mempool()[0].transaction.payload, [2]);
     }
 
     #[test]

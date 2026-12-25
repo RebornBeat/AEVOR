@@ -455,6 +455,49 @@ impl SignedTransaction {
 // TRANSACTION STATUS
 // ============================================================
 
+/// Why a transaction failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureReason {
+    /// The contract refused it, with a code of its own.
+    Refused(u64),
+    /// Its gas limit was used up.
+    OutOfGas,
+    /// An object was no longer as its sender expected.
+    ConditionNotMet,
+    /// An object that is not the sender's or the contract's to use.
+    NotAllowed,
+    /// Private data was about to cross into where it may not go.
+    PrivacyViolation,
+    /// An object that does not exist, or was deleted.
+    NoSuchObject,
+    /// An object it had not declared.
+    NotDeclared,
+    /// More data than an object holds.
+    TooLarge,
+    /// The program does something impossible, such as dividing by zero.
+    BadProgram,
+    /// The network did not carry out what it asks for: too little stake or money, an
+    /// unknown validator, an unproven report, code that cannot be stored.
+    NotCarriedOut,
+}
+
+impl std::fmt::Display for FailureReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(code) => write!(f, "the contract refused it with code {code}"),
+            Self::OutOfGas => f.write_str("its gas limit was used up"),
+            Self::ConditionNotMet => f.write_str("an object was no longer as expected"),
+            Self::NotAllowed => f.write_str("an object is not the sender's or the contract's to use"),
+            Self::PrivacyViolation => f.write_str("private data would have become visible"),
+            Self::NoSuchObject => f.write_str("an object does not exist or was deleted"),
+            Self::NotDeclared => f.write_str("it used an object it had not declared"),
+            Self::TooLarge => f.write_str("more data than an object holds"),
+            Self::BadProgram => f.write_str("the program did something impossible"),
+            Self::NotCarriedOut => f.write_str("the network could not carry it out"),
+        }
+    }
+}
+
 /// What became of a transaction the network has processed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransactionOutcome {
@@ -463,6 +506,8 @@ pub struct TransactionOutcome {
     /// Whether it took effect. A failed transaction changed nothing but used up
     /// its nonce, so sending it again needs a new one.
     pub succeeded: bool,
+    /// Why not, if it did not.
+    pub failure: Option<FailureReason>,
     /// The sender's note ([`Transaction::metadata`]).
     pub metadata: Vec<(String, Vec<u8>)>,
 }

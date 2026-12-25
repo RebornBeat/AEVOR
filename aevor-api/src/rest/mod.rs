@@ -144,6 +144,9 @@ pub struct TransactionStatusReply {
     pub included_at_height: Option<u64>,
     /// Whether it took effect. A failed one needs a new nonce to be sent again.
     pub succeeded: Option<bool>,
+    /// Why it failed, if it did.
+    #[serde(default)]
+    pub failure: Option<String>,
     /// The sender's note, by name. Values that are not text are in hex.
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
@@ -160,6 +163,7 @@ fn status_reply(found: Option<&ProvenOutcome>, checked: bool) -> TransactionStat
     TransactionStatusReply {
         included_at_height: outcome.map(|o| o.height),
         succeeded: outcome.map(|o| o.succeeded),
+        failure: outcome.and_then(|o| o.failure).map(|reason| reason.to_string()),
         note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
         proven: checked && found.is_some(),
         checkpoint: found.is_some_and(|found| found.checkpoint),
@@ -1958,7 +1962,7 @@ mod tests {
             // A distinctive, non-None stub -- same reasoning as balance's
             // 424_242 above: None would let a genuinely broken route pass
             // a test asserting "not found" by accident.
-            Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true, metadata: vec![("reference".into(), b"order 42".to_vec())] }))
+            Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true, failure: None, metadata: vec![("reference".into(), b"order 42".to_vec())] }))
         }
 
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {

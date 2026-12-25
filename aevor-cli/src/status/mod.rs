@@ -118,6 +118,8 @@ struct TransactionReport {
     hash_hex: String,
     included_at_height: Option<u64>,
     succeeded: Option<bool>,
+    /// Why it failed, if it did.
+    failure: Option<String>,
     note: std::collections::BTreeMap<String, String>,
     /// Whether its lane's evidence holds, or this is the node's word (`--trust-node`).
     proven: bool,
@@ -233,6 +235,7 @@ impl StatusCommand {
                     hash_hex: hex::encode(hash.0),
                     included_at_height: outcome.map(|o| o.height),
                     succeeded: outcome.map(|o| o.succeeded),
+                    failure: outcome.and_then(|o| o.failure).map(|reason| reason.to_string()),
                     note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
                     proven: found.is_some() && ctx.network.reading != Reading::Fast,
                     checkpoint: found.as_ref().is_some_and(|found| found.checkpoint),

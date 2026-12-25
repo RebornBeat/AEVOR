@@ -6,6 +6,7 @@
 //! checkpoint.
 
 use aevor_core::primitives::Hash256;
+use aevor_core::transaction::FailureReason;
 use aevor_crypto::hash::Blake3Hasher;
 
 /// What stands for one exact lane: number, evidence and changes.
@@ -33,7 +34,7 @@ pub fn software_measurement() -> Vec<u8> {
 /// What a lane signs about its transactions: those that took effect, those that
 /// failed and the events, in order.
 #[must_use]
-pub fn transactions_commitment(included: &[Hash256], failed: &[Hash256], events: &[(Hash256, u64, u64)]) -> [u8; 32] {
+pub fn transactions_commitment(included: &[Hash256], failed: &[(Hash256, FailureReason)], events: &[(Hash256, u64, u64)]) -> [u8; 32] {
     let mut h = Blake3Hasher::new();
     for hash in included {
         h.update(&hash.0);
@@ -41,9 +42,7 @@ pub fn transactions_commitment(included: &[Hash256], failed: &[Hash256], events:
     if !failed.is_empty() {
         let mut f = Blake3Hasher::new();
         f.update(b"aevor-lane-failed");
-        for hash in failed {
-            f.update(&hash.0);
-        }
+        f.update(&bincode::serialize(failed).unwrap_or_default());
         h.update(&f.finalize().0 .0);
     }
     if let Some(digest) = events_digest(events) {

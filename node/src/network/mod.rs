@@ -171,7 +171,7 @@ impl ValidatorNetwork {
     }
 
     /// As [`Self::bind`], with every connection encrypted and limited to the
-    /// holders of `trusted` keys on `chain_id` and to those the state names. This is
+    /// holders of `trusted` keys on the same `network` and to those the state names. This is
     /// what a node uses.
     ///
     /// # Errors
@@ -181,10 +181,11 @@ impl ValidatorNetwork {
         peers: Vec<std::net::SocketAddr>,
         keys: aevor_crypto::signatures::Ed25519KeyPair,
         trusted: &[[u8; 32]],
-        chain_id: u64,
+        network: [u8; 32],
+        settings: [u8; 32],
     ) -> NodeResult<Self> {
         let transport =
-            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, trusted.iter().copied(), chain_id)
+            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, trusted.iter().copied(), network, settings)
                 .map_err(|e| NodeError::SubsystemCrash {
                     subsystem: "network".to_string(),
                     reason: format!("failed to bind transport: {e}"),

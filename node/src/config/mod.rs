@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 /// need no stake (`enterprise`). Every node must be given the same changes before
 /// that height is reached. Elsewhere validators join and leave on the chain.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ValidatorChange {
     /// The first height the set applies to.
     pub from_height: u64,
@@ -112,6 +113,7 @@ impl TeePolicy {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NodeConfig {
     pub data_dir: std::path::PathBuf,
     pub network: String,
@@ -168,9 +170,19 @@ pub struct NodeConfig {
     /// to be one, need not be listed.
     #[serde(default)]
     pub followers: Vec<String>,
+    /// The genesis the network is known by (hex, `genesis` in `aevor status node`).
+    /// With it, a node whose lists or rules differ refuses to start.
+    #[serde(default)]
+    pub genesis_hash: Option<String>,
+    /// How many transactions may wait for a lane at a time.
+    #[serde(default = "default_waiting_transactions")]
+    pub waiting_transactions: usize,
     /// See [`TeePolicy`].
     #[serde(default)]
     pub tee: TeePolicy,
+}
+fn default_waiting_transactions() -> usize {
+    20_000
 }
 fn default_listen_addr() -> String {
     "127.0.0.1:26658".to_string()
@@ -192,6 +204,8 @@ impl Default for NodeConfig {
             genesis_allocations: Vec::new(),
             validator_changes: Vec::new(),
             followers: Vec::new(),
+            genesis_hash: None,
+            waiting_transactions: default_waiting_transactions(),
             tee: TeePolicy::default(),
         }
     }
@@ -226,6 +240,20 @@ mod tests {
             aevor_core::consensus::SecurityLevel::Minimal,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_misspelt_name_is_refused_wherever_it_stands() {
+        let good = "data_dir = \"/tmp/x\"\nnetwork = \"devnet\"\nlog_level = \"info\"\n";
+        assert!(toml::from_str::<NodeConfig>(good).is_ok());
+        for bad in [
+            "genesis_accounts = []",
+            "[[genesis_allocations]]\naddress = \"00\"\namount = 5",
+            "[[validator_changes]]\nheight = 5\nvalidators = []",
+            "[tee]\naccepted_cod = []",
+        ] {
+            assert!(toml::from_str::<NodeConfig>(&format!("{good}{bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]
