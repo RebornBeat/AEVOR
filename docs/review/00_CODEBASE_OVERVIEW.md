@@ -53,7 +53,7 @@ PATH 6  Final .............. aevor-faucet · node
 | **aevor-dag** | 11 | 2,170 | Micro-DAG (object conflicts) + macro-DAG (block production) + dependency graph. |
 | **aevor-config** | 10 | 2,103 | Network/privacy/deployment configuration types. |
 | **aevor-zk** | 14 | 1,554 | ZK proof systems (Groth16/PLONK/STARK/Halo2/Bulletproofs) interfaces. |
-| **aevor-execution** | 12 | 1,452 | Transaction execution, pre-execution conflict analysis, rejection log. |
+| **aevor-execution** | 12 | 1,452 | Transaction execution, conflicts found and ordered beforehand. |
 | **aevor-network** | 13 | 1,385 | P2P networking, routing, availability, topology-aware propagation. |
 | **aevor-security** | 12 | 1,306 | Security levels, audit log, threat detection, key management. |
 | **node** | 13 | 1,303 | Node binary wiring the crates into a runnable validator/full node. |
@@ -76,10 +76,10 @@ These are the load-bearing architectural commitments. The code, docs, and any fu
 Mathematical certainty via TEE attestation, **not** probabilistic consensus. Finalized state is **immutable** — never unwound. Stronger than PoW/PoS/BFT because it rests on cryptographic hardware proof rather than economic assumptions.
 
 ### 3.2 Dual-DAG
-- **Micro-DAG** — object-level dependency analysis. Conflicting transactions are **rejected before execution begins**; no state is ever speculatively applied and rolled back. `dag_parents: Vec<BlockHash>` is unbounded.
+- **Micro-DAG** — object-level dependency analysis. Conflicting transactions are **put in order before execution begins**; no state is ever speculatively applied and rolled back. `dag_parents: Vec<BlockHash>` is unbounded.
 - **Macro-DAG** — concurrent multi-producer block production with no leader bottleneck. Corrupted **branches** are isolated from the frontier; finalized transactions are never reversed.
 
-> **Architecture rule (must hold everywhere):** There is **no speculative execution + rollback**. Pre-execution conflict detection *rejects* conflicting transactions. Rejection ≠ rollback. Resubmission is an application-layer choice, never infrastructure auto-retry.
+> **Architecture rule (must hold everywhere):** There is **no speculative execution + rollback**. Conflicts are found before execution, and those transactions run one after the other in the order of the lane.
 
 ### 3.3 Security Level Accelerator (4 levels)
 All figures are **measured estimates on reference hardware**, hardware-dependent, not specs:

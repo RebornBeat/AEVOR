@@ -456,6 +456,9 @@ pub struct AccountRecord {
     pub nonce: Option<u64>,
     /// Stake on its way back: amount and the height at which it is free.
     pub unbonding: Vec<(crate::primitives::Amount, u64)>,
+    /// The version of a subnet's rules it has committed to, and the last height that
+    /// holds for.
+    pub commitment: Option<(u64, u64)>,
 }
 
 #[cfg(test)]

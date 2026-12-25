@@ -527,7 +527,7 @@ pub enum TransactionStatus {
     FinalizedStrong,
     /// Achieved Full security level finality (<1s).
     FinalizedFull,
-    /// Execution failed — state changes rolled back.
+    /// It ran and failed: none of its writes were stored, only its nonce and its fee.
     Failed,
     /// Dropped from the mempool (gas too low, nonce too old, etc.).
     Dropped,

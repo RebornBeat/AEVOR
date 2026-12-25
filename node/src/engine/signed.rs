@@ -75,8 +75,9 @@ fn failed(reason: impl ToString) -> NodeError {
     NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: reason.to_string() }
 }
 
-fn handover_record(height: u64) -> Vec<u8> {
-    [b"handover:".as_slice(), &height.to_le_bytes()].concat()
+/// The change of validators with this number, from 0: its height and the proof.
+fn handover_record(number: u64) -> Vec<u8> {
+    [b"handover:".as_slice(), &number.to_le_bytes()].concat()
 }
 
 fn block_list_record(level: u32, place: u64) -> Vec<u8> {
@@ -206,6 +207,11 @@ impl NodeEngine {
         if action == Action::Back {
             return self.is_back(&account);
         }
+        if let Action::Commit { version, until } = action {
+            let made = self.chain.rules.commitment(account, self.commitment_of(&account), (version, until), self.chain.height)?;
+            self.ledger.commitments.insert(account, (made.version, made.until));
+            return Ok(());
+        }
         let voices: BTreeMap<Address, u128> = self
             .chain
             .seats
@@ -222,6 +228,12 @@ impl NodeEngine {
         let result = book.act(account, action, &voters, |changes| self.stops(changes));
         self.chain.rules = book;
         result
+    }
+
+    /// What `account` has committed to, whether or not it still holds.
+    pub(super) fn commitment_of(&self, account: &Address) -> Option<aevor_client::rules::Commitment> {
+        let (version, until) = self.ledger.commitments.get(account).copied()?;
+        Some(aevor_client::rules::Commitment { version, until })
     }
 
     /// Why `changes`, in the order of their heights, must not be made: at one of them the
@@ -280,7 +292,7 @@ impl NodeEngine {
             return Standing::Member;
         }
         match self.chain.rules.subnet() {
-            Some(_) => self.chain.rules.standing(sender, self.chain.height + 1),
+            Some(_) => self.chain.rules.standing(sender, self.commitment_of(sender), self.chain.height + 1),
             None if self.subnet.admits(*sender) => Standing::Member,
             None => Standing::Stranger,
         }
@@ -476,7 +488,7 @@ impl NodeEngine {
         let before = self.chain.height.saturating_sub(1);
         if let Some(block) = self.block_hash_at_height(before) {
             for (level, place, hash) in self.chain.blocks.add(before, block) {
-                self.write_record(&block_list_record(level, place), &hash);
+                self.remember(&block_list_record(level, place), &hash, true);
             }
         }
         if let Some(there) = self.attendance.take() {
@@ -520,10 +532,11 @@ impl NodeEngine {
     /// Commit a decided round of verified lanes. `root` is what its votes signed:
     /// the state as it is now, before the round. From then on it can be proven. `round` names
     /// everyone who took part, with their lane or, if it had to be left out, without.
+    /// `decision` is kept for whoever has to catch up.
     ///
     /// # Errors
     /// The round does not apply, or the signed state is not this node's.
-    pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
+    pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, decision: &[u8], root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
         self.state.settle();
         if root.height != self.chain.height || root.state_root != self.state.root().0 || root.block_hash != self.newest_block() {
             return Err(failed("the validators have signed another state"));
@@ -554,10 +567,11 @@ impl NodeEngine {
                 let (area, key) = StateItem::Validators.key();
                 let proof = tree.prove(area, &key, Some(&engine.chain.seats.to_state())).map_err(failed)?;
                 let handover = Handover { answer: ProvenAnswer { proof, root: root.clone(), newer: None } };
-                engine.write_record(&handover_record(root.height), &handover);
-                engine.chain.handovers.push(root.height);
+                engine.remember(&handover_record(engine.chain.handovers), &(root.height, handover), true);
+                engine.chain.handovers += 1;
             }
             let mark = engine.ledger.mark();
+            engine.executor.remember(&Self::round_purpose(root.height), decision, false).map_err(failed)?;
             engine.attendance = Some(round.iter().map(|(producer, _)| *producer).collect());
             engine.replaced_objects = Some(HashMap::new());
             let outcome = engine.commit_round_within(lanes);
@@ -629,7 +643,7 @@ impl NodeEngine {
             let hash = if level == 0 {
                 self.block_hash_at_height(signed.blocks.first + place)
             } else {
-                let stored = self.executor.metadata_object(&block_list_record(level, place)).map_err(failed)?;
+                let stored = self.executor.remembered(&block_list_record(level, place), true).map_err(failed)?;
                 stored.and_then(|bytes| bincode::deserialize(&bytes).ok())
             };
             beside.push(hash.ok_or_else(|| failed("a part of the list of blocks is missing"))?);
@@ -640,9 +654,17 @@ impl NodeEngine {
     /// The first change of validators after `height`.
     #[must_use]
     pub fn handover_after(&self, height: u64) -> Option<Handover> {
-        let at = self.chain.handovers.partition_point(|h| *h <= height);
-        let bytes = self.executor.metadata_object(&handover_record(*self.chain.handovers.get(at)?)).ok().flatten()?;
-        bincode::deserialize(&bytes).ok()
+        let read = |number| bincode::deserialize::<(u64, Handover)>(&self.recall(&handover_record(number), true)?).ok();
+        let (mut low, mut high) = (0, self.chain.handovers);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if read(middle)?.0 <= height {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        read(low).map(|(_, handover)| handover)
     }
 
     /// The height of the newest state clients can check answers against.
@@ -751,6 +773,41 @@ mod tests {
         alone.validators.as_mut().unwrap().truncate(1);
         assert_eq!(node.stops(&[&alone]), None);
         assert!(node.stops(&[&Change { validators: Some(Vec::new()), ..none(5) }]).is_some());
+    }
+
+    #[test]
+    fn a_commitment_stands_with_its_account_and_survives_a_restart() {
+        let rules = |price| aevor_client::rules::SubnetRules {
+            fee: aevor_config::economics::FeeConfig { base_fee_nano: price, min_gas_price_nano: price, fee_adjustment_bps: 0, ..Default::default() },
+            permissioned: false,
+            members: Vec::new(),
+            commit_for: 1_000,
+        };
+        let folder = std::env::temp_dir().join(format!("aevor-commitment-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (privacy, level) = (aevor_core::privacy::PrivacyLevel::Public, aevor_core::consensus::SecurityLevel::Minimal);
+        let open = || NodeEngine::open(folder.clone(), Address([1; 32]), privacy, level).unwrap();
+        let mut node = open();
+        assert!(node.begin_subnet(("s".into(), "S".into()), rules(3)));
+        let root = node.state_root();
+        node.govern(account(7), Action::Commit { version: 1, until: 500 }).unwrap();
+        node.keep();
+        assert_ne!(node.state_root(), root, "the state root covers it, so clients can prove it");
+        assert!(node.govern(account(7), Action::Commit { version: 1, until: 400 }).is_err(), "it has a longer one");
+        assert!(node.note_punished((key(1), [5; 32])) && !node.note_punished((key(1), [5; 32])));
+        let root = node.state_root();
+        drop(node);
+        let mut node = open();
+        assert_eq!(node.state_root(), root);
+        let kept = aevor_client::rules::Commitment { version: 1, until: 500 };
+        assert_eq!((node.commitment_of(&account(7)), node.commitment_of(&account(8))), (Some(kept), None));
+        assert!(!node.note_punished((key(1), [5; 32])), "nobody is punished twice for one thing, restart or not");
+        // Dearer rules: only who committed keeps the old price.
+        node.chain.rules.versions.push(aevor_client::rules::Version { from_height: 10, change: Hash256([1; 32]), subnet: Some(rules(9)) });
+        let price = |node: &NodeEngine, n| node.chain.rules.price(node.commitment_of(&account(n)), 20, 9);
+        assert_eq!((price(&node, 7), price(&node, 8)), (3, 9));
+        node.chain.rules.ended_before = 2;
+        assert_eq!(price(&node, 7), 9, "unless the change ends earlier commitments");
     }
 
     #[test]

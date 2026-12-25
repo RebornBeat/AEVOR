@@ -119,7 +119,7 @@ impl NodeEngine {
             if cut > Amount::ZERO {
                 let left = self.stake_of(account).saturating_sub(cut);
                 self.ledger.set_stake(account, left);
-                self.chain.slashing_history.record(SlashingRecord {
+                self.record_slashing(&SlashingRecord {
                     validator: Hash256(key),
                     epoch: EpochNumber::from_u64(height),
                     amount_slashed: cut,

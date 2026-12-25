@@ -84,6 +84,8 @@ pub(crate) struct Ledger {
     pub tx_nonces: Table<u64>,
     /// In the order they were asked for.
     pub unbonding: Table<Vec<Withdrawal>>,
+    /// The version of a subnet's rules an account has committed to, and until when.
+    pub commitments: Table<(u64, u64)>,
     /// Accounts with a withdrawal that may be free at a height. Only a hint:
     /// `unbonding` decides.
     due: BTreeMap<u64, BTreeSet<Address>>,
@@ -93,7 +95,7 @@ pub(crate) struct Ledger {
 
 /// How far each table's notes went at some moment.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Mark([usize; 5]);
+pub(crate) struct Mark([usize; 6]);
 
 impl Mark {
     pub fn balances(self) -> usize {
@@ -118,6 +120,7 @@ impl Ledger {
             self.delegations.undo.len(),
             self.tx_nonces.undo.len(),
             self.unbonding.undo.len(),
+            self.commitments.undo.len(),
         ])
     }
 
@@ -133,6 +136,7 @@ impl Ledger {
         self.delegations.take_back(mark.0[2]);
         self.tx_nonces.take_back(mark.0[3]);
         self.unbonding.take_back(mark.0[4]);
+        self.commitments.take_back(mark.0[5]);
         for account in &backers {
             self.count_backing(account, true);
         }
@@ -153,6 +157,7 @@ impl Ledger {
             .chain(of(&self.delegations))
             .chain(of(&self.tx_nonces))
             .chain(of(&self.unbonding))
+            .chain(of(&self.commitments))
             .collect()
     }
 
@@ -160,13 +165,14 @@ impl Ledger {
     pub fn before(&self, mark: Mark) -> HashMap<Address, AccountRecord> {
         let (balances, stakes) = (self.balances.before(mark.0[0]), self.stakes.before(mark.0[1]));
         let (delegations, nonces) = (self.delegations.before(mark.0[2]), self.tx_nonces.before(mark.0[3]));
-        let unbonding = self.unbonding.before(mark.0[4]);
+        let (unbonding, commitments) = (self.unbonding.before(mark.0[4]), self.commitments.before(mark.0[5]));
         let changed: HashSet<Address> = balances
             .keys()
             .chain(stakes.keys())
             .chain(delegations.keys())
             .chain(nonces.keys())
             .chain(unbonding.keys())
+            .chain(commitments.keys())
             .copied()
             .collect();
         let of = |account: Address| {
@@ -186,6 +192,9 @@ impl Ledger {
             if let Some(before) = unbonding.get(&account) {
                 record.unbonding = before.clone().unwrap_or_default();
             }
+            if let Some(before) = commitments.get(&account) {
+                record.commitment = *before;
+            }
             (account, record)
         };
         changed.into_iter().map(of).collect()
@@ -197,6 +206,7 @@ impl Ledger {
         self.delegations.undo.clear();
         self.tx_nonces.undo.clear();
         self.unbonding.undo.clear();
+        self.commitments.undo.clear();
     }
 
     /// Everything about one account.
@@ -207,6 +217,7 @@ impl Ledger {
             delegated: self.delegations.get(account).cloned().unwrap_or_default(),
             nonce: self.tx_nonces.get(account).copied(),
             unbonding: self.unbonding.get(account).cloned().unwrap_or_default(),
+            commitment: self.commitments.get(account).copied(),
         }
     }
 
@@ -221,6 +232,7 @@ impl Ledger {
             self.delegations.rows.insert(account, record.delegated);
         }
         self.tx_nonces.rows.extend(record.nonce.map(|nonce| (account, nonce)));
+        self.commitments.rows.extend(record.commitment.map(|commitment| (account, commitment)));
         self.count_backing(&account, true);
         for (_, height) in &record.unbonding {
             self.due.entry(*height).or_default().insert(account);
@@ -423,12 +435,11 @@ chain_state! {
     vanished: BTreeMap<[u8; 32], super::presence::Vanished> = BTreeMap::new(),
     /// All blocks before the newest; covered by the state root.
     blocks: aevor_client::trust::BlockList = aevor_client::trust::BlockList::default(),
-    /// The heights whose state names other validators.
-    handovers: Vec<u64> = Vec::new(),
+    /// How often the state named other validators; each time is a record of its own.
+    handovers: u64 = 0,
     validator_platforms: HashMap<Address, aevor_core::tee::TeePlatform> = HashMap::new(),
-    /// Double signings already punished: the offender and the position.
-    punished: BTreeSet<([u8; 32], [u8; 32])> = BTreeSet::new(),
-    slashing_history: aevor_consensus::slashing::SlashingHistory = aevor_consensus::slashing::SlashingHistory::new(),
+    /// How many punishments this node has recorded; each is a record of its own.
+    slashings: u64 = 0,
     code_registry: aevor_tee::registry::CodeRegistry = aevor_tee::registry::CodeRegistry::default(),
     trust_roots: aevor_tee::evidence::TeeTrustRoots = aevor_tee::evidence::TeeTrustRoots::default(),
     tee_allocator: aevor_tee::service::TeeServiceAllocator = aevor_tee::service::TeeServiceAllocator::new(),
@@ -451,7 +462,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-5";
+const LAYOUT: &[u8] = b"accounts-6";
 
 /// What a unit of work starts from.
 pub(super) struct Start {
@@ -681,7 +692,7 @@ mod tests {
         for step in 0..20_000u64 {
             let who = account(u8::try_from(roll(12)).unwrap());
             let amount = nano(u128::from(roll(50)));
-            match roll(9) {
+            match roll(10) {
                 0 => {
                     ledger.credit(who, amount);
                     money += amount.0;
@@ -698,6 +709,7 @@ mod tests {
                 }
                 3 => ledger.withdraw_at(who, amount, step + roll(300)),
                 4 => ledger.release_until(step),
+                9 => ledger.commitments.insert(who, (roll(5), step)),
                 5 => ledger.tx_nonces.insert(who, step),
                 6 => ledger.change_withdrawals(&who, |(held, _)| held.0 /= 2),
                 7 if units.len() < 4 => units.push((ledger.mark(), everything(&ledger))),
@@ -808,7 +820,7 @@ mod tests {
         let damages: [(&str, Damage); 5] = [
             ("account", |s| s.put_account(&account(2), Some(b"??")).unwrap()),
             ("height", |s| s.put_meta(b"height", b"?").unwrap()),
-            ("slashing", |s| s.put_meta(b"slashing_history", b"\xff\xff\xff\xff\xff\xff\xff\xff").unwrap()),
+            ("rules", |s| s.put_meta(b"rules", b"\xff\xff\xff\xff\xff\xff\xff\xff").unwrap()),
             ("layout", |s| s.put_meta(b"layout", b"something newer").unwrap()),
             ("old folder", |s| {
                 s.put_meta(b"layout", b"").unwrap();

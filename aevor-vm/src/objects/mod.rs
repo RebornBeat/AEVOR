@@ -307,8 +307,8 @@ impl<'a> GatedObjectStore<'a> {
     ///
     /// # Errors
     /// [`VmError::ObjectStorageError`] if the backend read fails.
-    pub fn metadata_read(&self, purpose: &[u8]) -> crate::VmResult<Option<Vec<u8>>> {
-        self.store.get_meta(purpose).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+    pub fn chain_record(&self, purpose: &[u8]) -> crate::VmResult<Option<Vec<u8>>> {
+        self.store.get_history(purpose, true).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
     }
 
     /// Read an object. Refuses (does not attempt the storage lookup at all)

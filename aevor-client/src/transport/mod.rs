@@ -236,6 +236,8 @@ pub enum NodeRequest {
     /// missing external CLI/API piece the checklist itself named; the
     /// engine-side `NodeEngine::balance_of` this wraps already existed.
     Balance(aevor_core::primitives::Address),
+    /// The objects of an account, by id, after the one named, up to a number.
+    ObjectsOf(aevor_core::primitives::Address, Option<ObjectId>, u32),
     /// The height a transaction was genuinely included at, if this node
     /// has seen it (Subject 2, §17.197) — the honest, single-node piece
     /// of "confirmation tracking"; see `NodeEngine::transaction_height`'s
@@ -294,6 +296,8 @@ pub enum NodeResponse {
     /// An account's current real balance — zero if never funded, matching
     /// `NodeEngine::balance_of`'s own semantics exactly.
     Balance(aevor_core::primitives::Amount),
+    /// The ids asked for with [`NodeRequest::ObjectsOf`].
+    ObjectsOf(Vec<ObjectId>),
     /// What became of a transaction, or `None` if no round has processed it.
     TransactionStatus(Option<aevor_core::transaction::TransactionOutcome>),
     /// `None`: this node did not drop it.
@@ -582,6 +586,14 @@ impl NodeConnection for TcpNodeConnection {
             other => Err(ClientError::InvalidResponse {
                 reason: format!("unexpected {other:?} response to transaction status query"),
             }),
+        }
+    }
+
+    fn objects_of(&self, owner: aevor_core::primitives::Address, after: Option<ObjectId>, most: u32) -> ClientResult<Vec<ObjectId>> {
+        match self.round_trip(&NodeRequest::ObjectsOf(owner, after, most))? {
+            NodeResponse::ObjectsOf(ids) => Ok(ids),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to objects query") }),
         }
     }
 

@@ -18,6 +18,9 @@ use aevor_client::transport::{
 
 use crate::engine::NodeEngine;
 
+/// The longest page of an account's objects.
+const MOST_OBJECTS_AT_ONCE: u32 = 100;
+
 /// Open connections per remote address.
 type Remotes = Arc<std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, usize>>>;
 
@@ -386,6 +389,9 @@ impl NodeServer {
                     .filter_map(|addr| Self::validator_status_reply(engine, addr))
                     .collect();
                 Some(NodeResponse::ListValidators(list))
+            }
+            NodeRequest::ObjectsOf(owner, after, most) => {
+                Some(NodeResponse::ObjectsOf(engine.objects_of(owner, *after, (*most).min(MOST_OBJECTS_AT_ONCE) as usize)))
             }
             NodeRequest::Balance(addr) => Some(NodeResponse::Balance(engine.balance_of(*addr))),
             NodeRequest::WhyDropped(hash) => Some(NodeResponse::WhyDropped(engine.why_dropped(hash).map(str::to_string))),

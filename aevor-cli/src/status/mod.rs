@@ -37,6 +37,18 @@ pub struct ObjectArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ObjectsArgs {
+    /// The account whose objects to list (64 hex characters).
+    pub owner: String,
+    /// Go on after this object id, as the page before says in `next_hex`.
+    #[arg(long)]
+    pub after: Option<String>,
+    /// How many at most, up to 100.
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=100))]
+    pub limit: u32,
+}
+
+#[derive(Debug, Args)]
 pub struct BlockArgs {
     /// The height of the block.
     pub height: u64,
@@ -76,6 +88,8 @@ pub enum StatusCommand {
     Transaction(TransactionArgs),
     /// An object: its data (hex), owner, maker, kind, version and fingerprint.
     Object(ObjectArgs),
+    /// The objects of an account, each checked. That the node names all of them is its word.
+    Objects(ObjectsArgs),
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record
     /// (§17.214/WU-26 `ea3` — this pass's own external-exposure half,
@@ -130,6 +144,31 @@ struct TransactionReport {
     checkpoint: bool,
 }
 
+impl ObjectsArgs {
+    fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
+        let owner = aevor_core::primitives::Address(crate::parse_hex32("owner", &self.owner)?);
+        let id = |hex: &String| crate::parse_hex32("after", hex).map(|id| aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id)));
+        let after = self.after.as_ref().map(id).transpose()?;
+        let conn = ctx.network.connect()?;
+        let (objects, more) = ctx.network.ask(&conn, |reader, node| reader.objects_of(node, owner, after, self.limit))?;
+        let proven = ctx.network.reading != Reading::Fast;
+        output.print(&ObjectsReport {
+            owner_hex: hex::encode(owner.0),
+            objects: objects.iter().map(|object| ObjectReport::of(object.metadata.id, Some(object), proven)).collect(),
+            next_hex: more.map(|id| hex::encode(id.as_hash().0)),
+        });
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct ObjectsReport {
+    owner_hex: String,
+    objects: Vec<ObjectReport>,
+    /// Ask again with `--after` this for more.
+    next_hex: Option<String>,
+}
+
 #[derive(serde::Serialize)]
 struct ObjectReport {
     id_hex: String,
@@ -181,6 +220,7 @@ impl StatusCommand {
     ///
     /// # Errors
     /// Returns an error if the node connection fails or status cannot be retrieved.
+    #[allow(clippy::too_many_lines)] // one arm per question
     pub fn run(&self, ctx: &CliContext, output: &OutputWriter) -> CliResult<()> {
         match self {
             Self::Block(args) => {
@@ -261,6 +301,7 @@ impl StatusCommand {
                 output.print(&ObjectReport::of(id, object.as_ref(), ctx.network.reading != Reading::Fast));
                 Ok(())
             }
+            Self::Objects(args) => args.run(ctx, output),
             Self::Events(args) => {
                 let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
                 let hash = aevor_core::primitives::Hash256(hash_bytes);

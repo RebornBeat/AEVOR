@@ -113,7 +113,6 @@ struct RulesReport {
     versions: Vec<VersionReport>,
     proposed: Vec<ChangeReport>,
     decided: Vec<ChangeReport>,
-    commitments: usize,
     /// Whether this was checked, or is the node's word (`--trust-node`).
     proven: bool,
 }
@@ -130,7 +129,6 @@ impl RulesReport {
             versions: versions.collect(),
             proposed: book.proposals.iter().map(|(id, p)| ChangeReport::of(id, &p.change, Some(&p.approved_by))).collect(),
             decided: book.decided.iter().map(|(id, change)| ChangeReport::of(id, change, None)).collect(),
-            commitments: book.commitments.len(),
             proven,
         }
     }

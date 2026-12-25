@@ -72,6 +72,21 @@ pub trait NodeConnection {
         Ok(None)
     }
 
+    /// The ids of `owner`'s objects after `after`, up to `most`. The word of that node; see
+    /// [`crate::trust::Reader::objects_of`] for objects that are checked.
+    ///
+    /// # Errors
+    /// The transport fails, or this kind of connection cannot answer it.
+    fn objects_of(
+        &self,
+        owner: aevor_core::primitives::Address,
+        after: Option<ObjectId>,
+        most: u32,
+    ) -> ClientResult<Vec<ObjectId>> {
+        let _ = (owner, after, most);
+        Err(crate::ClientError::InvalidResponse { reason: "this connection does not list objects".to_string() })
+    }
+
     /// What a block contains, or `None` if the node does not have it.
     ///
     /// # Errors

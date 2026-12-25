@@ -74,14 +74,14 @@ impl NodeEngine {
     pub fn build_lane(&mut self, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
         let registry = self.chain.validator_registry.clone();
         let offers = self.chain.offers.clone();
-        let recorded = self.chain.slashing_history.records().len();
+        let recorded = self.chain.slashings;
         let rewarded = self.chain.validator_reward.0;
-        let punished = self.chain.punished.clone();
         let kept = txs.clone();
         let position = self.lane_position();
         self.on_trial(|engine| {
             engine.building_at = position;
             engine.governed.clear();
+            engine.punished_now.clear();
             let produced = engine.produce_attested_batch(txs);
             engine.building_at = [0; 32];
             let (_, attestation, delta) = produced?;
@@ -100,9 +100,9 @@ impl NodeEngine {
                     .filter(|(account, offer)| offers.get(account) != Some(offer))
                     .map(|(account, offer)| (*account, offer.clone()))
                     .collect(),
-                slashed: engine.chain.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
+                slashed: engine.slashings_from(recorded),
                 reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
-                punished: engine.chain.punished.difference(&punished).copied().collect(),
+                punished: std::mem::take(&mut engine.punished_now),
                 governed: std::mem::take(&mut engine.governed),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
@@ -261,14 +261,17 @@ impl NodeEngine {
             for record in std::mem::take(&mut effects.slashed) {
                 self.bar(&record);
                 punished = true;
-                self.chain.slashing_history.record(record);
+                self.record_slashing(&record);
             }
-            self.chain.punished.extend(std::mem::take(&mut effects.punished));
+            for double_signing in std::mem::take(&mut effects.punished) {
+                self.note_punished(double_signing);
+            }
             for (account, action) in std::mem::take(&mut effects.governed) {
                 // Another lane of this height may have made it needless.
                 let _ = self.govern(account, action);
             }
         }
+        self.punished_now.clear();
         self.close_height(punished);
         outcome.state_root = self.root_now();
         self.certified_lanes.clear();
@@ -304,7 +307,7 @@ impl NodeEngine {
         };
         summary.block_hash = summary.computed_hash();
         self.persist_block_hash(self.chain.height, summary.block_hash);
-        self.write_record(&Self::block_purpose(self.chain.height), &summary);
+        self.remember(&Self::block_purpose(self.chain.height), &summary, false);
         for lane in &ordered {
             self.publish_tx_confirmed(&lane.effects.included);
         }

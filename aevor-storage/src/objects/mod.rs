@@ -23,6 +23,15 @@ const OBJECT_DOMAIN: &[u8] = b"object";
 /// record ever written, growing linearly with chain history).
 const META_DOMAIN: &[u8] = b"engine-meta";
 
+/// Domains of what is written once and kept in files of its own ([`crate::history`]). The
+/// second is never thinned out: contracts and clients may ask for it, and every node has
+/// to answer alike.
+const HISTORY_DOMAIN: &[u8] = b"history";
+const PERMANENT_DOMAIN: &[u8] = b"permanent-history";
+
+/// The record that says how far the history goes.
+const HISTORY_MARK: &[u8] = b"history-mark";
+
 /// Domain for accounts, one record each.
 const ACCOUNT_DOMAIN: &[u8] = b"account";
 
@@ -91,6 +100,11 @@ impl ObjectRecord {
             size_bytes: 0,
         };
         Self { metadata, data }.sealed()
+    }
+
+    /// Whose it is; nobody's once it was deleted.
+    fn owner_now(&self) -> Option<Address> {
+        (!self.metadata.deleted).then_some(self.metadata.owner)
     }
 
     /// The same object after `change`, one version on.
@@ -196,12 +210,82 @@ pub struct ObjectStore {
     /// Units of work under way, the innermost last. What they write is held here
     /// and reaches the backend together, or not at all.
     units: Vec<Changes>,
+    history: crate::history::History,
+    /// Who owns what, once [`Self::index_owners`] was called.
+    owners: Option<crate::history::Owners>,
 }
 
 impl ObjectStore {
     /// Create a new object store using the given backend.
     pub fn new(backend: Box<dyn crate::backend::StorageBackend>) -> Self {
-        Self { backend, units: Vec::new() }
+        Self { backend, units: Vec::new(), history: crate::history::History::memory(), owners: None }
+    }
+
+    /// Keep history in `folder`, for `days` or for ever.
+    ///
+    /// # Errors
+    /// The history does not belong to what the backend holds, is damaged, or the disk
+    /// refuses.
+    pub fn keep_history_in(&mut self, folder: std::path::PathBuf, days: Option<u32>) -> StorageResult<()> {
+        let unreadable = |_| StorageError::SerializationError("the end of the history cannot be read".into());
+        let mark = self.get_meta(HISTORY_MARK)?.map(|bytes| bincode::deserialize(&bytes).map_err(unreadable)).transpose()?;
+        self.history = crate::history::History::open(folder, mark, StorageKey::domain_tag(PERMANENT_DOMAIN), days)?;
+        Ok(())
+    }
+
+    /// How long history is kept that is not permanent; see [`crate::history::History::keep_for`].
+    ///
+    /// # Errors
+    /// Too short.
+    pub fn keep_history_for(&mut self, days: Option<u32>) -> StorageResult<()> {
+        self.history.keep_for(days)
+    }
+
+    /// From now on keep track of who owns what; `records` are all objects there are.
+    pub fn index_owners<'a>(&mut self, records: impl IntoIterator<Item = &'a ObjectRecord>) {
+        let mut owners = crate::history::Owners::default();
+        for record in records {
+            owners.change(record.metadata.id, None, record.owner_now());
+        }
+        self.owners = Some(owners);
+    }
+
+    /// Up to `most` stored objects of `owner`, by id, after `after`.
+    pub fn owned_by(&self, owner: &Address, after: Option<ObjectId>, most: usize) -> Vec<ObjectId> {
+        self.owners.as_ref().map(|owners| owners.of(owner, after, most)).unwrap_or_default()
+    }
+
+    /// Remember something that is written once, such as the result of a transaction.
+    /// `permanent` says that it stays however long this node keeps its history.
+    ///
+    /// # Errors
+    /// The disk refuses.
+    pub fn put_history(&mut self, purpose: &[u8], data: &[u8], permanent: bool) -> StorageResult<()> {
+        let domain = if permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
+        self.write_whole(StorageKey::in_domain(domain, purpose), Some(aevor_core::storage::StorageValue::from_bytes(data.to_vec())))
+    }
+
+    /// Write in the unit under way, or else as a unit of its own.
+    fn write_whole(&mut self, key: StorageKey, value: Option<aevor_core::storage::StorageValue>) -> StorageResult<()> {
+        if !self.units.is_empty() {
+            return self.write(key, value);
+        }
+        self.begin();
+        self.write(key, value)?;
+        self.commit().inspect_err(|_| self.take_back())
+    }
+
+    /// What [`Self::put_history`] stored. `None` also if this node no longer keeps it.
+    ///
+    /// # Errors
+    /// It cannot be read or is damaged.
+    pub fn get_history(&self, purpose: &[u8], permanent: bool) -> StorageResult<Option<Vec<u8>>> {
+        let key = StorageKey::in_domain(if permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN }, purpose);
+        if let Some(written) = self.units.iter().rev().find_map(|unit| unit.get(&key.0)) {
+            return Ok(written.clone().map(|v| v.0));
+        }
+        let key = key.0.try_into().map_err(|_| StorageError::BackendError("a key of unusual length".into()))?;
+        self.history.get(&key)
     }
 
     /// Start a unit of work: later reads see later writes, but nothing reaches
@@ -227,12 +311,76 @@ impl ObjectStore {
             outer.extend(changes);
             return Ok(());
         }
-        let batch = changes.iter().map(|(key, value)| (StorageKey(key.clone()), value.clone())).collect();
-        if let Err(error) = self.backend.write_batch(batch) {
+        // Only here do owners change, so there is never anything to take back.
+        let moved = match self.moved_objects(&changes) {
+            Ok(moved) => moved,
+            Err(error) => {
+                self.units.push(changes);
+                return Err(error);
+            }
+        };
+        let before = self.history.mark();
+        if let Err(error) = self.write_together(&changes) {
+            if let (Some(before), true) = (before, self.history.mark() != before) {
+                self.history.cut_back(before)?;
+            }
             self.units.push(changes);
             return Err(error);
         }
+        if let Some(owners) = &mut self.owners {
+            for (id, before, now) in moved {
+                owners.change(id, before, now);
+            }
+        }
         self.backend.flush()
+    }
+
+    /// History first, then the state with the mark of how far it goes. Whenever the machine
+    /// stops, the next start finds both or neither.
+    fn write_together(&mut self, changes: &Changes) -> StorageResult<()> {
+        let domains = [HISTORY_DOMAIN, PERMANENT_DOMAIN].map(StorageKey::domain_tag);
+        let is_history = |key: &[u8]| domains.iter().any(|tag| key.starts_with(tag));
+        let mut batch = Vec::with_capacity(changes.len());
+        let mut history = Vec::new();
+        for (key, value) in changes {
+            match (is_history(key), value) {
+                (false, _) => batch.push((StorageKey(key.clone()), value.clone())),
+                (true, Some(value)) => {
+                    let key = key[..].try_into().map_err(|_| StorageError::BackendError("a key of unusual length".into()))?;
+                    history.push(crate::history::Entry { key, value: &value.0 });
+                }
+                // What happened is never deleted one by one.
+                (true, None) => {}
+            }
+        }
+        if !history.is_empty() {
+            if let Some(mark) = self.history.append(&history)? {
+                let bytes = bincode::serialize(&mark).map_err(|e| StorageError::SerializationError(e.to_string()))?;
+                batch.push((meta_key(HISTORY_MARK), Some(aevor_core::storage::StorageValue(bytes))));
+            }
+        }
+        self.backend.write_batch(batch)
+    }
+
+    /// The objects among `changes` with their owners before and after.
+    #[allow(clippy::type_complexity)] // used once
+    fn moved_objects(&self, changes: &Changes) -> StorageResult<Vec<(ObjectId, Option<Address>, Option<Address>)>> {
+        if self.owners.is_none() {
+            return Ok(Vec::new());
+        }
+        let tag = StorageKey::domain_tag(OBJECT_DOMAIN);
+        let read = |value: &aevor_core::storage::StorageValue| {
+            ObjectRecord::from_state(&value.0).ok_or_else(|| StorageError::SerializationError("a stored object is damaged".into()))
+        };
+        let mut moved = Vec::new();
+        for (key, value) in changes.iter().filter(|(key, _)| key.starts_with(&tag)) {
+            let before = self.backend.get(&StorageKey(key.clone()))?.as_ref().map(read).transpose()?;
+            let now = value.as_ref().map(read).transpose()?;
+            if let Some(id) = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id) {
+                moved.push((id, before.and_then(|r| r.owner_now()), now.and_then(|r| r.owner_now())));
+            }
+        }
+        Ok(moved)
     }
 
     fn read(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
@@ -310,7 +458,7 @@ impl ObjectStore {
             .map_err(|e| StorageError::SerializationError(
                 format!("serialization failed for {id:?}: {e}")
             ))?;
-        self.write(key, Some(aevor_core::storage::StorageValue::from_bytes(data)))?;
+        self.write_whole(key, Some(aevor_core::storage::StorageValue::from_bytes(data)))?;
         Ok(ObjectUpdateResult { id, new_version, new_hash })
     }
 
@@ -321,7 +469,7 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend delete operation fails.
     pub fn delete(&mut self, id: &ObjectId) -> StorageResult<()> {
-        self.write(object_key(id), None)
+        self.write_whole(object_key(id), None)
     }
 
     /// Enumerate every stored object record.
@@ -534,5 +682,79 @@ mod tests {
         assert_eq!(store.all_records().unwrap().len(), 1);
         store.write(object_key(&ObjectId(Hash256([2; 32]))), Some(aevor_core::storage::StorageValue(vec![1, 2]))).unwrap();
         assert!(store.all_records().is_err());
+    }
+
+    /// A store on disk with its history beside it.
+    fn on_disk(folder: &std::path::Path) -> ObjectStore {
+        let path = folder.join("state.log");
+        let log = crate::backend::LogBackend::open(crate::backend::BackendConfig { path, ..Default::default() }).unwrap();
+        let mut store = ObjectStore::new(Box::new(log));
+        store.keep_history_in(folder.join("history"), None).unwrap();
+        store
+    }
+
+    #[test]
+    fn history_and_state_are_stored_together_or_not_at_all() {
+        let folder = std::env::temp_dir().join(format!("aevor-together-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let height = |store: &mut ObjectStore, n: u8| {
+            store.begin();
+            store.put_meta(b"height", &[n]).unwrap();
+            store.put_history(&[b'b', n], &[n; 9], false).unwrap();
+            store.put_history(&[b'h', n], &[n; 32], true).unwrap();
+            assert_eq!(store.get_history(&[b'b', n], false).unwrap(), Some(vec![n; 9]), "seen within the unit");
+            store.commit().unwrap();
+        };
+        let mut store = on_disk(&folder);
+        height(&mut store, 1);
+        // Taken back, nothing remains.
+        store.begin();
+        store.put_history(b"never", b"1", false).unwrap();
+        store.take_back();
+        assert_eq!(store.get_history(b"never", false).unwrap(), None);
+        drop(store);
+
+        // The machine stops when the history of height 2 is on disk and its state is not.
+        let before = std::fs::read(folder.join("state.log")).unwrap();
+        height(&mut on_disk(&folder), 2);
+        std::fs::write(folder.join("state.log"), before).unwrap();
+        let mut store = on_disk(&folder);
+        assert_eq!(store.get_meta(b"height").unwrap(), Some(vec![1]));
+        assert_eq!(store.get_history(&[b'b', 1], false).unwrap(), Some(vec![1; 9]));
+        assert_eq!(store.get_history(&[b'b', 2], false).unwrap(), None, "nobody has seen it");
+        assert_eq!(store.get_history(&[b'h', 1], false).unwrap(), None, "two kinds");
+        height(&mut store, 2);
+        drop(store);
+        let store = on_disk(&folder);
+        assert_eq!(store.get_history(&[b'h', 2], true).unwrap(), Some(vec![2; 32]));
+        drop(store);
+        // State without its history does not start.
+        std::fs::remove_dir_all(folder.join("history")).unwrap();
+        let path = folder.join("state.log");
+        let log = crate::backend::LogBackend::open(crate::backend::BackendConfig { path, ..Default::default() }).unwrap();
+        assert!(ObjectStore::new(Box::new(log)).keep_history_in(folder.join("history"), None).is_err());
+    }
+
+    #[test]
+    fn who_owns_what_follows_only_what_is_stored() {
+        let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
+        let (id, who) = (|n: u8| ObjectId(Hash256([n; 32])), |n: u8| Address([n; 32]));
+        store.put(&ObjectRecord::new(id(1), who(1), vec![1])).unwrap();
+        let records = store.all_records().unwrap();
+        store.index_owners(&records);
+        store.put(&ObjectRecord::new(id(2), who(1), vec![2])).unwrap();
+        assert_eq!(store.owned_by(&who(1), None, 9), [id(1), id(2)]);
+        let handed_over = store.get(&id(1)).unwrap().unwrap().changed(|r| r.metadata.owner = who(2));
+        store.begin();
+        store.put(&handed_over).unwrap();
+        store.delete(&id(2)).unwrap();
+        assert_eq!(store.owned_by(&who(1), None, 9), [id(1), id(2)], "not before it is stored");
+        store.take_back();
+        assert_eq!(store.owned_by(&who(1), None, 9), [id(1), id(2)]);
+        store.put(&handed_over).unwrap();
+        // Deleted objects stay, as nobody's.
+        let deleted = store.get(&id(2)).unwrap().unwrap().changed(|r| r.metadata.deleted = true);
+        store.put(&deleted).unwrap();
+        assert_eq!((store.owned_by(&who(1), None, 9), store.owned_by(&who(2), None, 9)), (vec![], vec![id(1)]));
     }
 }

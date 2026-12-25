@@ -194,6 +194,8 @@ is not drawn again until it has answered a trial for one interval, and gets noth
 **Verdicts are made and signed inside the checker's enclave.** Then a dishonest operator can only stay silent. A false certificate needs a broken TEE, not just a majority on a
 small platform. This closes the weakness of small groups, which stake alone cannot: someone could own most of a rarely used platform.
 
+**If a TEE vendor is broken,** checkers of the same platform are of no use. So a random 1% of the lanes is run again in enclaves of **another** platform (starting value; accepted by the owner, 2026-12-25). The draw is not known before the lane is signed. Another result is proof (§1.11); the platform can then be removed at once (§7). Built with P-9.
+
 **The draw** uses the last checkpoint, the producer and the position. Each checkpoint's random value comes from its proposer's enclave and the value before it, so nobody can choose it;
 a proposer can only give up its turn.
 
@@ -223,12 +225,12 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 - **Still a limit:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
 **Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
-1. **Proven at once.** A checkpoint is worked out inside an enclave and carries its TEE evidence, like a lane. Whoever checks the evidence knows that it is right.
+1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true; a drawn order only says whose is confirmed first, to save work.
 2. **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
 3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, lane or checker holds up another.
 4. **Each checkpoint lists who is there.** Whoever is missing leaves the list, so work and checks are given only to those present. It comes back by saying so.
 5. **Only what may happen once in the whole network needs agreement:** a new list, and moving a partition to another home. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two halves of a split network can never both do it.
-6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 days of silence (the time stake stays bound) the silent no longer count. A split that lasts longer than that can end as two networks.
+6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 days of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only moves go on waiting. Clients show such a step ("continued with 41% of the list"). A split that lasts longer than that can end as two networks.
 7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile.
 
 Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
@@ -553,7 +555,15 @@ position of each lane. An unreadable record stops the node; it is never read as 
 
 AEVOR writes far more than anything else, so the log is the right kind of store. What it lacked can be added: damage stops the start, a failed write leaves nothing behind, one process per folder (R-91, R-92); keys grouped by partition, rewriting in the background. All built 2026-12-24 (R-60).
 
-☐ **Open question (O-12): keys out of memory.** Every key is held in memory, about 12 GB for 100 million records, and opening takes longer as the file grows. Not a problem at launch; to be answered before the chain gets that large.
+**History has files of its own** (accepted by the owner and built 2026-12-25; `aevor-storage/src/history.rs`). Blocks, results, events and decided rounds are written once and never end. In the state's store each processed transaction cost 134 bytes of memory for ever, about 1.2 GB a day at 100 per second; and every height was a file.
+- They are stored in the same unit as the height: history first, then the state with a mark of how far the history goes. After a power cut both are there or neither. Missing or damaged history is an error, never "there is no such thing".
+- Only the keys of the newest file (at most 256 MB or a million entries) are in memory. Full files have a sorted index on disk.
+- **Each node chooses** `history_days`, at least 30, or keeps everything, the default. Hashes of blocks, the list of blocks, changes of validators and punishments stay in any case: contracts and clients may ask for them, and every node must answer alike. ☐ That the network as a whole keeps everything (§1.8, Reed-Solomon pieces) comes with step 6; until then some nodes must keep all.
+- **What a validator has signed is forced to disk before it is sent.** Else a power cut could make it sign twice.
+- A commitment to a subnet's rules stands with the account that made it, and is proven with it. Growing lists have one record per entry.
+- **"Which objects are mine?"** Every node answers it, page by page, from an index in memory that follows the stored state. Each object is proven; that the node names all of them cannot be.
+
+☐ **Open question (O-12): keys of the state out of memory.** Every key is held in memory, about 12 GB for 100 million records, and opening takes longer as the file grows. Not a problem at launch; to be answered before the chain gets that large.
 
 
 ---
@@ -659,7 +669,7 @@ broken subnet can harm only itself. Three ways to run one: on its own; anchored,
 **Governance of the public network (accepted by the owner, 2026-12-25; replaces the table a model wrote on 2026-12-23).** Built in step 13, except where noted.
 - **Nobody can end mainnet, governance included.** Nor can a vote rewrite history, touch balances or objects, create coins, open private data, or block a person. There is no list of banned users. Validators are excluded only by proof. No emergency power for the founder on mainnet; on test networks yes. Honest limit: new code could in theory do anything. Against that stand the high threshold, the waiting time, public source code, and that every operator chooses what to run.
 - **Who votes:** everyone with stake. Who delegated can vote themselves; otherwise their validator votes for them. To propose takes 0.1% of the stake and a deposit, lost if fewer than a tenth agree.
-- **"The stake" means the stake on the present list** (§1.8) and what is delegated to it, so absent stake cannot block a decision for good.
+- **"The stake" means the stake on the present list** (§1.8) and what is delegated to it, so absent stake cannot block a decision for good. New code, a new platform and removing one also need **more than half of all stake, absent stake included for its first 14 days.** Otherwise whoever knocks others offline during a vote could pass code of its own.
 
 | What | Needed | Takes effect |
 |---|---|---|

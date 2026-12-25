@@ -15,6 +15,7 @@ thiserror    = { workspace = true }
 bincode      = { workspace = true }
 rayon        = { workspace = true }
 hex          = { workspace = true }
+tracing      = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

@@ -344,7 +344,9 @@ pub struct RuleBook {
     pub proposals: BTreeMap<Hash256, Proposal>,
     /// Approved, and waiting for their height.
     pub decided: BTreeMap<Hash256, Change>,
-    pub commitments: BTreeMap<Address, Commitment>,
+    /// Commitments to versions before this one have ended. The commitments themselves stand
+    /// with the accounts.
+    pub ended_before: u64,
     /// Validators who no longer are. Members of earlier versions are found there.
     pub former: BTreeSet<Address>,
 }
@@ -382,26 +384,26 @@ impl RuleBook {
         Some((number as u64, self.versions.get(number.checked_sub(1)?)?))
     }
 
-    /// The rules `account` is committed to at `height`.
-    fn committed(&self, account: &Address, height: u64) -> Option<&SubnetRules> {
-        let commitment = self.commitments.get(account).filter(|c| height <= c.until)?;
+    /// The rules `commitment` holds for at `height`.
+    fn committed(&self, commitment: Option<Commitment>, height: u64) -> Option<&SubnetRules> {
+        let commitment = commitment.filter(|c| height <= c.until && c.version >= self.ended_before)?;
         self.versions.get(usize::try_from(commitment.version).ok()?.checked_sub(1)?)?.subnet.as_ref()
     }
 
-    /// What `account` pays per gas at `height` where everybody else pays `now`: never more
-    /// than under the version it is committed to.
+    /// What an account with `commitment` pays per gas at `height` where everybody else pays
+    /// `now`: never more than under the version it is committed to.
     #[must_use]
-    pub fn price(&self, account: &Address, height: u64, now: u64) -> u64 {
+    pub fn price(&self, commitment: Option<Commitment>, height: u64, now: u64) -> u64 {
         let price = |fee: &FeeConfig| if fee.enabled { fee.base_fee_nano.max(fee.min_gas_price_nano) } else { 0 };
-        let committed = self.committed(account, height).map(|rules| price(&rules.fee));
+        let committed = self.committed(commitment, height).map(|rules| price(&rules.fee));
         committed.map_or(now, |agreed| agreed.min(now))
     }
 
-    /// What `account` may do at `height`.
+    /// What `account`, with `commitment`, may do at `height`.
     #[must_use]
-    pub fn standing(&self, account: &Address, height: u64) -> Standing {
+    pub fn standing(&self, account: &Address, commitment: Option<Commitment>, height: u64) -> Standing {
         let Some(now) = self.subnet() else { return Standing::Member };
-        if now.admits(account) || self.committed(account, height).is_some_and(|rules| rules.admits(account)) {
+        if now.admits(account) || self.committed(commitment, height).is_some_and(|rules| rules.admits(account)) {
             Standing::Member
         } else if self.former.contains(account) || self.versions.iter().filter_map(|v| v.subnet.as_ref()).any(|v| v.admits(account)) {
             Standing::Former
@@ -430,7 +432,7 @@ impl RuleBook {
         stops: impl Fn(&[&Change]) -> Option<&'static str>,
     ) -> Result<(), &'static str> {
         let id = match action {
-            Action::Commit { version, until } => return self.commit(account, version, until, voters.height),
+            Action::Commit { .. } => return Err("a commitment stands with its account"),
             Action::Back => return Err("only a network keeps a list of who is there"),
             _ if !voters.voices.contains_key(&account) => return Err("only validators propose and approve"),
             Action::Approve(id) => id,
@@ -487,7 +489,17 @@ impl RuleBook {
         stops(&all).map_or(Ok(()), Err)
     }
 
-    fn commit(&mut self, account: Address, version: u64, until: u64, height: u64) -> Result<(), &'static str> {
+    /// The commitment `account` can make now; `before` is the one it has.
+    ///
+    /// # Errors
+    /// Why it cannot.
+    pub fn commitment(
+        &self,
+        account: Address,
+        before: Option<Commitment>,
+        (version, until): (u64, u64),
+        height: u64,
+    ) -> Result<Commitment, &'static str> {
         let rules = self.subnet().ok_or("only the rules of a subnet can be committed to")?;
         if version != self.number() {
             return Err("only the present version can be committed to");
@@ -498,11 +510,10 @@ impl RuleBook {
         if until <= height || until > height.saturating_add(rules.commit_for) {
             return Err("these rules allow no commitment of that length");
         }
-        if self.commitments.get(&account).is_some_and(|c| c.version == version && c.until >= until) {
+        if before.is_some_and(|c| c.version == version && c.until >= until) {
             return Err("it is committed for as long already");
         }
-        self.commitments.insert(account, Commitment { version, until });
-        Ok(())
+        Ok(Commitment { version, until })
     }
 
     /// Begin what was decided for `height`; called when the height before is done. Returns
@@ -510,7 +521,6 @@ impl RuleBook {
     /// is dropped: it would leave validators without a platform.
     pub fn turn(&mut self, height: u64, notice: u64, stops: impl Fn(&[&Change]) -> Option<&'static str>) -> Vec<Change> {
         self.proposals.retain(|_, p| p.change.from_height > height.saturating_add(notice));
-        self.commitments.retain(|_, c| c.until >= height);
         let due: Vec<Hash256> = self.decided.iter().filter(|(_, c)| c.from_height <= height).map(|(id, _)| *id).collect();
         let mut begun = Vec::new();
         for id in due {
@@ -519,10 +529,10 @@ impl RuleBook {
                 self.versions.push(Version { from_height: 0, change: Hash256::ZERO, subnet: None });
             }
             let subnet = change.subnet.clone().or_else(|| self.subnet().cloned());
-            if change.earlier == Earlier::End {
-                self.commitments.clear();
-            }
             self.versions.push(Version { from_height: height, change: id, subnet });
+            if change.earlier == Earlier::End {
+                self.ended_before = self.number();
+            }
             begun.push(change);
         }
         begun
@@ -568,6 +578,10 @@ mod tests {
         book.act(account(by), action, &Voters { height, notice: 10, voices: &voices, whole: 3, open: false }, |_| None)
     }
 
+    fn commit(book: &RuleBook, height: u64, by: u8, version: u64, until: u64) -> Result<Commitment, &'static str> {
+        book.commitment(account(by), None, (version, until), height)
+    }
+
     fn decide(book: &mut RuleBook, height: u64, change: &Change) {
         act(book, height, 101, Action::Propose(Box::new(change.clone()))).unwrap();
         act(book, height, 102, Action::Approve(change.id())).unwrap();
@@ -578,8 +592,7 @@ mod tests {
     fn commitments_keep_their_version_or_end_as_the_change_says() {
         for (earlier, committed_price) in [(Earlier::Keep, 0), (Earlier::End, 5)] {
             let mut book = RuleBook::begin(rules(0, &[1, 2, 3]));
-            act(&mut book, 5, 1, Action::Commit { version: 1, until: 200 }).unwrap();
-            act(&mut book, 5, 3, Action::Commit { version: 1, until: 200 }).unwrap();
+            let mine = Some(commit(&book, 5, 1, 1, 200).unwrap());
             // Fees begin, 3 is no longer a member and 4 is.
             decide(&mut book, 20, &change(100, rules(5, &[1, 2, 4]), earlier));
             assert!(book.turn(99, 10, |_| None).is_empty());
@@ -587,17 +600,17 @@ mod tests {
 
             assert_eq!(book.number(), 2);
             assert_eq!((book.at(99).unwrap().0, book.at(100).unwrap().0), (1, 2), "the past keeps its version");
-            assert_eq!(book.price(&account(1), 100, 5), committed_price);
-            assert_eq!(book.price(&account(2), 100, 5), 5, "it had not committed");
-            assert_eq!(book.price(&account(1), 201, 5), 5, "its time is over");
+            assert_eq!(book.price(mine, 100, 5), committed_price);
+            assert_eq!(book.price(None, 100, 5), 5, "it had not committed");
+            assert_eq!(book.price(mine, 201, 5), 5, "its time is over");
             let out = if earlier == Earlier::Keep { Standing::Member } else { Standing::Former };
-            assert_eq!((book.standing(&account(3), 150), book.standing(&account(3), 201)), (out, Standing::Former));
-            assert_eq!((book.standing(&account(4), 100), book.standing(&account(9), 100)), (Standing::Member, Standing::Stranger));
+            assert_eq!((book.standing(&account(3), mine, 150), book.standing(&account(3), mine, 201)), (out, Standing::Former));
+            assert_eq!((book.standing(&account(4), None, 100), book.standing(&account(9), None, 100)), (Standing::Member, Standing::Stranger));
             // Whoever wants the new version commits again; the old is gone.
-            assert!(act(&mut book, 150, 1, Action::Commit { version: 1, until: 300 }).is_err());
-            act(&mut book, 150, 1, Action::Commit { version: 2, until: 300 }).unwrap();
-            assert!(act(&mut book, 150, 3, Action::Commit { version: 2, until: 300 }).is_err(), "no member");
-            assert!(act(&mut book, 150, 2, Action::Commit { version: 2, until: 1_151 }).is_err(), "too long");
+            assert!(commit(&book, 150, 1, 1, 300).is_err());
+            commit(&book, 150, 1, 2, 300).unwrap();
+            assert!(commit(&book, 150, 3, 2, 300).is_err(), "no member");
+            assert!(commit(&book, 150, 2, 2, 1_151).is_err(), "too long");
         }
     }
 
@@ -605,26 +618,27 @@ mod tests {
     fn whoever_could_come_in_can_take_its_property_out() {
         let open = SubnetRules { permissioned: false, ..rules(0, &[]) };
         let mut book = RuleBook::begin(open);
-        assert_eq!(book.standing(&account(7), 5), Standing::Member);
+        assert_eq!(book.standing(&account(7), None, 5), Standing::Member);
         decide(&mut book, 1, &change(50, rules(0, &[1]), Earlier::Keep));
         book.turn(50, 10, |_| None);
-        assert_eq!(book.standing(&account(7), 50), Standing::Former, "it was open to everybody");
+        assert_eq!(book.standing(&account(7), None, 50), Standing::Former, "it was open to everybody");
 
         let mut book = RuleBook::begin(rules(0, &[1]));
-        assert_eq!(book.standing(&account(101), 5), Standing::Stranger);
+        assert_eq!(book.standing(&account(101), None, 5), Standing::Stranger);
         book.no_longer_votes(account(101));
-        assert_eq!(book.standing(&account(101), 5), Standing::Former, "it was a validator");
+        assert_eq!(book.standing(&account(101), None, 5), Standing::Former, "it was a validator");
     }
 
     #[test]
     fn commitments_end_with_any_change_that_says_so() {
         let mut book = RuleBook::begin(rules(0, &[1]));
-        act(&mut book, 1, 1, Action::Commit { version: 1, until: 500 }).unwrap();
+        let before = Some(commit(&book, 1, 1, 1, 500).unwrap());
         let tee = Change { subnet: None, tee: Some(AcceptedCode::default()), ..change(50, rules(0, &[]), Earlier::End) };
         decide(&mut book, 1, &tee);
         book.turn(50, 10, |_| None);
-        assert!(book.commitments.is_empty());
-        assert_eq!(book.standing(&account(1), 50), Standing::Member, "the members stay");
+        assert_eq!((book.committed(before, 50), book.ended_before), (None, 2));
+        assert!(book.committed(Some(commit(&book, 60, 1, 2, 500).unwrap()), 70).is_some(), "a new one holds");
+        assert_eq!(book.standing(&account(1), before, 50), Standing::Member, "the members stay");
     }
 
     #[test]
@@ -644,9 +658,10 @@ mod tests {
 
     #[test]
     fn a_committed_account_never_pays_more_and_gains_from_lower_fees() {
-        let mut book = RuleBook::begin(rules(5, &[1]));
-        act(&mut book, 1, 1, Action::Commit { version: 1, until: 500 }).unwrap();
-        assert_eq!((book.price(&account(1), 9, 8), book.price(&account(1), 9, 2)), (5, 2));
+        let book = RuleBook::begin(rules(5, &[1]));
+        let mine = Some(commit(&book, 1, 1, 1, 500).unwrap());
+        assert_eq!((book.price(mine, 9, 8), book.price(mine, 9, 2)), (5, 2));
+        assert!(book.commitment(account(1), mine, (1, 400), 2).is_err(), "it is committed for longer already");
     }
 
     #[test]
@@ -703,7 +718,7 @@ mod tests {
         book.act(account(101), Action::Propose(Box::new(tee)), &voters, |_| None).unwrap();
         assert_eq!(book.decided.len(), 1, "70 of 100");
         assert_eq!(book.turn(50, 10, |_| None).len(), 1);
-        assert_eq!((book.number(), book.subnet(), book.standing(&account(5), 60)), (2, None, Standing::Member));
+        assert_eq!((book.number(), book.subnet(), book.standing(&account(5), None, 60)), (2, None, Standing::Member));
     }
 
     #[test]

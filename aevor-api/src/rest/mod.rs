@@ -126,6 +126,24 @@ impl From<&aevor_storage::objects::ObjectMetadata> for ObjectAbout {
     }
 }
 
+/// One object of an account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnedObject {
+    pub id_hex: String,
+    pub about: ObjectAbout,
+    pub value: Vec<u8>,
+}
+
+/// The objects of an account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnedReply {
+    pub objects: Vec<OwnedObject>,
+    /// Ask again with `after` set to this; `None`: these were the last.
+    pub next_hex: Option<String>,
+    /// Whether each was checked with its proof. That none is missing is the node's word.
+    pub proven: bool,
+}
+
 /// The body of a `GET /balance/{address}` response (Subject 2, §17.196).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BalanceReply {
@@ -335,6 +353,22 @@ impl<C: NodeConnection> RestBridge<C> {
         let object = self.ask(|reader, node| reader.object(node, id))?;
         let about = object.as_ref().map(|object| (&object.metadata).into());
         Ok(QueryReply { about, value: object.map(|object| object.data), proven: self.reader.is_checked() })
+    }
+
+    /// The objects of an account; see [`aevor_client::trust::Reader::objects_of`].
+    ///
+    /// # Errors
+    /// As [`Self::query_object`].
+    pub fn objects_of(&self, owner: aevor_core::primitives::Address, after: Option<ObjectId>, most: u32) -> ClientResult<OwnedReply> {
+        let (objects, more) = self.ask(|reader, node| reader.objects_of(node, owner, after, most))?;
+        let one = |object: aevor_storage::objects::ObjectRecord| {
+            OwnedObject { id_hex: hex::encode(object.metadata.id.as_hash().0), about: (&object.metadata).into(), value: object.data }
+        };
+        Ok(OwnedReply {
+            objects: objects.into_iter().map(one).collect(),
+            next_hex: more.map(|id| hex::encode(id.as_hash().0)),
+            proven: self.reader.is_checked(),
+        })
     }
 
     /// The money an account can spend.
@@ -650,6 +684,7 @@ impl RestServer {
             .with_state(self.bridge.clone());
         let balance_route = axum::Router::new()
             .route("/balance/:address", axum::routing::get(handle_balance))
+            .route("/objects/:owner", axum::routing::get(handle_objects_of))
             .route_layer(axum::middleware::from_fn_with_state(
                 crate::auth::PermissionScope::Read,
                 require_scope,
@@ -945,6 +980,35 @@ async fn handle_balance<C: NodeConnection + Send + Sync + 'static>(
     let proven = bridge.reader.is_checked();
     match bridge.balance_async(address).await {
         Ok(amount) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: BalanceReply { nano: amount.0, proven }, success: true })).into_response(),
+        Err(e) => error_response(&e),
+    }
+}
+
+/// What `GET /objects/{owner}` takes: go on after this id (64 hex characters), and how many
+/// at most, 100 without it.
+#[derive(Debug, Deserialize)]
+struct ObjectsQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// `GET /objects/{owner}`: the objects of an account, page by page.
+async fn handle_objects_of<C: NodeConnection + Send + Sync + 'static>(
+    axum::extract::State(bridge): axum::extract::State<std::sync::Arc<RestBridge<C>>>,
+    axum::extract::Path(owner_hex): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<ObjectsQuery>,
+) -> impl axum::response::IntoResponse {
+    let after = query.after.as_deref().map(hex_decode_32);
+    let (Some(owner), false) = (hex_decode_32(&owner_hex), after == Some(None)) else {
+        let message = "owner and after must be 64 hex characters".to_string();
+        return (axum::http::StatusCode::BAD_REQUEST, axum::extract::Json(ApiErrorResponse { code: 400, message })).into_response();
+    };
+    let after = after.flatten().map(|id| ObjectId(Hash256(id)));
+    let (owner, most) = (aevor_core::primitives::Address(owner), query.limit.unwrap_or(100).clamp(1, 100));
+    let answer = tokio::task::spawn_blocking(move || bridge.objects_of(owner, after, most)).await;
+    let answer = answer.unwrap_or_else(|e| Err(ClientError::InvalidResponse { reason: format!("the query panicked: {e}") }));
+    match answer {
+        Ok(data) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1378,6 +1442,7 @@ mod tests {
             .route("/tx", axum::routing::post(handle_submit))
             .route("/object/:id", axum::routing::get(handle_query))
             .route("/balance/:address", axum::routing::get(handle_balance))
+            .route("/objects/:owner", axum::routing::get(handle_objects_of))
             .route("/transaction/:hash", axum::routing::get(handle_transaction_status))
             .route("/block/:height", axum::routing::get(handle_block))
             .route("/transaction/:hash/events", axum::routing::get(handle_transaction_events))

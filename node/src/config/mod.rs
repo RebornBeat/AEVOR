@@ -68,6 +68,10 @@ pub struct NodeConfig {
     /// How many transactions may wait for a lane at a time.
     #[serde(default = "default_waiting_transactions")]
     pub waiting_transactions: usize,
+    /// For how many days this node keeps blocks, results, events and decided rounds, at least
+    /// 30; without it, for ever. The state itself and the hashes of all blocks stay in any case.
+    #[serde(default)]
+    pub history_days: Option<u32>,
     /// See [`TeePolicy`].
     #[serde(default)]
     pub tee: TeePolicy,
@@ -97,6 +101,7 @@ impl Default for NodeConfig {
             followers: Vec::new(),
             genesis_hash: None,
             waiting_transactions: default_waiting_transactions(),
+            history_days: None,
             tee: TeePolicy::default(),
         }
     }

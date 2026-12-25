@@ -49,6 +49,8 @@ pub struct OrchestratorConfig {
     pub genesis_hash: Option<String>,
     /// See `NodeConfig::waiting_transactions`.
     pub waiting_transactions: usize,
+    /// See `NodeConfig::history_days`.
+    pub history_days: Option<u32>,
     /// See `NodeConfig::tee`.
     pub tee: crate::config::TeePolicy,
 }
@@ -88,6 +90,7 @@ impl OrchestratorConfig {
             followers: cfg.followers,
             genesis_hash: cfg.genesis_hash,
             waiting_transactions: cfg.waiting_transactions,
+            history_days: cfg.history_days,
             tee: cfg.tee,
         })
     }
@@ -275,6 +278,8 @@ impl NodeOrchestrator {
             subsystem: "engine".to_string(),
             reason: e.to_string(),
         })?;
+
+        engine.keep_history_for(self.config.history_days)?;
 
         // The engine's constructor derives a placeholder key from `owner`,
         // which is public. Install the operator's real key before the node
@@ -572,7 +577,7 @@ impl NodeOrchestrator {
     pub fn config(&self) -> &OrchestratorConfig { &self.config }
 }
 
-/// Directory of the round journal and decided rounds, inside the data directory.
+/// Directory of the round journal, inside the data directory.
 const CONSENSUS_DIR: &str = "consensus";
 
 /// If the network left this node's transactions out of a round, move its state
@@ -599,7 +604,7 @@ fn set_aside_excluded_state(data_dir: &std::path::Path) -> NodeResult<()> {
         let name = entry.file_name();
         // Only what belongs to the state moves. Keys, certificates and whatever
         // else the operator keeps here stay where they are.
-        let keep = name != CONSENSUS_DIR && !name.to_string_lossy().starts_with("state.log");
+        let keep = name != CONSENSUS_DIR && name != "history" && !name.to_string_lossy().starts_with("state.log");
         if !keep {
             std::fs::rename(entry.path(), aside.join(name)).map_err(fail)?;
         }
@@ -709,7 +714,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, history_days: None, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -743,7 +748,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, history_days: None, tee: crate::config::TeePolicy::default() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -789,7 +794,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, history_days: None, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -822,6 +827,7 @@ mod tests {
         let consensus = dir.join(CONSENSUS_DIR);
         std::fs::create_dir_all(&consensus).unwrap();
         std::fs::write(consensus.join(crate::network::RESYNC_MARKER), "why").unwrap();
+        std::fs::create_dir_all(dir.join("history")).unwrap();
         let stay = ["tls-key.der", "tls-cert.der", "operator.key", "node.toml"];
         for name in stay.iter().chain(&["state.log", "state.log.1"]) {
             std::fs::write(dir.join(name), name).unwrap();
@@ -830,6 +836,7 @@ mod tests {
         for name in stay {
             assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), name);
         }
+        assert!(!dir.join("history").exists(), "it belongs to the state");
         assert!(!dir.join("state.log").exists() && !dir.join("state.log.1").exists());
         // Moved, not deleted; and done once.
         let aside = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
@@ -1089,7 +1096,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, history_days: None, tee: crate::config::TeePolicy::default(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

@@ -313,8 +313,6 @@ pub struct RoundDriver<T: MessageTransport> {
     early: Vec<Message>,
     /// Decisions received or made, for heights not yet applied.
     decided: BTreeMap<u64, Decision>,
-    /// Decisions kept in memory when there is no directory.
-    memory: BTreeMap<u64, Decision>,
     served: BTreeSet<u64>,
     behind: bool,
     /// When this node last heard something about its own height or the next.
@@ -378,10 +376,10 @@ fn signed_by(key: &Hash, message: &Hash, signature: &[u8]) -> bool {
     <[u8; 64]>::try_from(signature).is_ok_and(|s| Ed25519KeyPair::verify_raw(key, message, &s))
 }
 
+/// Store what this node has signed, and return only when it is on disk. Otherwise a
+/// power cut could make it forget, and sign something else for the same step.
 fn write_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    aevor_storage::history::replace(path, bytes).map_err(std::io::Error::other)
 }
 
 fn read_lock(engine: &RwLock<NodeEngine>) -> std::sync::RwLockReadGuard<'_, NodeEngine> {
@@ -408,8 +406,8 @@ impl<T: MessageTransport> RoundDriver<T> {
         timing: RoundTiming,
     ) -> Self {
         if let Some(dir) = &dir {
-            if let Err(error) = std::fs::create_dir_all(dir.join("rounds")) {
-                tracing::error!(%error, "cannot create the round directory");
+            if let Err(error) = std::fs::create_dir_all(dir) {
+                tracing::error!(%error, "cannot create the directory of the journal");
             }
         }
         let journal: Journal = dir
@@ -441,7 +439,6 @@ impl<T: MessageTransport> RoundDriver<T> {
             refused: HashMap::new(),
             early: Vec::new(),
             decided: BTreeMap::new(),
-            memory: BTreeMap::new(),
             served: BTreeSet::new(),
             behind: false,
             at_the_front: None,
@@ -555,23 +552,10 @@ impl<T: MessageTransport> RoundDriver<T> {
         }
     }
 
-    fn stored(&self, height: u64) -> Option<Decision> {
-        match &self.dir {
-            Some(dir) => std::fs::read(dir.join("rounds").join(height.to_string()))
-                .ok()
-                .and_then(|b| bincode::deserialize(&b).ok()),
-            None => self.memory.get(&height).cloned(),
-        }
-    }
-
-    fn store(&mut self, decision: &Decision) -> NodeResult<()> {
-        let Some(dir) = &self.dir else {
-            self.memory.insert(decision.height, decision.clone());
-            return Ok(());
-        };
-        let bytes = bincode::serialize(decision).map_err(|e| network_error(e.to_string()))?;
-        write_file(&dir.join("rounds").join(decision.height.to_string()), &bytes)
-            .map_err(|e| network_error(format!("cannot store a decided round: {e}")))
+    /// A round decided earlier, if this node still keeps it.
+    fn stored(engine: &RwLock<NodeEngine>, height: u64) -> Option<Decision> {
+        let bytes = read_lock(engine).decided_round(height)?;
+        bincode::deserialize(&bytes).ok()
     }
 
     /// Whether the precommits of `decision`, of this height or the next, really
@@ -738,7 +722,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             Message::Verdict(v) => v.height,
             Message::WantDecision(h) => {
                 if *h < height && self.served.insert(*h) {
-                    if let Some(decision) = self.stored(*h) {
+                    if let Some(decision) = Self::stored(engine, *h) {
                         self.send(&Message::Decision(Box::new(decision)));
                     }
                 }
@@ -775,7 +759,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         if at < height {
             // A peer is still on an older height: give it the decision.
             if self.served.insert(at) {
-                if let Some(decision) = self.stored(at) {
+                if let Some(decision) = Self::stored(engine, at) {
                     self.send(&Message::Decision(Box::new(decision)));
                 }
             }
@@ -1212,7 +1196,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             };
             lanes.push(verified);
         }
-        self.store(decision)?;
+        let bytes = bincode::serialize(decision).map_err(|e| network_error(e.to_string()))?;
         let root = SignedRoot {
             height: decision.height,
             round: decision.round,
@@ -1221,7 +1205,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             lanes: Hash256(value_hash(&decision.value)),
             signatures: decision.precommits.iter().map(|v| (v.voter, v.signature.clone())).collect(),
         };
-        let committed = write_lock(engine).commit_signed_round(lanes, &decision.value, root);
+        let committed = write_lock(engine).commit_signed_round(lanes, &decision.value, &bytes, root);
         let outcome = committed
             .map_err(|error| self.require_resync(&format!("a decided round does not apply here ({error})")))?;
         // Transactions in a lane the round left out wait for the next one.
@@ -1295,7 +1279,7 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     /// Repeat this node's messages, since peers may have been unreachable.
-    fn repeat(&self) {
+    fn repeat(&self, engine: &RwLock<NodeEngine>) {
         if let Some((own, _, _)) = &self.journal.own {
             if let Some(held) = self.lanes.get(&own.digest()) {
                 self.send(&held.message(self.journal.height));
@@ -1313,8 +1297,8 @@ impl<T: MessageTransport> RoundDriver<T> {
             self.send(&Message::Vote(v.clone()));
         }
         // A peer stuck on the previous height learns the outcome from this.
-        if let Some(last) = self.journal.height.checked_sub(1).and_then(|h| self.stored(h)) {
-            if self.journal.own.is_some() && self.started.elapsed() > self.timing.step {
+        if self.journal.own.is_some() && self.started.elapsed() > self.timing.step {
+            if let Some(last) = self.journal.height.checked_sub(1).and_then(|h| Self::stored(engine, h)) {
                 self.send(&Message::Decision(Box::new(last)));
             }
         }
@@ -1411,7 +1395,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             return self.apply(engine, &decision).map(RoundProgress::Completed);
         }
         if self.ticks.is_multiple_of(REPEAT_TICKS) {
-            self.repeat();
+            self.repeat(engine);
             if self.behind {
                 self.send(&Message::WantDecision(self.journal.height));
             }
@@ -1652,7 +1636,7 @@ mod tests {
         assert_eq!(last.rules().at(14).unwrap().0, 2);
         drop(last);
         // A round has the number of the state it starts from, one below its block.
-        let lanes = |block: u64| nodes[0].driver.stored(block - 1).map_or(0, |d| d.lanes.len());
+        let lanes = |block: u64| RoundDriver::<LocalEndpoint>::stored(&nodes[0].engine, block - 1).map_or(0, |d| d.lanes.len());
         let made: Vec<usize> = (1..25).map(lanes).collect();
         let (first, second, third) = (&made[..13], &made[13..19], &made[19..]);
         assert!(first.iter().all(|n| *n <= 4) && third.iter().all(|n| *n <= 4), "{made:?}");
@@ -1774,7 +1758,7 @@ mod tests {
         let mut weights: Vec<u128> = seats.iter().map(|s| s.weight).collect();
         weights.sort_unstable();
         assert_eq!(weights, [STAKE, STAKE, STAKE, STAKE, 2 * STAKE]);
-        let lanes = |nodes: &[Node], height| nodes[0].driver.stored(height).map_or(0, |d| d.lanes.len());
+        let lanes = |nodes: &[Node], height| RoundDriver::<LocalEndpoint>::stored(&nodes[0].engine, height).map_or(0, |d| d.lanes.len());
         assert_eq!((lanes(&nodes, 10), lanes(&nodes, EPOCH)), (4, 4));
         assert!((EPOCH + 1..EPOCH + 6).any(|h| lanes(&nodes, h) == 5), "the new one contributes");
 
@@ -2186,7 +2170,7 @@ mod tests {
     fn a_decision_without_a_quorum_of_signatures_is_refused() {
         let (_net, mut nodes) = network("cert", 4, 4);
         run(&mut nodes, 3);
-        let mut decision = nodes[0].driver.stored(1).expect("height 1 was decided");
+        let mut decision = RoundDriver::<LocalEndpoint>::stored(&nodes[0].engine, 1).expect("height 1 was decided");
         assert!(nodes[1].driver.certified(&decision));
         decision.precommits.truncate(1);
         assert!(!nodes[1].driver.certified(&decision));
@@ -2347,6 +2331,8 @@ mod tests {
             assert_eq!((look(node, 0), look(node, 1)), (house.clone(), car.clone()));
             let engine = read_lock(&node.engine);
             assert_eq!(engine.state_root(), root);
+            // The car is Bob's; the house was deleted and is nobody's.
+            assert_eq!((engine.objects_of(&bob, None, 9), engine.objects_of(&sender, None, 9)), (vec![id(1)], vec![]));
             for (nonce, succeeded) in [(1, true), (2, true), (3, false), (4, true), (5, false)] {
                 let block = (1..=engine.height()).filter_map(|h| engine.block(h)).flat_map(|b| b.transactions);
                 let found: Vec<_> = block
@@ -2479,7 +2465,7 @@ mod tests {
         // their lanes are refused and the others go on without them.
         run(&mut nodes, 4);
         assert_eq!(ledgers(&nodes).len(), 1);
-        let decision = nodes[5].driver.stored(1).unwrap();
+        let decision = RoundDriver::<LocalEndpoint>::stored(&nodes[5].engine, 1).unwrap();
         let engine = read_lock(&nodes[5].engine);
         assert_eq!(engine.balance_of(Address::from_bytes([5; 32])), Amount::from_nano(7));
         assert_eq!(decision.lanes.len(), 4);

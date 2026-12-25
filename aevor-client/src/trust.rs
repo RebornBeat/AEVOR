@@ -493,6 +493,29 @@ impl Reader {
         value.map(|b| ObjectRecord::from_state(&b).ok_or_else(|| refused("the answer is not an object"))).transpose()
     }
 
+    /// The objects of `owner` by id, after `after`, and the id to go on from if there may be
+    /// more. Each is checked like any other; one that changed hands a moment ago is left out.
+    /// That the node names all of them cannot be proven.
+    ///
+    /// # Errors
+    /// As [`Self::object`].
+    #[allow(clippy::type_complexity)] // the objects, and where to go on
+    pub fn objects_of(
+        &mut self,
+        node: &impl NodeConnection,
+        owner: Address,
+        after: Option<ObjectId>,
+        most: u32,
+    ) -> ClientResult<(Vec<ObjectRecord>, Option<ObjectId>)> {
+        let ids = node.objects_of(owner, after, most)?;
+        let more = ids.last().copied().filter(|_| ids.len() >= most as usize);
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            found.extend(self.object(node, id)?.filter(|object| object.metadata.owner == owner));
+        }
+        Ok((found, more))
+    }
+
     /// The money an account can spend.
     ///
     /// # Errors

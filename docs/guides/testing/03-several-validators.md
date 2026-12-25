@@ -208,6 +208,9 @@ queries; send transactions to a validator.
   and allocation lists are identical, then everyone deletes data and restarts.
 - An account is handled by one validator. While that validator is offline its transactions wait, and if a
   command answers that the node did not admit the transaction, send it to another validator with `-e`.
-- Each node keeps every decided round on disk; watch disk space on long runs.
+- Each node keeps its whole history on disk, in `history/` beside `state.log`. `history_days = 30` (or more) in its config
+  file keeps blocks, results, events and decided rounds for that long only. **At least some nodes must keep everything:**
+  until a newcomer can start from a checkpoint, it replays all rounds from the beginning.
+- What a validator signs is forced to disk before it is sent. On a slow disk that takes some hundredths of a second each time.
 - Local test on one machine: give each node its own `data_dir`, `listen_addr`, `gossip_addr` and key, and
   list all the others in `peers`.

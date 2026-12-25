@@ -246,6 +246,8 @@ pub struct NodeEngine {
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
     /// What accounts said about the rules in the lane being built.
     governed: Vec<(Address, aevor_client::rules::Action)>,
+    /// Double signings punished while building a lane: the offender and the position.
+    punished_now: Vec<([u8; 32], [u8; 32])>,
     /// Who took part in the round being committed.
     attendance: Option<Vec<[u8; 32]>>,
     /// Transactions of the last batch that failed.
@@ -1570,6 +1572,7 @@ impl NodeEngine {
             });
         }
         let folder_lock = lock_folder(&data_dir)?;
+        let history = data_dir.join("history");
         let mut path = data_dir;
         path.push("state.log");
         let backend = LogBackend::open(BackendConfig { path, ..BackendConfig::default() })
@@ -1577,7 +1580,11 @@ impl NodeEngine {
                 subsystem: "storage".to_string(),
                 reason: e.to_string(),
             })?;
-        let executor = ComposedExecutor::with_backend(Box::new(backend));
+        let mut executor = ComposedExecutor::with_backend(Box::new(backend));
+        executor.keep_history_in(history).map_err(|e| NodeError::InitializationFailed {
+            subsystem: "history".to_string(),
+            reason: e.to_string(),
+        })?;
 
         // Reconstruct the authenticated state tree from durable storage so the
         // state root survives a restart (not just the value store).
@@ -1586,9 +1593,11 @@ impl NodeEngine {
             subsystem: "state".to_string(),
             reason: e.to_string(),
         })?;
-        for record in committed {
-            Self::object_into(&mut state, &record);
+        for record in &committed {
+            Self::object_into(&mut state, record);
         }
+        executor.index_owners(&committed);
+        drop(committed);
         let (ledger, mut chain) = Self::load_ledger(&executor, &mut state)?;
         let fresh = !chain.started;
         state.settle();
@@ -1657,6 +1666,7 @@ impl NodeEngine {
             signed: None,
             replaced_objects: None,
             governed: Vec::new(),
+            punished_now: Vec::new(),
             attendance: None,
             last_failed: Vec::new(),
             last_events: Vec::new(),
@@ -2196,7 +2206,7 @@ impl NodeEngine {
             let metadata = notes.get(&hash).cloned().unwrap_or_default();
             let (height, succeeded) = (self.chain.height, failure.is_none());
             let outcome = aevor_core::transaction::TransactionOutcome { height, succeeded, failure, metadata };
-            self.write_record(&Self::outcome_purpose(hash), &outcome);
+            self.remember(&Self::outcome_purpose(hash), &outcome, false);
         }
     }
 
@@ -2209,7 +2219,7 @@ impl NodeEngine {
     /// What the block at `height` contains, if this node applied it.
     #[must_use]
     pub fn block(&self, height: u64) -> Option<aevor_client::transport::BlockSummary> {
-        let data = self.executor.metadata_object(&Self::block_purpose(height)).ok().flatten()?;
+        let data = self.recall(&Self::block_purpose(height), false)?;
         bincode::deserialize(&data).ok()
     }
 
@@ -2262,7 +2272,7 @@ impl NodeEngine {
             by_tx.entry(*tx_hash).or_default().push((*topic, *data));
         }
         for (tx_hash, events) in by_tx {
-            self.write_record(&Self::events_purpose(tx_hash), &events);
+            self.remember(&Self::events_purpose(tx_hash), &events, false);
         }
     }
 
@@ -2276,31 +2286,11 @@ impl NodeEngine {
         purpose
     }
 
-    /// Real events emitted by the transaction with this hash, if this
-    /// node has any on record (§17.214/WU-26 `ea3`'s node-side half) —
-    /// `None` genuinely means "no events for this transaction" (either
-    /// it emitted none, or this node has no record of it at all), not a
-    /// distinguishable error; a caller wanting to distinguish those two
-    /// cases would need `prove_object`'s own `MerkleProof::is_inclusion`
-    /// directly. Uses the same real, direct single-object lookup
-    /// `query_object`'s own real implementation does (`prove_object`) —
-    /// an earlier draft of this function scanned all of
-    /// `committed_objects()` looking for a match, an O(total objects)
-    /// approach for what should be a direct O(1)-ish lookup; caught on
-    /// review before it was ever tested, not left as a real performance
-    /// bug found later.
+    /// The events the transaction with this hash emitted. `None` if there were none, or if
+    /// this node does not know it or no longer keeps it.
     #[must_use]
     pub fn events_for_transaction(&self, tx_hash: Hash256) -> Option<Vec<(u64, u64)>> {
-        // p14 regression, found and fixed this pass: `persist_emitted_events`
-        // (via `persist_state_blob`) writes into `META_DOMAIN` now, not the
-        // object domain `prove_object`'s Merkle proof checks — this reader
-        // was never updated when that write path moved, so it could never
-        // find its data again after p14 landed. Read directly from
-        // metadata instead of through a Merkle proof, since metadata is
-        // deliberately outside the authenticated tree by design (see
-        // `META_DOMAIN`'s own doc) — there is no proof to check here, only
-        // whether the blob exists.
-        let data = self.executor.metadata_object(&Self::events_purpose(tx_hash)).ok().flatten()?;
+        let data = self.recall(&Self::events_purpose(tx_hash), false)?;
         bincode::deserialize(&data).ok()
     }
 
@@ -2318,86 +2308,77 @@ impl NodeEngine {
         purpose
     }
 
-    /// Persist the hash of the block just produced at `height`
-    /// (§17.214/WU-26 `ea10`) — one real object per height, not one
-    /// ever-growing collection, the same reasoning
-    /// `persist_emitted_events` already applies: a chain's block history
-    /// only grows, so rewriting a single blob on every new block would
-    /// be a real, avoidable scaling cost, unlike the bounded
-    /// balances/stakes case.
+    /// Remember the hash of the block at `height`, for ever: contracts can ask for it
+    /// (`Instruction::BlockHashAt`), and every node has to answer alike. As 32 bytes, which
+    /// that instruction splits into words.
     fn persist_block_hash(&mut self, height: u64, hash: Hash256) {
-        // p14: metadata domain, keyed directly by the purpose bytes — no
-        // ObjectId derivation needed, `write_metadata_by_id` hashes the
-        // purpose internally. One object per height, which is exactly why
-        // this could never live in the old fixed skip-list: a per-instance
-        // id, known only at write time, can never appear in a list written
-        // in advance.
-        let purpose = Self::block_hash_purpose(height);
-        // Raw 32 bytes, not bincode -- so `Instruction::BlockHashAt` can
-        // split them into 4 plain u64 words directly, the same
-        // convention `Caller`/`ObjectId` already use, with no
-        // deserialize step (unlike `events`, which bincode-encodes a
-        // `Vec` since its shape genuinely varies in length).
-        if let Err(e) = self.executor.write_metadata_by_id(&purpose, &hash.0) {
-            tracing::warn!(error = %e, height, "failed to persist block hash — a restart before the next successful write would make this height's hash unavailable to Instruction::BlockHashAt and this query alike");
+        if let Err(error) = self.executor.remember(&Self::block_hash_purpose(height), &hash.0, true) {
+            tracing::error!(%error, height, "could not remember the hash of a block");
         }
     }
 
-    /// The real hash of the block produced at `height`, if this node has
-    /// one on record (§17.214/WU-26 `ea10`) — `None` if this node never
-    /// produced or received that height, or hasn't reached it yet. Same
-    /// real, direct `prove_object` lookup `events_for_transaction` and
-    /// `query_object` already use.
-    ///
-    /// Networked rounds record one in `commit_round`, the same on every node.
-    ///
-    /// **Honest scope, not silently incomplete:** otherwise persisted from
-    /// `process_block` and `produce_attested_batch` — the two paths that
-    /// genuinely compute a block hash (height, state root, and
-    /// transaction hashes, hashed together). `apply_attested_batch` and
-    /// `apply_lane_round` — the verifier-side, already-attested-delta-
-    /// application paths — do **not** persist one here: neither computes
-    /// a comparable hash natively (`LaneRoundOutcome` carries only a
-    /// state root; `apply_attested_batch` returns `NodeResult<()>` with
-    /// no block-level value at all), and fabricating one from a
-    /// different formula would make this function confidently return the
-    /// *wrong* hash rather than honestly report "not found" — worse than
-    /// the gap it would paper over. In practice this does not affect the
-    /// only configuration this session's own block-production fix
-    /// (§17.204/WU-25) actually enables: a solo validator's every height
-    /// is produced through one of the two wired paths. It would matter
-    /// once real peer-to-peer sync exists and a validator starts
-    /// receiving already-attested batches from others — a real, still-
-    /// open gap for that future, not a currently-live one, and not
-    /// invented away here.
+    /// The hash of the block at `height`; `None` before it exists. Networked rounds record
+    /// one in `commit_round`, the same on every node; otherwise `process_block` and
+    /// `produce_attested_batch` do.
     #[must_use]
     pub fn block_hash_at_height(&self, height: u64) -> Option<Hash256> {
-        // Same p14 regression as `events_for_transaction` above, same fix:
-        // read metadata directly rather than through a Merkle proof that
-        // can never find data p14 moved out of the object domain.
-        let bytes = self.executor.metadata_object(&Self::block_hash_purpose(height)).ok().flatten()?;
-        if bytes.len() != 32 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&bytes);
-        Some(Hash256(out))
+        self.recall(&Self::block_hash_purpose(height), true)?.try_into().ok().map(Hash256)
     }
 
-    /// Store a record that is written once, such as the outcome of a transaction.
-    fn write_record<T: serde::Serialize>(&mut self, name: &[u8], value: &T) {
+    /// Remember something that is written once, such as the outcome of a transaction.
+    /// It is stored with the height or not at all. `permanent`: however long this node
+    /// keeps its history.
+    fn remember<T: serde::Serialize>(&mut self, name: &[u8], value: &T, permanent: bool) {
         let stored = bincode::serialize(value)
             .map_err(|e| e.to_string())
-            .and_then(|data| self.executor.write_metadata_by_id(name, &data).map_err(|e| e.to_string()));
+            .and_then(|data| self.executor.remember(name, &data, permanent).map_err(|e| e.to_string()));
         if let Err(error) = stored {
-            tracing::warn!(%error, name = %String::from_utf8_lossy(name), "could not store a record");
+            tracing::error!(%error, name = %String::from_utf8_lossy(name), "could not remember something");
         }
+    }
+
+    /// What [`Self::remember`] stored.
+    fn recall(&self, name: &[u8], permanent: bool) -> Option<Vec<u8>> {
+        self.executor.remembered(name, permanent).unwrap_or_else(|error| {
+            tracing::error!(%error, name = %String::from_utf8_lossy(name), "the history cannot be read");
+            None
+        })
+    }
+
+    /// For how many days this node keeps blocks, results, events and decided rounds;
+    /// `None`: for ever.
+    ///
+    /// # Errors
+    /// Fewer than 30.
+    pub fn keep_history_for(&mut self, days: Option<u32>) -> NodeResult<()> {
+        self.executor.keep_history_for(days).map_err(|e| NodeError::InvalidConfiguration {
+            node_type: "history_days".to_string(),
+            reason: e.to_string(),
+        })
+    }
+
+    /// The decided round that led from the state at `height` to the next, as it was given to
+    /// [`Self::commit_signed_round`].
+    #[must_use]
+    pub fn decided_round(&self, height: u64) -> Option<Vec<u8>> {
+        self.recall(&Self::round_purpose(height), false)
+    }
+
+    fn round_purpose(height: u64) -> Vec<u8> {
+        [b"round:".as_slice(), &height.to_le_bytes()].concat()
+    }
+
+    /// Up to `most` objects of `owner`, in the order of their ids, after `after`. Each can be
+    /// proven by itself; that none is missing cannot.
+    #[must_use]
+    pub fn objects_of(&self, owner: &Address, after: Option<ObjectId>, most: usize) -> Vec<ObjectId> {
+        self.executor.owned_by(owner, after, most)
     }
 
     /// What became of a transaction, or `None` if no round has processed it.
     #[must_use]
     pub fn transaction_outcome(&self, hash: Hash256) -> Option<aevor_core::transaction::TransactionOutcome> {
-        let data = self.executor.metadata_object(&Self::outcome_purpose(hash)).ok().flatten()?;
+        let data = self.recall(&Self::outcome_purpose(hash), false)?;
         bincode::deserialize(&data).ok()
     }
 
@@ -2652,8 +2633,37 @@ impl NodeEngine {
     /// tracking, now genuinely populated by [`Self::apply_slashing_evidence`]
     /// rather than sitting unused.
     #[must_use]
-    pub fn slashing_history(&self) -> &SlashingHistory {
-        &self.chain.slashing_history
+    pub fn slashing_history(&self) -> SlashingHistory {
+        let mut history = SlashingHistory::new();
+        self.slashings_from(0).into_iter().for_each(|record| history.record(record));
+        history
+    }
+
+    /// The punishments recorded since there were `from` of them.
+    pub(super) fn slashings_from(&self, from: u64) -> Vec<SlashingRecord> {
+        let read = |n| self.recall(&Self::slashing_purpose(n), true).and_then(|bytes| bincode::deserialize(&bytes).ok());
+        (from..self.chain.slashings).filter_map(read).collect()
+    }
+
+    pub(super) fn record_slashing(&mut self, record: &SlashingRecord) {
+        self.remember(&Self::slashing_purpose(self.chain.slashings), record, true);
+        self.chain.slashings += 1;
+    }
+
+    fn slashing_purpose(number: u64) -> Vec<u8> {
+        [b"slashing:".as_slice(), &number.to_le_bytes()].concat()
+    }
+
+    /// Note that `offender` has been punished for signing twice at `position`; `false` if
+    /// it was before.
+    pub(super) fn note_punished(&mut self, (offender, position): ([u8; 32], [u8; 32])) -> bool {
+        let purpose = [b"punished:".as_slice(), &offender, &position].concat();
+        if self.recall(&purpose, true).is_some() {
+            return false;
+        }
+        self.remember(&purpose, &(), true);
+        self.punished_now.push((offender, position));
+        true
     }
 
     /// Turn detected corruption into a real consequence (§17.141) — the
@@ -2738,7 +2748,7 @@ impl NodeEngine {
             });
             penalty.slash_amount = penalty.slash_amount.saturating_add(taken);
             let severity = SeverityClassifier::classify(e.evidence_type);
-            self.chain.slashing_history.record(SlashingRecord {
+            self.record_slashing(&SlashingRecord {
                 validator: e.offender,
                 epoch: current_epoch,
                 amount_slashed: penalty.slash_amount,
@@ -2833,7 +2843,7 @@ impl NodeEngine {
                 if att_a.own_body() == att_b.own_body() {
                     return Err("attestations do not actually conflict — identical outcome is not equivocation".to_string());
                 }
-                if !self.chain.punished.insert((evidence.offender.0, att_a.position)) {
+                if !self.note_punished((evidence.offender.0, att_a.position)) {
                     return Err("this double signing has already been punished".to_string());
                 }
                 self.keep();
@@ -3052,7 +3062,7 @@ impl NodeEngine {
         if deciding {
             return 0;
         }
-        self.chain.rules.price(&sender, self.chain.height + 1, self.current_base_fee())
+        self.chain.rules.price(self.commitment_of(&sender), self.chain.height + 1, self.current_base_fee())
     }
 
     /// Whether `tx` was signed where nothing costs anything, and would now be charged.
@@ -9195,12 +9205,12 @@ mod extended_engine_state_persistence_tests {
                 timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
             };
             engine.apply_slashing_evidence(&[evidence]);
-            assert_eq!(engine.chain.slashing_history.records().len(), 1, "the evidence must have genuinely been recorded before the restart");
+            assert_eq!(engine.slashing_history().records().len(), 1, "the evidence must have genuinely been recorded before the restart");
         }
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(
-            restarted.chain.slashing_history.records().len(),
+            restarted.slashing_history().records().len(),
             1,
             "the slashing record must survive a restart -- a restarted validator must not appear to have a clean history"
         );

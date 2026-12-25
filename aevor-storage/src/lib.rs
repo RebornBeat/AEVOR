@@ -48,6 +48,9 @@
 /// Object store: core blockchain object CRUD with version tracking.
 pub mod objects;
 
+/// What happened: blocks, results, events and decided rounds, in files of their own.
+pub mod history;
+
 /// Merkle state tree: incremental Merkle tree for state root computation.
 pub mod merkle;
 

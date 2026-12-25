@@ -206,7 +206,7 @@ const CRC_TABLE: [u32; 256] = {
 };
 
 /// CRC-32/IEEE, to detect torn and damaged records.
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     !data.iter().fold(u32::MAX, |crc, &b| (crc >> 8) ^ CRC_TABLE[(crc.to_le_bytes()[0] ^ b) as usize])
 }
 
@@ -226,7 +226,7 @@ fn length_of(bytes: &[u8]) -> StorageResult<u32> {
 
 /// Force the entries of a folder to disk, so that a new or renamed file is
 /// still there after a power cut.
-fn sync_folder_of(path: &std::path::Path) -> StorageResult<()> {
+pub(crate) fn sync_folder_of(path: &std::path::Path) -> StorageResult<()> {
     #[cfg(unix)]
     {
         let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
@@ -253,7 +253,7 @@ fn take_slice<'a>(bytes: &'a [u8], i: &mut usize, len: usize) -> Option<&'a [u8]
 
 /// Read exactly `len` bytes at `offset` without disturbing any cursor.
 /// Lock-free on Unix; portable elsewhere via a cloned handle.
-fn read_at(reader: &std::fs::File, offset: u64, len: usize) -> StorageResult<Vec<u8>> {
+pub(crate) fn read_at(reader: &std::fs::File, offset: u64, len: usize) -> StorageResult<Vec<u8>> {
     let mut buf = vec![0u8; len];
     #[cfg(unix)]
     {

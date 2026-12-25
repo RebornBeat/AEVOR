@@ -12,7 +12,7 @@ A user-facing orientation to AEVOR for the five audiences the platform serves: *
 
 **Proof of Uncorruption (PoU).** Validators run inside Trusted Execution Environments (secure hardware). The hardware cryptographically attests that execution was correct. Consensus is therefore about *verified correctness*, not *economic probability*. This is why finality is immutable.
 
-**Dual-DAG.** Transactions that touch different objects run in parallel; transactions that would conflict are detected and rejected *before* they run, so the network never has to undo work. Blocks are produced by many validators at once (no single leader), and the throughput scales with participation.
+**Dual-DAG.** Transactions that touch different objects run in parallel; those that touch the same object run one after the other, in an order fixed before they run, so the network never has to undo work. Blocks are produced by many validators at once (no single leader), and the throughput scales with participation.
 
 **Four security levels.** They tell you how many validators have confirmed a transaction, so you or your app can decide how long to wait. They do not change how the network treats it. (Not reported by the node yet; the times below are targets, not measurements.)
 
@@ -59,10 +59,10 @@ A user-facing orientation to AEVOR for the five audiences the platform serves: *
   ```
   Each field's privacy is enforced by the platform; a violation rejects the operation.
 - **AEVOR Move attributes.** `#[privacy]`, `#[tee_required]`, and `#[cross_chain]` let you express privacy, secure-execution, and cross-chain requirements directly on your Move code.
-- **Automatic parallelization.** You don't manage locks; the micro-DAG derives dependencies from object access and rejects genuine conflicts pre-execution. Independent transactions simply run in parallel.
+- **Automatic parallelization.** You don't manage locks; the micro-DAG derives dependencies from object access and runs conflicting ones in order. Independent transactions simply run in parallel.
 
 **Design implications to internalize:**
-- Design for **rejection, not rollback.** If two transactions contend for the same object, one is rejected before execution; surface a resubmit path in your app rather than assuming a retry.
+- Design for **order, not rollback.** If two transactions use the same object, the second runs after the first and sees what it left. If yours must only run on what you have seen, name the expected version; otherwise it fails and costs its fee.
 - **Decide how many confirmations to wait for.** An app might act at once on a small payment and wait for Strong or Full before releasing goods.
 - **Cross-privacy interactions are allowed but bounded.** Public and private objects can coordinate (selective disclosure, proof of private results for public verification), but boundary violations reject.
 
@@ -109,7 +109,7 @@ economic_model:
 
 **What "finality" means for you.** An applied transaction is not reversed later. For a large transfer you can wait until more validators have confirmed it before acting on it.
 
-**If a transaction is rejected.** That means the network declined to enter an unverified or conflicting state (for example, two actions raced for the same object). Your funds/state were not partially changed. You can resubmit.
+**If a transaction is rejected.** That means the network declined to enter an unverified state (for example, its signature or its fee was wrong). Your funds/state were not partially changed. You can resubmit.
 
 ---
 

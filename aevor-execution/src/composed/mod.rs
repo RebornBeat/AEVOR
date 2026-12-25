@@ -303,6 +303,53 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("metadata read failed: {e}")))
     }
 
+    /// Keep history in `folder`; see [`ObjectStore::keep_history_in`].
+    ///
+    /// # Errors
+    /// It does not belong to the state, is damaged, or the disk refuses.
+    pub fn keep_history_in(&mut self, folder: std::path::PathBuf) -> crate::ExecutionResult<()> {
+        self.store.keep_history_in(folder, None).map_err(|e| crate::ExecutionError::VmFailed(e.to_string()))
+    }
+
+    /// See [`ObjectStore::keep_history_for`].
+    ///
+    /// # Errors
+    /// Too short.
+    pub fn keep_history_for(&mut self, days: Option<u32>) -> crate::ExecutionResult<()> {
+        self.store.keep_history_for(days).map_err(|e| crate::ExecutionError::VmFailed(e.to_string()))
+    }
+
+    /// Remember something that is written once; see [`ObjectStore::put_history`].
+    ///
+    /// # Errors
+    /// The disk refuses.
+    pub fn remember(&mut self, purpose: &[u8], data: &[u8], permanent: bool) -> crate::ExecutionResult<()> {
+        self.store
+            .put_history(purpose, data, permanent)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("history write failed: {e}")))
+    }
+
+    /// What [`Self::remember`] stored.
+    ///
+    /// # Errors
+    /// It cannot be read or is damaged.
+    pub fn remembered(&self, purpose: &[u8], permanent: bool) -> crate::ExecutionResult<Option<Vec<u8>>> {
+        self.store
+            .get_history(purpose, permanent)
+            .map_err(|e| crate::ExecutionError::VmFailed(format!("history read failed: {e}")))
+    }
+
+    /// Keep track of who owns what; see [`ObjectStore::index_owners`].
+    pub fn index_owners<'a>(&mut self, records: impl IntoIterator<Item = &'a ObjectRecord>) {
+        self.store.index_owners(records);
+    }
+
+    /// See [`ObjectStore::owned_by`].
+    #[must_use]
+    pub fn owned_by(&self, owner: &Address, after: Option<ObjectId>, most: usize) -> Vec<ObjectId> {
+        self.store.owned_by(owner, after, most)
+    }
+
     /// Start a unit of work; see [`ObjectStore::begin`].
     pub fn begin(&mut self) {
         self.store.begin();

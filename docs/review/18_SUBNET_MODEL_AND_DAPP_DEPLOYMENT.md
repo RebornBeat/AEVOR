@@ -149,8 +149,8 @@ Subnets with **different** economics, participation, and privacy baselines
 interoperate. The whitepaper's frontier/coordination layer maintains consistency
 "regardless of subnet configuration differences, economic model variations, or
 governance policy diversity" (line 1235), and cross-network conflicts are
-**rejected before execution** rather than rolled back afterward (line 1251) —
-the same pre-execution rejection discipline the micro-DAG uses within a subnet,
+**settled before execution** rather than rolled back afterward (line 1251) —
+as the micro-DAG does within a subnet,
 applied across subnet boundaries. Multi-subnet privacy coordination lets an
 application span deployments with different baselines while keeping mathematical
 guarantees about confidentiality (line 1245).

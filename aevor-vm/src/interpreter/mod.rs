@@ -526,7 +526,7 @@ impl Interpreter {
                     // that exempts it from the read-write-set gate too.
                     let mut purpose = b"blockhash:".to_vec();
                     purpose.extend_from_slice(&height.to_be_bytes());
-                    let words = match objects.metadata_read(&purpose)? {
+                    let words = match objects.chain_record(&purpose)? {
                         Some(data) if data.len() == 32 => [
                             u64::from_be_bytes(data[0..8].try_into().unwrap_or_default()),
                             u64::from_be_bytes(data[8..16].try_into().unwrap_or_default()),
@@ -1886,11 +1886,9 @@ mod tests {
         // `content_hash`/`size_bytes`/`version` -- only the declared
         // read/write gate, then a direct `store.get` -- so placeholder
         // values for those three are genuinely fine here, not a risk.
-        // p14: the instruction reads META_DOMAIN, keyed by the SAME purpose
-        // bytes production writes (persist_block_hash → write_metadata_by_id
-        // → put_meta) — seed that domain, not the object domain.
+        // Where the node keeps the hashes of blocks (`persist_block_hash`).
         store
-            .put_meta(&purpose, &hash_bytes.to_vec())
+            .put_history(&purpose, &hash_bytes, true)
             .expect("seeding the block hash metadata should succeed");
 
         let declared = rw(vec![], vec![]);
