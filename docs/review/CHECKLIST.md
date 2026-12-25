@@ -56,7 +56,7 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | Step | Done | Missing |
 |---|---|---|
 | Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | Lane key (step 4); measurement of the program; accepted code listed like that of hardware; a run with real nodes |
-| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition | Calls, deployments and upgrades run at the contract's home; then the check for objects; additions instead of totals; naming payments; reads elsewhere; lending; waiting queues |
+| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions | Calls, deployments and upgrades run at the contract's home; then the check for objects; stake as changes; naming payments; reads elsewhere; lending; waiting queues |
 | 4, 5, 6, 7, 10 | Nothing | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | Tool built | Runs after step 7 |
@@ -199,6 +199,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   ☐ guide 02.05 ☐ tests: levels only rise, a missing validator delays nothing, production speed is the same with and without watchers. Replaces the accelerator (R-77).
 - ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
   - ☐ **P-3a** Lanes state additions and subtractions, never totals, and name the payments they rely on; every node judges by the named ones. Versions of home objects are recorded and compared. Reads elsewhere are a separate instruction.
+    ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☐ Stake, withdrawals and what backs whom. ☐ Naming payments and judging by them. ☐ Versions. ☐ Reads elsewhere.
   - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
   - ☐ **P-3c** 65,536 partitions; an object's id begins with its owner contract's partition; calls go to the contract's home; hand-over when a call needs several homes; a whole contract can be declared.
   - ☐ **P-3d** Checkpoints that wait for nobody: proven by evidence, confirmations add up, the next one overlaps, each lists who is there (`29` §1.8, seven rules). More than half of the previous list only for a new list and for moves; two checkpoints per move; silent for 14 days no longer counts; a returning home starts anew. ☑ Leaving the list, coming back and the punishment are built in today's rounds (`node/src/engine/presence.rs`) and are to be taken over.

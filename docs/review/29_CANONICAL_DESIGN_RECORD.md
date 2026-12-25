@@ -54,7 +54,7 @@ against a compromised TEE — a tunable dial, not the mechanism.
 
 ### 1.2 Balances: lanes state changes, checkpoints prove totals
 **Canonical (final review).** A lane says what it adds to and takes from each account, bound by a commitment in the signed body. It never states a new total,
-because payments from other lanes may arrive in between. (Today `StateDelta::balances` holds totals; that works only while all lanes move in step.)
+because payments from other lanes may arrive in between. (Built for balances 2026-12-25. Stake is still stated as a total; that works only while all lanes move in step.)
 
 No lane carries a state root. One root over **everything** (objects, balances, stakes, nonces, code, settings) is worked out per checkpoint, in the background (§4.1).
 So light clients get proofs for balances too, without slowing any lane. This replaces the earlier rule that balances stay outside the root: the cost measured then

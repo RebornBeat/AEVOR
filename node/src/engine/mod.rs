@@ -298,7 +298,9 @@ pub struct ConservationReport {
     /// True if any accumulator saturated — fail-closed: `holds` is false,
     /// never silently approximate.
     pub saturated: bool,
-    /// `Σ(new_balance` − `prior_balance`) across every address in the delta.
+    /// Whether it takes more from an account than there is.
+    pub overdrawn: bool,
+    /// Sum of all balance changes, across every address in the delta.
     pub balance_delta: i128,
     /// `Σ(new_stake` − `prior_stake`) across every address in the delta.
     pub stake_delta: i128,
@@ -321,7 +323,7 @@ pub struct ConservationReport {
 impl ConservationReport {
     #[must_use]
     pub fn holds(&self) -> bool {
-        !self.saturated && self.inflow == self.outflow
+        !self.saturated && !self.overdrawn && self.inflow == self.outflow
     }
 }
 
@@ -353,12 +355,12 @@ pub struct StateDelta {
     /// The objects the lane changed, whole: owner, version and the rest as well
     /// as the data. The state root covers all of it.
     pub objects: Vec<ObjectRecord>,
-    /// Changed account -> new absolute balance (nano), canonically sorted by
-    /// address. Committed via `ExecutionAttestation::balance_commitment`.
-    pub balances: Vec<(Address, u128)>,
-    /// Amounts received by transfer. Unlike `balances` these are additions,
-    /// so two lanes may pay the same account; they are applied only once every
-    /// lane's `balances` of the round are in.
+    /// What the lane adds to or takes from accounts at home with it, sorted by address. Never
+    /// a new total: payments from other lanes may arrive in between (`29` §1.2). Committed
+    /// via `ExecutionAttestation::balance_commitment`.
+    pub balances: Vec<(Address, i128)>,
+    /// Payments, to any account anywhere. They are applied only once every lane's
+    /// `balances` of the round are in.
     #[serde(default)]
     pub credits: Vec<(Address, u128)>,
     /// Changed account -> new absolute stake (nano), canonically sorted by
@@ -426,10 +428,14 @@ impl StateDelta {
     /// is what the attestation binds, and what a re-executing validator recomputes
     /// to catch a producer that settled balances incorrectly.
     #[must_use]
-    pub fn balance_commitment(balances: &[(Address, u128)], credits: &[(Address, u128)]) -> [u8; 32] {
+    pub fn balance_commitment(balances: &[(Address, i128)], credits: &[(Address, u128)]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         h.update(&(balances.len() as u64).to_le_bytes());
-        for (addr, amt) in balances.iter().chain(credits) {
+        for (addr, change) in balances {
+            h.update(&addr.0);
+            h.update(&change.to_le_bytes());
+        }
+        for (addr, amt) in credits {
             h.update(&addr.0);
             h.update(&amt.to_le_bytes());
         }
@@ -512,13 +518,16 @@ impl StateDelta {
         };
         let mut acc = (0u128, 0u128, false);
         let mut balance_breakdown = Vec::with_capacity(self.balances.len());
-        for (addr, new_balance) in &self.balances {
+        let mut overdrawn = false;
+        for (addr, change) in &self.balances {
             let prior = prior_balance(addr);
-            let (pos, neg) = if *new_balance >= prior { (*new_balance - prior, 0) } else { (0, prior - *new_balance) };
+            let after = prior.checked_add_signed(*change);
+            overdrawn |= after.is_none();
+            let size = change.unsigned_abs();
+            let (pos, neg) = if *change >= 0 { (size, 0) } else { (0, size) };
             account(pos, neg, &mut acc);
-            let d = i128::try_from(*new_balance).unwrap_or(i128::MAX) - i128::try_from(prior).unwrap_or(i128::MAX);
-            balance_delta += d;
-            balance_breakdown.push((*addr, prior, *new_balance, d));
+            balance_delta = balance_delta.saturating_add(*change);
+            balance_breakdown.push((*addr, prior, after.unwrap_or(0), *change));
         }
         for (_, amount) in &self.credits {
             account(*amount, 0, &mut acc);
@@ -559,6 +568,7 @@ impl StateDelta {
             inflow,
             outflow,
             saturated,
+            overdrawn,
             balance_delta,
             stake_delta,
             unbonding_delta,
@@ -2937,6 +2947,18 @@ impl NodeEngine {
         })
     }
 
+    /// Add to a balance or take from it, never more than there is.
+    fn change_balance(&mut self, account: &Address, change: i128) -> NodeResult<()> {
+        let Some(after) = self.balance_of(*account).0.checked_add_signed(change) else {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("a lane takes more from {account:?} than it has"),
+            });
+        };
+        self.ledger.balances.insert(*account, Amount::from_nano(after));
+        Ok(())
+    }
+
     /// Apply a lane's object writes and balance changes, storing only the state
     /// this validator owns — all of it when [`Monolithic`], the owned shard when
     /// [`Sharded`]. Returns the number of objects stored. Conflict/double-spend
@@ -2949,7 +2971,7 @@ impl NodeEngine {
     fn apply_owned_delta(
         &mut self,
         objects: &[ObjectRecord],
-        balances: &[(Address, u128)],
+        balances: &[(Address, i128)],
         stakes: &[(Address, u128)],
         delegations: &[Delegated],
         nonces: &[(Address, u64)],
@@ -2966,9 +2988,9 @@ impl NodeEngine {
             self.apply_object(record)?;
             stored += 1;
         }
-        for (account, new_balance) in balances {
+        for (account, change) in balances {
             if self.sharding.owns_account(account) {
-                self.ledger.balances.insert(*account, Amount::from_nano(*new_balance));
+                self.change_balance(account, *change)?;
             }
         }
         // Same ownership gating as balances (§17.159) — a sharded validator
@@ -4544,7 +4566,17 @@ impl NodeEngine {
         for (_, sender) in &direct.accepted {
             balances_by_addr.insert(*sender, self.balance_of(*sender).0);
         }
-        let mut balances: Vec<(Address, u128)> = balances_by_addr.into_iter().collect();
+        // As changes: what others pay in meanwhile must not be lost.
+        let old_balances = self.ledger.balances.before(start.balances());
+        let mut balances: Vec<(Address, i128)> = Vec::with_capacity(balances_by_addr.len());
+        for (account, after) in balances_by_addr {
+            let before = old_balances.get(&account).map_or(after, |old| old.map_or(0, |amount| amount.0));
+            let size = i128::try_from(after.abs_diff(before)).map_err(|_| NodeError::SubsystemCrash {
+                subsystem: "economics".to_string(),
+                reason: "a balance changed by more than there can be".to_string(),
+            })?;
+            balances.push((account, if after >= before { size } else { -size }));
+        }
         balances.sort_unstable_by_key(|(a, _)| a.0);
         let mut credits = direct.credits;
         let settled = block_fee.0;
@@ -4641,7 +4673,6 @@ impl NodeEngine {
         // this environment's build cost otherwise denies during
         // development, and it stays on in production for the same reason.
         {
-            let old_balances = self.ledger.balances.before(start.balances());
             let old_stakes = self.ledger.stakes.before(start.stakes());
             let before = |old: &std::collections::HashMap<Address, Option<Amount>>, now: &ledger::Table<Amount>, addr: &Address| {
                 old.get(addr).copied().unwrap_or_else(|| now.get(addr).copied()).map_or(0, |a| a.0)
@@ -4941,8 +4972,8 @@ impl NodeEngine {
         // Apply the balance changes to the in-memory ledger (cheap HashMap writes,
         // no Merkle) so a verifier that never executed this block still has a
         // correct balance view — essential for it to produce correctly later.
-        for (account, new_balance) in &delta.balances {
-            self.ledger.balances.insert(*account, Amount::from_nano(*new_balance));
+        for (account, change) in &delta.balances {
+            self.change_balance(account, *change)?;
         }
         // Same for stake (§17.159), and delegation on top of that (§17.164).
         for (account, new_stake) in &delta.stakes {
@@ -7220,6 +7251,35 @@ mod delegated_staking_tests {
         assert!(!node.evidence_verifies([&good, &other]));
         assert!(node.require_accepted_evidence(&other, false, 60_000).is_err());
         assert!(node.require_accepted_evidence(&good, false, 60_000).is_ok());
+    }
+
+    /// Lanes say what they add and take. So what somebody else paid in meanwhile stays, and
+    /// nobody takes more than there is.
+    #[test]
+    fn a_lane_changes_balances_and_never_sets_them() {
+        let wallet = Ed25519KeyPair::from_seed([91; 32]);
+        let payer = aevor_crypto::agility::derive_address(&aevor_crypto::agility::Signer::public_key_multi(&wallet));
+        let start = 1_000 + FEES;
+        let mut producer = open("changes-producer");
+        producer.fund(payer, Amount::from_nano(start));
+        let tx = delegate_tx(&wallet, 100, Address::from_bytes([74; 32]), 0);
+        let (_, attestation, delta) = producer.produce_attested_batch(vec![tx]).unwrap();
+        let taken = start - producer.balance_of(payer).0;
+        assert!(taken >= 100);
+        assert_eq!(delta.balances, vec![(payer, -i128::try_from(taken).unwrap())]);
+        let lane = LaneBlock { lane_id: 0, producer: producer.validator_id(), attestation, delta };
+
+        // Here 500 more have come in.
+        let mut other = open("changes-other");
+        other.fund(payer, Amount::from_nano(start + 500));
+        other.apply_lane_round(vec![lane.clone()]).unwrap();
+        assert_eq!(other.balance_of(payer).0, start + 500 - taken);
+
+        let mut poor = open("changes-poor");
+        poor.fund(payer, Amount::from_nano(taken - 1));
+        assert!(poor.apply_lane_round(vec![lane.clone()]).is_err());
+        assert_eq!(poor.balance_of(payer).0, taken - 1, "and nothing of it stays");
+        assert!(lane.delta.conservation_report(|_| taken - 1, |_| 0, 0, 0).overdrawn);
     }
 
     #[test]
