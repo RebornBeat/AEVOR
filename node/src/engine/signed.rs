@@ -13,12 +13,15 @@ use aevor_client::trust::{AcceptedCode, BlockList, FreshLane, FreshOutcome, Hand
 use aevor_core::primitives::{Address, Amount, Hash256, PublicKey};
 use aevor_core::storage::AccountRecord;
 use aevor_core::tee::TeePlatform;
-use aevor_core::transaction::{SignedTransaction, StakePurpose, TransactionType};
+use aevor_core::transaction::{SignedTransaction, StakePurpose};
 use aevor_storage::merkle::StateTree;
 use serde::{Deserialize, Serialize};
 
-use super::{LaneRoundOutcome, NodeEngine, VerifiedLane};
+use super::{LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
+
+/// A decision to keep, and the lists of validators to keep with it, each by its hash.
+pub type KeptDecision = (Vec<u8>, Vec<([u8; 32], Vec<u8>)>);
 
 /// Someone who wants to be a validator and says how.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,14 +66,12 @@ struct Applied {
     fresh: FreshLane,
     changed: Vec<aevor_storage::objects::ObjectRecord>,
     txs: super::LaneTxs,
-    /// Whether its attestation names only the objects it changed.
-    alone: bool,
     /// The objects after this lane alone, worked out when first asked for.
     after: std::sync::OnceLock<StateTree>,
 }
 
 impl Applied {
-    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes, alone: bool) -> Self {
+    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes) -> Self {
         Self {
             fresh: FreshLane {
                 lane_id: lane.lane_id,
@@ -80,7 +81,6 @@ impl Applied {
             },
             changed: lane.delta.objects.iter().chain(&lane.delta.contract_code).cloned().collect(),
             txs: txs.clone(),
-            alone,
             after: std::sync::OnceLock::new(),
         }
     }
@@ -89,12 +89,11 @@ impl Applied {
     /// evidence alone.
     fn object(
         &self,
-        before: &StateTree,
         id: &aevor_core::primitives::ObjectId,
     ) -> Option<NodeResult<(FreshLane, aevor_core::storage::MerkleProof)>> {
         let record = self.changed.iter().rev().find(|record| record.metadata.id == *id)?;
         let after = self.after.get_or_init(|| {
-            let mut tree = if self.alone { StateTree::new() } else { before.clone() };
+            let mut tree = StateTree::new();
             self.changed.iter().for_each(|record| NodeEngine::object_into(&mut tree, record));
             tree.settle();
             tree
@@ -450,24 +449,22 @@ impl NodeEngine {
     /// Homes move with the list, and that may happen only once. So where checkpoints can still
     /// be undone, the change waits for one from which it is certain that the change itself is
     /// final: `certified` says whether the checkpoint names enough confirmations of the one before.
-    fn turn_seats(&mut self, punished: bool, certified: Option<bool>) {
+    fn turn_seats(&mut self, punished: bool, certified: bool) {
         let epoch = self.chain.height.is_multiple_of(self.chain.blocks_per_epoch);
-        if let Some(certified) = certified {
-            let height = self.chain.height - 1;
-            let turns = self.turns_now(height, certified);
-            self.chain.certified_run = if certified { self.chain.certified_run + 1 } else { 0 };
-            if certified && height > self.chain.replaced_at + 1 {
-                self.chain.seats_before.clear();
-            }
-            if self.chain.seats.next.is_some() && !turns {
-                self.chain.choose_again.0 |= punished;
-                self.chain.choose_again.1 |= epoch;
-                return;
-            }
-            if turns {
-                self.chain.seats_before = self.chain.seats.now.clone();
-                self.chain.replaced_at = height;
-            }
+        let height = self.chain.height.saturating_sub(1);
+        let turns = self.turns_now(height, certified);
+        self.chain.certified_run = if certified { self.chain.certified_run + 1 } else { 0 };
+        if certified && height > self.chain.replaced_at + 1 {
+            self.chain.seats_before.clear();
+        }
+        if self.chain.seats.next.is_some() && !turns {
+            self.chain.choose_again.0 |= punished;
+            self.chain.choose_again.1 |= epoch;
+            return;
+        }
+        if turns {
+            self.chain.seats_before = self.chain.seats.now.clone();
+            self.chain.replaced_at = height;
         }
         let (again_punished, again_epoch) = std::mem::take(&mut self.chain.choose_again);
         let (punished, epoch) = (punished || again_punished, epoch || again_epoch);
@@ -485,11 +482,8 @@ impl NodeEngine {
             }
         }
         let height = self.chain.height;
-        // Named by the state of the height before last, so that they vote from their first
-        // height on.
-        // One more where the change itself has to be final first.
-        let lead = 2 + u64::from(certified.is_some());
-        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + lead && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
+        // Named three heights ahead: the change itself has to be final before they count.
+        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + 3 && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
         let planned = listed.map(|(from, list)| {
             self.chain.listed_from = from;
             for validator in &list {
@@ -583,7 +577,7 @@ impl NodeEngine {
 
     /// The end of every decided round: the block before goes into the list, and
     /// validators change. Before the state root is worked out.
-    pub(super) fn close_height(&mut self, punished: bool, certified: Option<bool>) {
+    pub(super) fn close_height(&mut self, punished: bool, certified: bool) {
         let before = self.chain.height.saturating_sub(1);
         if let Some(block) = self.block_hash_at_height(before) {
             for (level, place, hash) in self.chain.blocks.add(before, block) {
@@ -628,18 +622,6 @@ impl NodeEngine {
         self.mempool = waiting;
     }
 
-    /// Commit a decided round of verified lanes. `root` is what its votes signed:
-    /// the state as it is now, before the round. From then on it can be proven. `round` names
-    /// everyone who took part, with their lane or, if it had to be left out, without.
-    /// `decision` is kept for whoever has to catch up.
-    ///
-    /// # Errors
-    /// The round does not apply, or the signed state is not this node's.
-    pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, decision: &[u8], root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
-        let applied = lanes.iter().map(|v| Applied::new(&v.lane, &v.txs, round, false)).collect();
-        self.commit_signed(applied, round, decision, root, None, |engine| engine.commit_round_within(lanes))
-    }
-
     /// Commit a checkpoint: `lanes` in any order, `round` with every lane it covers and
     /// everybody who was there, the signatures so far in `root`. Lanes on top of the
     /// checkpoint before must have been taken back.
@@ -655,11 +637,31 @@ impl NodeEngine {
         root: SignedRoot,
     ) -> NodeResult<LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
-        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round, true)).collect();
+        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round)).collect();
         let certified = root.round == 1;
-        let outcome = self.commit_signed(applied, round, decision, root, Some(certified), |engine| engine.cover(&ordered, new_keys, certified))?;
+        let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified))?;
         self.know_the_list();
         Ok(outcome)
+    }
+
+    /// Commit a checkpoint of these lanes that nobody has confirmed, so clients cannot check what
+    /// it says. For an engine without a network, as in tests.
+    ///
+    /// # Errors
+    /// As [`Self::commit_checkpoint`].
+    pub fn commit_unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> NodeResult<LaneRoundOutcome> {
+        self.back_to_checkpoint();
+        let mut round: aevor_client::trust::RoundLanes = lanes.iter().map(|lane| (lane.producer(), lane.digest())).collect();
+        round.sort_unstable();
+        let root = SignedRoot {
+            height: self.chain.height,
+            round: 0,
+            state_root: self.state_root().0,
+            block_hash: self.newest_block(),
+            lanes: Hash256(aevor_client::trust::round_lanes_hash(&round)),
+            signatures: Vec::new(),
+        };
+        self.commit_checkpoint(lanes, &[], &round, b"", root)
     }
 
     /// As [`Self::commit_checkpoint`], but it can still be undone, and is not on disk.
@@ -698,7 +700,7 @@ impl NodeEngine {
     ///
     /// # Errors
     /// The disk refuses. They are still open then.
-    pub fn close_oldest(&mut self, decisions: &[(Vec<u8>, Vec<([u8; 32], Vec<u8>)>)]) -> NodeResult<()> {
+    pub fn close_oldest(&mut self, decisions: &[KeptDecision]) -> NodeResult<()> {
         let states: Vec<&SignedState> = self.signed_states().collect();
         let first = usize::from(self.open.first().is_some_and(|open| open.before.is_some()));
         let mut more = Vec::new();
@@ -736,7 +738,7 @@ impl NodeEngine {
         round: &aevor_client::trust::RoundLanes,
         decision: &[u8],
         root: SignedRoot,
-        certified: Option<bool>,
+        certified: bool,
         work: impl FnOnce(&mut Self) -> NodeResult<LaneRoundOutcome>,
     ) -> NodeResult<LaneRoundOutcome> {
         self.state.settle();
@@ -745,7 +747,7 @@ impl NodeEngine {
         }
         // A root counts for clients when enough have signed it on top of a state that enough had
         // confirmed: then that state is final.
-        let holds = certified.is_none_or(|c| c && self.lists().iter().all(|list| root.is_signed_by(list)));
+        let holds = certified && self.lists().iter().all(|list| root.is_signed_by(list));
         let (tree, blocks) = (self.state.clone(), self.chain.blocks.clone());
         let mut replaced = HashMap::from([
             (StateItem::Validators, (!self.chain.seats.now.is_empty()).then(|| self.chain.seats.to_state())),
@@ -754,7 +756,7 @@ impl NodeEngine {
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
         let outcome = self.as_one(|engine| {
-            if certified.map_or(engine.chain.seats.next.is_some(), |c| engine.turns_now(root.height, c)) {
+            if engine.turns_now(root.height, certified) {
                 let (area, key) = StateItem::Validators.key();
                 let proof = tree.prove(area, &key, Some(&engine.chain.seats.to_state())).map_err(failed)?;
                 let handover = Handover { answer: ProvenAnswer { proof, root: root.clone(), newer: None } };
@@ -815,7 +817,7 @@ impl NodeEngine {
         let (area, key) = item.key();
         let proof = signed.tree.prove(area, &key, value.as_deref()).map_err(failed)?;
         let newer = match item {
-            StateItem::Object(id) => signed.lanes.iter().rev().find_map(|lane| lane.object(&signed.tree, id)),
+            StateItem::Object(id) => signed.lanes.iter().rev().find_map(|lane| lane.object(id)),
             _ => None,
         };
         Ok(Some(ProvenAnswer { proof, root: signed.root.clone(), newer: newer.transpose()? }))
@@ -890,14 +892,6 @@ impl NodeEngine {
 /// An account as the state holds it; an empty one is not there.
 fn account_state(record: &AccountRecord) -> Option<Vec<u8>> {
     (*record != AccountRecord::default()).then(|| bincode::serialize(record).unwrap_or_default())
-}
-
-/// Whether applying the transaction again tells what its lane does not carry.
-pub(super) fn changes_registries(tx: &SignedTransaction) -> bool {
-    matches!(
-        tx.transaction.tx_type,
-        TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash | TransactionType::Governance
-    )
 }
 
 /// See [`StakePurpose`].
@@ -1044,7 +1038,12 @@ mod tests {
         node.begin_with(node.seats_for((1..3).map(key))).unwrap();
         assert_eq!(node.standing(&account(2)), Standing::Member);
         node.chain.seats.next = Some(node.seats_for([key(1)]));
-        node.turn_seats(false, None);
+        node.chain.next_since = node.chain.height;
+        for _ in 0..2 {
+            assert_eq!(node.standing(&account(2)), Standing::Member, "until the change is final");
+            node.chain.height += 1;
+            node.turn_seats(false, true);
+        }
         assert_eq!(node.standing(&account(1)), Standing::Member);
         assert_eq!(node.standing(&account(2)), Standing::Former);
         assert_eq!(node.standing(&account(3)), Standing::Stranger);
@@ -1061,7 +1060,7 @@ mod tests {
         punish(&mut node, 2, ViolationSeverity::Serious);
         assert_eq!(chosen(&node), [3, 4]);
         node.begin_with(node.seats_for((1..5).map(key))).unwrap();
-        node.close_height(true, None);
+        node.close_height(true, true);
         let next = node.seats().next.clone().unwrap();
         assert_eq!(next.len(), 2, "at once, not with the next epoch");
         node.chain.height = 14 * 100 - 1;

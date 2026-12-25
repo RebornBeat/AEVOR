@@ -393,7 +393,7 @@ mod tests {
     fn cli_parses_full_mode() {
         let args = vec!["aevor-node", "full"];
         let cli = Cli::parse_from(args);
-        assert!(matches!(cli.mode, Some(NodeMode::Full { .. })));
+        assert!(matches!(cli.mode, Some(NodeMode::Full)));
     }
 
     #[test]

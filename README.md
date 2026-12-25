@@ -11,7 +11,7 @@
 ---
 
 > **What is not true yet** (2026-12-25; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
-> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators still agree on every height and move in step, which was never the design and is being removed; no speed has been measured, on one machine or on a network;
+> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators work side by side without a vote, tested between nodes inside one program but not yet between separate machines; no speed has been measured on a network;
 > privacy is **not** built: only Public objects are accepted; validators are not paid beyond fees; contracts cannot hold money; accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler.
 
 > **Testers:** see the [developer-preview guides](docs/guides/testing/README.md). Not ready for real value or public networks.
@@ -116,7 +116,7 @@ cargo +stable test -p node --test end_to_end
 cargo +stable clippy
 ```
 
-> **Note on speed.** Nothing has been measured that could be quoted. `node/src/measure.rs` measures what the steps of Proof of Uncorruption cost with more and more cores, and what voting adds; results go into the [ledger](docs/review/BENCHMARK_LEDGER.md). The older benchmarks are broken.
+> **Note on speed.** Nothing has been measured that could be quoted. AEVOR will be measured live, against Sui and others. The older benchmarks are broken; their figures are in the [ledger](docs/review/BENCHMARK_LEDGER.md) and must not be quoted.
 
 ---
 
@@ -130,11 +130,11 @@ cargo +stable clippy
 
 **Developer preview, on test networks only:** several validators running rounds over TCP, value transfers, staking, contract deploy and invoke, and a faucet. See the [tester guides](docs/guides/testing/README.md).
 
-**Important limits:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so it works on `testnet` only, never on `mainnet`, `devnet` or a subnet; use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Until lanes are independent, more than half of the validators on the list have to be there and honest. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
+**Important limits:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so it works on `testnet` only, never on `mainnet`, `devnet` or a subnet; use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Lanes do not wait for anybody, but a checkpoint becomes final only when more than half of the validators on the list, by stake, have confirmed it. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 
-**Roadmap, in order:** one home for every account and object, then keys inside the TEE, independent lanes and checkpoints that wait for nobody, which ends the voting → run on real TEE hardware → stand up a multi-validator devnet/testnet at real scale and benchmark it → connect the remaining language front-ends, full privacy, the complete network stack, and bridges → public beta and mainnet.
+**Roadmap, in order:** finish independent lanes (reading objects of other homes; more work for faster machines) → run on real TEE hardware → stand up a multi-validator devnet/testnet at real scale and benchmark it → connect the remaining language front-ends, full privacy, the complete network stack, and bridges → public beta and mainnet.
 
 ---
 

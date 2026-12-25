@@ -204,7 +204,7 @@ mod tests {
         for _ in 0..heights {
             node.chain.height += 1;
             node.attendance = Some(there.iter().map(|n| key(*n)).collect());
-            node.close_height(false, None);
+            node.close_height(false, true);
         }
     }
 
@@ -245,7 +245,9 @@ mod tests {
             pass(&mut node, MISSED_UNTIL_OUT, &[1, 2, 3]);
             assert_eq!(node.stake_of(account(4)), Amount(if time < 3 { 1_000 } else { 990 }), "time {time}");
             node.is_back(&account(4)).unwrap();
-            pass(&mut node, 2, &[1, 2, 3, 4]);
+            // Leaving and coming back each count once they are final.
+            pass(&mut node, 6, &[1, 2, 3, 4]);
+            assert!(node.chain.seats.next.is_none() && list(&node) == [1, 2, 3, 4]);
         }
         assert_eq!(node.stake_of(account(104)), Amount(500), "whoever delegated to it loses nothing");
         assert_eq!(list(&node), [1, 2, 3, 4]);

@@ -213,7 +213,6 @@ pub struct NodeEngine {
     /// Set when this node runs rounds with other validators; state may then
     /// change only through the rounds themselves.
     networked: bool,
-    replaying: bool,
     /// Lanes are applied round by round with other validators'.
     in_rounds: bool,
     /// A full node with no vote: it cannot put transactions into rounds.
@@ -234,8 +233,6 @@ pub struct NodeEngine {
     attestation_key: aevor_crypto::signatures::Ed25519KeyPair,
     /// Execute every lane again as well as checking its attestation.
     execute_again: bool,
-    /// Lanes of the current round whose evidence is already accepted.
-    certified_lanes: std::collections::HashSet<[u8; 32]>,
     /// The position lanes are being built at; zero outside rounds.
     building_at: [u8; 32],
     /// Whether every validator has a chain of lanes of its own.
@@ -257,8 +254,6 @@ pub struct NodeEngine {
     to_other_homes: Vec<SignedTransaction>,
     /// Checkpoints on top of the newest one that is final.
     open: Vec<signed::Open>,
-    /// The position of a height, once worked out.
-    position: Option<(u64, [u8; 32])>,
     /// Whose lane is being run again; `None` when building this node's own.
     running_lane_of: Option<Address>,
     /// Keeps every other process out of the data folder.
@@ -752,11 +747,6 @@ pub(crate) fn lock_folder(folder: &std::path::Path) -> NodeResult<std::fs::File>
     }
 }
 
-/// The account that belongs to a validator, and receives its fees.
-fn account_of(validator: aevor_core::primitives::ValidatorId) -> Address {
-    aevor_core::primitives::PublicKey(validator.0).to_address()
-}
-
 fn staking_error(reason: String) -> NodeError {
     NodeError::SubsystemCrash { subsystem: "staking".to_string(), reason }
 }
@@ -834,7 +824,6 @@ pub struct LaneVerdictReport {
     pub platform: aevor_core::tee::TeePlatform,
     pub verdict: bool,
 }
-
 
 /// Transactions a node holds before refusing more.
 const MAX_MEMPOOL_TRANSACTIONS: usize = 20_000;
@@ -1698,7 +1687,6 @@ impl NodeEngine {
             validator_count: 1,
             event_bus: None,
             networked: false,
-            replaying: false,
             in_rounds: false,
             follower: false,
             chain_id: aevor_core::primitives::ChainId::MAINNET,
@@ -1721,7 +1709,6 @@ impl NodeEngine {
                 aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0).public_key_bytes(),
             ),
             execute_again: false,
-            certified_lanes: std::collections::HashSet::new(),
             building_at: [0; 32],
             independent: false,
             making: None,
@@ -1735,7 +1722,6 @@ impl NodeEngine {
             homes_next: None,
             to_other_homes: Vec::new(),
             open: Vec::new(),
-            position: None,
             last_included: Vec::new(),
             signed: None,
             replaced_objects: None,
@@ -3263,7 +3249,6 @@ impl NodeEngine {
         if self.chain.height != 0 {
             return false;
         }
-        self.position = None;
         self.ledger.credit(account, amount);
         self.keep();
         true
@@ -3898,23 +3883,6 @@ impl NodeEngine {
         }
     }
 
-    /// Queue proof that `producer` signed two lanes for one height. The report is
-    /// signed with this validator's own key and goes into its own lane, whichever
-    /// validator its account is assigned to.
-    pub fn report_double_signing(&mut self, a: &ExecutionAttestation, b: &ExecutionAttestation) {
-        let encoded = (bincode::serialize(a), bincode::serialize(b));
-        let (Ok(evidence_a), Ok(evidence_b)) = encoded else { return };
-        let evidence = SlashingEvidence {
-            offender: a.producer,
-            evidence_type: SlashingEvidenceType::Equivocation,
-            evidence_a,
-            evidence_b: Some(evidence_b),
-            timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.chain.height),
-        };
-        let Ok(payload) = bincode::serialize(&evidence) else { return };
-        self.send_report(payload);
-    }
-
     /// Queue a report of cheating, signed and paid by this validator.
     fn send_report(&mut self, payload: Vec<u8>) {
         use aevor_crypto::agility::Signer;
@@ -3969,7 +3937,6 @@ impl NodeEngine {
     /// Set the network this node accepts transactions for (default mainnet).
     pub fn set_chain_id(&mut self, chain_id: aevor_core::primitives::ChainId) {
         self.chain_id = chain_id;
-        self.position = None;
     }
 
     /// The root over all accounts and settings: one half of the state root.
@@ -5162,7 +5129,7 @@ impl NodeEngine {
     /// the bad one.
     fn evidence_verifies<'a>(&self, lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
         use rayon::prelude::*;
-        let lanes: Vec<&LaneBlock> = lanes.into_iter().filter(|lane| !self.certified_lanes.contains(&lane.digest())).collect();
+        let lanes: Vec<&LaneBlock> = lanes.into_iter().collect();
         lanes.into_par_iter().all(|lane| lane.attestation.verify(&self.chain.trust_roots))
     }
 
@@ -5170,9 +5137,6 @@ impl NodeEngine {
     /// validators of its platform ([`Self::accept_certified`]) nor checked here.
     /// `evidence_checked` says that the evidence of the whole round was already checked.
     fn require_accepted_evidence(&self, lane: &LaneBlock, evidence_checked: bool, max_age_ms: u64) -> NodeResult<()> {
-        if !self.certified_lanes.is_empty() && self.certified_lanes.contains(&lane.digest()) {
-            return Ok(());
-        }
         let refused = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
         if !evidence_checked && !lane.attestation.verify(&self.chain.trust_roots) {
             return Err(refused(format!("lane {} attestation failed verification", lane.lane_id)));
@@ -5187,62 +5151,6 @@ impl NodeEngine {
             )));
         }
         Ok(())
-    }
-
-    /// Where on the chain a lane built now belongs. Worked out once per height,
-    /// because it covers every balance.
-    pub fn lane_position(&mut self) -> [u8; 32] {
-        if let Some((_, position)) = self.position.filter(|(height, _)| *height == self.chain.height) {
-            return position;
-        }
-        let mut h = Blake3Hasher::new();
-        h.update(b"aevor-lane-position");
-        h.update(&self.chain_id.0.to_le_bytes());
-        h.update(&self.chain.height.to_le_bytes());
-        h.update(&self.ledger_digest());
-        let position = h.finalize().0 .0;
-        self.position = Some((self.chain.height, position));
-        position
-    }
-
-    /// Take the lane with this [`LaneBlock::digest`] as checked, because this
-    /// node or a certificate from its platform's validators accepted its
-    /// evidence. Forgotten when the round is committed.
-    pub(crate) fn accept_certified(&mut self, digest: [u8; 32]) {
-        self.certified_lanes.insert(digest);
-    }
-
-    /// The conflict and commitment checks of a whole round, applying nothing.
-    ///
-    /// # Errors
-    /// The first lane that cannot be applied together with the others.
-    pub fn check_round(&self, lanes: &[LaneBlock]) -> NodeResult<()> {
-        let mut sets = RoundConflictSets::default();
-        let base = self.object_root();
-        let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
-        ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let evidence_checked = self.evidence_verifies(ordered.iter().copied());
-        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, evidence_checked, &mut sets))
-    }
-
-    /// Apply a round the network has already decided, when catching up. The
-    /// quorum that signed it judged the attestations' freshness at the time.
-    ///
-    /// # Errors
-    /// As [`Self::apply_lane_round`].
-    pub fn apply_decided_round(&mut self, lanes: Vec<LaneBlock>) -> NodeResult<LaneRoundOutcome> {
-        self.replaying = true;
-        let outcome = self.apply_lane_round(lanes);
-        self.replaying = false;
-        outcome
-    }
-
-    fn attestation_max_age_ms(&self) -> u64 {
-        if self.replaying {
-            u64::MAX
-        } else {
-            aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000
-        }
     }
 
     /// Apply a **multi-lane round**: the outputs of several validators that
@@ -5318,7 +5226,7 @@ impl NodeEngine {
                     ),
                 });
             }
-            self.require_accepted_evidence(lane, evidence_checked, self.attestation_max_age_ms())?;
+            self.require_accepted_evidence(lane, evidence_checked, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
             // The lane's claimed producer must be the one bound into the signed
             // attestation. Otherwise producer is attacker-mutable metadata and a
             // forged lane could be attributed to a victim validator (who would
@@ -8217,10 +8125,13 @@ mod slashing_transaction_tests {
         for node in [&mut producer, &mut verifier] {
             node.fund(address, Amount::from_nano(1_000 + FEES));
         }
-        let built = producer.build_lane(0, vec![tx(1, Stake, 300), tx(2, Stake, 200), tx(3, Unstake, 100)]).unwrap();
-        let checked = verifier.verify_lane(&built.lane, built.txs.clone()).unwrap();
-        verifier.commit_round(vec![checked]).unwrap();
-        producer.commit_round(vec![built]).unwrap();
+        let txs = vec![tx(1, Stake, 300), tx(2, Stake, 200), tx(3, Unstake, 100)];
+        let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
+        let lane = std::sync::Arc::new(producer.make_lane(&mut enclave, 0, txs).unwrap());
+        for node in [&mut producer, &mut verifier] {
+            node.add_lane(&lane).unwrap();
+            node.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+        }
         assert_eq!(verifier.stake_of(address), Amount::from_nano(400));
         assert_eq!(verifier.ledger_digest(), producer.ledger_digest());
     }
@@ -9733,13 +9644,15 @@ mod fee_tests {
         let (mut checker, ..) = node("lane-c", FEES);
         producer.set_attestation_key(Ed25519KeyPair::from_seed([231; 32]));
         checker.set_attestation_key(Ed25519KeyPair::from_seed([232; 32]));
-        let built = producer.build_lane(0, vec![call(&key, 1, &[Ld(1)], |_| {})]).unwrap();
+        let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
+        let built = std::sync::Arc::new(producer.make_lane(&mut enclave, 0, vec![call(&key, 1, &[Ld(1)], |_| {})]).unwrap());
         for again in [false, true] {
             checker.set_execute_again(again);
-            checker.verify_lane(&built.lane, built.txs.clone()).unwrap();
+            checker.check_lane_alone(&built).unwrap();
+            checker.add_lane(&built).unwrap();
+            checker.back_to_checkpoint();
         }
-        let checked = checker.verify_lane(&built.lane, built.txs.clone()).unwrap();
-        checker.commit_round(vec![checked]).unwrap();
+        checker.commit_unconfirmed(std::slice::from_ref(&built)).unwrap();
         assert_eq!(checker.balance_of(producer.attestation_address()).0, built.lane.attestation.settled_fees);
         assert_eq!(checker.balance_of(checker.attestation_address()), Amount::ZERO);
     }

@@ -425,8 +425,9 @@ async fn a_subscriber_hears_what_became_of_transactions() {
         {
             let mut e = engine.write().unwrap();
             let txs = e.drain_mempool();
-            let lane = e.build_lane(0, txs).unwrap();
-            e.commit_round(vec![lane]).unwrap();
+            let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
+            let lane = std::sync::Arc::new(e.make_lane(&mut enclave, 0, txs).unwrap());
+            e.commit_unconfirmed(&[lane]).unwrap();
         }
         let outcome = client.wait_for(paid.tx_hash, std::time::Duration::from_secs(5)).unwrap().unwrap();
         assert!(outcome.succeeded);

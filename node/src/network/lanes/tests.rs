@@ -1,5 +1,5 @@
-//! What the network does with lanes that wait for nobody. Carried over from the voting, where
-//! the same had to hold, and what is new.
+//! What the network does with lanes that wait for nobody. Nobody votes on a result, and
+//! nobody waits for whoever is gone.
 
 use super::*;
 use aevor_core::primitives::{Address, Amount, Nonce};
@@ -50,7 +50,7 @@ fn set(n: u8) -> Vec<Hash> {
 }
 
 fn driver(net: &LocalNetwork, i: u8) -> LaneDriver<LocalEndpoint> {
-    LaneDriver::new(net.connect(), keys(i), u32::from(i), None, RoundTiming::fast()).unwrap()
+    LaneDriver::new(net.connect(), keys(i), u32::from(i), None, Timing::fast()).unwrap()
 }
 
 /// An engine of a network of `n` validators with one vote each.
@@ -487,9 +487,7 @@ fn what_the_validators_signed_is_proven_as_it_was() {
     assert!(e.proven_block(signed + 1).unwrap().is_none());
 }
 
-/// `29` §1.8: nobody waits for those who are gone. This test once demanded that the
-/// network stands still with two of four away; that was the voting's fault, never the
-/// design.
+/// `29` §1.8: nobody waits for those who are gone.
 #[test]
 fn a_network_goes_on_when_validators_vanish_down_to_the_last_and_takes_them_back() {
     // The first on the list, by key, is among those who stay.
@@ -888,13 +886,15 @@ fn the_base_fee_follows_demand_the_same_way_on_every_validator() {
         e.set_in_rounds();
     }
     let start = a.current_base_fee();
-    let round = |a: &mut NodeEngine, b: &mut NodeEngine, txs: Vec<aevor_core::transaction::SignedTransaction>| {
-        let built = a.build_lane(1, txs).unwrap();
-        let checked = b.verify_lane(&built.lane, built.txs.clone()).unwrap();
+    let mut enclave = Enclave::start().unwrap();
+    let mut round = |a: &mut NodeEngine, b: &mut NodeEngine, txs: Vec<aevor_core::transaction::SignedTransaction>| {
+        let built = Arc::new(a.make_lane(&mut enclave, 1, txs).unwrap());
+        b.check_lane_alone(&built).unwrap();
         let agreed = a.current_base_fee();
         assert_eq!(built.lane.attestation.settled_fees % u128::from(agreed), 0);
-        b.commit_round(vec![checked]).unwrap();
-        a.commit_round(vec![built]).unwrap();
+        for e in [&mut *b, &mut *a] {
+            e.commit_unconfirmed(std::slice::from_ref(&built)).unwrap();
+        }
         assert_eq!(a.ledger_digest(), b.ledger_digest());
         assert_eq!(a.current_base_fee(), b.current_base_fee());
         a.current_base_fee()
@@ -981,7 +981,7 @@ impl Cut {
     fn new(tag: &str, n: u8) -> Self {
         let (net, parts) = (LocalNetwork::new(), Arc::new(std::sync::Mutex::new([0; 8])));
         // Not a thousand empty checkpoints a second.
-        let calm = RoundTiming { idle_interval: Duration::from_millis(40), ..RoundTiming::fast() };
+        let calm = Timing { idle_interval: Duration::from_millis(40), ..Timing::fast() };
         let start = |i: u8| {
             let cable = Cable { end: net.connect(), who: i, parts: parts.clone() };
             (LaneDriver::new(cable, keys(i), u32::from(i), None, calm).unwrap(), validator(tag, i, n))
@@ -1098,7 +1098,7 @@ fn after_a_restart_the_new_enclave_is_accepted_and_nothing_is_signed_twice() {
         let e = read_lock(&e);
         (0..4u8).find(|i| e.home_of(&funded().1) == Some(aevor_core::primitives::PublicKey(set(4)[usize::from(*i)]).to_address())).unwrap()
     };
-    let new = |i: u8| LaneDriver::new(net.connect(), keys(i), u32::from(i), Some(base.join(i.to_string())), RoundTiming::fast()).unwrap();
+    let new = |i: u8| LaneDriver::new(net.connect(), keys(i), u32::from(i), Some(base.join(i.to_string())), Timing::fast()).unwrap();
     let mut nodes: Vec<Node> = (0..4).map(|i| Node { driver: new(i), engine: validator("restart", i, 4) }).collect();
     assert!(write_lock(&nodes[usize::from(home)].engine).submit(transfer(60, 1, 1)));
     run(&mut nodes, 4);
@@ -1239,4 +1239,275 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
         assert!(a == b, "one checkpoint, two results:\n{a:?}\n{b:?}");
     }
     assert_eq!(before.len(), now.len());
+}
+
+/// Whoever is not on the list is not heard, and nobody can speak for another. A checkpoint
+/// without genuine confirmations is not taken.
+#[test]
+fn messages_from_outsiders_and_forged_confirmations_are_ignored() {
+    let (net, mut nodes) = network("forged", 2, 1);
+    let outsider = net.connect();
+    let node = &mut nodes[0];
+    node.driver.tick(&node.engine).unwrap();
+    let height = node.driver.present_height();
+    let (id, forger) = ([9; 32], keys(9));
+    for voter in [keys(1).public_key_bytes(), forger.public_key_bytes()] {
+        let mut c = Confirmation {
+            height,
+            id,
+            names_enough: false,
+            voter,
+            signature: forger.sign(&vote_bytes(height, 0, 1, Some(id))).0 .0.to_vec(),
+            above: Vec::new(),
+            above_signature: Vec::new(),
+        };
+        c.above_signature = forger.sign(&c.above_bytes()).0 .0.to_vec();
+        outsider.broadcast(NetworkMessage::Block(bincode::serialize(&Message::Confirmation(c)).unwrap()));
+    }
+    // A checkpoint of somebody whose enclave nobody knows.
+    let mut enclave = Enclave::start().unwrap();
+    let mut c = Checkpoint {
+        height, base: node.driver.base, round: vec![(keys(1).public_key_bytes(), WITHOUT_LANE)], keys: Vec::new(), before: Vec::new(),
+        proposer: keys(1).public_key_bytes(), enclave: enclave.lane_key(), proof: Vec::new(),
+    };
+    c.proof = enclave.sign_checkpoint(height, &c.id()).unwrap();
+    let forged = c.id();
+    outsider.broadcast(NetworkMessage::Block(bincode::serialize(&Message::Checkpoint(Box::new(c))).unwrap()));
+    node.driver.tick(&node.engine).unwrap();
+    assert!(!node.driver.confirmations.contains_key(&(height, id)));
+    assert!(!node.driver.checkpoints.contains_key(&(height, forged)));
+}
+
+/// Two of six are registered on SGX, which this machine lacks: they make no lanes and vouch
+/// for none, but follow. The others check each other.
+#[test]
+fn a_lane_is_judged_only_by_validators_of_its_own_platform() {
+    use aevor_core::tee::TeePlatform::IntelSgx;
+    let (_net, mut nodes) = network("groups", 6, 6);
+    let at = home(&nodes);
+    let others: Vec<u8> = (0..6).rev().filter(|i| usize::from(*i) != at).take(2).collect();
+    for node in &nodes {
+        let platforms = (0..6).map(|i| (keys(i).public_key_bytes(), if others.contains(&i) { IntelSgx } else { aevor_core::tee::TeePlatform::Simulation }));
+        write_lock(&node.engine).set_declared_platforms(platforms);
+    }
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    let sgx: Vec<Hash> = others.iter().map(|i| keys(*i).public_key_bytes()).collect();
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut judged = false;
+    while nodes.iter().any(|n| read_lock(&n.engine).balance_of(Address::from_bytes([5; 32])) != Amount::from_nano(7)) {
+        assert!(Instant::now() < until, "{:?}", nodes.iter().map(|n| read_lock(&n.engine).height()).collect::<Vec<_>>());
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let ticked = node.driver.tick(&node.engine);
+            assert!(ticked.is_ok() || others.iter().any(|o| usize::from(*o) == i), "{ticked:?}");
+            let engine = read_lock(&node.engine);
+            for held in node.driver.lanes.values().filter(|held| held.lane.producer() == keys(u8::try_from(at).unwrap()).public_key_bytes()) {
+                let checkers = node.driver.checkers(&engine, &held.lane);
+                assert_eq!(checkers.group.len(), 3, "the other validators with the software TEE");
+                // The word of another platform's validators counts for nothing.
+                assert!(!checkers.are_enough(&sgx.iter().copied().collect()));
+                let said = node.driver.verdicts.get(&held.lane.digest());
+                assert!(said.into_iter().flatten().all(|(checker, v)| !sgx.contains(checker) && v.accepted));
+                judged = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(judged);
+    assert_eq!(ledgers(&nodes).len(), 1);
+}
+
+/// One with 60 of 90 and one with 10 make checkpoints final; three with 10 each do not,
+/// however many they are. They go on all the same.
+#[test]
+fn stake_makes_final_and_not_the_number_of_validators() {
+    let weights = [60, 10, 10, 10];
+    let start = |tag: &str, running: &[u8]| -> Vec<Node> {
+        let net = LocalNetwork::new();
+        let node = |i: &u8| {
+            let engine = engine(&format!("{tag}-{i}"));
+            let mut seats = read_lock(&engine).seats_for(set(4));
+            for seat in &mut seats {
+                seat.weight = weights[(0..4).position(|n| keys(n).public_key_bytes() == seat.key).unwrap()];
+            }
+            write_lock(&engine).begin_with(seats).unwrap();
+            Node { driver: driver(&net, *i), engine }
+        };
+        running.iter().map(node).collect()
+    };
+    let mut heavy = start("heavy", &[0, 1]);
+    run(&mut heavy, 5);
+    assert!(heavy.iter().all(|n| read_lock(&n.engine).height() > n.driver.open.len() as u64), "something is final");
+    let mut light = start("light", &[1, 2, 3]);
+    tick_all_until(&mut light, 5);
+    assert!(light.iter().all(|n| read_lock(&n.engine).height() == n.driver.open.len() as u64), "nothing is final");
+}
+
+/// A node whose state is not what the others have confirmed says so and stops, instead of
+/// going on with something wrong. The others go on.
+#[test]
+fn a_node_with_another_state_than_the_confirmed_one_stops() {
+    let (_net, mut nodes) = network("other-state", 4, 4);
+    run(&mut nodes, 3);
+    {
+        let Node { driver, engine } = &mut nodes[3];
+        driver.back_to(engine, 0).unwrap();
+        write_lock(engine).back_to_checkpoint();
+        write_lock(engine).stake(funded().1, Amount::from_nano(1)).unwrap();
+        driver.prepared_for = None;
+    }
+    let until = Instant::now() + Duration::from_secs(60);
+    let error = loop {
+        assert!(Instant::now() < until, "it never noticed: {}", nodes[3].driver.describe(&nodes[3].engine));
+        let found: Vec<_> = nodes.iter_mut().filter_map(|node| node.driver.tick(&node.engine).err()).collect();
+        if let Some(error) = found.first() {
+            break error.to_string();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(error.contains("rebuild its state"), "{error}");
+    assert!(nodes[3].driver.halted);
+    let on = read_lock(&nodes[0].engine).height() + 3;
+    run(&mut nodes[..3], on);
+}
+
+/// Nodes that never run a contract still answer for its events, and the list of events is part
+/// of what a lane attests.
+#[test]
+fn contract_events_reach_every_node() {
+    use aevor_crypto::agility::Signer;
+    use aevor_vm::instructions::Instruction;
+    let (_net, mut nodes) = network("events", 4, 4);
+    let key = funded().0;
+    let program = [Instruction::Ld(7), Instruction::Ld(42), Instruction::Emit, Instruction::Ret];
+    let payload = aevor_vm::bytecode::BytecodeCodec::encode(&program);
+    let tx = aevor_core::transaction::Transaction::new_simple(key.public_key_multi(), Nonce(1), &[], &[], payload);
+    let tx = aevor_crypto::agility::sign_transaction(tx, &key);
+    let at = home(&nodes);
+    let lane = {
+        let mut e = write_lock(&nodes[at].engine);
+        e.set_independent();
+        e.make_lane(&mut Enclave::start().unwrap(), 0, vec![tx.clone()]).unwrap()
+    };
+    let mut more = lane.clone();
+    more.txs.events.push((tx.hash(), 1, 1));
+    let e = read_lock(&nodes[0].engine);
+    assert!(e.check_lane_alone(&lane).is_ok() && e.check_lane_alone(&more).is_err());
+    drop(e);
+    assert!(write_lock(&nodes[at].engine).submit(tx.clone()));
+    let height = run_until_quiet(&mut nodes);
+    same_blocks(&nodes, height);
+    assert!(nodes.iter().all(|n| read_lock(&n.engine).events_for_transaction(tx.hash()) == Some(vec![(7, 42)])));
+}
+
+/// What a validator registered decides which TEE attests, not what the machine has.
+#[test]
+fn a_validator_attests_only_with_the_tee_it_registered() {
+    use aevor_core::tee::TeePlatform::{IntelSgx, Simulation};
+    let (_net, mut nodes) = network("registered", 1, 1);
+    assert_eq!(read_lock(&nodes[0].engine).registered_platform(), Simulation);
+    write_lock(&nodes[0].engine).set_declared_platforms([(keys(0).public_key_bytes(), IntelSgx)]);
+    assert!(write_lock(&nodes[0].engine).submit(transfer(5, 7, 1)));
+    // No SGX here: no lane at all, and what waited for one still waits.
+    let Node { driver, engine } = &mut nodes[0];
+    assert!((0..50).any(|_| driver.tick(engine).is_err_and(|e| e.to_string().contains("made no report"))));
+    assert!(driver.lanes.is_empty());
+    assert_eq!(read_lock(engine).pending_count(), 1);
+}
+
+/// The software TEE is checked like any other platform: another program, evidence for other
+/// work, a platform the network does not take, or none at all is refused.
+#[test]
+fn the_software_tee_is_checked_like_any_other_platform() {
+    use aevor_core::tee::TeePlatform::{AmdSev, Simulation};
+    use aevor_tee::evidence::AttestationEvidence;
+    let (maker, checker) = (validator("checked-maker", 1, 2), validator("checked-other", 0, 2));
+    let mut maker = write_lock(&maker);
+    maker.set_independent();
+    let lane = maker.make_lane(&mut Enclave::start().unwrap(), 1, Vec::new()).unwrap();
+    let mut checker = write_lock(&checker);
+    let holds = |checker: &NodeEngine, lane: &ChainLane| checker.check_lane_alone(lane).and_then(|()| checker.check_evidence(&lane.lane)).is_ok();
+    assert!(holds(&checker, &lane));
+    let Some(AttestationEvidence::Simulation { report }) = &lane.lane.attestation.tee_evidence else { panic!("no report") };
+    let data = report.user_data.clone();
+    for evidence in [
+        None,
+        Some(AttestationEvidence::Simulation { report: aevor_tee::software::attest(&[1; 32], &data).unwrap() }),
+        Some(AttestationEvidence::Simulation { report: aevor_tee::software::attest(&report.measurement, &[0; 64]).unwrap() }),
+        Some(AttestationEvidence::Keystone { report: vec![7; 1352] }),
+    ] {
+        let mut other = lane.clone();
+        other.lane.attestation.tee_evidence = evidence;
+        assert!(!holds(&checker, &other));
+        // Signed by the validator all the same: it still proves nothing.
+        assert!(checker.check_evidence(&other.lane).is_err());
+    }
+    checker.set_permitted_platforms([AmdSev].into());
+    assert!(!holds(&checker, &lane));
+    checker.set_permitted_platforms([Simulation].into());
+    assert!(holds(&checker, &lane));
+}
+
+/// Rebuilding the state must not make a validator confirm something else for a height it has
+/// confirmed; and a damaged journal stops it instead of being taken for an empty one.
+#[test]
+fn rebuilding_the_state_does_not_forget_what_was_confirmed() {
+    let base = std::env::temp_dir().join(format!("aevor-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (old, new) = (base.join("old"), base.join("new"));
+    let start = |dir: &std::path::Path| LaneDriver::new(LocalNetwork::new().connect(), keys(0), 0, Some(dir.to_path_buf()), Timing::fast());
+    let mut before = start(&old).unwrap();
+    let engine = validator("kept", 0, 1);
+    let until = Instant::now() + Duration::from_secs(30);
+    while before.journal.confirmed.is_none() {
+        before.tick(&engine).unwrap();
+        assert!(Instant::now() < until);
+    }
+    keep_signatures(&old, &new).unwrap();
+    assert_eq!(start(&new).unwrap().journal.confirmed, before.journal.confirmed);
+    keep_signatures(&base.join("none"), &base.join("other")).unwrap();
+    std::fs::write(new.join(JOURNAL), b"x").unwrap();
+    assert!(start(&new).is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A validator on another platform does not know which code counts on this one, nor its
+/// vendor's keys. It takes the word of two thirds of the validators who do.
+#[test]
+fn a_certificate_replaces_knowledge_of_another_platform() {
+    use aevor_core::tee::TeePlatform::{AmdSev, Simulation};
+    let (_net, mut nodes) = network("certificate", 4, 4);
+    let stranger = (home(&nodes) + 1) % 4;
+    for node in &nodes {
+        let of = |i: u8| (keys(i).public_key_bytes(), if usize::from(i) == stranger { AmdSev } else { Simulation });
+        write_lock(&node.engine).set_declared_platforms((0..4).map(of));
+    }
+    let at = home(&nodes);
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    let until = Instant::now() + Duration::from_secs(60);
+    let digest = loop {
+        assert!(Instant::now() < until, "{}", nodes[stranger].driver.describe(&nodes[stranger].engine));
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let ticked = node.driver.tick(&node.engine);
+            assert!(ticked.is_ok() || i == stranger, "{ticked:?}");
+        }
+        let driver = &nodes[stranger].driver;
+        let word = |digest: &Hash| driver.verdicts.get(digest).map_or(0, BTreeMap::len);
+        let taken: Vec<Hash> = driver.lanes.iter().filter(|(_, held)| held.accepted == Some(true)).map(|(digest, _)| *digest).collect();
+        assert!(taken.iter().all(|digest| word(digest) >= 2), "both others on that platform have to say so");
+        if let Some(digest) = taken.first() {
+            break *digest;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    // It knows nothing of that platform's code, and judges the same lane once more.
+    let Node { driver, engine } = &mut nodes[stranger];
+    write_lock(engine).forget_accepted_code();
+    assert!(read_lock(engine).check_evidence(&driver.lanes[&digest].lane.lane).is_err());
+    let word = driver.verdicts.remove(&digest).unwrap();
+    driver.lanes.get_mut(&digest).unwrap().accepted = None;
+    driver.judge(engine);
+    assert_eq!(driver.lanes[&digest].accepted, None, "without their word it takes nothing");
+    driver.verdicts.insert(digest, word);
+    driver.judge(engine);
+    assert_eq!(driver.lanes[&digest].accepted, Some(true));
 }

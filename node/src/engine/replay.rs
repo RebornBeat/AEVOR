@@ -12,7 +12,7 @@ use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
 use aevor_core::transaction::{FailureReason, SignedTransaction};
 
-use super::{LaneBlock, LaneRoundOutcome, NodeEngine, StateDelta};
+use super::{LaneBlock, LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
 
 /// What executing a lane does beyond its state delta.
@@ -87,116 +87,6 @@ impl NodeEngine {
         result
     }
 
-    /// The lane these transactions produce on the current state, signed by this
-    /// node. Nothing is committed.
-    ///
-    /// # Errors
-    /// Execution failures.
-    pub fn build_lane(&mut self, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
-        let registry = self.chain.validator_registry.clone();
-        let offers = self.chain.offers.clone();
-        let recorded = self.chain.slashings;
-        let rewarded = self.chain.validator_reward.0;
-        let kept = txs.clone();
-        let position = self.lane_position();
-        let waiting: std::collections::HashMap<Hash256, SignedTransaction> =
-            self.ledger.waiting.values().flatten().map(|call| (call.tx.hash(), call.tx.clone())).collect();
-        self.on_trial(|engine| {
-            engine.building_at = position;
-            engine.governed.clear();
-            engine.punished_now.clear();
-            let produced = engine.produce_attested_batch(txs);
-            engine.building_at = [0; 32];
-            let (_, attestation, delta) = produced?;
-            let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
-            let took_effect: std::collections::HashSet<&Hash256> = engine.last_included.iter().collect();
-            let called: Vec<_> = lane.delta.calls.taken.iter().filter_map(|(_, hash, _)| waiting.get(hash).cloned()).collect();
-            let effects = LaneEffects {
-                included: kept
-                    .iter()
-                    .chain(&called)
-                    .filter(|tx| took_effect.contains(&tx.transaction.hash))
-                    .map(|tx| (tx.transaction.hash, tx.sender()))
-                    .collect(),
-                new_validators: engine.chain.validator_registry.difference(&registry).copied().collect(),
-                offers: engine
-                    .chain
-                    .offers
-                    .iter()
-                    .filter(|(account, offer)| offers.get(account) != Some(offer))
-                    .map(|(account, offer)| (*account, offer.clone()))
-                    .collect(),
-                slashed: engine.slashings_from(recorded),
-                reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
-                punished: std::mem::take(&mut engine.punished_now),
-                governed: std::mem::take(&mut engine.governed),
-                called,
-            };
-            let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), failed: std::mem::take(&mut engine.last_failed), events: std::mem::take(&mut engine.last_events) };
-            Ok(VerifiedLane { lane, txs, effects })
-        })
-    }
-
-    /// Accept a lane on its attestation: genuine evidence, accepted code, the
-    /// declared platform, and the transactions it commits to. This is what the
-    /// validators on the lane's own TEE platform do; others use
-    /// [`Self::admit_lane`].
-    ///
-    /// # Errors
-    /// A transaction for another network, an attestation that does not check
-    /// out, or, where the lane is executed again, any different result.
-    pub fn verify_lane(&mut self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
-        self.check_evidence(lane)?;
-        self.admit_lane(lane, txs)
-    }
-
-    /// Everything about a lane that needs no knowledge of its TEE platform:
-    /// its producer's signature, declared platform and transactions. The lane
-    /// may be applied only once its platform's validators certified the
-    /// evidence. Lanes with staking or slashing also change registries the
-    /// attestation does not carry, so they are executed as well.
-    ///
-    /// # Errors
-    /// As [`Self::verify_lane`], except for the evidence.
-    pub fn admit_lane(&mut self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
-        if lane.attestation.position != self.lane_position() {
-            return Err(mismatch("the lane was built for another height, network or ledger"));
-        }
-        if txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
-            return Err(mismatch("the lane carries another network's transaction"));
-        }
-        let changes_registries = txs.all.iter().any(super::signed::changes_registries);
-        let attested = self.accept_attested(lane, txs)?;
-        if !self.execute_again && !changes_registries {
-            return Ok(attested);
-        }
-        self.running_lane_of = Some(super::account_of(lane.producer));
-        let ours = self.build_lane(lane.lane_id, attested.txs.all);
-        self.running_lane_of = None;
-        let ours = ours?;
-        let (a, b) = (&ours.lane.attestation, &lane.attestation);
-        let same = a.prior_root == b.prior_root
-            && a.new_root == b.new_root
-            && a.tx_commitment == b.tx_commitment
-            && a.balance_commitment == b.balance_commitment
-            && a.stake_commitment == b.stake_commitment
-            && a.delegation_commitment == b.delegation_commitment
-            && a.nonce_commitment == b.nonce_commitment
-            && a.contract_code_commitment == b.contract_code_commitment
-            && a.flow_commitment == b.flow_commitment
-            && a.read_commitment == b.read_commitment
-            && a.settled_fees == b.settled_fees
-            && a.issuance == b.issuance
-            && a.unbonding_commitment == b.unbonding_commitment;
-        if !same {
-            return Err(mismatch("executing the lane's transactions gives a different result than it claims"));
-        }
-        if !same_delta(&ours.lane.delta, &lane.delta) {
-            return Err(mismatch("the lane's state changes are not what its transactions do"));
-        }
-        Ok(VerifiedLane { lane: lane.clone(), ..ours })
-    }
-
     /// Proof of Uncorruption proper: the evidence is genuine, attests exactly
     /// this lane, and comes from code this network accepts on that platform.
     ///
@@ -214,70 +104,9 @@ impl NodeEngine {
         }
     }
 
-    /// No bytecode runs and no transaction signature is checked: the attested
-    /// code did both.
-    fn accept_attested(&self, lane: &LaneBlock, txs: LaneTxs) -> NodeResult<VerifiedLane> {
-        let a = &lane.attestation;
-        if !self.platform_is_permitted(a.platform()) {
-            return Err(mismatch("this network does not accept the lane's TEE platform"));
-        }
-        if !self.declared_platform_is_proven(a) {
-            return Err(mismatch("the lane has no evidence from the platform its validator declared"));
-        }
-        if lane.producer != a.producer || !a.signed_by_producer() {
-            return Err(mismatch("the lane is not signed by its producer"));
-        }
-        if a.settled_fees > 0 && !lane.delta.credits.contains(&(super::account_of(lane.producer), a.settled_fees)) {
-            return Err(mismatch("the lane's fees do not go to its producer"));
-        }
-        let committed = super::transactions_commitment(&txs.included, &txs.failed, &txs.events);
-        let called = self.calls_taken_by(lane);
-        let senders: std::collections::HashMap<Hash256, Address> = txs
-            .all
-            .iter()
-            .chain(&called)
-            .filter(|tx| {
-                let mut h = aevor_crypto::hash::Blake3Hasher::new();
-                h.update(&tx.transaction.signing_bytes());
-                h.finalize().0 == tx.transaction.hash
-            })
-            .map(|tx| (tx.transaction.hash, tx.sender()))
-            .collect();
-        let included: Option<Vec<_>> = txs.included.iter().map(|h| senders.get(h).map(|s| (*h, *s))).collect();
-        let (Some(included), true) = (included, committed == a.tx_commitment && txs.failed.iter().all(|(h, _)| senders.contains_key(h))) else {
-            return Err(mismatch("the lane's transactions are not the ones it attests"));
-        };
-        let effects = LaneEffects { included, reward: a.settled_fees, called, ..LaneEffects::default() };
-        Ok(VerifiedLane { lane: lane.clone(), txs, effects })
-    }
-
-    /// Commit verified lanes nobody has voted on. A decided round is committed with
-    /// its signatures by [`Self::commit_signed_round`], so that clients can check it.
-    ///
-    /// # Errors
-    /// As [`Self::apply_decided_round`].
-    pub fn commit_round(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
-        self.as_one(|engine| engine.commit_round_within(lanes))
-    }
-
-    pub(super) fn commit_round_within(&mut self, mut lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
-        let nobody = lanes.is_empty();
-        let mut outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
-        if nobody {
-            // It only notes who is there, and is a height like any other.
-            self.chain.height += 1;
-            self.persist_height();
-            self.process_matured_unbonding();
-            self.publish_block_finalized();
-        }
-        lanes.sort_by_key(|v| v.lane.lane_id);
-        self.finish_height(lanes, &mut outcome, None);
-        Ok(outcome)
-    }
-
     /// What every height does after its lanes, given in the order in which they applied:
     /// fees, joining, rules, punishments, validators, the block and the records.
-    pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome, certified: Option<bool>) {
+    pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome, certified: bool) {
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
@@ -308,8 +137,6 @@ impl NodeEngine {
         self.punished_now.clear();
         self.close_height(punished, certified);
         outcome.state_root = self.root_now();
-        self.certified_lanes.clear();
-        self.position = None;
         let mut transactions = Vec::new();
         for lane in &ordered {
             let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().chain(&lane.effects.called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
@@ -346,8 +173,4 @@ impl NodeEngine {
             self.publish_tx_confirmed(&lane.effects.included);
         }
     }
-}
-
-fn same_delta(a: &StateDelta, b: &StateDelta) -> bool {
-    bincode::serialize(a).ok() == bincode::serialize(b).ok()
 }

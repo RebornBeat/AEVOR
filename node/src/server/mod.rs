@@ -426,7 +426,7 @@ impl NodeServer {
         }
         match request {
             NodeRequest::Submit(tx) => {
-                let admitted = engine.submit(tx.clone());
+                let admitted = engine.accept_transaction(tx.clone());
                 NodeResponse::Submit(SubmitResponse {
                     admitted,
                     tx_hash: tx.hash(),

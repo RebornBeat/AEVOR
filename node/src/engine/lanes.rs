@@ -381,6 +381,9 @@ impl NodeEngine {
             let start = self.begin();
             self.ahead = Some(Ahead { start, lanes: Vec::new(), replaced: HashMap::new() });
         }
+        if self.execute_again && lane.producer() != self.attestation_key.public_key_bytes() {
+            self.run_again(lane)?;
+        }
         self.replaced_objects = Some(HashMap::new());
         let applied = self.as_one(|engine| engine.apply_chain_lane(lane));
         let replaced = self.replaced_objects.take().unwrap_or_default();
@@ -390,6 +393,34 @@ impl NodeEngine {
                 ahead.replaced.entry(id).or_insert(before);
             }
             ahead.lanes.push(lane.clone());
+        }
+        Ok(())
+    }
+
+    /// Run the lane of another here and compare: an extra check for operators who want it
+    /// (`[tee] execute_again`), never needed. One that builds on an earlier checkpoint had other
+    /// prices and another time and cannot be repeated.
+    fn run_again(&mut self, lane: &ChainLane) -> NodeResult<()> {
+        if lane.head.base != self.chain.height {
+            return Ok(());
+        }
+        let home = account_of(&lane.producer());
+        let ours = self.on_trial(|engine| {
+            for (producer, newest, _) in &lane.head.names {
+                engine.take_in(*producer, *newest, home);
+            }
+            engine.governed.clear();
+            engine.running_lane_of = Some(home);
+            engine.making = Some(Making { previous: lane.head.previous, reports: Vec::new() });
+            let produced = engine.produce_attested_batch(lane.txs.all.clone());
+            (engine.making, engine.running_lane_of) = (None, None);
+            let (_, _, delta) = produced?;
+            let told = (std::mem::take(&mut engine.last_included), std::mem::take(&mut engine.last_failed), std::mem::take(&mut engine.last_events));
+            Ok::<_, NodeError>((delta, told))
+        })?;
+        let theirs = (&lane.txs.included, &lane.txs.failed, &lane.txs.events);
+        if ours.0 != lane.lane.delta || (&ours.1 .0, &ours.1 .1, &ours.1 .2) != theirs {
+            return Err(wrong(lane, "running it again gives another result than it claims"));
         }
         Ok(())
     }
@@ -565,7 +596,7 @@ impl NodeEngine {
             lanes_applied: ordered.len(),
             objects_applied,
         };
-        self.finish_height(verified, &mut outcome, Some(certified));
+        self.finish_height(verified, &mut outcome, certified);
         Ok(outcome)
     }
 
@@ -989,6 +1020,8 @@ mod tests {
         says(refused(forge(&|l| l.head.base = 7)), "Old");
         says(refused(forge(&|l| l.head.names.push((validator(1).public_key_bytes(), 1, [1; 32])))), "Needs");
         says(refused(forge(&|l| l.txs.included.push(Hash256([9; 32])))), "does not carry");
+        // A transaction its sender never signed like that.
+        assert!(refused(forge(&|l| l.txs.all[0].transaction.value = Amount::from_nano(900))).is_some());
         // Changed after it was signed, or signed by the validator but not by the enclave.
         let mut lane = good.clone();
         lane.lane.delta.credits[0].1 += 1;
@@ -1078,5 +1111,172 @@ mod tests {
         assert!(matches!(of_new(&mut net, &mut again), Err(LaneTrouble::Wrong(_))));
         of_new(&mut net, &mut fresh).unwrap();
         assert_eq!(net.nodes[1].lane_tip(&producer).0, 2);
+    }
+
+    /// A contract comes into being at its own home and is called there. The caller's home
+    /// only sends the call, and the caller pays for what it used, not for its limit.
+    #[test]
+    fn a_call_runs_at_the_home_of_its_contract() {
+        let mut net = Net::new("home", 4, 9);
+        let (mut contracts, home) = (Vec::new(), net.home_of(&address(0)));
+        for _ in 0..8 {
+            let (tx, at) = net.deploy(0);
+            net.make(home, vec![tx]);
+            contracts.push(at);
+        }
+        (0..4).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        let homes: BTreeSet<usize> = contracts.iter().map(|c| net.home_of(c)).collect();
+        assert!(homes.len() > 1, "one developer's contracts are spread: {homes:?}");
+        // Their homes make them.
+        for v in 0..4 {
+            net.make(v, Vec::new());
+        }
+        (0..4).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        let away = *contracts.iter().find(|c| net.home_of(c) != home).unwrap();
+        let start = net.nodes[0].balance_of(address(0)).0;
+        let tx = net.call(0, &[away]);
+        let sending = net.make(home, vec![tx.clone()]);
+        assert!(sending.txs.included.is_empty() && sending.lane.delta.calls.passed.len() == 1);
+        let there = net.home_of(&away);
+        net.hear(there, true);
+        let running = net.make(there, Vec::new());
+        assert_eq!(running.txs.included, vec![tx.hash()]);
+        (0..4).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        assert_eq!(net.count(&away), 1);
+        let paid = start - net.nodes[0].balance_of(address(0)).0;
+        let price = net.nodes[0].current_base_fee();
+        assert!(paid > 0 && paid < 100_000 * u128::from(price), "{paid} at {price}");
+    }
+
+    /// The enclave of a home is broken: what it signs is genuine, but not allowed.
+    #[test]
+    fn a_lane_cannot_touch_calls_or_objects_of_another_home() {
+        let mut net = Net::new("forged-calls", 4, 9);
+        let home = net.home_of(&address(0));
+        let (tx, contract) = loop {
+            let (tx, at) = net.deploy(0);
+            if net.home_of(&at) != home {
+                break (tx, at);
+            }
+        };
+        net.make(home, vec![tx.clone()]);
+        let there = net.home_of(&contract);
+        (0..4).for_each(|n| net.hear(n, true));
+        // As everybody has it once the contract's home names the call.
+        net.checkpoint(0, true);
+        let good = net.nodes[there].make_lane(&mut Enclave::start().unwrap(), 0, Vec::new()).unwrap().lane;
+        let idle = net.nodes[home].make_lane(&mut Enclave::start().unwrap(), 0, Vec::new());
+        assert!(idle.is_err(), "another enclave than the one the network knows");
+        let idle = net.nodes[home].make_lane(&mut net.enclaves[home], 0, Vec::new()).unwrap().lane;
+        let base = net.nodes[3].height();
+        let check = |lane: &LaneBlock| net.nodes[3].check_homes_at(lane, base, true).map_err(|e| e.to_string());
+        assert_eq!(good.delta.calls.taken.len(), 1);
+        assert!(check(&good).is_ok() && check(&idle).is_ok());
+        let says = |lane: LaneBlock, what: &str| assert!(check(&lane).is_err_and(|e| e.contains(what)), "{what}: {:?}", check(&lane));
+        // Somebody else runs it, or changes the contract.
+        let mut lane = idle.clone();
+        lane.delta.calls = good.delta.calls.clone();
+        says(lane, "does not wait there");
+        let mut lane = idle.clone();
+        lane.delta.contract_code = good.delta.contract_code.clone();
+        says(lane, "another home");
+        // Or what a contract there has stored.
+        let mut lane = idle.clone();
+        lane.delta.objects = good.delta.contract_code.clone();
+        says(lane, "another home");
+        // Its home helps itself to the money that came along, or takes the call twice.
+        let mut lane = good.clone();
+        lane.delta.calls.taken[0].2 += 1;
+        says(lane, "does not wait there");
+        let mut lane = good.clone();
+        let twice = lane.delta.calls.taken[0];
+        lane.delta.calls.taken.push(twice);
+        says(lane, "twice");
+        // A call that nobody sent, an object lent to nobody, one given back that was not lent.
+        let (at, mut invented) = net.nodes[3].waiting_calls()[0].clone();
+        invented.since = base;
+        let mut lane = good.clone();
+        (lane.delta.calls.taken, lane.delta.contract_code) = (Vec::new(), Vec::new());
+        lane.delta.calls.passed.push((at, invented));
+        says(lane, "not its to send");
+        let object = (contract_code_object_id(&contract), tx.hash());
+        let mut lane = good.clone();
+        lane.delta.calls.lent.push(object);
+        says(lane, "lend");
+        let mut lane = good.clone();
+        lane.delta.calls.returned.push(object);
+        says(lane, "gives back");
+    }
+
+    /// The object it needs is never given back. It fails, and gets back all that was set aside.
+    #[test]
+    fn a_call_that_waits_too_long_fails_and_is_paid_back() {
+        let mut net = Net::new("late", 1, 9);
+        let (tx, contract) = net.deploy(0);
+        net.make(0, vec![tx]);
+        net.checkpoint(0, true);
+        let lost = CallChanges { lent: vec![(contract_code_object_id(&contract), Hash256([9; 32]))], ..CallChanges::default() };
+        net.nodes[0].lend_for_test(&lost);
+        let tx = net.call(0, &[contract]);
+        net.make(0, vec![tx.clone()]);
+        net.checkpoint(0, true);
+        let (left, start) = (net.nodes[0].balance_of(address(0)), net.nodes[0].height());
+        while net.nodes[0].transaction_outcome(tx.hash()).is_none() {
+            net.make(0, Vec::new());
+            net.checkpoint(0, true);
+            assert!(net.nodes[0].height() < start + 30, "it waits for ever");
+        }
+        let outcome = net.nodes[0].transaction_outcome(tx.hash()).unwrap();
+        assert_eq!(outcome.failure, Some(aevor_core::transaction::FailureReason::WaitedTooLong));
+        assert!(net.nodes[0].height() >= start + 19, "too early");
+        assert_eq!(net.count(&contract), 0);
+        assert!(net.nodes[0].balance_of(address(0)) > left);
+        assert!(net.nodes[0].waiting_calls().is_empty());
+    }
+
+    /// Every kind of work run again gives the same, and a false result shows even though its
+    /// evidence is genuine.
+    #[test]
+    fn a_node_can_run_the_lanes_of_others_again_as_an_extra_check() {
+        let mut net = Net::new("again", 4, 12);
+        net.nodes[0].set_execute_again(true);
+        let mut contracts = Vec::new();
+        for from in 0..4 {
+            let (tx, at) = net.deploy(from);
+            let home = net.home_of(&address(from));
+            net.make(home, vec![tx]);
+            contracts.push(at);
+        }
+        for step in 0..24u8 {
+            let from = step % USERS;
+            let home = net.home_of(&address(from));
+            let txs = vec![net.pay(from, step * 5 % USERS, 1_000), net.call(from, &contracts[..=usize::from(step % 4)])];
+            net.hear(home, false);
+            net.make(home, txs);
+            if step % 6 == 5 {
+                (0..4).for_each(|n| net.hear(n, true));
+                net.checkpoint(0, true);
+            }
+        }
+        // The program that ran was another one: it claims a payment nobody made.
+        let v = 1 + usize::from(net.home_of(&address(1)) == 1);
+        let mut lane = net.nodes[v].make_lane(&mut net.enclaves[v], 0, Vec::new()).unwrap();
+        lane.lane.delta.reads.push(ObjectId(Hash256([3; 32])));
+        net.nodes[0].add_lane(&Arc::new(lane.clone())).unwrap_err();
+        net.nodes[0].set_execute_again(false);
+        net.nodes[0].add_lane(&Arc::new(lane)).unwrap();
+    }
+
+    /// Made for one network, a lane is worth nothing on another.
+    #[test]
+    fn a_lane_belongs_to_one_network() {
+        let mut net = Net::new("one-network", 2, 9);
+        let lane = net.nodes[0].make_lane(&mut Enclave::start().unwrap(), 0, Vec::new()).unwrap();
+        assert!(net.nodes[1].check_lane_alone(&lane).is_ok());
+        net.nodes[1].chain.genesis = Hash256([1; 32]);
+        assert!(net.nodes[1].check_lane_alone(&lane).is_err());
     }
 }

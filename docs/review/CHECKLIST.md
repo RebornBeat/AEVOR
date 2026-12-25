@@ -25,7 +25,7 @@ This is the one current list. Where an older mark in the archive disagrees, this
 They have **not** been reproduced on two real machines yet.
 
 ### 0.0 Order of work
-Steps 0b and 2 are finished. Each step removes something the next one relies on. No benchmark runs before step 11, except `node/src/measure.rs` (R-41).
+Steps 0b and 2 are finished. Each step removes something the next one relies on. No benchmark runs before step 11 (R-41). AEVOR is measured live, against Sui and others; the comparison with the vote and its tool are deleted (owner, 2026-12-25).
 
 **For every fix, so that nobody drifts:** (0) read Part F, so the same mistake is not made twice. (0a) **Stop before each item:** check every finding in it and every reference against the code, show the owner what is right, wrong or outdated, and wait for the go. Add no feature and no library that was not asked for. (1) open the item here and the section of `29` it names, and read both before writing code. (2) Build only what they say. (3) If the fix needs a rule that is not in `29`, stop: write it down as an open question, do not invent it.
 (4) If it needs a later step, move it there. (5) A failing test is compared with `29`; the code is never bent to make it pass. (6) Before the commit, compare the change with the section again, and name the section in Part E.
@@ -51,17 +51,17 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
 | 13 | Disguised use and secret-shared objects, names, bridge, governance | P-15, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
 
-**State on 2026-12-25** (what runs is not yet the finalized design: rounds with a vote on every height):
+**State on 2026-12-25** (the vote on every height is deleted; the node runs independent lanes):
 
 | Step | Done | Missing |
 |---|---|---|
-| Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | Lane key (step 4); a run with real nodes |
-| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Naming payments; reads elsewhere; declaring a whole contract |
-| 4, 5, 6 | Built for the software TEE, tested beside the voting: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
-| 7 | | Switch over, delete the voting |
+| Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | A run with real nodes |
+| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Reads elsewhere; declaring a whole contract |
+| 4, 5, 6 | Built for the software TEE and running in the node: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
+| 7 | Node switched over; vote, its journal, messages and tests deleted; what its tests protected is tested on the new network (T-1) | The old functions that apply lanes in one step, used by tests only (R-47): compare and show the owner first |
 | 10 | Nothing | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
-| Measurement | Tool built | Runs after step 7 |
+| Measurement | | Live, against Sui and others |
 
 **Existing tests come last** (R-67, R-76, R-89, R-126): after each part is built, its old tests are checked against `29` and corrected or removed. A test is never the reason to keep a behaviour.
 
@@ -117,8 +117,8 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☑ **R-03 A failed round diverged the node.** `RoundDriver` keeps offering one lane until every
   validator has contributed, journals it across restarts, and never locks the engine while waiting (also
   closes R-13).
-- ◐ **R-23 One offline validator halted the chain.** Stopped for now by Tendermint voting (`4899a65`), a model's patch that **is
-  not the design** (`29` §1.8): more than two thirds must be online and everyone moves at the slowest pace. ☐ Closed only by P-3.
+- ◐ **R-23 One offline validator halted the chain.** Was stopped by Tendermint voting (`4899a65`), a model's patch that **was
+  not the design** (`29` §1.8): more than two thirds had to be online and everyone moved at the slowest pace. ☑ The vote is deleted (2026-12-25); with validators gone the others go on (tests in `node/src/network/lanes/tests.rs`). ☐ Four real nodes.
 - ☑ **R-04 Round outcomes were discarded.** Fixed: converged rounds and failures are logged (no
   dedicated test).
 
@@ -153,7 +153,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   validator key (`aevor-network/src/gossip/secure.rs`); strangers, other networks and plaintext are
   dropped. Bounded connections, messages, queues and mempool. ☐ No per-client rate limit on the RPC
   port; a stranger can occupy inbound connection slots for 5 s at a time; no independent review.
-- ☑ **R-06 Per-platform verification is on the live path** (`node/src/network/rounds.rs`). The older
+- ☑ **R-06 Per-platform verification is on the live path** (now `node/src/network/lanes.rs`). The older
   `certify_assigned_lanes`/`apply_round_sharded` path stays as a library with tests; the node does not use it.
 - ☑ **R-28 An old lane could be applied again.** `state_root` does not cover balances, so two heights can share
   one, and a repeated lane would have restored old balances. Every lane now signs its network, height and ledger.
@@ -206,20 +206,20 @@ A second pass found three faults in the new text itself, also corrected: checker
   4. **Nothing runs twice.** Joining, rules and reports of cheating travel as attested requests and take effect at the checkpoint, reports after everybody has checked the proof. Then no lane touches anybody else's stake.
   5. **Enclave.** Holds the lane key; signs each position once, approves one lane per producer and position, proves checkpoints. The operator's key signs confirmations.
   6. **Checkpoints.** Anybody publishes; a drawn order says which is confirmed if several come. Everybody goes on at once with the one it holds. More than half of the list confirming makes it final and written to disk; if another becomes final, the node takes its own back. Clients keep checking the signatures they check today.
-  ☑ 1 ☑ 2 ☑ 3 ☑ 4 ☑ 5 ☑ 6 (2026-12-25) ☑ tests of `rounds.rs` carried over: all pass four times at once on a loaded machine ☐ switched over ☐ `rounds.rs` deleted ☐ four real nodes
-- ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
+  ☑ 1 ☑ 2 ☑ 3 ☑ 4 ☑ 5 ☑ 6 (2026-12-25) ☑ tests of `rounds.rs` carried over: all pass four times at once on a loaded machine ☑ switched over ☑ `rounds.rs` deleted ☐ four real nodes
+- ☐ **P-3 Remove the Tendermint voting.** Design in `29` §1.5, order in §0.0. The vote is gone; open is what is not ticked below.
   - ☐ **P-3a** Lanes state additions and subtractions, never totals, and name the payments they rely on; every node judges by the named ones. Versions of home objects are recorded and compared. Reads elsewhere are a separate instruction.
-    ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☑ Stake (2026-12-25, rules version 28); withdrawals were changes already; what an account backs others with only its home writes. ☐ Naming payments and judging by them. ☐ Versions. ☐ Reads elsewhere.
-  - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
+    ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☑ Stake (2026-12-25, rules version 28); withdrawals were changes already; what an account backs others with only its home writes. ☑ Naming payments and judging by them (2026-12-25). ☐ Versions. ☐ Reads elsewhere.
+  - ☑ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied (2026-12-25, `node/src/engine/lanes.rs`).
   - ☐ **P-3c** 65,536 partitions; an object's id begins with its owner contract's partition; calls go to the contract's home; hand-over when a call needs several homes; a whole contract can be declared.
-    ☑ Calls, deployments and upgrades run at the home of what they change; lending for several homes, from the highest partition down (2026-12-25). ☑ Every node checks objects, code and storage. ☐ Declaring a whole contract. ☐ Without the wait of a height for each step (step 5). ☐ Keep contracts that call each other often in one home (P-10): one contract served about one call with several homes every four heights in the test.
-  - ☐ **P-3d** Checkpoints that wait for nobody: proven by evidence, confirmations add up, the next one overlaps, each lists who is there (`29` §1.8, seven rules). More than half of the previous list only for a new list and for moves; two checkpoints per move; silent for 14 days no longer counts; a returning home starts anew. ☑ Leaving the list, coming back and the punishment are built in today's rounds (`node/src/engine/presence.rs`) and are to be taken over.
-  - ☐ **P-3e** Delete the vote, its journal, messages, tests and wording. Needs R-43, P-3a–d and T-5 first.
-- ◐ **P-4 One lane per position, guaranteed by hardware** (`29` §1.6). ☐ The enclave creates its lane key; checkpoints accept one per
-  validator; each position is signed once. ⚠ Today lanes are signed with the operator's key file, so two copies of the accepted code
-  can produce two genuine lanes. Live now: a verifier approves one lane per producer and height; double signing is reported and slashed.
+    ☑ Calls, deployments and upgrades run at the home of what they change; lending for several homes, from the highest partition down (2026-12-25). ☑ Every node checks objects, code and storage. ☐ Declaring a whole contract. ☑ Without the wait of a height for each step (a lane names the lane before). ☐ Keep contracts that call each other often in one home (P-10): one contract served about one call with several homes every four heights in the test.
+  - ◐ **P-3d** Checkpoints that wait for nobody (built 2026-12-25 in `node/src/network/lanes.rs`; ☐ rule 6, the 14 days): proven by evidence, confirmations add up, the next one overlaps, each lists who is there (`29` §1.8, seven rules). More than half of the previous list only for a new list and for moves; two checkpoints per move; silent for 14 days no longer counts; a returning home starts anew. ☑ Leaving the list, coming back and the punishment (`node/src/engine/presence.rs`).
+  - ☑ **P-3e** Delete the vote, its journal, messages, tests and wording (2026-12-25).
+- ◐ **P-4 One lane per position, guaranteed by hardware** (`29` §1.6). ☑ The enclave creates its lane key; checkpoints accept one per
+  validator; each position is signed once (software TEE, 2026-12-25, `aevor-tee/src/enclave.rs`). An enclave approves one lane per producer and position; double signing is reported and slashed.
+  ☐ On real TEE hardware.
 - ◐ **P-5 Lanes are certified by their own TEE platform's validators on the live path** (`29` §2.3; §17.230; R-06).
-  Two thirds of that group, never of all validators. ☐ R-43. ☐ The round itself still needs more than half of the list, until P-3.
+  Two thirds of that group, never of all validators. ☐ R-43. ☑ No round needs more than half of the list any more; only a checkpoint, to become final.
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
 - ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
   documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `29` §3.6).
@@ -235,7 +235,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   1 ran out of time and 18 passed, mostly timing rejected work. (3) The code hid the hardware: after a trial repair a producer handled about
   3,600 transactions a second on one thread and no more on four (2-core laptop, 3 noisy runs), which is R-42, not a limit of PoU.
   Fund the real senders, require that every transaction ran, add a small check to the normal tests. A trial repair is in a git stash.
-  **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23). **Exception (owner, 2026-12-25):** what the steps of PoU cost and what voting adds, with `node/src/measure.rs`, on the web and not on the owner's laptop (`BENCHMARK_LEDGER.md`).
+  **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23). Speed is measured live, against Sui and others; `measure.rs` is deleted (owner, 2026-12-25).
 - ☑ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
   do not speed up production. Check once, in parallel, keeping the order. Transfers, staking and deployments also check one at a time.
 - ☐ **R-43 Certificates are asked to prevent double lanes, which a draw of verifiers cannot do** (`29` §1.6). If 30% of a platform's
@@ -585,6 +585,9 @@ A second pass found three faults in the new text itself, also corrected: checker
   - Prove nothing: most of the 306 tests in `governance`, `move`, `bridge`, `ns`, `security` and `metrics` store a value and read it back. The workspace's 2,438 tests are therefore no measure of how finished it is.
 - ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
   Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
+  **Compared again after the vote was deleted (2026-12-25):** no running node calls them, only tests and each other. What hangs on them and must not go with them: sharding (`node/src/sharding`: which shard
+  owns what, verdicts per shard, merging them), and pipelining (`node/src/pipeline`).
+  `run_round` and `RoundConfig` in `node/src/network/mod.rs` belong to the same old path: every validator waits for the lanes of all others, as was brought in in July. Nothing removed; the owner decides.
   `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
   sharded path (`apply_round_sharded`, `certify_assigned_lanes`, `apply_lane_round_certified`, `apply_lane_round_sharded`) goes too; `merge_lane_certificates`
   keeps the first verdict per key without checking its signature.
@@ -984,30 +987,30 @@ Basis: C 242 · R 124 · M 0.
 | s6.13 | e2e `execution_dag_commitment_reflects_a_real_cross_contract_call_and_independ | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  | node/tests/end_to_end.rs, aevor-vm/src/cross_contract |
 | s6.14 | e2e `a_transaction_that_never_calls_another_contract_still_produces_the_well_d | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  | node/tests/end_to_end.rs, aevor-vm/src/cross_contract |
 | s6.15 | Docs 3.05 (deploy, currently 🔒), 3.17 (upgrade, currently 🔒), new deploy/invok | LIVE | R | deploy, call and trace through the real node (WU-23) | guides 3.05, 10.11c |  | node/tests/end_to_end.rs, aevor-vm/src/cross_contract |
-| w1 | `engine` + `slashing` wired (single-node e2e) | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w2 | `slashing` is CANONICAL → remove aevor-security::slashing (= i1) | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w3 | Keep aevor-config `SlashingConfig` as params (= i3) | LIVE | R | canonical slasher used by the node | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D3,D4 | aevor-consensus, node/src/network/rounds.rs |
-| w5 | Wire multi-validator: attestation verification | BUILT | C | attestation gate tested; the network path never consults it | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2 | aevor-consensus, node/src/network/rounds.rs |
-| w6 | Wire multi-validator: finality gadget | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2,D3 | aevor-consensus, node/src/network/rounds.rs |
-| w7 | Wire multi-validator: timing/clock | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w8 | Wire multi-validator: checkpoint + long-range protection | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/rounds.rs |
-| w9 | Wire multi-validator: byzantine detection/isolation | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/rounds.rs |
-| w10 | Wire multi-validator: validator rotation/selection | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 29 §1; 29 §1-2; guides 02.02c-02.08 | D8 | aevor-consensus, node/src/network/rounds.rs |
-| w11 | Wire multi-validator: consensus economics | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w12 | Overlap: frontier 3-way (core::state=type / dag=advancement / consensus=proof) | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/rounds.rs |
-| w13 | Overlap: attestation (crypto/tee/consensus layered — no re-impl) | LIVE | C | layered and shared | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w14 | Overlap: byzantine (consensus-participation vs aevor-security pattern — comple | NONE | C | neither side is live, so no overlap to settle yet | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w15 | Overlap: validator_set (use core::validator rich model + these set ops) (= r5/ | DONE | R | implemented with equivalence tests (m63) | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w16 | Overlap: economics (config/core/consensus layered) | NONE | C | tidy-up; no behaviour depends on it | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w17 | e2e `multi-validator-attestation-finality` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2,D3 | aevor-consensus, node/src/network/rounds.rs |
-| w18 | e2e `security-level-escalation` | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D4 | aevor-consensus, node/src/network/rounds.rs |
-| w19 | e2e `validator-rotation` | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w20 | e2e `byzantine-isolation` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/rounds.rs |
-| w21 | e2e `checkpoint-long-range` | NONE | C | blocked by the Tendermint patch, which is to be removed (P-3); design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w22 | e2e `BLS-finality-aggregation` | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 | D3 | aevor-consensus, node/src/network/rounds.rs |
-| w23 | Index: Part 2 PoU consensus headline doc | DOC-PART | C |  | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
-| w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | DECIDED | C | a note, not work | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/rounds.rs |
+| w1 | `engine` + `slashing` wired (single-node e2e) | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w2 | `slashing` is CANONICAL → remove aevor-security::slashing (= i1) | DONE | R | duplicate compared, then deleted (§17.106, §17.183) | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w3 | Keep aevor-config `SlashingConfig` as params (= i3) | LIVE | R | canonical slasher used by the node | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w4 | Keep `security_levels` / SecurityLevelAccelerator (Minimal→Full + escalation + | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D3,D4 | aevor-consensus, node/src/network/lanes.rs |
+| w5 | Wire multi-validator: attestation verification | BUILT | C | attestation gate tested; the network path never consults it | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2 | aevor-consensus, node/src/network/lanes.rs |
+| w6 | Wire multi-validator: finality gadget | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2,D3 | aevor-consensus, node/src/network/lanes.rs |
+| w7 | Wire multi-validator: timing/clock | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w8 | Wire multi-validator: checkpoint + long-range protection | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/lanes.rs |
+| w9 | Wire multi-validator: byzantine detection/isolation | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/lanes.rs |
+| w10 | Wire multi-validator: validator rotation/selection | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 29 §1; 29 §1-2; guides 02.02c-02.08 | D8 | aevor-consensus, node/src/network/lanes.rs |
+| w11 | Wire multi-validator: consensus economics | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w12 | Overlap: frontier 3-way (core::state=type / dag=advancement / consensus=proof) | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/lanes.rs |
+| w13 | Overlap: attestation (crypto/tee/consensus layered — no re-impl) | LIVE | C | layered and shared | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w14 | Overlap: byzantine (consensus-participation vs aevor-security pattern — comple | NONE | C | neither side is live, so no overlap to settle yet | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w15 | Overlap: validator_set (use core::validator rich model + these set ops) (= r5/ | DONE | R | implemented with equivalence tests (m63) | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w16 | Overlap: economics (config/core/consensus layered) | NONE | C | tidy-up; no behaviour depends on it | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w17 | e2e `multi-validator-attestation-finality` | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D2,D3 | aevor-consensus, node/src/network/lanes.rs |
+| w18 | e2e `security-level-escalation` | DECIDED | C | security levels are information for dapps, never a consensus rule; showing them is P-2 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D4 | aevor-consensus, node/src/network/lanes.rs |
+| w19 | e2e `validator-rotation` | PART | C | scheduled set changes in every node's config; tested. No on-chain rotation | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w20 | e2e `byzantine-isolation` | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 | D5 | aevor-consensus, node/src/network/lanes.rs |
+| w21 | e2e `checkpoint-long-range` | NONE | C | no longer blocked, the Tendermint patch is gone (P-3e); not checked again since; design in `29` §1.5 | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w22 | e2e `BLS-finality-aggregation` | BUILT | C | `finalize_block` has no live caller and signs for the whole committee itself | 29 §1; 29 §1-2; guides 02.02c-02.08 | D3 | aevor-consensus, node/src/network/lanes.rs |
+| w23 | Index: Part 2 PoU consensus headline doc | DOC-PART | C |  | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
+| w24 | 🔒 NOTE: multi-validator items need a multi-validator testnet/devnet | DECIDED | C | a note, not work | 29 §1; 29 §1-2; guides 02.02c-02.08 |  | aevor-consensus, node/src/network/lanes.rs |
 | x1 | Benchmark the sequential→parallel crossover on real MULTI-CORE hardware | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER | D6 | node/tests/benchmarks.rs |
 | x2 | Tune `PARALLEL_CONFLICT_THRESHOLD` (currently hardcoded ~4096) or make it adap | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER | D6 | node/tests/benchmarks.rs |
 | x3 | Add a benchmark showing the parallel pass actually BEATS sequential above the  | NONE | C | needs multi-core hardware | 23; 12; 17; BENCHMARK_LEDGER |  | node/tests/benchmarks.rs |
@@ -1405,7 +1408,8 @@ design still needs. The benchmarks are under R-41.
 covers: validators at different speeds, lanes that arrive in different orders over several rounds, lanes that depend on each other, one operator
 running two enclaves, or a split network. That is why the lockstep design passed every test. They are T-5.
 
-**T-1 Votes and rounds** (`node/src/network/rounds.rs`, 24 tests, all on the live path). Two go; 11 change; the rest stay.
+**T-1 Votes and rounds: done (2026-12-25).** `rounds.rs` is deleted. What its tests protected is tested in `node/src/network/lanes/tests.rs`, `node/src/engine/lanes.rs`
+and `calls.rs`, partly under other names. The table is the decision of 2026-12-23.
 
 | Test | Decision |
 |---|---|
@@ -1553,7 +1557,7 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | 55 | Added an exception from punishment "if a third or more is gone: an outage". Nobody had asked for it | Build what the owner said, no exceptions of my own | ☑ Removed 2026-12-25 |
 | 56 | Told the owner that storage (step 2) had not been started. Five of its six items were built on 2026-12-24 | Look at the items before reporting on a step | ☑ Checked against the code 2026-12-25 |
 | 57 | Proposed two rules that can be attacked, and the owner accepted them on my word: the 14 days of silence go by the operator's own clock (§1.8, 6), and governance counts only the stake that is present (§7), so whoever knocks others offline decides alone | Look for the attack before proposing a rule | ☑ Both corrected in `29`, accepted by the owner 2026-12-25 |
-| 58 | The owner asked several times to validate that hardware accelerates AEVOR. Answered with estimates, then prepared it for somebody else to measure | When asked to validate, measure, and say plainly until then that it is not validated | ☐ The tool is built and checked with tiny numbers; the measurement has not run |
+| 58 | The owner asked several times to validate that hardware accelerates AEVOR. Answered with estimates, then prepared it for somebody else to measure | When asked to validate, measure, and say plainly until then that it is not validated | ☑ Closed by the owner (2026-12-25): no more measuring of parts or against the vote. The one row that ran had a single validator and showed nothing about a network. AEVOR is measured live, against others |
 | 59 | Built three rules that are not in `29` and marked them only afterwards: homes by a hash of the validator list instead of a table in the checkpoint; dropping a waiting transaction whose sender's home has changed; letting a validator's own account act in its own lane | `29` lacks a rule: stop, show it, wait (§0.0, point 3) | ☐ Shown to the owner 2026-12-25, who wants the design as written: the table comes with the checkpoints (step 6), the other two are corrected in step 3 |
 | 60 | Wrote "half done" beside R-125 and began the next part with the software TEE review unfinished: no lane key, no written comparison with hardware, nothing tried on real nodes | An item is open until all of it works; finish one before the next | ☐ R-125 and the review stay open |
 | 61 | Took the choice of TEE for an open question and wrote of a "fallback", although R-07 and the guide say that the validator registers its platform. Also edited code while a test run was still compiling, and read an old log as proof that it was not | Read what is decided before judging the code; check that a build is over by its process | ☑ Code follows the registration. ☑ That test run was thrown away and repeated |
@@ -1564,6 +1568,7 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | 66 | Wrote into `29` that more than half confirming makes a checkpoint final, while nodes may change to another one. Two different ones could have become final: money spent twice | A rule about what is final needs a model with lost messages and nodes that change their mind | ☑ Found by a test with a cheat, shown by `finality.py`, corrected before anything ran on it |
 | 67 | Kept things that decide about the future (who is missing, which list comes) outside the state root | Whatever a later decision reads belongs in the root | ☑ In the root; in all tests every node's result for a checkpoint is now compared field by field |
 | 68 | A correction made at noon (a vanished validator is not punished twice) stopped the network an hour later, because it counted those who had left the list long ago | Run all tests after each correction, not only the one it was for | ☑ Found by the next full run |
+| 69 | Spent hours on a tool that compares the new network with the vote that was to be deleted, and gave numbers for one validator, which has nobody to vote with | Do not measure against something that goes. A figure that does not answer the question is not a result | ☑ Tool and vote deleted (owner) |
 | `aevor-core/src/protocol/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/state/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/storage/mod.rs` | 7 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
@@ -2059,7 +2064,7 @@ Kept and named at the owner's request (2026-12-25).
 | Model not named | Made all validators start from the same state, so that all wait for each other: where the drift began | `b8f77ae`, 2026-07-21. Commits name a model only since 2026-12-22, so git does not show which it was |
 
 **What it cost.** AEVOR's idea is that hardware proves a result and that better hardware makes the network faster (`29` §0). With lockstep and voting, every validator gets one turn per round, at most about one round a second, and waits for the slowest. So a stronger machine gained
-almost nothing, stake decided whether the chain moved, and absent validators could stop it. The proofs stayed intact. How much speed it cost in numbers is ☐ not measured (`node/src/measure.rs`). Being undone with steps 3 to 7.
+almost nothing, stake decided whether the chain moved, and absent validators could stop it. The proofs stayed intact. How much speed it cost was not measured and will not be (owner). The vote is deleted (2026-12-25).
 
 **The list.** Every time the model working here (Claude Opus 5.6) left the agreed design, it goes in this list, with what it did instead and what stops it from happening again. Newest last.
 

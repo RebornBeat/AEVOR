@@ -36,7 +36,6 @@ use aevor_network::gossip::{MessageTransport, NetworkMessage};
 use aevor_tee::enclave::Enclave;
 use serde::{Deserialize, Serialize};
 
-use super::rounds::{RoundProgress, RoundTiming, RESYNC_MARKER};
 use crate::engine::lanes::{ChainLane, LaneTrouble};
 use crate::engine::{LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
@@ -51,6 +50,22 @@ const WITHOUT_LANE: Hash = [0; 32];
 /// In a [`Round`], beside a key of zeros: it names enough confirmations of the one before.
 const NAMES_ENOUGH: Hash = [1; 32];
 const JOURNAL: &str = "confirmations.bin";
+/// Carry what this validator last confirmed from one folder to a new one, so that rebuilding
+/// the state cannot make it confirm something else for the same height.
+///
+/// # Errors
+/// File errors.
+pub fn keep_signatures(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::read(old.join(JOURNAL)) {
+        Ok(bytes) => {
+            std::fs::create_dir_all(new)?;
+            aevor_storage::history::replace(&new.join(JOURNAL), &bytes).map_err(std::io::Error::other)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Ticks between repeats of what others may have missed.
 const REPEAT_TICKS: u32 = 20;
 /// Checkpoints ahead of the present one whose messages are kept.
@@ -59,6 +74,67 @@ const WINDOW: u64 = 8;
 const MOST_UNCOVERED: u64 = 256;
 /// Most validators drawn to check a producer's lanes.
 const CHECKERS: usize = 64;
+
+/// File in the data directory telling the next start to rebuild the state.
+pub const RESYNC_MARKER: &str = "resync-required";
+
+/// Waiting times of the protocol.
+#[derive(Clone, Copy, Debug)]
+pub struct Timing {
+    /// Shortest time between two checkpoints. Lanes may come ten times as often.
+    pub min_interval: Duration,
+    /// How long nothing may happen before a checkpoint only notes who is there.
+    pub idle_interval: Duration,
+    /// How long to wait for confirmations or for whoever is due, before going on without.
+    pub step: Duration,
+}
+
+impl Timing {
+    /// Timing for a live network with this time between checkpoints.
+    #[must_use]
+    pub fn live(min_interval: Duration) -> Self {
+        Self {
+            min_interval,
+            idle_interval: Duration::from_secs(5).max(min_interval),
+            step: Duration::from_secs(2),
+        }
+    }
+
+    /// Short waits, for tests.
+    #[must_use]
+    pub fn fast() -> Self {
+        Self {
+            min_interval: Duration::ZERO,
+            idle_interval: Duration::ZERO,
+            step: Duration::from_millis(100),
+        }
+    }
+}
+
+/// What one [`LaneDriver::tick`] did.
+#[derive(Debug)]
+pub enum Progress {
+    /// It went on with a checkpoint.
+    Completed(LaneRoundOutcome),
+    /// Nothing new; so many validators have not been heard of since the last one.
+    Waiting(usize),
+}
+
+/// The thread in which a node takes part in the network.
+pub struct SyncHandle {
+    pub(super) should_stop: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SyncHandle {
+    /// Stop it and wait until it has ended.
+    pub fn shutdown(mut self) {
+        self.should_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// What a checkpoint builds on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +275,7 @@ pub struct LaneDriver<T: MessageTransport> {
     keys: Ed25519KeyPair,
     enclave: Enclave,
     lane_id: u32,
-    timing: RoundTiming,
+    timing: Timing,
     dir: Option<PathBuf>,
     journal: Journal,
 
@@ -293,7 +369,7 @@ impl<T: MessageTransport> LaneDriver<T> {
     ///
     /// # Errors
     /// The enclave cannot start, or the journal cannot be read.
-    pub fn new(transport: T, keys: Ed25519KeyPair, lane_id: u32, dir: Option<PathBuf>, timing: RoundTiming) -> NodeResult<Self> {
+    pub fn new(transport: T, keys: Ed25519KeyPair, lane_id: u32, dir: Option<PathBuf>, timing: Timing) -> NodeResult<Self> {
         let mut journal = Journal::default();
         if let Some(dir) = &dir {
             std::fs::create_dir_all(dir).map_err(|e| trouble(format!("cannot create the folder of the journal: {e}")))?;
@@ -483,7 +559,11 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
             }
             Message::Verdict(v) => {
-                let known = self.weights.contains_key(&v.checker) && self.enclave_is_known(&read_lock(engine), &v.checker, &v.enclave);
+                // A new enclave does not know what the one before approved. Its word counts once the
+                // network has accepted it.
+                let accepted = read_lock(engine).accepted_lane_key(&v.checker);
+                let announced = || self.announced.get(&v.checker).is_some_and(|(key, _)| *key == v.enclave);
+                let known = self.weights.contains_key(&v.checker) && accepted.map_or_else(announced, |key| key == v.enclave);
                 let genuine = || Enclave::verdict_is_signed(&v.enclave, &v.producer, v.number, &v.lane, v.accepted, &v.signature);
                 if known && genuine() && self.verdicts.len() < 4 * self.validators.len() * usize::try_from(MOST_UNCOVERED).unwrap_or(256) {
                     self.verdicts.entry(v.lane).or_default().entry(v.checker).or_insert(v);
@@ -910,7 +990,7 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     /// Whether a checkpoint that changes the list covers all lanes that this node knows and
     /// that could touch what moves: those made before the change was known.
-    fn covers_what_moves(&self, checkpoint: &Checkpoint, engine: &RwLock<NodeEngine>) -> bool {
+    fn covers_what_moves(checkpoint: &Checkpoint, engine: &RwLock<NodeEngine>) -> bool {
         let e = read_lock(engine);
         let Some(known) = e.moves_with(checkpoint.names_enough()) else { return true };
         let covered: BTreeSet<&Hash> = checkpoint.lanes().collect();
@@ -937,7 +1017,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 && self.right_about_the_one_before(&checkpoint)
                 && self.may_confirm(&checkpoint)
                 && self.have_all(&checkpoint, engine)
-                && self.covers_what_moves(&checkpoint, engine)
+                && Self::covers_what_moves(&checkpoint, engine)
             {
                 choice = Some((id, checkpoint.names_enough()));
                 break;
@@ -1239,6 +1319,7 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     #[cfg(test)]
     fn describe(&self, engine: &RwLock<NodeEngine>) -> String {
+        use std::fmt::Write as _;
         let lowest = self.present_height() - self.open.len() as u64;
         let mut out = format!(
             "at {} final below {lowest}, seen {}, asked {:?}, confirmed {:?}, locked {:?}, reason {:?}",
@@ -1248,7 +1329,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             let mine = self.open.iter().any(|taken| taken.id == *id);
             let by = self.confirmations.get(&(*h, *id)).map_or(0, BTreeMap::len);
             let lanes = c.lanes().map(|d| self.lanes.get(d).map(|l| l.accepted)).collect::<Vec<_>>();
-            out += &format!("\n   {h} {:3} on {:3} {} by {by} names {} worth {:?} lanes {lanes:?} bad {}", id[0], c.base.block[0], if mine { "OPEN" } else { "    " }, c.names_enough(), (self.worth(*h, id).0, self.worth(*h, id).1), self.bad.contains(id));
+            let _ = write!(out, "\n   {h} {:3} on {:3} {} by {by} names {} worth {:?} lanes {lanes:?} bad {}", id[0], c.base.block[0], if mine { "OPEN" } else { "    " }, c.names_enough(), (self.worth(*h, id).0, self.worth(*h, id).1), self.bad.contains(id));
         }
         out
     }
@@ -1327,9 +1408,9 @@ impl<T: MessageTransport> LaneDriver<T> {
     ///
     /// # Errors
     /// Production and storage failures, and the need to rebuild the state.
-    pub fn tick(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<RoundProgress> {
+    pub fn tick(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<Progress> {
         if self.halted {
-            return Ok(RoundProgress::Waiting(self.validators.len()));
+            return Ok(Progress::Waiting(self.validators.len()));
         }
         if self.prepared_for.is_none() {
             self.begin_height(engine)?;
@@ -1371,7 +1452,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.repeat(engine);
         }
         made?;
-        Ok(done.map_or_else(|| RoundProgress::Waiting(self.validators.len() - self.heard.len().min(self.validators.len())), RoundProgress::Completed))
+        Ok(done.map_or_else(|| Progress::Waiting(self.validators.len() - self.heard.len().min(self.validators.len())), Progress::Completed))
     }
 }
 

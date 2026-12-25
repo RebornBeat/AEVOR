@@ -134,8 +134,6 @@ pub mod sharding;
 /// modes (a round-lifecycle optimization, independent of state partitioning).
 pub mod pipeline;
 
-#[cfg(test)]
-mod measure;
 
 // ============================================================
 // PRELUDE

@@ -28,10 +28,8 @@ use aevor_network::gossip::{MessageTransport, NetworkMessage};
 use crate::engine::{LaneBlock, LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
 
-pub mod rounds;
 pub mod lanes;
-pub use lanes::LaneDriver;
-pub use rounds::{keep_signatures, RoundDriver, RoundProgress, RoundTiming, SyncHandle, RESYNC_MARKER};
+pub use lanes::{keep_signatures, LaneDriver, Progress, SyncHandle, Timing, RESYNC_MARKER};
 
 /// Serialize a lane for the wire.
 #[must_use]
@@ -138,8 +136,6 @@ pub fn run_round<T: MessageTransport>(
     engine.apply_foreign_lanes(round_base, &own, &foreign_vec)
 }
 
-
-
 /// Production validator networking: bind real TCP transport and run rounds.
 ///
 /// This is the default path for a live validator — it owns a real
@@ -214,54 +210,55 @@ impl ValidatorNetwork {
         run_round(engine, &self.transport, cfg, my_txs)
     }
 
-    /// Run rounds continuously in a background thread with a [`RoundDriver`], among
-    /// the validators the state names. `dir` holds the round journal and decided
-    /// rounds.
-    #[must_use]
+    /// Take part in the network in a background thread with a [`LaneDriver`], among the
+    /// validators the state names. `dir` holds what must survive a restart.
+    ///
+    /// # Errors
+    /// The enclave cannot start, or the journal is damaged.
     pub fn run_continuous(
         self,
         engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
         cfg: RoundConfig,
-        timing: RoundTiming,
+        timing: Timing,
         dir: Option<std::path::PathBuf>,
-    ) -> SyncHandle {
+    ) -> NodeResult<SyncHandle> {
+        let mut driver = LaneDriver::new(self.transport, cfg.producer, cfg.lane_id, dir, timing)?;
         let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, dir, timing);
             let mut quiet_since = std::time::Instant::now();
             let mut told: Option<(String, std::time::Instant)> = None;
             while !should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 match driver.tick(&engine) {
-                    Ok(RoundProgress::Completed(outcome)) => {
+                    Ok(Progress::Completed(outcome)) => {
                         quiet_since = std::time::Instant::now();
                         let state_root = hex::encode(outcome.state_root.0 .0);
                         if outcome.objects_applied > 0 {
                             tracing::info!(lanes = outcome.lanes_applied, objects = outcome.objects_applied,
-                                %state_root, "round converged");
+                                %state_root, "checkpoint");
                         } else {
-                            tracing::debug!(lanes = outcome.lanes_applied, %state_root, "empty round converged");
+                            tracing::debug!(lanes = outcome.lanes_applied, %state_root, "empty checkpoint");
                         }
                     }
-                    Ok(RoundProgress::Waiting(missing)) => {
+                    Ok(Progress::Waiting(missing)) => {
                         if quiet_since.elapsed() > timing.idle_interval + std::time::Duration::from_secs(10) {
                             quiet_since = std::time::Instant::now();
-                            tracing::warn!(missing, "slow round: waiting for absent validators (at least half of those on the list must be online)");
+                            tracing::warn!(missing, "no checkpoint for a while; this node may be cut off from the others");
                         }
                     }
                     Err(error) => {
                         // The same trouble comes back with every tick.
                         let reason = error.to_string();
                         if told.as_ref().is_none_or(|(last, when)| *last != reason || when.elapsed().as_secs() >= 10) {
-                            tracing::error!(%error, "round failed");
+                            tracing::error!(%error, "this node cannot take part");
                             told = Some((reason, std::time::Instant::now()));
                         }
                     }
                 }
             }
         });
-        SyncHandle { should_stop, thread: Some(thread) }
+        Ok(SyncHandle { should_stop, thread: Some(thread) })
     }
 }
 
@@ -344,7 +341,7 @@ mod tests {
         engine_a.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(crate::engine::FEES));
         engine_b.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(crate::engine::FEES));
 
-        let timing = RoundTiming { idle_interval: std::time::Duration::from_millis(50), ..RoundTiming::fast() };
+        let timing = Timing { idle_interval: std::time::Duration::from_millis(50), ..Timing::fast() };
         let cfg_a = RoundConfig {
             lane_id: 0,
             producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([0xAA; 32]),
@@ -381,16 +378,17 @@ mod tests {
         };
         assert!(engine_a.write().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
 
-        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, None);
-        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, None);
+        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, None).unwrap();
+        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, None).unwrap();
 
         // Compared while both run: whoever is stopped last rightly goes on alone.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(5));
             let (a, b) = (engine_a.write().unwrap(), engine_b.write().unwrap());
-            if a.height() == b.height() && a.height() >= 5 {
-                assert_eq!(a.state_root(), b.state_root(), "at height {}", a.height());
+            // Not the newest: that may still change.
+            if a.height() >= 9 && b.height() >= 9 {
+                assert_eq!(a.block_hash_at_height(5), b.block_hash_at_height(5));
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "heights {} and {}", a.height(), b.height());
@@ -440,7 +438,7 @@ mod tests {
             poll: std::time::Duration::from_millis(10),
             max_polls: 3,
         };
-        let handle = net.run_continuous(engine.clone(), cfg, RoundTiming::fast(), None);
+        let handle = net.run_continuous(engine.clone(), cfg, Timing::fast(), None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         let height_before_shutdown = engine.write().unwrap().height();
         handle.shutdown(); // joins — genuinely waits for the loop to exit

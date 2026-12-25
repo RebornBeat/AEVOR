@@ -348,7 +348,9 @@ impl ObjectStore {
         }
         let before: Vec<Changes> = self.units.drain(..n).collect();
         let mut changes = Changes::new();
-        before.iter().for_each(|unit| changes.extend(unit.iter().map(|(key, value)| (key.clone(), value.clone()))));
+        for unit in &before {
+            changes.extend(unit.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
         for (purpose, data, permanent) in more {
             let domain = if *permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
             changes.insert(StorageKey::in_domain(domain, purpose).0, Some(aevor_core::storage::StorageValue::from_bytes(data.clone())));

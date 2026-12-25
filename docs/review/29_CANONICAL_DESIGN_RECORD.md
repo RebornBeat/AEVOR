@@ -29,8 +29,8 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 | Proof of Stake (Ethereum, Sui) | Validators with enough stake agree | Running the software |
 | **Proof of Uncorruption** | **A proof signed by hardware, which anyone can check** | **Proving the result, and speed** |
 
-**The limits, always to be stated with it:** the check is mathematics, but it rests on the maker of the chip and on the accepted code. The software TEE proves nothing against the operator of its machine. No lane has run on real TEE hardware. The voting is
-still in the code until steps 3 to 7, so the whole design has never run. That more hardware makes it faster, and by how much, has not been measured (`node/src/measure.rs`). Never write that AEVOR is faster or better than another network before it was compared with it.
+**The limits, always to be stated with it:** the check is mathematics, but it rests on the maker of the chip and on the accepted code. The software TEE proves nothing against the operator of its machine. No lane has run on real TEE hardware. The vote is
+deleted since 2026-12-25; the whole design has run between nodes inside one program, not yet between machines. That more hardware makes it faster, and by how much, has not been measured; it will be measured live, against Sui and others. Never write that AEVOR is faster or better than another network before it was compared with it.
 
 **How it was lost and found again:** `CHECKLIST` Part F. In July 2026 all validators were made to start from the same state and so to wait for each other; in December a vote on every height was added to repair that. The proofs stayed; the waiting hid what they are for.
 
@@ -44,7 +44,7 @@ attestation and checking its enclave **code measurement** against a network-agre
 registry. This is O(1) per block and requires no re-execution.
 
 **Evidence.** Re-execution runs at the produce rate (~11.5k tx/s) versus ~1.05M tx/s
-for attestation verification — ~90×. (☐ Measured with the old benchmarks, which timed rejected transactions; not to be quoted before `node/src/measure.rs` has been run.) Using re-execution as the mechanism would
+for attestation verification — ~90×. (☐ Measured with the old benchmarks, which timed rejected transactions; not to be quoted.) Using re-execution as the mechanism would
 reintroduce the O(N) execution cost Proof-of-Uncorruption exists to remove.
 
 **Supersedes.** Any text implying validators re-execute to detect corruption. A
@@ -179,8 +179,8 @@ A draw cannot also guarantee uniqueness, because two lanes need only some of the
 
 (Calculated for platforms of 100–1,000 validators, 43 approvals of 64.) There is a new draw for every lane, so the first
 column of odds is not acceptable and the second is. With uniqueness in the hardware, the draw only has to contain honest checkers, which
-it does. The number 64 or 65 is not special: it is a constant (`VERIFIERS_PER_LANE`) where one symptom became visible. The present code
-makes it worse by also accepting two thirds of the whole group, which can share no member with the draw. Very small
+it does. The number 64 or 65 is not special: it is a constant (`CHECKERS`) where one symptom became visible. The code of that time
+made it worse by also accepting two thirds of the whole group, which can share no member with the draw. Very small
 groups are weak too: with three verifiers, one cheat is enough. §1.7 closes that.
 
 **If a vendor's TEE is broken,** two signed lanes for one position are proof. The lane is frozen, the validator slashed, and the next
@@ -271,7 +271,7 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 
 Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
 
-**Built in today's rounds (2026-12-25)**, so that no test network stands still because a third is missing: rules 4 and 5. Not rule 6: as long as every height is agreed on, more than half vanishing at the same moment still stops the others. That is the old voting, not the design; it ends with step 7. Votes are signed by the operator's key, outside the TEE, so until step 4 a cheating operator could help both sides of a split; signed by the enclave it cannot.
+**Built (2026-12-25):** all of the above except rule 6 (14 days). The vote on every height is deleted. If more than half vanish at once, the others go on with what is at home, and nothing becomes final until enough are back. Confirmations are signed by the operator's key, outside the TEE.
 
 **Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 days, or when it stays away for more than a day without having unstaked. Those who delegated to it lose nothing. How many others are gone makes no difference (owner, 2026-12-25: no exception for outages).
 
@@ -768,7 +768,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-1 Rollback | None. Ordered within a lane; trial run; a whole contract can be declared (§1.5, §1.11) | Rollback between nodes: it would undo signed evidence and everything built on it. Refusing the second transaction: same work, worse for users |
 | F-2 One lane per position | Lane key in the enclave; operator key only for checkpoint votes (§1.6) | A vote per lane: slow, and a drawn group cannot guarantee it |
 | F-3 Who certifies | 64 places by stake on the same platform, verdicts signed inside the enclave (§1.7) | All validators: does not grow. Verdicts signed outside: someone could own a small platform |
-| F-4 Votes | Checkpoints, by stake, one after the other, at least 1 second apart; until then the vote of each height (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
+| F-4 Votes | Checkpoints, by stake, one after the other, at least 1 second apart (§1.8) | One vote per validator: can be bought by splitting. Removing absent stake automatically: splits the chain |
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |

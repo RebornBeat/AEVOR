@@ -554,9 +554,9 @@ impl NodeOrchestrator {
                 Some(network.run_continuous(
                     engine.clone(),
                     round_cfg,
-                    crate::network::RoundTiming::live(std::time::Duration::from_secs(1)),
+                    crate::network::Timing::live(std::time::Duration::from_secs(1)),
                     Some(self.config.data_dir.join(CONSENSUS_DIR)),
-                ))
+                )?)
             }
             None => {
                 tracing::warn!(
