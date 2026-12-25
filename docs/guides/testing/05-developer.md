@@ -4,7 +4,7 @@ With your node running ([2](02-run-a-node.md)) and the passphrase set. There is 
 language yet; this uses the sample counter built with `aevor-ir`.
 
 ```bash
-A="target/debug/aevor -n devnet"
+A="target/debug/aevor -n testnet"
 cargo run -p aevor-ir --example counter_contract -- /tmp/counter.bytecode
 $A contract deploy /tmp/counter.bytecode --key-file ~/aevor-test/key.json
 ```

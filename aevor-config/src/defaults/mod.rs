@@ -74,6 +74,8 @@ pub fn devnet_defaults() -> AevorConfig {
     let mut config = testnet_defaults();
     config.network.chain_id = ChainId::DEVNET;
     config.network.network_type = NetworkType::Devnet;
+    // The software TEE is for testnet only.
+    config.tee.attestation.require_production = true;
     config.consensus.min_validator_stake = 1_000_000_000u128; // 1 AEVOR
     config.consensus.max_validators = 16;
     config.consensus.blocks_per_epoch = 100;
@@ -133,6 +135,12 @@ mod tests {
     fn testnet_defaults_does_not_require_production_attestation() {
         let cfg = testnet_defaults();
         assert!(!cfg.tee.attestation.require_production);
+    }
+
+    #[test]
+    fn only_testnet_does_without_tee_hardware() {
+        assert!(devnet_defaults().tee.attestation.require_production);
+        assert!(enterprise_subnet_defaults().tee.attestation.require_production);
     }
 
     #[test]

@@ -76,7 +76,7 @@ attestation.
 ### 1.4 Everything has one home
 **Canonical (final review).** Every account and object belongs to one of 65,536 **partitions**, given by the first two bytes of its address or id. Each partition is assigned
 to one validator, whose lane is its **home**. Only the home lane may change what is in it. **One exception:** any lane may add a payment to a balance anywhere, because additions can be applied in any order. What a contract stores gets ids in the contract's own partition, so a contract and its
-storage are always together. The table of assignments is part of each checkpoint.
+storage are always together. **A new contract is created at its own home** (2026-12-25): the deployment is passed on like a call (§1.5), so the contracts of one developer spread over many validators; an upgrade goes the same way. The table of assignments is part of each checkpoint.
 
 **Every node checks this for every lane** (§1.7). **Built 2026-12-25 for accounts** (balances, nonces, delegations; `node/src/engine/homes.rs`). Since the same day the ids of a contract's code and storage begin with
 its partition. **Nobody checks the home of objects yet:** a call still runs in its sender's lane, and must first be handed to the contract's home (§1.5). A validator's own account may also act in its own lane, to report double signing and to decide on rules.
@@ -189,7 +189,7 @@ What a broken TEE can take is also limited. Every node checks that a lane only t
 accounts at that home and no others.
 
 **The software TEE cannot give this guarantee,** because its operator controls the memory. It follows the same path and rules, and there
-double lanes are only detected and punished. That is why mainnet needs hardware. Test networks accept the software TEE for now and are to require hardware later (owner's instruction).
+double lanes are only detected and punished. That is why mainnet needs hardware. Only testnet accepts the software TEE (owner, 2026-12-25; before: all test networks).
 
 **What must run inside the TEE.** The lane key means nothing if the operator can reach the code or memory next to it. Inside: checking
 signatures, checking the versions of what is read, executing, computing the result, choosing the position and signing. Outside, and not trusted: the
@@ -533,6 +533,8 @@ and update every vendor's roots, code lists and version rules.
 The software TEE is one of these platforms, for machines without hardware. It takes exactly the same path. **Since 2026-12-25 that is true of its evidence too** (`aevor-tee/src/software.rs`): a device key made at start and
 certified by a root, a report with code measurement, security version and bound data, checked from the root down. Before, it only named its measurement, and the checker filled in the bound data itself.
 **Which TEE a validator uses is what it registered** (R-07; owner, 2026-12-25), never what its machine happens to have. The software TEE is registered like any other and is the path for tests; where none is named, it is meant.
+**The software TEE is for testnet only, never mainnet or devnet** (owner, 2026-12-25). A node there does not start with it, and the validators cannot vote it in. It is meant to be as finished as the others: what testnet users run.
+It measures the source code the program was built from, because everybody builds their own and the finished files differ: same version, same measurement; one changed line, another. Chips measure the finished program.
 If the registered TEE makes no report, there is no lane; that validator follows the others. The code of the five hardware platforms stays as it is until there are machines to test it on (owner, 2026-12-25); the software TEE is what is tested and extended now.
 The software TEE still proves nothing against its operator: the root's key is public and the device's key lies in ordinary memory. Its lane key belongs to step 4 (§1.6).
 

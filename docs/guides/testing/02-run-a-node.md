@@ -17,7 +17,7 @@ It prints your `public_key` and `address`. **Never send anyone `key.json` or you
 ```bash
 cat > ~/aevor-test/node.toml <<CFG
 data_dir = "$HOME/aevor-test/data"
-network = "devnet"
+network = "testnet"
 log_level = "info"
 listen_addr = "127.0.0.1:26658"   # commands connect here; keep it on 127.0.0.1
 gossip_addr = "127.0.0.1:26800"   # required: without it the node produces no blocks
@@ -31,8 +31,10 @@ target/debug/aevor-node -c ~/aevor-test/node.toml validator --key-file ~/aevor-t
   2>&1 | tee -a ~/aevor-test/node.log
 ```
 
+**Always `testnet`:** the software TEE works there only. `mainnet` and `devnet` need TEE hardware.
+
 Within a few seconds you should see `AEVOR node started successfully`, then a line with your `peer_id`,
-`network=devnet` and `tee_platforms=[...]`. Stop with `Ctrl-C`.
+`network=testnet` and `tee_platforms=[...]`. Stop with `Ctrl-C`.
 
 - Always pass `--key-file`. Without it the node invents a new identity at every start.
 - For more detail add `-l debug` before `validator`. (`log_level` in the file does not change this.)

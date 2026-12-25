@@ -61,7 +61,7 @@ may need sending again.
 ## Adding or removing a validator
 
 Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
-[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). On devnet it votes after at most 100 blocks.
+[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). It votes from the next epoch on: on `testnet` that takes up to a day (86,400 blocks).
 
 On a subnet the validators themselves decide who votes: [below](#changing-the-rules).
 
@@ -77,12 +77,13 @@ refuses to start if a platform has only one. If a platform's validators are away
 the network carries on. The declaration alone decides which TEE is used, never what the machine has: without one it is the
 software TEE (`simulation`), and a validator declared on hardware its machine lacks does not start.
 
-**Use `network = "devnet"` or `"testnet"` without a TEE.** Validators on `mainnet` must be declared on a hardware
-TEE; others refuse to start.
+**The software TEE works on `testnet` only.** Set `network = "testnet"`. On `mainnet` and `devnet` validators must be declared on a
+hardware TEE; others do not start, and the validators cannot vote the software TEE in.
 
-On those networks there is nothing to configure: every node runs AEVOR's software TEE, and nodes on the same
-release accept each other. **All nodes must run the same release.** The software TEE reports its own code
-version and cannot prove it, so use it among people you trust.
+On testnet there is nothing to configure: every node runs AEVOR's software TEE. It measures the **source code** the node
+was built from, so nodes accept each other if they were built from the same commit, on whatever machine. **One changed line
+makes another measurement,** and with it another network. `aevor tee detect` prints yours (`release_measurement`); compare it before you start.
+It cannot prove what it says, because whoever runs the machine controls it, so use it among people you trust.
 
 A node uses its hardware TEE only if the network accepts code for it. Everyone adds the same section **before the
 network begins**. From then on it is part of the chain's state: a node with another section is of another network and

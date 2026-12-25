@@ -419,7 +419,7 @@ impl NodeOrchestrator {
             return Err(NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
                 reason: format!(
-                    "validators on '{}' must be registered on a hardware TEE listed in [tee] accepted_code; to use the software TEE, take devnet or testnet",
+                    "validators on '{}' must be registered on a hardware TEE listed in [tee] accepted_code; the software TEE is for testnet",
                     self.config.network
                 ),
             });
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn a_running_node_does_not_sign_with_a_key_derived_from_its_public_address() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "real-key")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "real-key")).unwrap().start().unwrap();
         let address = handle.peer_id().0 .0;
         let engine = handle.engine().unwrap().read().unwrap();
         let guessable = aevor_crypto::signatures::Ed25519KeyPair::from_seed(address).public_key_bytes();
@@ -747,9 +747,9 @@ mod tests {
 
     #[test]
     fn orchestrator_start_returns_handle() {
-        let orch = NodeOrchestrator::new(config("devnet")).unwrap();
+        let orch = NodeOrchestrator::new(config("testnet")).unwrap();
         let handle = orch.start().unwrap();
-        assert_eq!(handle.network_id(), "devnet");
+        assert_eq!(handle.network_id(), "testnet");
         assert_eq!(*handle.mode(), NodeMode::Full);
     }
 
@@ -775,7 +775,7 @@ mod tests {
         // trivially satisfied). The real signal: a connection attempt to
         // the same address must fail once the listener has genuinely been
         // released, not just "the flag was set somewhere."
-        let handle = NodeOrchestrator::new(unique_config("devnet", "shutdown-proof")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "shutdown-proof")).unwrap().start().unwrap();
         let addr = handle.bound_addr().unwrap();
 
         // Confirm it's genuinely answerable before shutdown.
@@ -807,30 +807,31 @@ mod tests {
 
     #[test]
     fn start_binds_a_real_rpc_server_with_a_genuine_bound_address() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "bind")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "bind")).unwrap().start().unwrap();
         let addr = handle.bound_addr().expect("a genuine start() must report a real bound address");
         assert_eq!(addr.ip().to_string(), "127.0.0.1");
         assert_ne!(addr.port(), 0, "port 0 in the config means 'let the OS choose' — the REPORTED address must have the OS's real chosen port, not the literal 0");
     }
 
     #[test]
-    fn a_mainnet_validator_needs_a_hardware_tee_and_a_devnet_one_does_not() {
+    fn only_testnet_takes_the_software_tee() {
         let start = |network: &str, permitted: &[&str]| {
             let mut cfg = unique_config(network, &format!("tee-rule-{network}-{}", permitted.len()));
             cfg.gossip_addr = Some("127.0.0.1:0".to_string());
             cfg.tee.permitted_platforms = permitted.iter().map(ToString::to_string).collect();
             NodeOrchestrator::new(cfg).unwrap().start()
         };
-        assert!(start("mainnet", &[]).is_err(), "no accepted hardware here");
-        assert!(start("mainnet", &["simulation"]).is_err(), "mainnet never accepts the software TEE");
-        for (network, permitted) in [("devnet", vec![]), ("testnet", vec![])] {
-            start(network, &permitted).unwrap().shutdown().unwrap();
+        for network in ["mainnet", "devnet"] {
+            let error = start(network, &[]).unwrap_err().to_string();
+            assert!(error.contains("registered on a hardware TEE"), "{error}");
+            assert!(start(network, &["simulation"]).unwrap_err().to_string().contains("for testnet"));
         }
+        start("testnet", &[]).unwrap().shutdown().unwrap();
     }
 
     #[test]
     fn rebuilding_the_state_leaves_keys_and_other_files_in_place() {
-        let dir = unique_config("devnet", "aside").data_dir;
+        let dir = unique_config("testnet", "aside").data_dir;
         let consensus = dir.join(CONSENSUS_DIR);
         std::fs::create_dir_all(&consensus).unwrap();
         std::fs::write(consensus.join(crate::network::RESYNC_MARKER), "why").unwrap();
@@ -855,7 +856,7 @@ mod tests {
     #[test]
     fn a_node_whose_lists_differ_from_the_known_genesis_does_not_start() {
         let start = |tag: &str, amount: u64, known: Option<String>| {
-            let mut cfg = unique_config("devnet", tag);
+            let mut cfg = unique_config("testnet", tag);
             cfg.genesis_allocations = vec![aevor_config::network::GenesisAllocation {
                 address: hex::encode([5; 32]),
                 amount_nano: amount,
@@ -875,7 +876,7 @@ mod tests {
     #[test]
     fn nodes_with_other_tee_settings_are_of_another_network() {
         let start = |tag: &str, code: &[&str]| {
-            let mut cfg = unique_config("devnet", tag);
+            let mut cfg = unique_config("testnet", tag);
             cfg.tee.accepted_code = code.iter().map(ToString::to_string).collect();
             // Without these the operator, another one each time, holds all money.
             cfg.genesis_allocations =
@@ -945,7 +946,7 @@ mod tests {
         assert_ne!(id("subnet-3", subnet(false, &[1, 2])), chain);
         assert_ne!(id("subnet-4", subnet(true, &[1])), chain);
         // Refused rather than ignored.
-        assert!(config("subnet-5", "devnet", subnet(false, &[1])).is_err());
+        assert!(config("subnet-5", "testnet", subnet(false, &[1])).is_err());
         let private = aevor_config::deployment::SubnetDeploymentConfig {
             enforced_privacy_level: Some("private".into()),
             ..subnet(false, &[1])
@@ -962,7 +963,7 @@ mod tests {
             hex::encode(key.public_key_bytes())
         };
         let start = |tag: &str, platforms: [&str; 3]| {
-            let mut cfg = unique_config("devnet", tag);
+            let mut cfg = unique_config("testnet", tag);
             cfg.genesis_validators = platforms.iter().zip(70..).map(|(p, seed)| format!("{}@{p}", key(seed))).collect();
             cfg.tee.permitted_platforms = vec!["simulation".into(), "amd-sev".into()];
             NodeOrchestrator::new(cfg).unwrap().start()
@@ -975,7 +976,7 @@ mod tests {
 
     #[test]
     fn start_produces_a_handle_with_a_real_usable_engine() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "engine")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "engine")).unwrap().start().unwrap();
         let engine_arc = handle.engine().expect("a genuine start() must report a real engine");
         let engine = engine_arc.write().unwrap();
         // A real, queryable NodeEngine, not a placeholder — height starts
@@ -992,7 +993,7 @@ mod tests {
         let wallet = aevor_crypto::signatures::Ed25519KeyPair::from_seed([70u8; 32]);
         let pubkey_hex = hex::encode(aevor_crypto::agility::Signer::public_key_multi(&wallet).bytes);
         let validator_addr = aevor_crypto::agility::derive_address(&aevor_crypto::agility::Signer::public_key_multi(&wallet));
-        let mut cfg = unique_config("devnet", "genesis-validator-cli");
+        let mut cfg = unique_config("testnet", "genesis-validator-cli");
         cfg.genesis_validators = vec![format!("ed25519:{pubkey_hex}")];
         let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
         let engine_arc = handle.engine().expect("a genuine start() must report a real engine");
@@ -1005,7 +1006,7 @@ mod tests {
 
     #[test]
     fn start_derives_a_real_non_zero_peer_id_from_the_operator_identity() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "peerid")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "peerid")).unwrap().start().unwrap();
         assert_ne!(
             *handle.peer_id(), aevor_core::network::NodeId::from_hash(aevor_core::primitives::Hash256::ZERO),
             "peer_id must come from the real operator identity, not the old hardcoded zero placeholder"
@@ -1044,8 +1045,8 @@ mod tests {
 
     #[test]
     fn no_key_file_generates_a_real_ephemeral_operator_identity() {
-        let a = NodeOrchestrator::new(unique_config("devnet", "no-key-a")).unwrap().start().unwrap();
-        let b = NodeOrchestrator::new(unique_config("devnet", "no-key-b")).unwrap().start().unwrap();
+        let a = NodeOrchestrator::new(unique_config("testnet", "no-key-a")).unwrap().start().unwrap();
+        let b = NodeOrchestrator::new(unique_config("testnet", "no-key-b")).unwrap().start().unwrap();
         assert_ne!(
             a.peer_id(), b.peer_id(),
             "each ephemeral operator identity must be genuinely freshly generated, not a fixed placeholder"
@@ -1057,7 +1058,7 @@ mod tests {
         std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase");
         let path = std::env::temp_dir().join(format!("aevor-orch-keystore-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut cfg = unique_config("devnet", "keystore-gen");
+        let mut cfg = unique_config("testnet", "keystore-gen");
         cfg.key_file = Some(path.clone());
         let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
         assert!(path.exists(), "a real keystore file must have been written to disk");
@@ -1070,13 +1071,13 @@ mod tests {
         std::env::set_var("AEVOR_KEYSTORE_PASSPHRASE", "orchestrator-test-passphrase");
         let path = std::env::temp_dir().join(format!("aevor-orch-keystore-reload-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let mut cfg1 = unique_config("devnet", "reload-1");
+        let mut cfg1 = unique_config("testnet", "reload-1");
         cfg1.key_file = Some(path.clone());
         let first = NodeOrchestrator::new(cfg1).unwrap().start().unwrap();
         let first_peer_id = *first.peer_id();
         drop(first);
 
-        let mut cfg2 = unique_config("devnet", "reload-2");
+        let mut cfg2 = unique_config("testnet", "reload-2");
         cfg2.key_file = Some(path.clone());
         let second = NodeOrchestrator::new(cfg2).unwrap().start().unwrap();
         assert_eq!(*second.peer_id(), first_peer_id, "reloading the same key file must recover the exact same operator identity");
@@ -1085,7 +1086,7 @@ mod tests {
 
     #[test]
     fn an_invalid_listen_addr_fails_closed_with_a_clear_error() {
-        let mut cfg = unique_config("devnet", "bad-addr");
+        let mut cfg = unique_config("testnet", "bad-addr");
         cfg.listen_addr = "not a real address".to_string();
         let result = NodeOrchestrator::new(cfg).unwrap().start();
         assert!(result.is_err());
@@ -1097,7 +1098,7 @@ mod tests {
         // previously discarded --key-file for Validator mode entirely.
         let node_cfg = crate::config::NodeConfig {
             data_dir: std::env::temp_dir().join(format!("aevor-orch-cli-thread-{}", std::process::id())),
-            network: "devnet".into(),
+            network: "testnet".into(),
             log_level: "info".into(),
             listen_addr: "127.0.0.1:0".into(),
             gossip_addr: None,
@@ -1124,11 +1125,11 @@ mod tests {
         let gossip_a = format!("127.0.0.1:{base_port}");
         let gossip_b = format!("127.0.0.1:{}", base_port + 1);
 
-        let mut cfg_a = unique_config("devnet", "gossip-a");
+        let mut cfg_a = unique_config("testnet", "gossip-a");
         cfg_a.gossip_addr = Some(gossip_a.clone());
         cfg_a.peers = vec![gossip_b.clone()];
 
-        let mut cfg_b = unique_config("devnet", "gossip-b");
+        let mut cfg_b = unique_config("testnet", "gossip-b");
         cfg_b.gossip_addr = Some(gossip_b);
         cfg_b.peers = vec![gossip_a];
 
@@ -1174,13 +1175,13 @@ mod tests {
 
     #[test]
     fn a_node_with_no_gossip_configured_is_not_syncing() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "no-gossip")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "no-gossip")).unwrap().start().unwrap();
         assert!(!handle.is_syncing(), "a node with no gossip_addr/peers configured must run standalone, exactly as every node in this build has until now");
     }
 
     #[test]
     fn a_plaintext_orchestrator_reports_no_tls_fingerprint() {
-        let handle = NodeOrchestrator::new(unique_config("devnet", "no-tls")).unwrap().start().unwrap();
+        let handle = NodeOrchestrator::new(unique_config("testnet", "no-tls")).unwrap().start().unwrap();
         assert!(handle.tls_fingerprint().is_none(), "a node started without --tls must report no fingerprint at all, not a placeholder");
     }
 
@@ -1191,7 +1192,7 @@ mod tests {
         // fingerprint-pinned client — not just checking that bind_tls
         // works in isolation (already proven in node::server::tests), but
         // that the config flag genuinely reaches it end to end.
-        let mut cfg = unique_config("devnet", "tls-e2e");
+        let mut cfg = unique_config("testnet", "tls-e2e");
         cfg.tls = true;
         let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
 
@@ -1211,7 +1212,7 @@ mod tests {
         // The actual property persistence exists for: restart the SAME
         // node (same data_dir) and confirm the fingerprint a client
         // already pinned still works — not a fresh, silently-different one.
-        let mut cfg = unique_config("devnet", "tls-restart");
+        let mut cfg = unique_config("testnet", "tls-restart");
         cfg.tls = true;
 
         let handle_1 = NodeOrchestrator::new(cfg.clone()).unwrap().start().unwrap();

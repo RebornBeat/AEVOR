@@ -4,7 +4,7 @@ With your node running ([2](02-run-a-node.md)), open a second terminal and set t
 `<address>` is the one printed when you created your key. Amounts are in nano (1 AEVOR = 1,000,000,000).
 
 ```bash
-A="target/debug/aevor -n devnet"
+A="target/debug/aevor -n testnet"
 $A status balance <address>
 $A validator stake --amount 1000000000 --validator ~/aevor-test/key.json
 $A validator list
@@ -21,7 +21,7 @@ Whoever runs the network can offer a faucet:
 export AEVOR_KEYSTORE_PASSPHRASE='<a passphrase>'
 target/debug/aevor keys generate --keystore-out ~/aevor-test/faucet.json
 # fund the printed address with a transfer or a genesis allocation, then:
-target/debug/aevor-faucet --network devnet -n http://127.0.0.1:26658 \
+target/debug/aevor-faucet --network testnet -n http://127.0.0.1:26658 \
     --key-file ~/aevor-test/faucet.json --distribution-amount 1000000
 ```
 
@@ -47,10 +47,10 @@ $A status balance <recipient address>
 The sender pays the amount plus a fee. The recipient can spend it from the following round. With several
 validators, only the node you sent it to reports the inclusion height; balances are the same everywhere.
 
-On a solo devnet your own account holds the whole initial supply. With a validator list, only the
+On a solo testnet your own account holds the whole initial supply. With a validator list, only the
 accounts in `genesis_allocations` hold tokens ([3](03-several-validators.md)).
 
 The command talks to `127.0.0.1:26658`. For another port add `-e 127.0.0.1:<port>`.
 
-To save typing, store your defaults once: `aevor config set network devnet` and
+To save typing, store your defaults once: `aevor config set network testnet` and
 `aevor config set endpoint 127.0.0.1:26658` (kept in `~/.aevor/cli.toml`).

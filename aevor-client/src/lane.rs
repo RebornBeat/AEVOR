@@ -20,13 +20,14 @@ pub fn lane_digest(lane_id: u32, attestation: &ExecutionAttestation, delta_hash:
     h.finalize().0 .0
 }
 
-/// The identity the software TEE attests: this release and its rules. Builds of
-/// one release agree on it whatever machine compiled them.
+/// What the software TEE measures: all source code this program was built from (`build.rs`).
+/// Everybody who builds the same version gets the same on any machine; a changed line gives
+/// another. As on a chip, a network accepts only the measurements it lists.
 #[must_use]
 pub fn software_measurement() -> Vec<u8> {
     let mut h = Blake3Hasher::new();
-    h.update(b"aevor-software-tee-v1");
-    h.update(env!("CARGO_PKG_VERSION").as_bytes());
+    h.update(b"aevor-software-tee-v2");
+    h.update(env!("AEVOR_SOURCE").as_bytes());
     h.update(&PROTOCOL_RULES_VERSION.to_le_bytes());
     h.finalize().0 .0.to_vec()
 }
@@ -95,7 +96,7 @@ pub fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::
 
 /// Version of the protocol rules. Every lane signs it, so nodes of different
 /// versions refuse each other's. Raise it whenever economics or execution change.
-pub const PROTOCOL_RULES_VERSION: u32 = 25; // 25: lanes state what they add to and take from balances, not totals. 24: contract code and storage have ids in their contract's partition. 23: the software TEE makes a report of its own, and producers sign the evidence too. 22: validators that vanish leave the list, and more than half of it decides. 21: the rules of a network stand in the state in versions, changed by its validators. 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
+pub const PROTOCOL_RULES_VERSION: u32 = 26; // 26: the software TEE measures the source code; it is for testnet only. 25: lanes state what they add to and take from balances, not totals. 24: contract code and storage have ids in their contract's partition. 23: the software TEE makes a report of its own, and producers sign the evidence too. 22: validators that vanish leave the list, and more than half of it decides. 21: the rules of a network stand in the state in versions, changed by its validators. 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
 
 /// What a lane's validator signs: the change from one state to the next, and
 /// commitments to everything in it, with the evidence of its TEE.

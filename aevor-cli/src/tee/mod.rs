@@ -20,7 +20,7 @@ struct TeeHardwareReport {
     platforms: Vec<String>,
     aes_in_hardware: bool,
     sha256_in_hardware: bool,
-    /// What this release reports with the software TEE; a network lists it as
+    /// What this version of the program reports with the software TEE; a network lists it as
     /// `simulation:<this>`.
     release_measurement: String,
 }

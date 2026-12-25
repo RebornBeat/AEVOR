@@ -110,16 +110,17 @@ pub struct TeePolicy {
 
 impl TeePolicy {
     /// Leave out the software TEE, on a network that requires production attestation. An
-    /// operator may list it for their own network, but not for mainnet.
+    /// operator may list it for a subnet of their own, but not for mainnet or devnet: of the
+    /// public networks only testnet takes it.
     ///
     /// # Errors
-    /// `simulation` is listed for mainnet.
+    /// `simulation` is listed for mainnet or devnet.
     pub fn require_hardware(&mut self, network: &str) -> Result<(), String> {
         if self.permitted_platforms.is_empty() {
             self.permitted_platforms =
                 ["intel-sgx", "amd-sev", "arm-trustzone", "risc-v-keystone", "aws-nitro"].map(String::from).to_vec();
-        } else if network == "mainnet" && self.permitted_platforms.iter().any(|p| p == "simulation") {
-            return Err("mainnet does not accept the software TEE".to_string());
+        } else if matches!(network, "mainnet" | "devnet") && self.permitted_platforms.iter().any(|p| p == "simulation") {
+            return Err(format!("{network} does not accept the software TEE; it is for testnet"));
         }
         Ok(())
     }
