@@ -2061,6 +2061,7 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 46 | Batch 1: three texts still describe the sum of hashes (`02.xx-the-execution-dag` line 51, `WHITEPAPER` 3.x "mergeable", a comment in `cross_contract`) | Correct every place at once | ☑ |
 | 47 | Batch 2, first version of the rules on the chain, not committed: "earlier commitments end" did nothing unless `[subnet]` changed too; users of an open subnet that closes, and validators that leave, could not take their property out, although `29` promises it | Hold each promise of the design against the code before calling it built | ☑ Found when reading it again, corrected with tests |
 | 48 | The same version: each change was checked on its own, so two that were fine by themselves could together leave validators without accepted code | Check what is decided as a whole | ☑ Checked together, in the order of heights (tested) |
+| 49 | Batch 2: `29` §7 (O-10) lets two thirds of all stake remove a TEE platform or code version at the next checkpoint. I built one way for all changes: seven days of notice, and one validator on that platform blocks it. I had not held the change against the table in §7 | Read the design of the whole subject, not only the section being changed | ☐ With the next batch (G, below) |
 
 **Checked, and not a drift: lanes.** The whitepaper of June 2025 (`17eb21e`) already has several validators producing at the same time without voting on each block (Macro-DAG). "Lane" is a later word for one validator's own chain of work (July 2026).
 What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were never in the design, and since privacy belongs to each object, none are needed.
@@ -2127,9 +2128,15 @@ Asked for on 2026-12-24: after the remaining items, go back over everything that
   1. Releases with different rules versions refuse each other's lanes, because each lane names the version (`aevor-client/src/lane.rs`). So a release that changes the rules needs a new network.
   2. On a public network one validator on a TEE platform can block a change that leaves this platform out, even if two thirds of all stake want it.
   3. All commitments stand in one record that is written anew at every height. Fine for thousands of accounts, too slow for very many.
-  4. `aevor-tee::runtime` is still used by `aevor-execution::enclave`; to be shown with the four users of `attestation`.
+  4. ☑ Owner, 2026-12-25: `attestation`, its four users (`pou`, `enclave`, `node/src/tee.rs`, `aevor-security::{tee_integrity, cross_platform}`) and `runtime` **stay until step 4 is built**, so that nothing is lost. To be taken over there: enclaves prove themselves to each other; comparing results across platforms; "use only this TEE" on a machine with several.
   5. `SubnetPolicy::from_deployment_config` (node) is used by tests only since the rules stand on the chain.
   6. Chosen by the assistant: one open proposal per validator; commitments cover fees and membership, not TEE code or validators; a committed account pays the lower of both prices; validators pay nothing for deciding.
+- ☐ **Governance and subnets, reviewed 2026-12-25 at the owner's request. Presented, not accepted, nothing built:**
+  - Facts: on a subnet only its validators decide, one vote each; an operator without a validator, shared operators and members cannot. Nothing says what may never change. A subnet cannot be closed; if more than a third of the validators vanish, a network stands still for good. On public networks only validators propose and vote; those who delegate have no say of their own.
+  - Subnets: (a) who decides is named at the start: an operator's key, several keys of which some are needed, the validators, or the members; (b) what can never change is named at the start; (c) closing is a change with a last height, after which everyone keeps provable copies; (d) a network that lost its majority goes on as a new one from the last signed state.
+  - Public: (e) emergency removal as in §7; (f) a new rules version begins at a decided height, once two thirds are ready; (g) those who delegate can vote themselves; (h) the treasury of 15% (launch guide) has no design.
+  - (i) The launch guide's fees for some users only, usage caps and credits on subnets are not built.
+  - `aevor-governance`, `isolation`, `anti_snooping`, `acceleration`, `multi_tee`: proposed to stay until the step that needs them.
 - ☐ Step 0c, per module: keep, build up, or remove. `29` §7 and Part D contradict each other (drift 38)
 
 ### G.2 Changes to the code
