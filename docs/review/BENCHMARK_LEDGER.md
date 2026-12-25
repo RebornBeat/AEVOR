@@ -1,7 +1,27 @@
 # AEVOR Benchmark Ledger
 
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
-> 2026-08-07. See R-41 in `CHECKLIST.md`. New runs wait for step 11 of its §0.0.
+> 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is separate from them.
+
+## Proof of Uncorruption against voting
+
+**Not measured yet.** To be run on a machine with more cores than the owner's laptop, as `docs/MASTER_PROMPT.md` describes ("A session on the web"). Tool: `node/src/measure.rs`.
+
+**How the voting came in, from git.** The whitepaper of 2025-06-29 (`17eb21e`) has several validators working at once without a vote per block. On 2026-07-21 (`b8f77ae`) a model
+made every lane start from the same state, so all had to wait for each other. On 2026-12-22 (`4899a65`) another added a vote on every height, to repair the stops this had
+caused. No document asks for either (`CHECKLIST` Part F). The design is independent lanes again since 2026-12-23; the voting still runs until steps 3 to 7 are built.
+
+| Question | What would show it | Result |
+|---|---|---|
+| Is checking a proof much cheaper than doing the work again? | "Run and prove" against "Check the proof" | ☐ |
+| Does better hardware make a validator faster? | "Per second" with 1, 2, 4 ... threads. It should grow with every step; where it stops growing is a finding | ☐ |
+| How long does one transaction take until it is proven? | Last column of the first table | ☐ |
+| What does the voting itself cost? | Second table, no pause: with voting against the work alone | ☐ |
+| What does the voting forbid? | Second table, one second of pause: at most one lane of 4 MiB per validator and second, however fast it is, and everybody waits for the slowest | ☐ |
+| What do all others have to do for each lane? | "Check and store". Every node does this for all lanes, so it limits the whole network (`29` §1.5) until the state is split (§2.2) | ☐ |
+| Is it proven on real TEE hardware? | Cannot be shown here | ☐ |
+
+---
 
 **Purpose.** A single append-only record of every benchmark's *median of N≥5 runs*, with per-configuration spread, so a future session comparing a new run against "prior sessions" has a real distribution to compare against — not a single unlabeled number from an unknown configuration.
 

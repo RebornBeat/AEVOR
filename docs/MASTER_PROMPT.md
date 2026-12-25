@@ -1,7 +1,8 @@
 # AEVOR — Master Onboarding Prompt
 
 Give this file to a model (or engineer) who has never seen the project. Paste the prompt below, then
-give it access to the repository.
+give it access to the repository. For a session on the web that only tests and measures, paste
+[this one](#a-session-on-the-web-test-and-measure) instead.
 
 ---
 
@@ -36,9 +37,25 @@ give it access to the repository.
 >
 > **The running node does not yet match this** (CHECKLIST Part A): its network path is Tendermint voting in
 > lockstep, added by an earlier model as a patch (`29` §1.8). Since 2026-12-25 more than half of the list decides there and absent validators leave it, so it rarely stands still. It is to be removed, not extended. The design is `29` §1.5–1.7
-> and the order of work is CHECKLIST §0.0. Benchmarks are broken and must not be run or quoted before step 11 there. The full review and the final review of all decisions are done
+> and the order of work is CHECKLIST §0.0. The old benchmarks (`node/tests/benchmarks.rs`) are broken and must not be run or quoted before step 11 there; `node/src/measure.rs` is sound and may be run (owner, 2026-12-25). The full review and the final review of all decisions are done
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
+>
+> **Where things stand (2026-12-25).** Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
+> `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
+> list, are punished and come back; history has files of its own. **Next: the rest of the tests of step 1 (T-5), then step 3** (one home for every account and object; lanes state
+> changes, not totals), which with steps 4 to 7 ends the voting on every height. What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
+> Modules without a user stay until the step that needs them (owner).
+>
+> **How the owner wants to work.**
+> - In batches. First review each item against the code, `29`, and all documents, deleted ones in git included. Then show the owner every decision with a recommended path A and an
+>   alternative B. Build only after the go, and nothing that was not in the batch. "Continue with all" is no leave to delete anything.
+> - Look for the attack before proposing a rule. Two proposals of 2026-12-25 could be attacked and had to be corrected (Part F, 57).
+> - After each batch: review it for drift and for anything dropped, record every mistake of your own in CHECKLIST Part F at once, correct the documents, commit.
+> - Never call something the owner's decision or "approved" without the place where it says so. Say plainly what you did not verify.
+> - Remove nothing without comparing it feature by feature, the owner's go, and an entry in guide 09.xx.
+> - Write to the owner in short, plain sentences, with the result first.
+> - `docs/review/SUI_DESIGN_COMPARISON.md` is the owner's file of evidence: leave it alone.
 >
 > **Read first, in this order.**
 > 1. `docs/review/29_CANONICAL_DESIGN_RECORD.md` — the one design document. The code follows it, not the reverse.
@@ -80,6 +97,27 @@ bash test_aevor.sh                        # release gate
 
 Use `-j 2` on machines with 8 GB of RAM. Without `--no-fail-fast` the sweep stops at the first failing
 crate and hides the rest. `target/` grows past 15 GB; run `cargo clean` when disk is short.
+
+## A session on the web: test and measure
+
+The repository has to be pushed first; such a session sees only what is on GitHub. Paste this:
+
+> Read `docs/MASTER_PROMPT.md`, then `docs/review/29_CANONICAL_DESIGN_RECORD.md` §1 and `docs/review/CHECKLIST.md` §0.0 and Part F. Your task is to **test and
+> measure, not to change the design or the code.** Work on a branch of your own and do not push to `main`.
+>
+> 1. **Set up.** `protoc` (`sudo apt-get install -y protobuf-compiler`) and Rust stable, 1.89 or newer. Note the processor, the number of threads and the memory (`lscpu`, `free -g`).
+>    Compile with as many jobs as there are 2 GB of memory (`-j`).
+> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,430 passed on 2026-12-25. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
+> 3. **The network with real programs:** `cargo build -p node -p aevor-cli`, then `python3 try_network.py`. It has not been run in this form yet; an earlier form of it passed. If the script itself is wrong, correct the script.
+> 4. **Measure,** three times, with nothing else running:
+>    `cargo test --release -p node --lib measure:: -- --ignored --nocapture --test-threads 1`
+>    Then once with `AEVOR_MEASURE_TXS=1000` and once with `10000`.
+> 5. **Write the result** into `docs/review/BENCHMARK_LEDGER.md` under "Proof of Uncorruption against voting", with date, commit, machine and all runs, also those that look bad.
+>    Answer the questions listed there, each with the number that shows it, or say that it was not shown. Then commit.
+>
+> **What these numbers can and cannot say.** They use the software TEE, whose evidence is one signature; real hardware takes longer to check and nobody has run a lane on it. All
+> validators share one machine, and messages take no time. "Without voting" is the same work without anybody asking the others, not a network with independent lanes: that one is not
+> built yet. So they show what the steps cost and what voting adds, not how fast AEVOR is. Never extrapolate them to a network.
 
 ## Reference documents
 

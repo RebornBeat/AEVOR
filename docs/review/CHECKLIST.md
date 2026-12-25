@@ -25,7 +25,7 @@ This is the one current list. Where an older mark in the archive disagrees, this
 They have **not** been reproduced on two real machines yet.
 
 ### 0.0 Order of work
-No step is finished. Each step removes something the next one relies on. No benchmark runs before step 11.
+Steps 0b and 2 are finished. Each step removes something the next one relies on. No benchmark runs before step 11, except `node/src/measure.rs` (R-41).
 
 **For every fix, so that nobody drifts:** (0) read Part F, so the same mistake is not made twice. (0a) **Stop before each item:** check every finding in it and every reference against the code, show the owner what is right, wrong or outdated, and wait for the go. Add no feature and no library that was not asked for. (1) open the item here and the section of `29` it names, and read both before writing code. (2) Build only what they say. (3) If the fix needs a rule that is not in `29`, stop: write it down as an open question, do not invent it.
 (4) If it needs a later step, move it there. (5) A failing test is compared with `29`; the code is never bent to make it pass. (6) Before the commit, compare the change with the section again, and name the section in Part E.
@@ -213,7 +213,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   1 ran out of time and 18 passed, mostly timing rejected work. (3) The code hid the hardware: after a trial repair a producer handled about
   3,600 transactions a second on one thread and no more on four (2-core laptop, 3 noisy runs), which is R-42, not a limit of PoU.
   Fund the real senders, require that every transaction ran, add a small check to the normal tests. A trial repair is in a git stash.
-  **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23).
+  **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23). **Exception (owner, 2026-12-25):** what the steps of PoU cost and what voting adds, with `node/src/measure.rs`, on the web and not on the owner's laptop (`BENCHMARK_LEDGER.md`).
 - ☑ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
   do not speed up production. Check once, in parallel, keeping the order. Transfers, staking and deployments also check one at a time.
 - ☐ **R-43 Certificates are asked to prevent double lanes, which a draw of verifiers cannot do** (`29` §1.6). If 30% of a platform's
