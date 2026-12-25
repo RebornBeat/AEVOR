@@ -11,6 +11,31 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 
 ---
 
+## 0. What AEVOR is
+
+**Canonical (owner, 2026-12-25): this is what AEVOR was from its conception.** Whatever contradicts it is drift.
+
+**AEVOR is secured by hardware.** A validator does its work once, inside a TEE. The hardware signs which code ran, on which state, with which result. Everybody else checks that proof and does not repeat the work. That is Proof of Uncorruption.
+
+1. **Same state, same code, same result.** Validators run the same accepted software in sealed environments, so that they can check each other. Within one TEE type the measurements are equal; between types only the results have to be (§3.6).
+2. **The hardware proves and accelerates.** It makes a result trustworthy, and it sets the speed: whoever has the stronger machine does more and earns more (§2.6). Nothing in the consensus may take that away.
+3. **Nobody leads and nobody waits.** Validators work side by side. Confirmations add up afterwards (§1.8).
+4. **Stake punishes whoever is proven wrong.** It does not decide what is true and never blocks.
+5. **Like Proof of Work, but light.** Hardware proves work there too, but on puzzles. Here the proven work is the useful work itself, and checking it is cheap.
+
+| | What makes a result trustworthy | What hardware is for |
+|---|---|---|
+| Proof of Work (Bitcoin) | Computing effort that would have to be repeated | Solving puzzles |
+| Proof of Stake (Ethereum, Sui) | Validators with enough stake agree | Running the software |
+| **Proof of Uncorruption** | **A proof signed by hardware, which anyone can check** | **Proving the result, and speed** |
+
+**The limits, always to be stated with it:** the check is mathematics, but it rests on the maker of the chip and on the accepted code. The software TEE proves nothing against the operator of its machine. No lane has run on real TEE hardware. The voting is
+still in the code until steps 3 to 7, so the whole design has never run. That more hardware makes it faster, and by how much, has not been measured (`node/src/measure.rs`). Never write that AEVOR is faster or better than another network before it was compared with it.
+
+**How it was lost and found again:** `CHECKLIST` Part F. In July 2026 all validators were made to start from the same state and so to wait for each other; in December a vote on every height was added to repair that. The proofs stayed; the waiting hid what they are for.
+
+---
+
 ## 1. Consensus and state
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
@@ -19,7 +44,7 @@ attestation and checking its enclave **code measurement** against a network-agre
 registry. This is O(1) per block and requires no re-execution.
 
 **Evidence.** Re-execution runs at the produce rate (~11.5k tx/s) versus ~1.05M tx/s
-for attestation verification — ~90×. Using re-execution as the mechanism would
+for attestation verification — ~90×. (☐ Measured with the old benchmarks, which timed rejected transactions; not to be quoted before `node/src/measure.rs` has been run.) Using re-execution as the mechanism would
 reintroduce the O(N) execution cost Proof-of-Uncorruption exists to remove.
 
 **Supersedes.** Any text implying validators re-execute to detect corruption. A
@@ -67,7 +92,7 @@ storage are always together. The table of assignments is part of each checkpoint
 | Who checks the evidence? | Validators on the same TEE platform (§1.7, §3.6). |
 | Is 2/3 of all validators needed? | **No,** for nothing. Two thirds of a lane's checkers settle it (§1.7); more than half of the previous list agrees on a new list (§1.8). |
 | When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
-| What is voted on? | Checkpoints only (§1.8). |
+| What is voted on? | No result. More than half of the previous list agrees on what can happen only once: a new list, a move to another home (§1.8). |
 
 **Why every node reaches the same state, in whatever order lanes arrive.** Four rules, all needed:
 
@@ -425,7 +450,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Hardware | Should give | Today |
 |---|---|---|
 | TEE | No re-execution | Live; never run on real hardware |
-| More cores | Faster lanes | Held back by signatures checked one at a time (R-42) |
+| More cores | Faster lanes | Signatures are checked and independent transactions run on all cores (R-42 ☑); ☐ the gain is not measured |
 | Faster validator | More work and more fees | Nothing: equal shares and lockstep rounds (P-3, P-10) |
 | GPU | Batches of signature checks, hashing | Interface only (R-12) |
 | CPU crypto instructions | Faster encryption and hashing | The wallet uses them; the node's detection code is not called |

@@ -11,8 +11,10 @@ give it access to the repository. For a session on the web that only tests and m
 > You are taking over AEVOR, a Rust blockchain workspace (23 crates plus `node`). Your job is to finish it
 > to a production standard: no placeholders, no TODOs, no omissions.
 >
-> **What AEVOR is.** Consensus by Proof of Uncorruption (validators attest execution inside a TEE, or in a
-> clearly labelled Simulation mode, instead of everyone re-executing); a macro-DAG of per-validator lanes
+> **What AEVOR is** (`29` §0, read it first). **A blockchain secured by hardware.** A validator does its work once inside a TEE, the hardware signs what ran and what came out, and
+> everybody else checks that proof instead of repeating the work: Proof of Uncorruption. The hardware proves the result **and** makes the network faster. Nobody leads, nobody
+> waits, no result is voted on, and stake only punishes. It was so from its conception; lockstep and voting were added by models (CHECKLIST Part F). In detail: PoU (without the hardware,
+> AEVOR's own software TEE); a macro-DAG of per-validator lanes
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional

@@ -1,6 +1,6 @@
 # AEVOR
 
-### A Blockchain for Mathematical Trust, Parallel Scale, and Private Computation
+### A Blockchain Secured by Hardware: Proof, Speed, and Private Computation
 
 **Whitepaper — Version 2.0**
 
@@ -8,9 +8,9 @@
 
 > **How to read this document.** Sections 1 and 2 are written for everyone — investors, operators, and newcomers — and require no technical background. Sections 3 through 12 go progressively deeper into the technology, economics, and security for readers who want the full picture. Section 13 is a candid account of what is built today versus what is on the roadmap. A plain-language glossary is included as Appendix B.
 
-> **What is not true yet** (review of 2026-12-23; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
-> privacy is **not** built: only Public objects are accepted; no lane has run on real TEE hardware; validators still vote on every round, so lanes do not yet run independently; validators are not paid; contracts cannot hold money;
-> accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler. No speed figure has been measured on a network.
+> **What is not true yet** (2026-12-25; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
+> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators still agree on every height and move in step, which was never the design and is being removed; no speed has been measured, on one machine or on a network;
+> privacy is **not** built: only Public objects are accepted; validators are not paid beyond fees; contracts cannot hold money; accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler.
 
 ---
 
@@ -39,9 +39,11 @@
 
 Blockchains promised a world where value and agreements could move as freely as information — without a bank, a broker, or a government in the middle. Two decades on, that promise remains half-kept. The networks that are the most secure are slow and expensive. The ones that are fast tend to centralize power in a handful of operators. And almost all of them are radically transparent in a way that makes them unusable for the vast majority of real business, where confidentiality is not optional.
 
-**AEVOR is a blockchain designed to resolve these tensions at the architectural level rather than trading one away for another.** It rests on four ideas that work together:
+**AEVOR brings blockchain back to hardware.** Bitcoin showed that machines can secure a network, at the price of enormous energy spent on puzzles. Later chains replaced the machines by locked money and voting. AEVOR uses the sealed areas that modern processors already have: the hardware itself proves that a result is right, and better hardware makes the network faster.
 
-1. **Proof of Uncorruption (PoU)** — a new way of reaching agreement. Instead of relying on the *probability* that enough participants are honest (the model behind most chains, where you wait for "confirmations" and hope), AEVOR uses secure hardware to produce *mathematical evidence* that each computation ran correctly and was not tampered with. Trust becomes something you can check, not something you assume.
+**It is designed to resolve these tensions at the architectural level rather than trading one away for another,** and rests on four ideas that work together:
+
+1. **Proof of Uncorruption (PoU)** — a new way of reaching agreement. Instead of relying on the *probability* that enough participants are honest (the model behind most chains, where you wait for "confirmations" and hope), AEVOR uses secure hardware to produce *evidence* that each computation ran correctly and was not tampered with. All others check that evidence, which is mathematics, and do not repeat the work. Trust becomes something you can check, not something you assume.
 
 2. **The Dual-DAG** — a structure that lets thousands of independent transactions execute *at the same time* instead of single-file. Most blockchains process transactions in one long queue; AEVOR detects which transactions actually conflict, runs those in order, and everything else in parallel. Throughput grows with the hardware available rather than hitting a fixed ceiling.
 
@@ -49,9 +51,9 @@ Blockchains promised a world where value and agreements could move as freely as 
 
 4. **One chain, many languages** — developers can write applications in Move, Rust, or other languages, all compiling to a single common format the network executes. Teams build in the language they already know.
 
-Underlying all of this is a working, extensively tested software foundation. The core of the system — agreement, parallel execution, state storage, and cryptography — is implemented in Rust across roughly two dozen components and validated by more than seventeen hundred automated tests, including end-to-end tests that run a live node and drive transactions through the complete pipeline. AEVOR is engineered as production software, not a paper design.
+Underlying all of this is a working, extensively tested software foundation. The core of the system — agreement, parallel execution, state storage, and cryptography — is implemented in Rust across roughly two dozen components and validated by more than 2,400 automated tests, including end-to-end tests that run a live node and drive transactions through the complete pipeline. AEVOR is engineered as production software, not a paper design.
 
-**For investors, the thesis is simple.** The blockchain market has repeatedly shown that whoever delivers *scalability without sacrificing security or decentralization* captures enormous value. AEVOR's approach — hardware-backed mathematical finality, genuine parallel execution, and built-in privacy — targets exactly the capabilities that today's leading chains cannot offer simultaneously. This document explains how it works, what is built, and what remains on the path to mainnet.
+**For investors, the thesis is simple.** The blockchain market has repeatedly shown that whoever delivers *scalability without sacrificing security or decentralization* captures enormous value. AEVOR's approach — hardware-backed proof, genuine parallel execution, and built-in privacy — targets these together. It has not been compared with other chains yet. This document explains how it works, what is built, and what remains on the path to mainnet.
 
 Section 13 is deliberately candid about that path. AEVOR today is a robust, well-tested core with a comprehensive surrounding architecture that is being progressively connected and hardened for public networks. We believe honesty about status is itself a competitive advantage in a field crowded with overpromises.
 
@@ -105,6 +107,16 @@ In the second, the count happens inside a tamper-evident machine that produces a
 
 The name says it precisely: rather than proving *who* did the work (as in Proof of Work) or *how much stake* backs it (as in Proof of Stake), AEVOR proves the work was **uncorrupted**.
 
+**Why it adds up.** Validators run the same accepted software on the same state, each in a sealed environment. Think of identical sealed laboratories: to trust an experiment you check the seal, you do not repeat it. Within one type of TEE even the fingerprint of the software is the same; between types, Intel and AMD for example, only the results have to be.
+
+| | What makes a result trustworthy | What hardware is for | What it costs |
+|---|---|---|---|
+| Proof of Work (Bitcoin) | Computing effort that would have to be repeated | Solving puzzles | Energy for work that has no other use |
+| Proof of Stake (Ethereum, Sui) | Validators with enough locked money agree | Running the software | Every result waits for enough signatures, and the work is done by all |
+| **Proof of Uncorruption (AEVOR)** | A proof signed by hardware, which anyone can check | Proving the result, and speed | Trust in the maker of the chip and in the accepted code |
+
+In that sense it is a featherweight Proof of Work: hardware proves work in both, but here the proven work is the useful work itself, and checking it is light.
+
 ### 3.2 Why this matters
 
 Two consequences follow, and they are the heart of AEVOR's value:
@@ -112,6 +124,8 @@ Two consequences follow, and they are the heart of AEVOR's value:
 **Finality is fast and strong.** Because correctness is established by verifying an attestation rather than by accumulating votes over many blocks, a transaction can reach mathematical finality quickly. There is no need to wait for a long series of confirmations to drive the probability of reversal down — the attestation either verifies or it does not.
 
 **Security scales differently.** In a purely vote-based system, more security means more validators voting on everything, which slows the system down — security and speed are in direct tension. Under PoU, verifying a hardware attestation is cheap and does not grow with the number of participants in the same punishing way. This is what lets AEVOR pursue strong security and high throughput at the same time.
+
+**Hardware becomes the multiplier.** Nobody leads, nobody waits for the slowest, and nothing is voted on before it counts. A validator with more cores does more work and earns more; the network's capacity grows with every machine that joins, up to what one node can receive and store. Stake does not decide what is true. It is lost by whoever is proven wrong.
 
 ### 3.3 Security levels: how long an application waits
 
@@ -123,7 +137,9 @@ AEVOR describes how widely a transaction has been confirmed with **security leve
 
 PoU does not ask you to trust any single hardware vendor blindly. AEVOR verifies attestations against the published trust roots of each platform (for example, the platform's certified signing chain), supports multiple independent hardware families so that no one vendor is a single point of failure, and can require agreement *across* different platforms for the strongest assurance. The security argument rests on the combination of well-understood cryptography, published hardware roots of trust, and cross-platform corroboration — not on faith in one company.
 
-It is also worth being precise about the current state: wiring the execution path so that every transaction runs inside an enclave and produces an attestation the consensus layer verifies is the single most important item on AEVOR's engineering roadmap, described honestly in Section 13. The multi-platform attestation machinery is built and tested; connecting it end-to-end into the live execution path is the work that turns "Proof of Uncorruption" from architecture into a running guarantee.
+The check of a proof is mathematics, but it is not mathematics alone: it relies on the maker of the chip having built the sealed area well, and on the accepted code being right. Bitcoin does not need the word of a chip maker; AEVOR answers with several independent makers, minimum versions, a list of accepted code, and by running a random part of the work again on another platform (designed, not built).
+
+It is also worth being precise about the current state. Validators already accept each other's work by checking its evidence instead of repeating it. That evidence comes from AEVOR's software TEE so far, which proves nothing against the operator of its machine; no lane has run on real TEE hardware. And validators still agree on every height, which is not part of this design (Section 13.2c).
 
 ---
 
@@ -163,7 +179,7 @@ The advancing edge of the Macro-DAG — the current agreed-upon state — is cal
 
 The significance of the Dual-DAG is that it removes the fixed ceilings. There is no single execution lane, so adding processor cores adds real capacity. There is no single block producer, so adding validators adds production capacity. Finality is established by verifying attestations rather than by accumulating confirmations, so it does not slow down as the network grows.
 
-We are deliberately not quoting a specific transactions-per-second figure in this document. The honest reason is that meaningful throughput numbers must be measured on representative production hardware with multiple cores, and AEVOR's public performance benchmarking is part of the testnet phase (Section 13). What we can state with confidence is the *architectural* claim: AEVOR's design removes the three structural bottlenecks — sequential execution, single-leader block production, and multi-confirmation finality — that cap throughput in conventional chains. Performance grows with the resources committed rather than hitting a wall. Quantifying that growth precisely, on real hardware, is exactly what the next phase is for.
+We are deliberately not quoting a specific transactions-per-second figure in this document. The honest reason is that meaningful throughput numbers must be measured on representative production hardware with multiple cores, and AEVOR's public performance benchmarking is part of the testnet phase (Section 13). What we can state is the *architectural* claim, which is still to be measured: AEVOR's design removes the three structural bottlenecks — sequential execution, single-leader block production, and multi-confirmation finality — that cap throughput in conventional chains. Performance grows with the resources committed rather than hitting a wall. Quantifying that growth precisely, on real hardware, is exactly what the next phase is for.
 
 Several more specific architectural properties are already established by the repository's own reproducible benchmark suite, and are worth stating even without a headline number attached, because they shape *how* the system should be operated rather than merely *how fast* it is:
 
@@ -356,7 +372,7 @@ This structure aligns incentives with the behaviors the network actually needs: 
 
 Misbehavior is penalized through **graduated slashing** — penalties scaled to the severity of the offense rather than a single blunt punishment:
 
-- **Liveness faults** (being offline, missing duties) are treated as minor and, at the low end, may carry no stake slash at all — being briefly offline is a reliability issue, not an attack.
+- **Vanishing** means being off the list and earning nothing until the validator is back. The third time within 14 days, or staying away for more than a day, costs 1% of its own stake. The others go on without it.
 - **Invalid attestations** are treated as a moderate offense.
 - **Double-signing** (equivocating — the classic attack on agreement) is treated as a serious offense that carries a severe penalty.
 - The most serious violations lead to **tombstoning** — permanent removal — and the longest jailing periods.
@@ -366,6 +382,22 @@ Grading penalties this way avoids over-punishing honest operators for ordinary d
 ### 9.6 A note on token supply and distribution
 
 This document describes the *economic mechanisms* implemented in the protocol — gas, fees, rewards, and slashing — because those are concrete and verifiable in the code. Specific token-supply figures, emission schedules, and allocation details are governance and launch parameters that are set closer to network launch and are addressed in dedicated tokenomics material rather than fixed here. We prefer to state precisely what the protocol enforces and to be explicit about what remains a launch-time decision.
+
+---
+
+### 9.7 What this could mean for chip makers: a scenario
+
+Bitcoin's money for machines goes mostly to makers of chips that can only mine; Proof of Stake needs few machines. A network secured by TEEs would buy general processors with a security feature their makers already build, and since stronger machines are meant to earn more, its operators would have a reason to keep renewing them.
+
+How much that is depends entirely on what the network earns. **This is a scenario, not a forecast, and says nothing about how likely it is** (100,000 simulated runs each, `docs/review/models/chip_demand.py`):
+
+| If the network earned | Processors running | To processor makers each year |
+|---|---|---|
+| 3 to 6% a year on twice the value of Sui | about 17,000 | about $28 million |
+| A tenth of what Bitcoin's miners earn | about 120,000 | about $200 million |
+| Half of what Bitcoin's miners earn | about 600,000 (290,000 to 1.3 million) | about $1 billion ($640 million to $1.45 billion) |
+
+Sourced: Bitcoin's miners were projected to earn $17.2 billion in 2025 ([The Block](https://www.theblock.co/post/383997/2026-bitcoin-mining-outlook)); Sui was worth about $2.8 billion in December 2026 ([DefiLlama](https://defillama.com/chain/Sui)). Assumed: 15 to 35% of income spent on machines, $10,000 to $30,000 for a server used 3 to 5 years, 35 to 60% of its price for the processor.
 
 ---
 
@@ -405,6 +437,10 @@ Not every application wants the same network. A public consumer application and 
 - **Membership** — open and permissionless, or permissioned to admit only approved participants.
 - **Privacy baseline** — a minimum privacy level enforced for all objects in the subnet, so a confidentiality-sensitive deployment can guarantee that nothing falls below its required bar.
 
+**How a subnet decides is set when it is deployed** (designed; today its validators decide): one operator, several owners of whom a number is needed, its validators, or its members. What can never change is named at the start, so that everybody sees it before joining. An operator who cannot go on hands the subnet over or closes it with notice and a final signed state that everyone can keep.
+
+**The public network belongs to nobody** (designed). Everyone with stake can vote on settings and new code, those who delegate included. No vote can end the network, rewrite history, touch balances or objects, create coins, open private data, or block a person. New code takes effect after 14 days, long enough to withdraw one's stake first.
+
 This flexibility lets AEVOR serve both public, permissionless applications and private, enterprise or consortium deployments — on the same core technology, without forcing either to compromise. A bank consortium can run a permissioned, feeless, privacy-baselined subnet; a public application can run open and market-priced; and assets and logic can be designed to move between them.
 
 ---
@@ -414,7 +450,7 @@ This section is deliberately candid. In a field where whitepapers routinely desc
 
 ### 13.1 What is built and validated today
 
-AEVOR's foundation is implemented in Rust across roughly two dozen components and validated by a large automated test suite — over seventeen hundred unit tests plus end-to-end tests that stand up a live node and drive transactions through the complete pipeline over a real network connection. The following core is genuinely wired together and exercised by those end-to-end tests:
+AEVOR's foundation is implemented in Rust across roughly two dozen components and validated by a large automated test suite — more than 2,400 tests, among them end-to-end tests that stand up a live node and drive transactions through the complete pipeline over a real network connection. The following core is genuinely wired together and exercised by those end-to-end tests:
 
 - **The execution engine** — parallel execution with up-front conflict detection, where transactions that touch the same object run one after the other (the Micro-DAG model of Section 4), running real bytecode and committing results with no state left behind on failure.
 - **The Dual-DAG structures** — both the transaction-level Micro-DAG and the block-level Macro-DAG, including concurrent block production and deterministic branch resolution.
@@ -423,6 +459,10 @@ AEVOR's foundation is implemented in Rust across roughly two dozen components an
 - **The wallet** — key custody, address derivation, and transaction signing, including encrypted key storage and quantum-safe migration.
 - **The node** — the integration layer that assembles these into a runnable node with a real network server, health and lifecycle management, and configurable deployment modes.
 - **The application interface layer** — REST, gRPC, GraphQL, and WebSocket surfaces are genuinely wired end-to-end to the node, not scaffolding: sliding-window rate limiting applies to every route, and API-key checks exist but the server cannot register keys yet; the REST/gRPC/GraphQL bridge to the node runs over a real, pooled, reused TCP (or TLS, opt-in) connection rather than one connection per request; and REST, gRPC, and WebSocket each support real, opt-in TLS termination on their own listening sockets. Staking, delegation, and slashing are real transaction types that flow through this same interface, gossip, and consensus path — not a separate, node-local-only mechanism.
+
+- **A network that goes on without those who vanish** — absent validators leave the list, are punished, and come back by themselves. Tried with four real nodes on one machine: two stopped at once, the others went on; all four were killed at once, came back, and had forgotten nothing. One limit until lanes are independent: if more than half vanish at the same moment, the rest wait.
+- **Rules that stand on the chain** — accepted TEE code, and a subnet's fees, members and validators, change by transactions of its validators, with notice, and members can commit to the rules they joined under.
+- **History that does not fill the memory** — blocks, results and events lie in files of their own, stored in one unit with the state. In a storage test, memory stayed at about 165 MB at 5.3 million transactions, and any of them was found in some 20 microseconds. (That is looking up history, not the speed of processing.)
 
 This is not a mock-up. It is a working blockchain core with agreement, parallel execution, durable state, cryptography, and a real external interface operating end-to-end under test.
 
@@ -444,7 +484,7 @@ Transfers between accounts work on developer networks. The sender is debited the
 
 ### 13.2c Proof of Uncorruption on the network path
 
-A running multi-validator network does not yet work the way Section 3 describes. What is live: validators check each other's lanes by evidence and code measurement, the same way on every platform. A lane is checked by validators on its own TEE platform, whose signed certificate the others accept, so no validator has to understand another vendor's hardware. Machines without TEE hardware use AEVOR's software TEE, whose measurement is reported by the node itself and not proven. What is not: validators still move in step and agree on every round. Whoever is absent leaves the list, and the others go on. That voting is a temporary measure and not part of the design. It is to be replaced by independent lanes that name the lanes they depend on, with agreement needed only for what can happen once in the whole network, such as a new list of validators. This is the top engineering priority. Security levels tell applications how many validators have confirmed a transaction; they do not affect consensus.
+A running multi-validator network does not yet work the way Section 3 describes. What is live: validators check each other's lanes by evidence and code measurement, the same way on every platform. A lane is checked by validators on its own TEE platform, whose signed certificate the others accept, so no validator has to understand another vendor's hardware. Machines without TEE hardware use AEVOR's software TEE, whose measurement is reported by the node itself and not proven. What is not: validators still move in step and agree on every round. Whoever is absent leaves the list, and the others go on. That voting is not part of the design and never was: the whitepaper of June 2025 already had validators working side by side without a vote for each block. In July 2026 an AI model working on the code made all validators start from the same state, so that they had to wait for each other; in December another added the vote to repair the standstills this caused. It is to be replaced by independent lanes that name the lanes they depend on, with agreement needed only for what can happen once in the whole network, such as a new list of validators. This is the top engineering priority. Security levels tell applications how many validators have confirmed a transaction; they do not affect consensus.
 
 ### 13.3 The path to mainnet
 
@@ -453,7 +493,7 @@ The sequence that follows from the above is straightforward:
 1. **Close the hardware-attestation fidelity gap in the node's production path** — make Proof of Uncorruption a running guarantee everywhere, not only where genuine hardware evidence is already gathered.
 2. ~~Wire the Execution DAG's automatic population~~ — **closed**: confirmed wired into the node's production execution path (§4.6). Retained as a numbered step for continuity with prior editions of this document; no work remains here.
 3. **Stand up a multi-validator test network (devnet/testnet)** — exercise the full multi-validator consensus at real scale on independent hardware, and benchmark real throughput and finality on representative production hardware.
-4. **Bring Proof of Uncorruption finality onto the network path** (Section 13.2c), and extend transfers across shards.
+4. **End the voting on every height** (Section 13.2c): one home for every account and object, keys inside the TEE, independent lanes, checkpoints that wait for nobody.
 5. **Connect the remaining language front-ends**, wire full privacy, the complete network stack, and cross-chain bridges.
 6. **Public beta and mainnet** — potentially alongside a closed or pre-beta phase, hardening under real load.
 
@@ -469,7 +509,7 @@ The engineering approach behind AEVOR has been review-first and correctness-obse
 
 For fifteen years, blockchains have forced a choice: security or scale, transparency or privacy, one language or a bigger community. AEVOR is built on the conviction that these are engineering problems, not laws of physics — and that the right architecture can deliver what has been thought mutually exclusive.
 
-Proof of Uncorruption replaces "probably correct after enough confirmations" with mathematical evidence you can verify. The Dual-DAG replaces the single-file queue with genuine parallelism that grows with the hardware behind it. Mixed Privacy makes confidentiality a per-object choice, so the real economy — payroll, trading, treasuries, private agreements — can finally run on a public, verifiable network. And a common bytecode with many language front-ends invites the whole developer world rather than a fraction of it.
+Proof of Uncorruption replaces "probably correct after enough confirmations" with evidence from hardware that anyone can check. The Dual-DAG replaces the single-file queue with genuine parallelism that grows with the hardware behind it. Mixed Privacy makes confidentiality a per-object choice, so the real economy — payroll, trading, treasuries, private agreements — can finally run on a public, verifiable network. And a common bytecode with many language front-ends invites the whole developer world rather than a fraction of it.
 
 Beneath the vision is real, working, extensively-tested software, and an honest roadmap from a validated core to a complete mainnet. AEVOR is not a promise of what might be built. It is a substantial system already built, and a clear, disciplined plan to finish connecting it.
 
@@ -525,7 +565,7 @@ The next internet of value will need to be secure, fast, decentralized, private,
 
 **Post-quantum cryptography** — Cryptography designed to remain secure against future quantum computers.
 
-**Proof of Uncorruption (PoU)** — AEVOR's consensus approach: establishing correctness by verifying hardware attestations that computation was untampered, rather than by accumulating probabilistic confirmations.
+**Proof of Uncorruption (PoU)** — AEVOR's consensus: hardware signs which code ran, on which state, with which result; everybody checks that proof and nobody repeats the work or votes on it.
 
 **Slashing** — The penalty mechanism that reduces a misbehaving validator's stake, graded by the severity of the offense.
 
