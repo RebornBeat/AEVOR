@@ -131,7 +131,7 @@ fn ledgers(nodes: &[Node]) -> BTreeSet<Option<aevor_core::primitives::Hash256>> 
 fn there(node: &Node, height: u64) -> usize {
     let bytes = read_lock(&node.engine).decided_round(height);
     let decision = bytes.and_then(|bytes| bincode::deserialize::<Decision>(&bytes).ok());
-    decision.map_or(0, |d| d.checkpoint.round.iter().map(|(v, _)| *v).collect::<BTreeSet<_>>().len())
+    decision.map_or(0, |d| d.checkpoint.round.iter().map(|(v, _)| *v).filter(|v| *v != [0; 32]).collect::<BTreeSet<_>>().len())
 }
 
 #[test]
@@ -966,7 +966,10 @@ impl Cut {
             }
             std::thread::sleep(Duration::from_millis(1));
             let heights: Vec<_> = self.nodes.iter().map(|(d, e)| (read_lock(e).height(), d.open.len())).collect();
-            assert!(Instant::now() < until, "{what}: {heights:?}");
+            if Instant::now() >= until {
+                self.nodes.iter().for_each(|(d, e)| eprintln!("{}", d.describe(e)));
+                panic!("{what}: {heights:?}");
+            }
         }
     }
 
@@ -1130,7 +1133,10 @@ fn two_lanes_for_one_number_cost_stake_and_seat() {
             let e = read_lock(&n.engine);
             (e.height(), n.driver.open.len(), e.pending_count(), n.driver.lanes.len(), e.dropped_reasons(), e.slashing_history().slash_count_for(&aevor_core::primitives::Hash256(cheat)), e.seats().now.len())
         });
-        assert!(Instant::now() < until, "nobody punishes it: {:?}", dropped.collect::<Vec<_>>());
+        if Instant::now() >= until {
+            nodes.iter().for_each(|n| eprintln!("{}", n.driver.describe(&n.engine)));
+            panic!("nobody punishes it: {:?}", dropped.collect::<Vec<_>>());
+        }
     }
     for node in &nodes {
         let e = read_lock(&node.engine);
@@ -1182,4 +1188,19 @@ fn a_network_cut_at_random_never_disagrees_and_loses_nothing() {
         net.agree();
         assert!(paid > 3);
     }
+}
+
+/// Whoever applies a checkpoint must get the same as everybody else. Called for each one, in
+/// all tests; says what differs.
+pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
+    type Known = std::collections::HashMap<Hash, Vec<(String, String)>>;
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    let now = engine.everything_agreed_on();
+    let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = known.get_or_insert_with(Known::new).entry(id).or_insert_with(|| now.clone()).clone();
+    drop(known);
+    for (a, b) in before.iter().zip(&now) {
+        assert!(a == b, "one checkpoint, two results:\n{a:?}\n{b:?}");
+    }
+    assert_eq!(before.len(), now.len());
 }

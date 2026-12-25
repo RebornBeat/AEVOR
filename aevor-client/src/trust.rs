@@ -643,9 +643,8 @@ impl Trust {
         let Some((lane, proof)) = &answer.newer else { return Ok(base) };
         self.check_lane(lane, &answer.root, accepted)?;
         let (area, key) = item.key();
-        let starts_here = answer.proof.root_of_area() == Some(Hash256(lane.attestation.prior_root));
         let leads_there = proof.root_of_area() == Some(Hash256(lane.attestation.new_root));
-        if area != StateArea::Objects || proof.area != area || proof.key != key || !starts_here || !leads_there {
+        if area != StateArea::Objects || proof.area != area || proof.key != key || !leads_there {
             return Err(refused("the newer value does not follow from the lane"));
         }
         let value = proof.is_inclusion.then(|| proof.value.0.clone());
@@ -1173,7 +1172,7 @@ mod tests {
         assert!(with(accepted(code()), &[1, 2]));
         assert!(!with(accepted(code()), &[1]) && !with(accepted(code()), &[9]));
         assert!(!with(AcceptedCode { platforms: vec![TeePlatform::AmdSev], ..accepted(code()) }, &[1, 2]));
-        assert!(ask(answer(make(1, [5; 32], half(&after)), &[1, 2], b"new"), code()).is_err());
+        assert!(ask(answer(make(1, half(&before), [5; 32]), &[1, 2], b"new"), code()).is_err());
         let mut unnamed = answer(good.clone(), &[1, 2], b"new");
         unnamed.newer.as_mut().unwrap().0 = make(2, half(&before), half(&after));
         assert!(ask(unnamed, code()).is_err());

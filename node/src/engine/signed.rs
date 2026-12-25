@@ -30,8 +30,12 @@ pub struct Offer {
 
 /// What it takes to undo a checkpoint.
 pub(crate) struct Open {
-    start: super::ledger::Start,
+    pub(super) start: super::ledger::Start,
     before: Option<SignedState>,
+    /// What the store held of the settings before.
+    parts: HashMap<&'static str, Vec<u8>>,
+    /// If it changes the list of validators: the number and proof of that change.
+    handover: Option<(u64, Handover)>,
 }
 
 impl std::fmt::Debug for Open {
@@ -483,7 +487,9 @@ impl NodeEngine {
         let height = self.chain.height;
         // Named by the state of the height before last, so that they vote from their first
         // height on.
-        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + 2 && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
+        // One more where the change itself has to be final first.
+        let lead = 2 + u64::from(certified.is_some());
+        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + lead && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
         let planned = listed.map(|(from, list)| {
             self.chain.listed_from = from;
             for validator in &list {
@@ -668,19 +674,40 @@ impl NodeEngine {
         decision: &[u8],
         root: SignedRoot,
     ) -> NodeResult<LaneRoundOutcome> {
-        let before = self.signed.take();
+        let (before, parts, handovers) = (self.signed.take(), self.stored_parts.clone(), self.chain.handovers);
         let start = self.begin();
-        match self.commit_checkpoint(lanes, new_keys, round, decision, root) {
+        let done = self.commit_checkpoint(lanes, new_keys, round, decision, root);
+        match done.and_then(|outcome| self.write_layer(&start).map(|()| outcome)) {
             Ok(outcome) => {
-                self.open.push(Open { start, before });
+                let made = (self.chain.handovers > handovers).then(|| self.recall(&handover_record(handovers), true)).flatten();
+                let handover = made.and_then(|bytes| bincode::deserialize::<(u64, Handover)>(&bytes).ok()).map(|(_, h)| (handovers, h));
+                self.open.push(Open { start, before, parts, handover });
                 Ok(outcome)
             }
             Err(error) => {
                 self.take_back(start);
-                self.signed = before;
+                (self.signed, self.stored_parts) = (before, parts);
                 Err(error)
             }
         }
+    }
+
+    /// Make the oldest open checkpoint final. `decision` and the signatures are those known by
+    /// now, which may be more than when it was opened.
+    ///
+    /// # Errors
+    /// The disk refuses. It is still open then.
+    pub fn close_oldest(&mut self, decision: &[u8], signatures: &[([u8; 32], Vec<u8>)]) -> NodeResult<()> {
+        let states: Vec<&SignedState> = self.signed_states().collect();
+        let Some(open) = self.open.first() else { return Ok(()) };
+        let height = states[usize::from(open.before.is_some())].root.height;
+        let mut more = vec![(Self::round_purpose(height), decision.to_vec(), false)];
+        if let Some((number, handover)) = &open.handover {
+            let mut handover = handover.clone();
+            handover.answer.root.signatures = signatures.to_vec();
+            more.push((handover_record(*number), bincode::serialize(&(height, handover)).map_err(failed)?, true));
+        }
+        self.write_oldest(&more)
     }
 
     /// Undo the newest checkpoint that is not final. Lanes on top of it must have been taken
@@ -688,7 +715,7 @@ impl NodeEngine {
     pub fn undo_checkpoint(&mut self) -> bool {
         let Some(open) = self.open.pop() else { return false };
         self.take_back(open.start);
-        self.signed = open.before;
+        (self.signed, self.stored_parts) = (open.before, open.parts);
         self.know_the_list();
         true
     }

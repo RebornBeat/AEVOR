@@ -188,6 +188,9 @@ struct Held {
     /// Whether its evidence is accepted, by this node or by enough checkers.
     accepted: Option<bool>,
     since: Instant,
+    /// The state on which it did not fit: the newest block and how many lanes were on top. It
+    /// may fit another.
+    misfit: Option<(Hash, usize)>,
 }
 
 /// Runs one validator's side of the network, or that of a node that follows.
@@ -592,7 +595,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             write_lock(engine).report_two_lanes(&rival.lane, &lane);
         }
         self.heard.insert(producer);
-        self.lanes.insert(digest, Held { lane, accepted: None, since: Instant::now() });
+        self.lanes.insert(digest, Held { lane, accepted: None, since: Instant::now(), misfit: None });
     }
 
     fn enclave_is_known(&self, engine: &NodeEngine, validator: &Hash, key: &Hash) -> bool {
@@ -719,7 +722,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.made = Some(Instant::now());
         self.send(&Message::Lane(Box::new(lane.as_ref().clone())));
         // It is proven by its own evidence; its home goes on.
-        self.lanes.insert(lane.digest(), Held { lane, accepted: Some(true), since: Instant::now() });
+        self.lanes.insert(lane.digest(), Held { lane, accepted: Some(true), since: Instant::now(), misfit: None });
         Ok(())
     }
 
@@ -738,7 +741,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             // One that follows and has the same platform, or a network without platforms, can
             // check for itself.
             let alone = !member && e.declared_platform(&lane.producer()).is_none();
-            if mine || alone || self.weights.len() == 1 {
+            // Its own of before a split may come back from others.
+            let own = lane.producer() == me;
+            if mine || alone || own || self.weights.len() == 1 {
                 let holds = e.check_evidence(&lane.lane);
                 drop(e);
                 if let Err(error) = &holds {
@@ -747,7 +752,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 // A second lane for one number is not approved, but its evidence may hold. If the
                 // others take that one, it counts.
                 let holds = holds.is_ok();
-                if member {
+                if member && !own {
                     let (producer, number) = (lane.producer(), lane.head.number);
                     let (accepted, signature) = self.enclave.judge_lane(&producer, number, &digest, holds);
                     let enclave = self.enclave.lane_key();
@@ -781,6 +786,10 @@ impl<T: MessageTransport> LaneDriver<T> {
         let mut waiting: Vec<Arc<ChainLane>> = self.lanes.values().filter(|h| h.accepted == Some(true)).map(|h| h.lane.clone()).collect();
         waiting.sort_by_key(|lane| (lane.head.number, lane.producer()));
         let mut e = write_lock(engine);
+        let state = |e: &NodeEngine| (e.newest_block().0, e.lanes_ahead().len());
+        let now = state(&e);
+        waiting.retain(|lane| self.lanes.get(&lane.digest()).is_none_or(|held| held.misfit != Some(now)));
+        let mut misfits = Vec::new();
         let mut wanted = BTreeSet::new();
         loop {
             let before = waiting.len();
@@ -792,8 +801,8 @@ impl<T: MessageTransport> LaneDriver<T> {
                     true
                 }
                 Err(LaneTrouble::Wrong(error)) => {
-                    tracing::warn!(validator = %hex::encode(lane.producer()), %error, "a lane does not apply");
-                    self.lanes.entry(lane.digest()).and_modify(|held| held.accepted = Some(false));
+                    tracing::warn!(validator = %hex::encode(lane.producer()), %error, "a lane does not fit the present state");
+                    misfits.push(lane.digest());
                     false
                 }
             });
@@ -801,7 +810,11 @@ impl<T: MessageTransport> LaneDriver<T> {
                 break;
             }
         }
+        let now = state(&e);
         drop(e);
+        for digest in misfits {
+            self.lanes.entry(digest).and_modify(|held| held.misfit = Some(now));
+        }
         if self.ticks.is_multiple_of(REPEAT_TICKS) {
             let here = |producer: &Hash, number: u64| self.lanes.values().any(|h| h.lane.producer() == *producer && h.lane.head.number == number);
             for (producer, number) in wanted {
@@ -1012,7 +1025,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 if self.decision(&checkpoint).is_some() {
                     tracing::info!(height, "the others hold another checkpoint; changing to it");
                     self.back_to(engine, depth)?;
-                    return if self.take(engine, &checkpoint, false)? { Ok(Some(self.outcome(engine, &checkpoint))) } else { Ok(None) };
+                    return if self.take(engine, &checkpoint)? { Ok(Some(self.outcome(engine, &checkpoint))) } else { Ok(None) };
                 }
                 self.want_lanes_of(&checkpoint);
             }
@@ -1057,7 +1070,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         if !accepted && confirmed.is_none() || !self.right_about_the_one_before(&checkpoint) {
             return Ok(None);
         }
-        if self.take(engine, &checkpoint, false)? {
+        if self.take(engine, &checkpoint)? {
             return Ok(Some(self.outcome(engine, &checkpoint)));
         }
         if confirmed.is_some() {
@@ -1078,7 +1091,7 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     /// Apply a checkpoint on the present state, and put the other lanes back on top.
     /// `false`: it does not hold.
-    fn take(&mut self, engine: &RwLock<NodeEngine>, checkpoint: &Checkpoint, forever: bool) -> NodeResult<bool> {
+    fn take(&mut self, engine: &RwLock<NodeEngine>, checkpoint: &Checkpoint) -> NodeResult<bool> {
         let Some(mut decision) = self.decision(checkpoint) else { return Ok(false) };
         decision.lists.clone_from(&self.lists);
         let lanes: Vec<Arc<ChainLane>> = checkpoint.lanes().filter_map(|digest| self.lanes.get(digest)).map(|h| h.lane.clone()).collect();
@@ -1094,11 +1107,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         let bytes = bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?;
         let mut e = write_lock(engine);
         let ahead = e.back_to_checkpoint();
-        let applied = if forever {
-            e.commit_checkpoint(&lanes, &keys, &checkpoint.round, &bytes, root)
-        } else {
-            e.open_checkpoint(&lanes, &keys, &checkpoint.round, &bytes, root)
-        };
+        let applied = e.open_checkpoint(&lanes, &keys, &checkpoint.round, &bytes, root);
         let id = checkpoint.id();
         if let Err(error) = applied {
             tracing::warn!(height = checkpoint.height, %error, "a checkpoint does not apply");
@@ -1108,12 +1117,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             return Ok(false);
         }
         drop(e);
-        let taken = Taken { checkpoint: checkpoint.clone(), id, lists: self.lists.clone() };
-        if forever {
-            self.newest_final = Some(taken);
-        } else {
-            self.open.push(taken);
-        }
+        self.open.push(Taken { checkpoint: checkpoint.clone(), id, lists: self.lists.clone() });
+        #[cfg(test)]
+        tests::same_result(id, &read_lock(engine));
         self.begin_height(engine)?;
         let mut e = write_lock(engine);
         self.on_top(&mut e, ahead);
@@ -1172,18 +1178,17 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     /// Make the first `n` open checkpoints final: on disk, for good.
     fn settle(&mut self, engine: &RwLock<NodeEngine>, n: usize) -> NodeResult<()> {
-        let all = self.open.clone();
-        // Lanes go on top only at the end: one that does not fit in between is needed later.
-        let ahead = self.unwind(engine, 0)?;
-        for (place, taken) in all.iter().enumerate() {
-            if !self.take(engine, &taken.checkpoint, place < n)? {
-                if place < n {
-                    return Err(self.require_resync("a checkpoint that is final does not apply here"));
-                }
-                break;
-            }
+        for _ in 0..n {
+            let Some(mut decision) = self.decision(&self.open[0].checkpoint) else {
+                return Err(trouble("a lane of an open checkpoint is gone"));
+            };
+            decision.lists.clone_from(&self.open[0].lists);
+            let signatures: Vec<_> = decision.confirmations.iter().map(|c| (c.voter, c.signature.clone())).collect();
+            let bytes = bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?;
+            write_lock(engine).close_oldest(&bytes, &signatures)?;
+            self.newest_final = Some(self.open.remove(0));
         }
-        self.on_top(&mut write_lock(engine), ahead);
+        self.forget(engine);
         Ok(())
     }
 
@@ -1231,6 +1236,22 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.newest_final = Some(Taken { checkpoint: decision.checkpoint, id, lists: decision.lists });
     }
 
+    #[cfg(test)]
+    fn describe(&self, engine: &RwLock<NodeEngine>) -> String {
+        let lowest = self.present_height() - self.open.len() as u64;
+        let mut out = format!(
+            "at {} final below {lowest}, seen {}, asked {:?}, confirmed {:?}, locked {:?}, reason {:?}",
+            read_lock(engine).height(), self.seen_height, self.asked.map(|(h, _)| h), self.journal.confirmed.map(|(h, i)| (h, i[0])), self.journal.locked.map(|(h, i)| (h, i[0])), self.reason
+        );
+        for ((h, id), c) in self.checkpoints.range((lowest, [0; 32])..).take(14) {
+            let mine = self.open.iter().any(|taken| taken.id == *id);
+            let by = self.confirmations.get(&(*h, *id)).map_or(0, BTreeMap::len);
+            let lanes = c.lanes().map(|d| self.lanes.get(d).map(|l| l.accepted)).collect::<Vec<_>>();
+            out += &format!("\n   {h} {:3} on {:3} {} by {by} names {} worth {:?} lanes {lanes:?} bad {}", id[0], c.base.block[0], if mine { "OPEN" } else { "    " }, c.names_enough(), (self.worth(*h, id).0, self.worth(*h, id).1), self.bad.contains(id));
+        }
+        out
+    }
+
     fn require_resync(&mut self, why: &str) -> NodeError {
         self.halted = true;
         if let Some(dir) = &self.dir {
@@ -1250,9 +1271,11 @@ impl<T: MessageTransport> LaneDriver<T> {
         let new = self.asked.is_none_or(|(asked, when)| asked != height || when.elapsed() >= self.timing.step / 10);
         if behind && new {
             self.asked = Some((height, Instant::now()));
-            self.send(&Message::WantDecision(height));
-            if !self.open.is_empty() {
-                self.send(&Message::WantDecision(self.present(engine)));
+            // Of a long stretch some at a time.
+            let present = self.present(engine);
+            let from = if self.open.len() as u64 > WINDOW { u64::from(self.ticks / 8) * WINDOW / 2 % self.open.len() as u64 } else { 0 };
+            for wanted in (height..=present).filter(|h| *h == height || *h == present || (height + from..height + from + WINDOW).contains(h)) {
+                self.send(&Message::WantDecision(wanted));
             }
         }
     }

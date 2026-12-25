@@ -71,7 +71,12 @@ impl NodeEngine {
     pub(super) fn note_who_is_there(&mut self, there: &[[u8; 32]]) {
         let height = self.chain.height;
         let mut out = Vec::new();
+        // One that is noted already stays on the list until its removal is final.
+        let gone: std::collections::BTreeSet<[u8; 32]> = self.away().map(|seat| seat.key).collect();
         for seat in &self.chain.seats.now {
+            if gone.contains(&seat.key) {
+                continue;
+            }
             if there.contains(&seat.key) {
                 self.chain.missed.remove(&seat.key);
                 continue;
@@ -83,7 +88,7 @@ impl NodeEngine {
             }
         }
         // Somebody has to go on.
-        if out.len() < self.chain.seats.now.len() {
+        if out.len() + gone.len() < self.chain.seats.now.len() {
             for seat in out {
                 tracing::warn!(validator = %hex::encode(seat.key), height, "a validator has vanished; the others go on without it");
                 self.chain.missed.remove(&seat.key);

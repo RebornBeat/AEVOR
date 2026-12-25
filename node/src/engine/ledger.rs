@@ -115,7 +115,25 @@ impl Mark {
     }
 }
 
+impl Mark {
+    fn less(self, by: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] - by.0[i]))
+    }
+}
+
 impl Ledger {
+    /// Forget how to take back what was done before `mark`.
+    fn forget_until(&mut self, mark: Mark) {
+        self.balances.undo.drain(..mark.0[0]);
+        self.stakes.undo.drain(..mark.0[1]);
+        self.delegations.undo.drain(..mark.0[2]);
+        self.tx_nonces.undo.drain(..mark.0[3]);
+        self.unbonding.undo.drain(..mark.0[4]);
+        self.commitments.undo.drain(..mark.0[5]);
+        self.waiting.undo.drain(..mark.0[6]);
+        self.lent.undo.drain(..mark.0[7]);
+    }
+
     pub fn mark(&self) -> Mark {
         Mark([
             self.balances.undo.len(),
@@ -529,7 +547,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-9";
+const LAYOUT: &[u8] = b"accounts-10";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -597,8 +615,38 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
         let lanes = (!chain.lane_tips.is_empty()).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys)).unwrap_or_default());
         let _ = state.set(StateArea::Accounts, &setting_state_key("lanes"), lanes.as_deref());
+        // What a checkpoint says besides its lanes, and what later ones go by. If two nodes
+        // differed in it, they would decide differently one day; so it is in the root.
+        let follows = (
+            (&chain.missed, &chain.vanished, &chain.barred),
+            (chain.certified_run, chain.next_since, &chain.seats_before, chain.replaced_at, chain.choose_again, chain.listed_from),
+        );
+        let begun = chain.certified_run > 0 || !chain.lane_tips.is_empty() || !chain.missed.is_empty() || !chain.vanished.is_empty();
+        let follows = begun.then(|| aevor_crypto::hash::Blake3Hash::hash(&bincode::serialize(&follows).unwrap_or_default()).0 .0);
+        let _ = state.set(StateArea::Accounts, &setting_state_key("follows"), follows.as_ref().map(|hash| &hash[..]));
         let accepted = chain.accepted().to_state();
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
+    }
+
+    /// All that every node must have alike after a checkpoint, by name, for the tests.
+    #[cfg(test)]
+    pub(crate) fn everything_agreed_on(&self) -> Vec<(String, String)> {
+        let c = &self.chain;
+        let mut accounts: Vec<Address> = self.ledger.balances.keys().chain(self.ledger.stakes.keys()).chain(self.ledger.waiting.keys()).chain(self.ledger.lent.keys()).copied().collect();
+        accounts.sort_unstable_by_key(|a| a.0);
+        accounts.dedup();
+        let mut all = vec![
+            ("block".to_string(), format!("{:?}", self.block(c.height))),
+            ("height, fee, epoch".into(), format!("{:?}", (c.height, c.base_fee, c.blocks_per_epoch, c.certified_run, c.next_since, c.replaced_at, c.choose_again))),
+            ("seats".into(), format!("{:?} before {:?}", c.seats, c.seats_before)),
+            ("tips, keys".into(), format!("{:?} {:?}", c.lane_tips, c.lane_keys)),
+            ("presence".into(), format!("{:?} {:?} {:?}", c.missed, c.vanished, c.barred)),
+            ("offers, blocks".into(), format!("{:?} {:?}", c.offers, c.blocks)),
+        ];
+        all.extend(accounts.iter().map(|a| (format!("{a:?}"), format!("{:?}", self.ledger.record(a)))));
+        all.push(("objects".into(), format!("{:?}", self.object_root())));
+        all.push(("root".into(), format!("{:?}", self.state_root())));
+        all
     }
 
     /// Bring the state tree up to date with the accounts and settings.
@@ -689,12 +737,49 @@ impl NodeEngine {
         outcome
     }
 
+    /// Put accounts and settings of a checkpoint that can still be undone into its layer of the
+    /// store, so that it can be made final by itself later.
+    pub(super) fn write_layer(&mut self, start: &Start) -> NodeResult<()> {
+        self.update_tree();
+        for account in self.ledger.before(start.mark).into_keys() {
+            let record = self.ledger.record(&account);
+            let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
+            self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
+        }
+        self.write_parts()
+    }
+
+    /// Put the oldest open checkpoint on disk; those on top of it, and lanes, stay as they are.
+    pub(super) fn write_oldest(&mut self, more: &[(Vec<u8>, Vec<u8>, bool)]) -> NodeResult<()> {
+        self.executor.commit_oldest(more).map_err(storage_failed)?;
+        self.open.remove(0);
+        self.units -= 1;
+        let (done, events) = match (self.open.first(), &self.ahead) {
+            (Some(open), _) => (open.start.mark, open.start.events),
+            (None, Some(ahead)) => (ahead.start.mark, ahead.start.events),
+            (None, None) => (self.ledger.mark(), self.waiting_events.len()),
+        };
+        self.ledger.forget_until(done);
+        let later = self.waiting_events.split_off(events);
+        self.send_waiting_events();
+        self.waiting_events = later;
+        for start in self.open.iter_mut().map(|open| &mut open.start).chain(self.ahead.as_mut().map(|ahead| &mut ahead.start)) {
+            start.mark = start.mark.less(done);
+            start.events -= events;
+        }
+        Ok(())
+    }
+
     /// Hand changed accounts and settings to the store. The notes for taking them
     /// back stay until they are on disk.
     fn write_changes(&mut self) -> NodeResult<()> {
         for (account, bytes) in self.update_tree() {
             self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
         }
+        self.write_parts()
+    }
+
+    fn write_parts(&mut self) -> NodeResult<()> {
         let new_folder = self.stored_parts.is_empty();
         for (name, bytes) in self.chain.parts() {
             if self.stored_parts.get(name) != Some(&bytes) {

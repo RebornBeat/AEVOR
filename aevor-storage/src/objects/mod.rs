@@ -252,7 +252,26 @@ impl ObjectStore {
 
     /// Up to `most` stored objects of `owner`, by id, after `after`.
     pub fn owned_by(&self, owner: &Address, after: Option<ObjectId>, most: usize) -> Vec<ObjectId> {
-        self.owners.as_ref().map(|owners| owners.of(owner, after, most)).unwrap_or_default()
+        let Some(owners) = &self.owners else { return Vec::new() };
+        // What is written in units under way is not in the index yet.
+        let tag = StorageKey::domain_tag(OBJECT_DOMAIN);
+        let mut newer: std::collections::BTreeMap<[u8; 32], bool> = std::collections::BTreeMap::new();
+        for (key, value) in self.units.iter().flat_map(|unit| unit.iter()).filter(|(key, _)| key.starts_with(&tag)) {
+            let read = |value: &aevor_core::storage::StorageValue| ObjectRecord::from_state(&value.0);
+            let (record, theirs) = match value {
+                Some(value) => (read(value), read(value).and_then(|record| record.owner_now()) == Some(*owner)),
+                None => (self.backend.get(&StorageKey(key.clone())).ok().flatten().as_ref().and_then(read), false),
+            };
+            if let Some(record) = record {
+                newer.insert(record.metadata.id.as_hash().0, theirs);
+            }
+        }
+        let after_it = |id: &[u8; 32]| after.is_none_or(|after| *id > after.as_hash().0);
+        let stored = owners.of(owner, after, most.saturating_add(newer.len()));
+        let mut all: std::collections::BTreeSet<[u8; 32]> =
+            stored.iter().map(|id| id.as_hash().0).filter(|id| !newer.contains_key(id)).collect();
+        all.extend(newer.iter().filter(|(id, theirs)| **theirs && after_it(id)).map(|(id, _)| *id));
+        all.into_iter().take(most).map(|id| ObjectId(aevor_core::primitives::Hash256(id))).collect()
     }
 
     /// Remember something that is written once, such as the result of a transaction.
@@ -311,28 +330,53 @@ impl ObjectStore {
             outer.extend(changes);
             return Ok(());
         }
+        self.write_down(changes).map_err(|(changes, error)| {
+            self.units.push(changes);
+            error
+        })
+    }
+
+    /// Write the outermost unit to the backend while those within it stay under way.
+    /// `more` is history that belongs to it as well.
+    ///
+    /// # Errors
+    /// As [`Self::commit`].
+    pub fn commit_oldest(&mut self, more: &[(Vec<u8>, Vec<u8>, bool)]) -> StorageResult<()> {
+        if self.units.is_empty() {
+            return Ok(());
+        }
+        let mut changes = self.units.remove(0);
+        for (purpose, data, permanent) in more {
+            let domain = if *permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
+            changes.insert(StorageKey::in_domain(domain, purpose).0, Some(aevor_core::storage::StorageValue::from_bytes(data.clone())));
+        }
+        self.write_down(changes).map_err(|(changes, error)| {
+            self.units.insert(0, changes);
+            error
+        })
+    }
+
+    fn write_down(&mut self, changes: Changes) -> Result<(), (Changes, StorageError)> {
         // Only here do owners change, so there is never anything to take back.
         let moved = match self.moved_objects(&changes) {
             Ok(moved) => moved,
-            Err(error) => {
-                self.units.push(changes);
-                return Err(error);
-            }
+            Err(error) => return Err((changes, error)),
         };
         let before = self.history.mark();
         if let Err(error) = self.write_together(&changes) {
             if let (Some(before), true) = (before, self.history.mark() != before) {
-                self.history.cut_back(before)?;
+                if let Err(worse) = self.history.cut_back(before) {
+                    return Err((changes, worse));
+                }
             }
-            self.units.push(changes);
-            return Err(error);
+            return Err((changes, error));
         }
         if let Some(owners) = &mut self.owners {
             for (id, before, now) in moved {
                 owners.change(id, before, now);
             }
         }
-        self.backend.flush()
+        self.backend.flush().map_err(|error| (Changes::new(), error))
     }
 
     /// History first, then the state with the mark of how far it goes. Whenever the machine
@@ -736,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn who_owns_what_follows_only_what_is_stored() {
+    fn who_owns_what_follows_units_under_way_and_forgets_those_taken_back() {
         let mut store = ObjectStore::new(Box::new(crate::backend::MemoryBackend::new()));
         let (id, who) = (|n: u8| ObjectId(Hash256([n; 32])), |n: u8| Address([n; 32]));
         store.put(&ObjectRecord::new(id(1), who(1), vec![1])).unwrap();
@@ -748,7 +792,7 @@ mod tests {
         store.begin();
         store.put(&handed_over).unwrap();
         store.delete(&id(2)).unwrap();
-        assert_eq!(store.owned_by(&who(1), None, 9), [id(1), id(2)], "not before it is stored");
+        assert_eq!((store.owned_by(&who(1), None, 9), store.owned_by(&who(2), None, 9)), (vec![], vec![id(1)]));
         store.take_back();
         assert_eq!(store.owned_by(&who(1), None, 9), [id(1), id(2)]);
         store.put(&handed_over).unwrap();
@@ -756,5 +800,31 @@ mod tests {
         let deleted = store.get(&id(2)).unwrap().unwrap().changed(|r| r.metadata.deleted = true);
         store.put(&deleted).unwrap();
         assert_eq!((store.owned_by(&who(1), None, 9), store.owned_by(&who(2), None, 9)), (vec![], vec![id(1)]));
+    }
+
+    /// Checkpoints lie on top of each other. The oldest goes to disk while the others stay
+    /// open and can still be taken back.
+    #[test]
+    fn the_oldest_unit_goes_to_disk_by_itself() {
+        let folder = std::env::temp_dir().join(format!("aevor-oldest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let id = |n: u8| ObjectId(Hash256([n; 32]));
+        let of = |n: u8, data: u8| ObjectRecord::new(id(n), Address([1; 32]), vec![data]);
+        let data = |store: &ObjectStore, n: u8| store.get(&id(n)).unwrap().map(|record| record.data[0]);
+        let mut store = on_disk(&folder);
+        store.begin();
+        store.put(&of(1, 1)).unwrap();
+        store.begin();
+        store.put(&of(1, 2)).unwrap();
+        store.put(&of(2, 2)).unwrap();
+        store.commit_oldest(&[(b"first".to_vec(), vec![9], true)]).unwrap();
+        assert_eq!((data(&store, 1), data(&store, 2)), (Some(2), Some(2)), "the newer one still shows");
+        store.take_back();
+        assert_eq!((data(&store, 1), data(&store, 2)), (Some(1), None));
+        drop(store);
+        let store = on_disk(&folder);
+        assert_eq!((data(&store, 1), data(&store, 2)), (Some(1), None));
+        assert_eq!(store.get_history(b"first", true).unwrap(), Some(vec![9]));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
