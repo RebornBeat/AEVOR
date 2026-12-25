@@ -12,6 +12,7 @@ mod secure;
 pub use secure::SecureTransport;
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +39,9 @@ pub trait MessageTransport {
     fn broadcast(&self, message: NetworkMessage);
     /// Take all messages received since the last drain.
     fn drain_inbound(&self) -> Vec<NetworkMessage>;
+    /// From now on talk to the holders of `trusted` keys, and dial `addresses`,
+    /// besides those the operator has configured.
+    fn set_peers(&self, trusted: &[[u8; 32]], addresses: &[SocketAddr]);
 }
 
 type Inbox = Arc<Mutex<VecDeque<NetworkMessage>>>;
@@ -99,6 +103,9 @@ impl MessageTransport for LocalEndpoint {
         let mut queue = self.own_inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         queue.drain(..).collect()
     }
+
+    /// Everybody is connected.
+    fn set_peers(&self, _trusted: &[[u8; 32]], _addresses: &[SocketAddr]) {}
 }
 
 /// Largest message a peer may send.
@@ -226,6 +233,10 @@ impl<T: MessageTransport + ?Sized> MessageTransport for Box<T> {
     fn drain_inbound(&self) -> Vec<NetworkMessage> {
         (**self).drain_inbound()
     }
+
+    fn set_peers(&self, trusted: &[[u8; 32]], addresses: &[SocketAddr]) {
+        (**self).set_peers(trusted, addresses);
+    }
 }
 
 impl MessageTransport for TcpTransport {
@@ -248,6 +259,9 @@ impl MessageTransport for TcpTransport {
         let mut queue = self.inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         queue.drain(..).collect()
     }
+
+    /// The addresses given at the start are final.
+    fn set_peers(&self, _trusted: &[[u8; 32]], _addresses: &[SocketAddr]) {}
 }
 
 #[cfg(test)]

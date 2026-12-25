@@ -45,6 +45,14 @@ impl TeePlatform {
         }
     }
 
+    /// The platform called `name`, such as `amd-sev`, in any case.
+    #[must_use]
+    pub fn by_name(name: &str) -> Option<Self> {
+        [Self::IntelSgx, Self::AmdSev, Self::ArmTrustZone, Self::RiscvKeystone, Self::AwsNitro, Self::Simulation]
+            .into_iter()
+            .find(|platform| platform.name().eq_ignore_ascii_case(name))
+    }
+
     /// Returns `true` if this is an open-source / open-hardware TEE.
     pub fn is_open_hardware(&self) -> bool {
         matches!(self, Self::RiscvKeystone)

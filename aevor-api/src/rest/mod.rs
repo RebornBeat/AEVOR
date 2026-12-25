@@ -17,19 +17,20 @@
 //! not construct, sign, or alter a transaction at any point. The signature the
 //! node ultimately checks is the caller's, not a re-signature by the API.
 //!
-//! # Why queries still verify
+//! # Answers are checked
 //!
-//! [`RestBridge::query_object`] does not merely relay the node's answer: it
-//! runs the returned proof through [`MerkleVerifier`] before returning
-//! anything, exactly as [`Client::get_object`](aevor_client::exec::Client::get_object)
-//! does for a keyed client. A malicious or buggy node cannot get a forged
-//! object value past this layer to a caller.
+//! Unless told to trust its node ([`Reading::Fast`]), [`RestBridge`] checks every
+//! object, balance, block and transaction result against the state the validators
+//! have signed and the evidence of the lanes since ([`aevor_client::trust`]).
+//! `proven` says that this holds. `checkpoint` says, as further information,
+//! whether a checkpoint covers it already; nothing has to wait for that.
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
 use aevor_client::exec::NodeConnection;
 use aevor_client::transport::TcpNodeConnection;
+use aevor_client::trust::{ProvenOutcome, Reader, Reading, SharedReader};
 use aevor_client::{ClientError, ClientResult};
 use aevor_core::primitives::{Hash256, ObjectId};
 use aevor_core::transaction::SignedTransaction;
@@ -55,6 +56,8 @@ pub struct RestConfig {
     /// gRPC, or GraphQL (all three share this one bridge) the moment an
     /// operator enabled it.
     pub node_tls_fingerprint: Option<[u8; 32]>,
+    /// Whether the node's answers are checked.
+    pub reading: Reading,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct JsonResponse<T: Serialize> { pub data: T, pub success: bool }
@@ -88,6 +91,9 @@ pub struct QueryReply {
     pub value: Option<Vec<u8>>,
     /// The rest of what is known about it.
     pub about: Option<ObjectAbout>,
+    /// Whether the validators have signed this; else it is the node's word.
+    #[serde(default)]
+    pub proven: bool,
 }
 
 /// What is known about an object besides its data.
@@ -125,6 +131,9 @@ impl From<&aevor_storage::objects::ObjectMetadata> for ObjectAbout {
 pub struct BalanceReply {
     /// Nano-denominated balance — zero if the address was never funded.
     pub nano: u128,
+    /// As in [`QueryReply`].
+    #[serde(default)]
+    pub proven: bool,
 }
 
 /// The body of a `GET /transaction/{hash}` response (Subject 2, §17.197).
@@ -138,14 +147,22 @@ pub struct TransactionStatusReply {
     /// The sender's note, by name. Values that are not text are in hex.
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
+    /// As in [`QueryReply`].
+    #[serde(default)]
+    pub proven: bool,
+    /// Whether a checkpoint covers it. Nothing has to wait for that.
+    #[serde(default)]
+    pub checkpoint: bool,
 }
 
-fn status_reply(outcome: Option<&aevor_core::transaction::TransactionOutcome>) -> TransactionStatusReply {
-    let note = outcome.map(aevor_client::exec::readable_note).unwrap_or_default();
+fn status_reply(found: Option<&ProvenOutcome>, checked: bool) -> TransactionStatusReply {
+    let outcome = found.map(|found| &found.outcome);
     TransactionStatusReply {
         included_at_height: outcome.map(|o| o.height),
         succeeded: outcome.map(|o| o.succeeded),
-        note,
+        note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
+        proven: checked && found.is_some(),
+        checkpoint: found.is_some_and(|found| found.checkpoint),
     }
 }
 
@@ -156,6 +173,10 @@ pub struct BlockReply {
     pub block_hash_hex: String,
     pub state_root_hex: String,
     pub transactions: Vec<BlockTransactionReply>,
+    /// Whether a checkpoint covers it; so from the next height on. Its transactions
+    /// can be proven one by one before.
+    #[serde(default)]
+    pub checkpoint: bool,
 }
 
 /// A transaction in a [`BlockReply`].
@@ -170,12 +191,12 @@ pub struct BlockTransactionReply {
 /// (§17.214/WU-26 `ea3`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TransactionEventsReply {
-    /// `(topic, data)` pairs this transaction genuinely emitted, if this
-    /// node has any on record. `None` carries the same caveat
-    /// `TransactionStatusReply::included_at_height` already does — it
-    /// does not distinguish "emitted nothing" from "this node has no
-    /// record of it at all."
+    /// `(topic, data)` pairs; `null` if there are none, or the transaction is not
+    /// known.
     pub events: Option<Vec<(u64, u64)>>,
+    /// As in [`QueryReply`].
+    #[serde(default)]
+    pub proven: bool,
 }
 
 /// The body of a `POST /tee/register` response (`z12`, §17.200).
@@ -209,6 +230,7 @@ pub struct TeeRegisterReply {
 pub struct RestBridge<C: NodeConnection> {
     connections: Vec<Mutex<C>>,
     next: std::sync::atomic::AtomicUsize,
+    reader: SharedReader,
 }
 
 /// Real connections held per bridge for the production TCP/TLS
@@ -240,6 +262,7 @@ impl RestBridge<TcpNodeConnection> {
         Self {
             connections: connections.into_iter().map(Mutex::new).collect(),
             next: std::sync::atomic::AtomicUsize::new(0),
+            reader: SharedReader::default(),
         }
     }
 }
@@ -255,7 +278,20 @@ impl<C: NodeConnection> RestBridge<C> {
         Self {
             connections: vec![Mutex::new(connection)],
             next: std::sync::atomic::AtomicUsize::new(0),
+            reader: SharedReader::default(),
         }
+    }
+
+    /// Choose whether the node's answers are checked; they are by default.
+    #[must_use]
+    pub fn reading(mut self, how: Reading) -> Self {
+        self.reader = SharedReader::new(how);
+        self
+    }
+
+    fn ask<R>(&self, question: impl FnOnce(&mut Reader, &C) -> ClientResult<R>) -> ClientResult<R> {
+        let conn = self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.reader.ask(&*conn, question)
     }
 
     /// Select the next connection in the pool, round-robin. `Relaxed` is
@@ -283,67 +319,38 @@ impl<C: NodeConnection> RestBridge<C> {
         })
     }
 
-    /// Query an object and **verify its Merkle proof** before returning data.
-    ///
-    /// A proof that fails verification is never handed to the caller — this
-    /// method returns an error rather than an unverified value.
+    /// The object `id`, checked unless this bridge is [`Reading::Fast`].
     ///
     /// # Errors
-    /// Returns [`ClientError::VerificationFailed`] if the proof does not
-    /// verify, or a transport error.
+    /// The node cannot be reached, or its answer does not hold.
     pub fn query_object(&self, id: ObjectId) -> ClientResult<QueryReply> {
-        let conn = self
-            .next_connection()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match conn.query_object(id)? {
-            Some(proof) => {
-                let object = aevor_client::exec::object_in(&proof, id)?;
-                Ok(QueryReply { about: Some((&object.metadata).into()), value: Some(object.data) })
-            }
-            None => Ok(QueryReply { value: None, about: None }),
-        }
+        let object = self.ask(|reader, node| reader.object(node, id))?;
+        let about = object.as_ref().map(|object| (&object.metadata).into());
+        Ok(QueryReply { about, value: object.map(|object| object.data), proven: self.reader.is_checked() })
     }
 
-    /// An account's current real balance (Subject 2, §17.196) — zero if
-    /// never funded. No Merkle proof involved (unlike `query_object`):
-    /// balance isn't stored as a gated object, so there's nothing to
-    /// verify beyond the connection itself succeeding.
+    /// The money an account can spend.
     ///
     /// # Errors
-    /// Returns a client error if the underlying transport fails.
+    /// As [`Self::query_object`].
     pub fn balance(&self, address: aevor_core::primitives::Address) -> ClientResult<aevor_core::primitives::Amount> {
-        let conn = self
-            .next_connection()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.balance(address)
+        self.ask(|reader, node| reader.balance(node, address))
     }
 
-    /// The height a transaction was genuinely included at, if this node
-    /// has seen it (Subject 2, §17.197) — `None` otherwise.
+    /// What became of a transaction, with its events.
     ///
     /// # Errors
-    /// Returns a client error if the underlying transport fails.
-    pub fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
-        let conn = self
-            .next_connection()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.transaction_status(hash)
+    /// As [`Self::query_object`].
+    pub fn outcome(&self, hash: Hash256) -> ClientResult<Option<ProvenOutcome>> {
+        self.ask(|reader, node| reader.outcome(node, hash))
     }
 
-    /// Real `(topic, data)` events a transaction genuinely emitted, if
-    /// this node has any on record (§17.214/WU-26 `ea3`).
+    /// What the block at `height` contains, and whether a checkpoint covers it.
     ///
     /// # Errors
-    /// Returns a client error if the underlying transport fails.
-    pub fn events_for_transaction(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
-        let conn = self
-            .next_connection()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        conn.events_for_transaction(hash)
+    /// As [`Self::query_object`].
+    pub fn block(&self, height: u64) -> ClientResult<Option<(aevor_client::transport::BlockSummary, bool)>> {
+        self.ask(|reader, node| reader.block_so_far(node, height))
     }
 
     /// Register a real, signature-verified TEE service provider capability
@@ -428,40 +435,24 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking balance task panicked: {e}") })?
     }
 
-    /// What the block at `height` contains.
+    /// Async wrapper around [`Self::block`].
     ///
     /// # Errors
-    /// The node cannot be reached.
-    pub async fn block_async(self: std::sync::Arc<Self>, height: u64) -> ClientResult<Option<aevor_client::transport::BlockSummary>> {
-        tokio::task::spawn_blocking(move || {
-            self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner).block(height)
-        })
-        .await
-        .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking block query task panicked: {e}") })?
+    /// As [`Self::block`].
+    pub async fn block_async(self: std::sync::Arc<Self>, height: u64) -> ClientResult<Option<(aevor_client::transport::BlockSummary, bool)>> {
+        tokio::task::spawn_blocking(move || self.block(height))
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking block query task panicked: {e}") })?
     }
 
-    /// Async wrapper around [`Self::transaction_status`] — see
-    /// [`Self::submit_async`]'s doc for why this exists.
+    /// Async wrapper around [`Self::outcome`].
     ///
     /// # Errors
-    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
-    /// panics, or whatever [`Self::transaction_status`] returns.
-    pub async fn transaction_status_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
-        tokio::task::spawn_blocking(move || self.transaction_status(hash))
+    /// As [`Self::outcome`].
+    pub async fn outcome_async(self: std::sync::Arc<Self>, hash: Hash256) -> ClientResult<Option<ProvenOutcome>> {
+        tokio::task::spawn_blocking(move || self.outcome(hash))
             .await
-            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction status task panicked: {e}") })?
-    }
-
-    /// Async wrapper around [`Self::events_for_transaction`] — see
-    /// [`Self::submit_async`]'s doc for why this exists.
-    ///
-    /// # Errors
-    /// Returns [`ClientError::InvalidResponse`] if the blocking task itself
-    /// panics, or whatever [`Self::events_for_transaction`] returns.
-    pub async fn events_for_transaction_async(self: std::sync::Arc<Self>, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
-        tokio::task::spawn_blocking(move || self.events_for_transaction(hash))
-            .await
-            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction events task panicked: {e}") })?
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction query task panicked: {e}") })?
     }
 
     /// Async wrapper around [`Self::register_tee_provider`] — see
@@ -512,15 +503,16 @@ pub struct RestServer {
 /// `.expect` here is a real, loud failure if that ever changes, not a
 /// silent fallback to plaintext, which would be the wrong failure mode for
 /// a caller who explicitly asked for TLS.
-pub(crate) fn bridge_for(node_tls_fingerprint: Option<[u8; 32]>, node_addr: SocketAddr) -> RestBridge<TcpNodeConnection> {
-    match node_tls_fingerprint {
+pub(crate) fn bridge_for(node_tls_fingerprint: Option<[u8; 32]>, node_addr: SocketAddr, reading: Reading) -> RestBridge<TcpNodeConnection> {
+    let bridge = match node_tls_fingerprint {
         Some(fingerprint) => {
             let tls_config = aevor_client::tls::pinned_client_config(fingerprint)
                 .expect("pinned_client_config is currently infallible; see its own doc");
             RestBridge::over_tls(node_addr, &tls_config)
         }
         None => RestBridge::over_tcp(node_addr),
-    }
+    };
+    bridge.reading(reading)
 }
 
 impl RestServer {
@@ -533,7 +525,7 @@ impl RestServer {
     /// [`Self::router`]'s `/network/:id/*` routes.
     pub fn new(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr, config.reading)),
             config,
             middleware,
             multi_network: std::sync::Arc::new(router),
@@ -545,7 +537,7 @@ impl RestServer {
     #[must_use]
     pub fn with_node_addr(config: RestConfig, node_addr: SocketAddr) -> Self {
         Self {
-            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr, config.reading)),
             config,
             middleware: crate::middleware::MiddlewareStack::default(),
             multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
@@ -557,7 +549,7 @@ impl RestServer {
     #[must_use]
     pub fn with_middleware(config: RestConfig, node_addr: SocketAddr, middleware: crate::middleware::MiddlewareStack) -> Self {
         Self {
-            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr, config.reading)),
             config,
             middleware,
             multi_network: std::sync::Arc::new(crate::network_routing::MultiNetworkApi::default()),
@@ -570,7 +562,7 @@ impl RestServer {
     #[must_use]
     pub fn with_multi_network(config: RestConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr)),
+            bridge: std::sync::Arc::new(bridge_for(config.node_tls_fingerprint, node_addr, config.reading)),
             config,
             middleware: crate::middleware::MiddlewareStack::default(),
             multi_network: std::sync::Arc::new(router),
@@ -927,8 +919,9 @@ async fn handle_balance<C: NodeConnection + Send + Sync + 'static>(
             .into_response();
     };
     let address = aevor_core::primitives::Address(bytes);
+    let proven = bridge.reader.is_checked();
     match bridge.balance_async(address).await {
-        Ok(amount) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: BalanceReply { nano: amount.0 }, success: true })).into_response(),
+        Ok(amount) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: BalanceReply { nano: amount.0, proven }, success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -939,8 +932,9 @@ async fn handle_block<C: NodeConnection + Send + Sync + 'static>(
     axum::extract::Path(height): axum::extract::Path<u64>,
 ) -> axum::response::Response {
     match bridge.block_async(height).await {
-        Ok(Some(b)) => {
+        Ok(Some((b, checkpoint))) => {
             let data = BlockReply {
+                checkpoint,
                 height: b.height,
                 block_hash_hex: hex::encode(b.block_hash.0),
                 state_root_hex: hex::encode(b.state_root.0),
@@ -979,8 +973,9 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
             .into_response();
     };
     let hash = Hash256(bytes);
-    match bridge.transaction_status_async(hash).await {
-        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref()), success: true })).into_response(),
+    let checked = bridge.reader.is_checked();
+    match bridge.outcome_async(hash).await {
+        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref(), checked), success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1003,8 +998,14 @@ async fn handle_transaction_events<C: NodeConnection + Send + Sync + 'static>(
             .into_response();
     };
     let hash = Hash256(bytes);
-    match bridge.events_for_transaction_async(hash).await {
-        Ok(events) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: TransactionEventsReply { events }, success: true })).into_response(),
+    let checked = bridge.reader.is_checked();
+    match bridge.outcome_async(hash).await {
+        Ok(found) => {
+            let proven = checked && found.is_some();
+            let events = found.map(|found| found.events).filter(|events| !events.is_empty());
+            let data = TransactionEventsReply { events, proven };
+            (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data, success: true })).into_response()
+        }
         Err(e) => error_response(&e),
     }
 }
@@ -1135,7 +1136,7 @@ mod tests {
     // SocketAddr is already in scope via `use super::*` (module-level import).
 
     fn rest_config() -> RestConfig {
-        RestConfig { listen_addr: "127.0.0.1:8080".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None }
+        RestConfig { listen_addr: "127.0.0.1:8080".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast }
     }
 
     // ===== serve() — real server-side TLS termination =====
@@ -1170,7 +1171,7 @@ mod tests {
     async fn serve_still_works_normally_when_neither_tls_field_is_set() {
         // Port 0 (OS-assigned) avoids flaking against other tests binding a
         // fixed port in parallel.
-        let config = RestConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
+        let config = RestConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast };
         let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1231,7 +1232,7 @@ mod tests {
 
         let port = 20_000 + (std::process::id() % 10_000) as u16;
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None, reading: Reading::Fast };
         let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -1289,7 +1290,7 @@ mod tests {
 
         let port = 23_000 + (std::process::id() % 10_000) as u16;
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let config = RestConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None, reading: Reading::Fast };
         let server = RestServer::with_node_addr(config, "127.0.0.1:1".parse().unwrap());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -1349,7 +1350,7 @@ mod tests {
     use http_body_util::BodyExt; // .collect()
 
     fn router_over(conn: FakeConnection) -> axum::Router {
-        let bridge = std::sync::Arc::new(RestBridge::new(conn));
+        let bridge = std::sync::Arc::new(RestBridge::new(conn).reading(Reading::Fast));
         axum::Router::new()
             .route("/tx", axum::routing::post(handle_submit))
             .route("/object/:id", axum::routing::get(handle_query))
@@ -1366,7 +1367,7 @@ mod tests {
     /// this is what actually proves auth/rate-limiting are wired in, not just
     /// that the underlying types work in isolation.
     fn router_over_gated(conn: FakeConnection, mw: crate::middleware::MiddlewareStack) -> axum::Router {
-        let bridge = std::sync::Arc::new(RestBridge::new(conn));
+        let bridge = std::sync::Arc::new(RestBridge::new(conn).reading(Reading::Fast));
         let tx_route = axum::Router::new()
             .route("/tx", axum::routing::post(handle_submit))
             .route_layer(axum::middleware::from_fn_with_state(crate::auth::PermissionScope::Write, require_scope))
@@ -1618,7 +1619,7 @@ mod tests {
         let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let node_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let server = RestServer::new(
-            RestConfig { listen_addr: addr, tls_cert: None, tls_key: None, node_tls_fingerprint: None },
+            RestConfig { listen_addr: addr, tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast },
             node_addr,
             crate::middleware::MiddlewareStack::default(),
             crate::network_routing::MultiNetworkApi::default(),
@@ -2014,7 +2015,7 @@ mod tests {
 
     #[test]
     fn submit_forwards_an_already_signed_transaction_unmodified() {
-        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let bridge = RestBridge::new(FakeConnection { verifying: true }).reading(Reading::Fast);
         let tx = signed_tx();
         let reply = bridge.submit(&tx).expect("submit");
         assert!(reply.admitted);
@@ -2023,7 +2024,7 @@ mod tests {
 
     #[test]
     fn query_object_returns_the_verified_value() {
-        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let bridge = RestBridge::new(FakeConnection { verifying: true }).reading(Reading::Fast);
         let reply = bridge.query_object(object_id(1)).expect("query");
         assert_eq!(reply.value, Some(b"hello".to_vec()));
         let about = reply.about.unwrap();
@@ -2031,6 +2032,16 @@ mod tests {
         // An honest proof for another object is no answer.
         assert!(aevor_client::exec::object_in(&FakeConnection { verifying: true }.query_object(object_id(1)).unwrap().unwrap(), object_id(2)).is_err());
 
+    }
+
+    #[test]
+    fn a_node_that_offers_no_proof_is_not_believed() {
+        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        assert!(bridge.query_object(object_id(1)).is_err());
+        assert!(bridge.balance(aevor_core::primitives::Address([1; 32])).is_err());
+        assert!(bridge.outcome(Hash256([1; 32])).is_err());
+        assert!(bridge.block(1).is_err());
+        assert!(!RestBridge::new(FakeConnection { verifying: true }).reading(Reading::Fast).query_object(object_id(1)).unwrap().proven);
     }
 
     #[test]
@@ -2081,7 +2092,7 @@ mod tests {
                 })
             }
         }
-        let bridge = RestBridge::new(Empty);
+        let bridge = RestBridge::new(Empty).reading(Reading::Fast);
         let reply = bridge.query_object(object_id(1)).expect("query");
         assert_eq!(reply.value, None);
     }
@@ -2096,7 +2107,7 @@ mod tests {
         // RestBridge or SubmitRequest) restated here as a value-level check:
         // the hash the bridge reports back is exactly the caller's tx hash,
         // proving no transaction was rebuilt or re-signed in between.
-        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let bridge = RestBridge::new(FakeConnection { verifying: true }).reading(Reading::Fast);
         let mut tx = signed_tx();
         tx.transaction.hash = Hash256([0x77; 32]);
         let reply = bridge.submit(&tx).expect("submit");
@@ -2107,7 +2118,7 @@ mod tests {
     fn a_forged_proof_is_never_returned_to_the_caller() {
         // The property this bridge exists to enforce: a node returning a
         // garbage/forged proof must not result in a value reaching the caller.
-        let bridge = RestBridge::new(FakeConnection { verifying: false });
+        let bridge = RestBridge::new(FakeConnection { verifying: false }).reading(Reading::Fast);
         let result = bridge.query_object(object_id(1));
         assert!(
             result.is_err(),
@@ -2168,7 +2179,7 @@ mod tests {
                 })
             }
         }
-        let bridge = RestBridge::new(NonInclusion);
+        let bridge = RestBridge::new(NonInclusion).reading(Reading::Fast);
         let result = bridge.query_object(object_id(1));
         assert!(result.is_err(), "is_inclusion=false must never surface a value");
     }
@@ -2178,7 +2189,7 @@ mod tests {
         // The Mutex exists because submit_transaction takes &mut self while an
         // HTTP framework serves many callers at once; a poisoned lock from one
         // panicking caller must not brick the bridge for everyone else.
-        let bridge = RestBridge::new(FakeConnection { verifying: true });
+        let bridge = RestBridge::new(FakeConnection { verifying: true }).reading(Reading::Fast);
         for i in 0..5u8 {
             let mut tx = signed_tx();
             tx.transaction.hash = Hash256([i; 32]);
@@ -2345,7 +2356,7 @@ mod tests {
 
     #[tokio::test] // deliberately the single-threaded default, not multi_thread
     async fn submit_async_does_not_stall_a_single_threaded_runtime() {
-        let bridge = std::sync::Arc::new(RestBridge::new(SlowConnection));
+        let bridge = std::sync::Arc::new(RestBridge::new(SlowConnection).reading(Reading::Fast));
         let ticks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let ticks_clone = ticks.clone();
         // A concurrent task that ticks every 20ms — on a single-threaded

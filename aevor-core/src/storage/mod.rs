@@ -204,9 +204,21 @@ impl MerkleProof {
     /// known from elsewhere: see [`Self::verify_against`].
     #[must_use]
     pub fn verify(&self) -> bool {
-        let Ok(key) = <[u8; 32]>::try_from(self.key.0.as_slice()) else { return false };
+        let Some(half) = self.root_of_area() else { return false };
+        let root = match self.area {
+            StateArea::Objects => state_root_hash(&half, &self.other_area),
+            StateArea::Accounts => state_root_hash(&self.other_area, &half),
+        };
+        root == self.root.0
+    }
+
+    /// The root of its half of the state this proof leads to; `None` if it does not
+    /// hold together. A lane signs the root of the objects half.
+    #[must_use]
+    pub fn root_of_area(&self) -> Option<Hash256> {
+        let key = <[u8; 32]>::try_from(self.key.0.as_slice()).ok()?;
         if self.siblings.len() > 256 {
-            return false;
+            return None;
         }
         let bottom = match (self.is_inclusion, self.instead) {
             (true, None) => state_leaf_hash(&key, &state_value_hash(&self.value.0)),
@@ -216,24 +228,19 @@ impl MerkleProof {
             (false, Some((other, value))) if self.value.0.is_empty() => {
                 let same_way = (0..self.siblings.len()).all(|d| key_bit(&key, d) == key_bit(&other.0, d));
                 if other.0 == key || !same_way {
-                    return false;
+                    return None;
                 }
                 state_leaf_hash(&other.0, &value)
             }
-            _ => return false,
+            _ => return None,
         };
-        let half = self.siblings.iter().rev().enumerate().rev().fold(bottom, |below, (depth, sibling)| {
+        Some(self.siblings.iter().rev().enumerate().rev().fold(bottom, |below, (depth, sibling)| {
             if key_bit(&key, depth) {
                 state_branch_hash(sibling, &below)
             } else {
                 state_branch_hash(&below, sibling)
             }
-        });
-        let root = match self.area {
-            StateArea::Objects => state_root_hash(&half, &self.other_area),
-            StateArea::Accounts => state_root_hash(&self.other_area, &half),
-        };
-        root == self.root.0
+        }))
     }
 
     /// Whether this proves what `key` holds under `trusted_root`: `value`, or
@@ -434,6 +441,22 @@ impl StorageCommitment {
 // ============================================================
 // TESTS
 // ============================================================
+
+/// An account as it is stored and as the state root covers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountRecord {
+    /// Spendable money.
+    pub balance: crate::primitives::Amount,
+    /// Bonded stake.
+    pub stake: crate::primitives::Amount,
+    /// The part of the stake that backs other validators, by validator. The rest
+    /// is the account's own.
+    pub delegated: Vec<(crate::primitives::Address, crate::primitives::Amount)>,
+    /// The highest nonce used.
+    pub nonce: Option<u64>,
+    /// Stake on its way back: amount and the height at which it is free.
+    pub unbonding: Vec<(crate::primitives::Amount, u64)>,
+}
 
 #[cfg(test)]
 mod tests {

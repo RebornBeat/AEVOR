@@ -67,10 +67,8 @@ pub struct Query<C: NodeConnection + Send + Sync + 'static>(std::marker::Phantom
 
 #[Object]
 impl<C: NodeConnection + Send + Sync + 'static> Query<C> {
-    /// Query an object by its 64-character hex id. The returned value's
-    /// Merkle proof is verified before this resolver returns — the same
-    /// guarantee the REST `GET /object/:id` route makes, via the same
-    /// [`RestBridge::query_object_async`].
+    /// Query an object by its 64-character hex id, checked in the same way as the
+    /// REST `GET /object/:id` route.
     async fn object(&self, ctx: &Context<'_>, id: String) -> async_graphql::Result<ObjectResult> {
         let bridge = ctx.data::<Arc<RestBridge<C>>>()?.clone();
         let bytes = crate::rest::hex_decode_32(&id)
@@ -267,7 +265,7 @@ mod tests {
     }
 
     fn schema_over(verifying: bool) -> AevorSchema<FakeConnection> {
-        let bridge = Arc::new(RestBridge::new(FakeConnection { verifying }));
+        let bridge = Arc::new(RestBridge::new(FakeConnection { verifying }).reading(aevor_client::trust::Reading::Fast));
         build_schema_over(bridge)
     }
 

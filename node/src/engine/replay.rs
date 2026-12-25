@@ -10,7 +10,7 @@
 use aevor_client::transport::{BlockSummary, BlockTransaction};
 use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
-use aevor_core::transaction::{SignedTransaction, TransactionType};
+use aevor_core::transaction::SignedTransaction;
 
 use super::{LaneBlock, LaneRoundOutcome, NodeEngine, StateDelta};
 use crate::{NodeError, NodeResult};
@@ -20,6 +20,7 @@ use crate::{NodeError, NodeResult};
 pub struct LaneEffects {
     included: Vec<(Hash256, Address)>,
     new_validators: Vec<Address>,
+    offers: Vec<(Address, super::signed::Offer)>,
     slashed: Vec<SlashingRecord>,
     punished: Vec<([u8; 32], [u8; 32])>,
     /// Fees the producing validator earns.
@@ -70,6 +71,7 @@ impl NodeEngine {
     /// Execution failures.
     pub fn build_lane(&mut self, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<VerifiedLane> {
         let registry = self.chain.validator_registry.clone();
+        let offers = self.chain.offers.clone();
         let recorded = self.chain.slashing_history.records().len();
         let rewarded = self.chain.validator_reward.0;
         let punished = self.chain.punished.clone();
@@ -88,6 +90,13 @@ impl NodeEngine {
                     .map(|tx| (tx.transaction.hash, tx.sender()))
                     .collect(),
                 new_validators: engine.chain.validator_registry.difference(&registry).copied().collect(),
+                offers: engine
+                    .chain
+                    .offers
+                    .iter()
+                    .filter(|(account, offer)| offers.get(account) != Some(offer))
+                    .map(|(account, offer)| (*account, offer.clone()))
+                    .collect(),
                 slashed: engine.chain.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
                 reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
                 punished: engine.chain.punished.difference(&punished).copied().collect(),
@@ -126,9 +135,7 @@ impl NodeEngine {
         if txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
             return Err(mismatch("the lane carries another network's transaction"));
         }
-        let changes_registries = txs.all.iter().any(|tx| {
-            matches!(tx.transaction.tx_type, TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash)
-        });
+        let changes_registries = txs.all.iter().any(super::signed::changes_registries);
         let attested = self.accept_attested(lane, txs)?;
         if !self.execute_again && !changes_registries {
             return Ok(attested);
@@ -212,7 +219,8 @@ impl NodeEngine {
         Ok(VerifiedLane { lane: lane.clone(), txs, effects })
     }
 
-    /// Commit a decided round of verified lanes.
+    /// Commit verified lanes nobody has voted on. A decided round is committed with
+    /// its signatures by [`Self::commit_signed_round`], so that clients can check it.
     ///
     /// # Errors
     /// As [`Self::apply_decided_round`].
@@ -220,63 +228,66 @@ impl NodeEngine {
         self.as_one(|engine| engine.commit_round_within(lanes))
     }
 
-    fn commit_round_within(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
+    pub(super) fn commit_round_within(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
         let mut outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = lanes.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
         self.advance_by_fees(fees);
+        let mut ordered: Vec<_> = lanes.into_iter().collect();
+        ordered.sort_by_key(|v| v.lane.lane_id);
+        let me = self.attestation_key.public_key_bytes();
+        let mut punished = false;
+        for VerifiedLane { lane, effects, .. } in &mut ordered {
+            if lane.producer.0 == me {
+                self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
+            }
+            self.chain.validator_registry.extend(std::mem::take(&mut effects.new_validators));
+            std::mem::take(&mut effects.offers).into_iter().for_each(|(account, offer)| self.offer(account, offer));
+            for record in std::mem::take(&mut effects.slashed) {
+                self.bar(&record);
+                punished = true;
+                self.chain.slashing_history.record(record);
+            }
+            self.chain.punished.extend(std::mem::take(&mut effects.punished));
+        }
+        self.close_height(punished);
         outcome.state_root = self.root_now();
         self.certified_lanes.clear();
         self.position = None;
-        let me = self.attestation_key.public_key_bytes();
-        let mut ordered: Vec<_> = lanes.iter().collect();
-        ordered.sort_by_key(|v| v.lane.lane_id);
         let mut transactions = Vec::new();
-        let mut block = aevor_crypto::hash::Blake3Hasher::new();
-        block.update(&self.chain.height.to_le_bytes());
-        // Each block names the one before, so the newest stands for all of them.
-        block.update(&self.block_hash_at_height(self.chain.height.saturating_sub(1)).map_or([0; 32], |h| h.0));
-        block.update(&outcome.state_root.0 .0);
-        for lane in ordered {
-            for hash in &lane.txs.included {
-                block.update(&hash.0);
-            }
+        for lane in &ordered {
             let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().map(|tx| (tx.transaction.hash, tx.sender())).collect();
+            let notes = Self::notes_on(&lane.txs.all);
+            let mut events = std::collections::HashMap::<Hash256, Vec<(u64, u64)>>::new();
+            for (tx, topic, data) in &lane.txs.events {
+                events.entry(*tx).or_default().push((*topic, *data));
+            }
             for (list, succeeded) in [(&lane.txs.included, true), (&lane.txs.failed, false)] {
                 transactions.extend(list.iter().filter_map(|h| {
-                    senders.get(h).map(|s| BlockTransaction { hash: *h, sender: *s, succeeded })
+                    let note = notes.get(h).map(Vec::as_slice).unwrap_or_default();
+                    let details = BlockTransaction::details_of(note, events.get(h).map(Vec::as_slice).unwrap_or_default());
+                    senders.get(h).map(|s| BlockTransaction { hash: *h, sender: *s, succeeded, details })
                 }));
             }
             self.persist_emitted_events(&lane.txs.events);
-            let notes = Self::notes_on(&lane.txs.all);
             self.record_outcomes(lane.txs.included.iter().copied(), &notes, true);
             self.record_outcomes(lane.txs.failed.iter().copied(), &notes, false);
         }
-        let block_hash = block.finalize().0;
-        self.persist_block_hash(self.chain.height, block_hash);
-        let summary = BlockSummary { height: self.chain.height, block_hash, state_root: outcome.state_root.0, transactions };
+        // Each block names the one before, so the newest stands for all of them.
+        let previous = self.block_hash_at_height(self.chain.height.saturating_sub(1)).unwrap_or(Hash256::ZERO);
+        let mut summary = BlockSummary {
+            height: self.chain.height,
+            block_hash: Hash256::ZERO,
+            previous,
+            state_root: outcome.state_root.0,
+            transactions,
+        };
+        summary.block_hash = summary.computed_hash();
+        self.persist_block_hash(self.chain.height, summary.block_hash);
         self.write_record(&Self::block_purpose(self.chain.height), &summary);
-        for (producer, effects) in lanes.into_iter().map(|v| (v.lane.producer, v.effects)) {
-            if producer.0 == me && effects.reward > 0 {
-                self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
-                self.keep();
-            }
-            self.publish_tx_confirmed(&effects.included);
-            if !effects.new_validators.is_empty() {
-                self.chain.validator_registry.extend(effects.new_validators);
-                self.keep();
-            }
-            if !effects.slashed.is_empty() {
-                for record in effects.slashed {
-                    self.chain.slashing_history.record(record);
-                }
-                self.keep();
-            }
-            if !effects.punished.is_empty() {
-                self.chain.punished.extend(effects.punished);
-                self.keep();
-            }
+        for lane in &ordered {
+            self.publish_tx_confirmed(&lane.effects.included);
         }
         Ok(outcome)
     }

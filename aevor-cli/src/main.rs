@@ -55,6 +55,17 @@ struct Cli {
     #[arg(long, value_name = "HEX", global = true)]
     node_fingerprint: Option<String>,
 
+    /// The network's published fingerprint (64 hex characters; `aevor status node`
+    /// shows it). Without it, the first node asked is believed once about which
+    /// network this is, and that is kept beside the settings file.
+    #[arg(long, value_name = "HEX", global = true, conflicts_with = "trust_node")]
+    network_fingerprint: Option<String>,
+
+    /// Take the node's answers as they are instead of checking each against what the
+    /// validators have signed. Faster, and about one height newer.
+    #[arg(long, global = true)]
+    trust_node: bool,
+
     /// Network to operate on (mainnet, testnet, devnet, or subnet ID).
     #[arg(short, long, value_name = "NETWORK", global = true)]
     network: Option<String>,
@@ -237,6 +248,13 @@ fn build_context(cli: &Cli) -> CliResult<CliContext> {
     let mut target = NetworkContext::new(&network, &endpoint)?;
     target.node_fingerprint =
         cli.node_fingerprint.as_deref().map(|hex| aevor_cli::parse_hex32("--node-fingerprint", hex)).transpose()?;
+    let network = cli.network_fingerprint.as_deref().map(|hex| aevor_cli::parse_hex32("--network-fingerprint", hex));
+    target.reading = if cli.trust_node {
+        aevor_client::trust::Reading::Fast
+    } else {
+        aevor_client::trust::Reading::Checked { network: network.transpose()?.map(aevor_core::primitives::Hash256) }
+    };
+    target.known = config_path.parent().map(|folder| folder.join("networks"));
     CliContext::new(target, config_path, cli.no_confirm)
 }
 

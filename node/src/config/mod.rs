@@ -1,8 +1,9 @@
 //! Node configuration.
 use serde::{Deserialize, Serialize};
 
-/// The validator set that applies from a height on. Every node must be given
-/// the same changes before that height is reached.
+/// The validator set that applies from a height on, for networks whose validators
+/// need no stake (`enterprise`). Every node must be given the same changes before
+/// that height is reached. Elsewhere validators join and leave on the chain.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ValidatorChange {
     /// The first height the set applies to.
@@ -159,11 +160,12 @@ pub struct NodeConfig {
     /// file. Must be identical on every node of a network.
     #[serde(default)]
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
-    /// Scheduled validator set changes, `[[validator_changes]]`.
+    /// See [`ValidatorChange`]; `[[validator_changes]]`.
     #[serde(default)]
     pub validator_changes: Vec<ValidatorChange>,
-    /// Keys of non-validating full nodes, `ed25519:<public key>`. They receive
-    /// and replay every round but have no vote.
+    /// Keys of full nodes this node serves, `ed25519:<public key>`. They receive and
+    /// replay every round but have no vote. Validators, and those who have registered
+    /// to be one, need not be listed.
     #[serde(default)]
     pub followers: Vec<String>,
     /// See [`TeePolicy`].

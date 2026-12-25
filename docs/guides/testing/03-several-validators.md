@@ -34,13 +34,13 @@ amount_nano = 100000000000
   it at the same moment; an idle network keeps advancing).
 - Compare `aevor status balance <address>` for every validator **on every node**: the numbers must match.
   Matching `state_root` values alone prove nothing about balances.
-- Each node shows only itself as `Full`/`Active` in `aevor validator list`. That is a known limitation.
+- `aevor validator list` must show every validator as `Full`/`Active`, on every node.
 
 ## Validators going offline
 
-Rounds need **more than two thirds** of the validators: with 4 you can lose 1, with 7 you can lose 2.
-This comes from a temporary voting step that is to be removed (checklist P-3).
-With 2 or 3 validators all of them are needed. A returning node catches up by itself.
+Rounds need validators with **more than two thirds** of the stake. With equal stake: with 4 you can lose 1, with 7
+you can lose 2, and with 2 or 3 all of them are needed. This comes from a temporary voting step that is to be removed
+(checklist P-3). A returning node catches up by itself.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
 
@@ -50,9 +50,11 @@ may need sending again.
 
 ## Adding or removing a validator
 
-Agree on a height comfortably in the future (`status node` shows the current one). Everyone, including a
-newcomer, adds the same block to the **end** of their config, lists the newcomer in `peers`, and restarts
-one at a time:
+Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
+[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). On devnet it votes after at most 100 blocks.
+
+Only networks without a least stake (`enterprise`) set their validators in the config. Everyone adds the same block to
+the **end** of it and restarts one at a time, before that height:
 
 ```toml
 [[validator_changes]]
@@ -60,13 +62,11 @@ from_height = 5000                      # the first height the new set applies t
 validators = ["ed25519:<key 1>", "ed25519:<key 2>", "ed25519:<key 3>", "ed25519:<key 5>"]   # the whole set
 ```
 
-A newcomer first catches up, then starts contributing at that height. A removed node keeps following.
-Keep earlier blocks in the file and add new ones after them. A node without the change stops making
-progress at that height.
+Keep earlier blocks in the file and add new ones after them. A node without the change stops at that height.
 
 ## Declaring TEE platforms
 
-A validator key, also in `validator_changes`, may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
+A validator key in `genesis_validators` may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
 `arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way. Lanes
 from that validator are then refused unless they carry evidence from that platform.
 
@@ -105,14 +105,14 @@ include the output of `aevor tee attest`.
 
 ## Full nodes (no vote)
 
-Someone who wants their own copy of the chain without validating creates a key, and everyone adds its
-public key to a `followers` line (above any `[[...]]` blocks) and its address to `peers`, then restarts:
+Someone who wants their own copy of the chain without validating creates a key and gives its public key to one or
+more validators. They add it to a `followers` line (above any `[[...]]` blocks) and its address to `peers`, then restart:
 
 ```toml
 followers = ["ed25519:<full node public key>"]
 ```
 
-The full node uses the same genesis lists and lists the validators as its `peers`. It answers `status`
+The full node uses the same genesis lists and lists those validators as its `peers`. It answers `status`
 queries; send transactions to a validator.
 
 ## Known limits

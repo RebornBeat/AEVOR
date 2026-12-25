@@ -165,8 +165,10 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☑ **R-09 CLI stubs.** `config`, `node start|status`, `network status`, `status *`, `tee
   detect|status|attest` work. ☐ Unimplemented and hidden: `governance` (no on-chain governance exists),
   `network subnet-create|bridge|peers`; `node stop|restart|upgrade` and `tee configure` say why not.
-- ◐ **R-10 Validator set.** Changed by `validator_changes` in every node's config, and full nodes by
-  `followers`. ☐ No on-chain registration transaction; RPC `register` stays node-local.
+- ☑ **R-10 Validator set.** It is part of the state. Joining is a transaction, leaving is unstaking, both count from the
+  next epoch on (`29` §1.8). `validator_changes` remains only for networks without a least stake, where anyone could
+  otherwise join for nothing. The staking requests that changed only one node are refused by nodes in rounds, and the
+  command line no longer uses them.
 - ☑ **R-11 Value transfer.** `TransactionType::Transfer` and `aevor transfer`. The faucet was a stub that served
   nothing; it now sends transfers (tested against a solo node).
 - ☐ **R-12 No accelerator backend.** `node/src/compute` defines the seam only; a GPU is detected as
@@ -313,7 +315,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   | `validator_set` | A draw by weight | Goes: P-5. ☐ **Carry over:** a jailed or removed validator has weight 0 and can never be drawn |
   | `pou` | Admission of evidence | Goes: §1.7. ☐ **Carry over:** each validator counts once, and every refusal states its reason; ☐ refusing debug enclaves on every platform (R-82). The lowest security version and permitted platforms are already checked on the live path |
   | `timing`, `byzantine`, `economics`, `attestation` | Types, or functions the live code has elsewhere | Go |
-- ☐ **R-75 Jail time is counted in blocks.** A "14 epochs, about 2 weeks" jail ends 14 blocks later (`engine/mod.rs`, `release_epoch: self.height + jail_epochs`). Not reachable today, because the one
+- ☑ (2026-12-25, with R-133) **R-75 Jail time is counted in blocks.** A "14 epochs, about 2 weeks" jail ends 14 blocks later (`engine/mod.rs`, `release_epoch: self.height + jail_epochs`). Not reachable today, because the one
   offence that jails without a permanent ban has no accepted proof. Fix it with the slashing rules in P-3.
 - ☐ **R-76 What the other `node` and `aevor-consensus` tests do not prove** (`end_to_end.rs`, both API suites, `orchestrator`, `server`, all small modules, `aevor-consensus`; each read). In `end_to_end.rs` no test
   uses `run_continuous`: they use `process_block`, `apply_attested_batch`, `apply_lane_round`, the old `run_round` or the old sharded calls. Check nothing: `lane_cannot_be_attributed…` loops over an empty list;
@@ -347,8 +349,8 @@ A second pass found three faults in the new text itself, also corrected: checker
   `aevor-consensus::pou`, `aevor-execution/src/enclave`, `aevor-security`, `node/src/tee.rs`), and tests require a fake SGX report to pass; five `generate_report` functions; `verify_cross_platform` wants equal measurements, which differ by design.
   No users: `isolation`, `anti_snooping`, `acceleration`, most of `multi_tee`, `TeeBackend`, the second Nitro registry and others. `TeeRuntime::execute` only calls the closure, though the comment says it runs inside an enclave. Delete the imitations
   so nobody can mistake them for evidence.
-- ☐ **R-86 The set of trusted peers is fixed when the node starts** (`SecureTransport::bind`, called once in `orchestrator`). A validator that joins by staking is refused by all running nodes, and one that left or was removed stays trusted, until each restarts.
-  Peers come only from the config file. Update both from the checkpointed validator set (P-3d).
+- ☑ **R-86 The set of trusted peers is fixed when the node starts** (`SecureTransport::bind`, called once in `orchestrator`). A validator that joins by staking is refused by all running nodes, and one that left or was removed stays trusted, until each restarts.
+  Peers come only from the config file. Done 2026-12-24: both follow the state at every height; a connection to one who left is cut.
 - ☐ **R-87 The validator network does not scale and can be blocked.** At most 64 inbound connections: from the 66th validator on, some can never connect to a node that everyone dials, and strangers can hold the places for 5 s each
   without a key. All peers share one inbox of 1,024 messages of up to 32 MB, which can reach 32 GB, and one validator can push out everyone else's messages; the message does not say who sent it. Everyone sends everything to everyone, with one connection
   in each direction. Limit by validator after the handshake, one queue per validator bounded in bytes, a separate small limit for unauthenticated connections, and forwarding between peers.
@@ -424,11 +426,11 @@ A second pass found three faults in the new text itself, also corrected: checker
     - ☑ A contract without public functions ran its first function for **any** call, so `withdraw(5)` could have run something else. Changed: only when called without any arguments
     - ☑ Every function states how many words it returns. Kept: guide 10.30 fixes the size of every type
   - ☑ `verify` does not look inside object ids and addresses. There is no way to choose a function by its selector, so a contract with several public functions cannot be written.
-- ☐ **R-115 "Verified" in the client and the API proves nothing about the network** (`Client::get_object`, `RestBridge::query_object`). The proof is checked against the root it brings along itself, so a dishonest node can make up any value. "Not found", balances, blocks and transaction results come without proof.
+- ☑ **R-115 "Verified" in the client and the API proves nothing about the network** (`Client::get_object`, `RestBridge::query_object`). The proof is checked against the root it brings along itself, so a dishonest node can make up any value. "Not found", balances, blocks and transaction results come without proof.
   `rest`'s module text says a forged value cannot get past it. Check against a root signed by the validators. Approved 2026-12-24: do step 2 now (R-44, R-58, R-60, R-90, R-93, R-111), then the root goes into the vote that takes place at every height anyway (the vote of a height covers the root after the one before), by more than two thirds of the stake. No extra messages.
   **Measured 2026-12-24** (laptop, 4 threads, 1,000,000 entries in memory, half of the changes on 1% of them; the tree of `29` §4.1), milliseconds per height with one root each, and with one root for ten: 300 changes 0.9 and 0.4; 3,000 changes 5.0 and 2.4; 30,000 changes 26 and 11. Heights are at least 1 second apart.
   **Quantum-safe signature (P-29) about once a minute, not at every height:** 3,373 bytes instead of 64. Kept for all heights at one per second, the final votes of 100 validators would take about 7,300 GB a year, against 300 GB with Ed25519; `29` has no figure for this. Signatures need to be kept only for the newest root and where the validators change, because each root covers the ones before.
-  **When lanes are independent (steps 5 to 7)** there is no common height; the checkpoint takes its place: the next starts when the last is decided, at least 1 second apart (`29` says 10; the rules that count in checkpoints must then be restated in seconds). First R-57, because delegated stake counts twice today. Clients follow changes of the validators (from R-10, R-86) and check every answer; anything newer than the last checkpoint is shown as not yet proven. Tests of step 1 that concern these parts come first. Moves, partitions and lane keys join the checkpoint in steps 3 to 6.
+  **When lanes are independent (steps 5 to 7)** there is no common height; the checkpoint takes its place: the next starts when the last is decided, at least 1 second apart (`29` says 10; the rules that count in checkpoints must then be restated in seconds). First R-57, because delegated stake counts twice today. Clients follow changes of the validators (from R-10, R-86) and check every answer; anything newer than the last checkpoint is shown as not yet proven. Tests of step 1 that concern these parts come first. Moves, partitions and lane keys join the checkpoint in steps 3 to 6. **Done 2026-12-24** as in `29` §1.8, with the fast mode the owner asked for. ☐ The quantum-safe signature stays with P-29 in step 6.
 - ☑ **R-116 The command line can lose keys silently.** Reviewed 2026-12-23 before the work, and corrected: no part of `29` covers it.
   - ☑ `keys generate` and `import` overwrite an existing key file without asking. This destroys a key for good.
   - ☑ `keys import --seed` puts the secret into the process list.
@@ -484,13 +486,19 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
 - ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26. ☑ The node refuses both requests until then; all code stays (2026-12-24). ☐ To be reviewed with the owner: build it right after step 8 instead of in step 13 (it needs enclave keys, step 4, and payments, step 8).
 - ☐ **P-19 Privacy** (`29` §6). Refused today, except Public.
-  - ☐ **Before anything here: the owner confirms or changes the parts of `29` §6 marked +, and how keys are kept**
+  - ☑ (2026-12-25: left to the model, all taken; private balances after O-13) **Before anything here: the owner confirms or changes the parts of `29` §6 marked +, and how keys are kept**
   - ☐ Step 8b: Private, Protected (per part), hybrid contracts; Confidential with its contents protected
   - ☐ Step 8b: readers of a result are only those who may read everything that went into it; release by the owner or by a rule fixed beforehand
   - ☐ Step 8b: private transactions stay encrypted after running; private balances with commitment and range proof; prices by level
   - ☐ Step 8b: lowest level per subnet works again
   - ☐ Step 13: disguised use, secret-shared objects (sums and joint approval first), computing defined by applications
   - ☐ Tests: a contract cannot copy a private object into its author's; nothing private in lanes, logs, API or errors, searched for in clear text; a mixed transaction gives the same result in any timing; a lost home's objects can be read again; every level is refused on a machine that cannot keep it
+- ☑ **R-130 Unstaked money was free at once.** Found 2026-12-24 while building R-10. The configured waiting time (14 epochs of a day each) was never applied: `set_unbonding_period_blocks` had no caller outside tests. A validator could sign a double
+  lane and have its money out before anyone reported it. Now set at genesis from the config.
+- ☑ **R-131 Whoever delegates needs as much stake as a validator,** and could back only one, with its whole stake. Found 2026-12-24, done the same day: at least 1 AEVOR per validator, up to 16 validators, each part taken back by itself (`StakingConfig`).
+- ☑ **R-132 Whoever delegates loses nothing when its validator is punished.** Owner, 2026-12-25: right so, only the node is punished.
+- ☑ **R-133 A validator that signed twice kept its vote if it had enough stake left.** The jail and exclusion of `GraduatedSlashingPolicy` were noted only on the punished node itself, and one epoch counted as one block. Now part of the state on every node; votes end at once.
+- ☑ **R-134 Storing through a transaction cost 1 gas per byte, through a contract 25.** One price now, for objects, deployed and upgraded code (`storing_gas`).
 - ☐ **R-129 A misspelt or unknown name in a node's config file is ignored without a word.** Found 2026-12-24: `genesis_accounts` instead of `genesis_allocations` started a chain on which nobody had money. Refuse unknown names, as one section already does (`deny_unknown_fields`).
 - ☐ **R-128 Protections that exist only as names in `aevor-security`.** Each module read and compared 2026-12-23. `DdosProtection` compares two numbers, `ThreatDetector` counts entries in a list, `AutomaticMitigation` stores strategies and does nothing, `CoordinatedAttackDetector` answers yes at 2 or 3 faults of any kind.
   Covered elsewhere: flooding (R-62, R-87), many fake validators (votes by stake), signing in (encrypted validator links), the code each enclave runs (accepted code list), different results on different platforms (`29` D10). ☐ Still missing, to build in the network and node (step 10), then remove the crate:
@@ -506,6 +514,7 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-24 Lending objects, queues inside partitions** (O-3, §1.5) · step 3
 - ☐ **P-25 Joining from a checkpoint; lanes kept in pieces for 30 days** (O-4, §1.8) · step 6
   Approved 2026-12-24 (`29` §1.8), instead of "30 days": each node chooses how long it keeps history (`all`, which is the default, or a number of days, at least 30). The network guarantees all of it for ever: a validator that keeps less stores its share of the pieces, any third of which restore a lane; it is asked for random pieces, and without an answer it earns nothing. With fewer than 10 validators everyone keeps everything. Until pieces work, no node discards anything, as today. The state (balances, objects) is never discarded.
+- ☑ **P-30 Check an object at once, from its lane's evidence** (`29` §1.13; owner, 2026-12-25). A node hands out the lane that last changed something, with its evidence and the path from the last signed root; the client checks it with the vendor's keys and the accepted code. Then the client, command line, API and guides say *proven* for that and *covered by a checkpoint* separately; live events are sent at once. Can be built now, on the lanes as they are; simpler with one home per object (step 3). Done 2026-12-25 for objects and transactions; ☐ balances and stake with step 3.
 - ☐ **P-26 Lanes travel in pieces** (O-5, §2.7) · step 10, with R-87
 - ☐ **P-27 Keepers per part of the state** (O-6, §2.2) · after step 11, only if measured to be needed
 - ☐ **P-28 Subnets that follow each other's checkpoints** (O-7, §7) · step 13
@@ -845,7 +854,7 @@ Basis: C 242 · R 124 · M 0.
 | r12 | METHOD (applies to every consolidation): compare feature-by-feature, merge the | DECIDED | R | recorded decision | guide 6.5b; 08 §5 |  | aevor-core |
 | r13 | Preserve asymmetry: aevor-metrics `anomaly` vs aevor-security `threat_detectio | NONE | C | neither side is live, so no overlap to settle yet | guide 6.5b; 08 §5 |  | aevor-core |
 | r14 | Preserve asymmetry: aevor-api `auth` vs aevor-client `auth` — diff, keep union | NONE | C | `aevor-security` has no live caller, so there is one live authentication surface (`aevor-api`) | guide 6.5b; 08 §5 |  | aevor-core |
-| s1 | Merkle — RESOLVED: layered + SELECTIVE, not a dup. PRESERVE the selective spar | DECIDED | R | recorded decision | 09; 15 §1b; 01 B1-B2 |  | aevor-crypto |
+| s1 | Two selectable trees. **Replaced 2026-12-24** by one (`29` §4.1), with the owner | DECIDED | R | recorded decision | 09; 15 §1b; 01 B1-B2 |  | aevor-crypto |
 | s2 | Merkle cleanup: storage re-exports crypto cleanly (no capability drop) | NONE | C | tidy-up; no behaviour depends on it | 09; 15 §1b; 01 B1-B2 |  | aevor-crypto |
 | s3 | Pedersen union — crypto::commitment vs crypto::proofs::pedersen vs aevor-zk::c | NONE | C | tidy-up; no behaviour depends on it | 09; 15 §1b; 01 B1-B2 |  | aevor-crypto |
 | s4 | Proof systems — core::crypto metadata vs crypto::proofs verify vs aevor-zk imp | DECIDED | C | Bulletproofs only; groth16, halo2, plonk, stark and recursive verifiers always refuse | 09; 15 §1b; 01 B1-B2 |  | aevor-crypto |
@@ -862,10 +871,10 @@ Basis: C 242 · R 124 · M 0.
 | t8 | Wire `snapshots` (fast sync) | BUILT | C | store exists and is tested; the node keeps its own state | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t9 | Wire `pruning` (state growth) | BUILT | C | store exists and is tested; the node keeps its own state | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t10 | Wire `cache` (reads) | BUILT | C | store exists and is tested; the node keeps its own state | 26; 15 §1b; 01 B5 |  | aevor-storage |
-| t11 | KEEP the selective `Sorted`(default)-vs-`Sparse` Merkle dispatch — do NOT coll | DECIDED | R | recorded decision | 26; 15 §1b; 01 B5 |  | aevor-storage |
+| t11 | Two selectable trees. **Replaced 2026-12-24** by one (`29` §4.1), with the owner | DECIDED | R | recorded decision | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t12 | e2e `object-store-persistence` | LIVE | C | the executor stores every object through it; survives restart | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t13 | e2e `versioned-conflict-rejection` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  | aevor-storage |
-| t14 | e2e `sparse-vs-sorted-merkle-selective` | DONE | C | `sparse_merkle_backend_reproduces_state_and_proves_in_engine` | 26; 15 §1b; 01 B5 |  | aevor-storage |
+| t14 | e2e `sparse-vs-sorted-merkle-selective` | DONE | C | gone with the two trees; the proofs of the one tree are tested in `merkle` and `ledger` | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t15 | e2e `snapshot-fast-sync` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t16 | e2e `pruning-state-growth` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  | aevor-storage |
 | t17 | e2e `indexing-query` | BUILT | C | unit tests in `aevor-storage`; the node does not use the store | 26; 15 §1b; 01 B5 |  | aevor-storage |
@@ -1000,7 +1009,7 @@ Basis: C 242 · R 124 · M 0.
 | aa2 | Wire the `aevor_network` edge (pluggable transport per §6.4y) | LIVE | C | rounds run over `aevor-network`'s secure transport | 26; 30; 24; 29 §1 | D6 | node |
 | aa3 | Wire sharded mode (`sharding` is monolithic today — deterministic object→shard | PART | C | lane verification is spread by platform on the live path; state sharding is not | 26; 30; 24; 29 §1 | D8 | node |
 | aa4 | Benchmark cross-shard cost | NONE | C | needs multi-core hardware | 26; 30; 24; 29 §1 |  | node |
-| aa5 | Keep the selective MerkleBackend | DECIDED | R | recorded decision | 26; 30; 24; 29 §1 |  | node |
+| aa5 | Two selectable trees. **Replaced 2026-12-24** by one (`29` §4.1), with the owner | DECIDED | R | recorded decision | 26; 30; 24; 29 §1 |  | node |
 | aa6 | Tune `PARALLEL_CONFLICT_THRESHOLD` (= x2) | NONE | C | needs multi-core hardware | 26; 30; 24; 29 §1 |  | node |
 | aa7 | e2e `sharded-mode-cross-shard` | PART | C | lane verification is spread by platform on the live path; state sharding is not | 26; 30; 24; 29 §1 | D8 | node |
 | aa8 | e2e `light-node-checkpoint-sync` | PART | C | a light node checks a proof against a trusted root; no sync | 26; 30; 24; 29 §1 |  | node |
@@ -1041,7 +1050,7 @@ Basis: C 242 · R 124 · M 0.
 | G-27 | Disclosure to a third party | NONE | an owner cannot grant one outsider access to one private object | WP 5; archive §17.138 |
 | G-28 | Privacy and memory isolation in the VM | PART | `MemoryIsolation` and `VmPrivacyContext` exist; nothing enforces them | WP 5; 11 |
 | G-29 | Calling another contract's code on your own storage | NONE | not in the instruction set; upgrades work without it (`Upgrade`), so decide whether it is wanted | archive §17.214 |
-| G-30 | Dapp storage kept apart from chain state, or in the same store | NONE | decide before the storage service (z24) | archive §17.211 |
+| G-30 | Dapp storage kept apart from chain state, or in the same store | DECIDED | Apart: a store of its own (`29` §4.0) | archive §17.211; `d00d073`, `f828155` |
 | G-31 | A tool that suggests what a call must declare | NONE | possible when the called address is fixed in the program | archive §17.184 |
 
 ---
@@ -2000,6 +2009,19 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 19 | Told the owner AEVOR had programmable objects on 21 April 2025. Compared names of fields and did not check whether a contract could use an object | Compare what the code can do | ☑ Corrected in R-106. Came out when the owner asked for the comparison again |
 | 20 | R-115: proposed a separate vote about every 10 seconds on today's chain, taken from `29` §1.8, without noticing that validators already vote on every height. Never worked out how much disk the quantum-safe signatures need | Use the vote that exists; work out the cost before proposing | ☑ Withdrawn, measured, corrected in R-115. Found by the owner |
 | 21 | R-106: recommended handing objects over without checking who may change one. With today's rule its new owner could rewrite the contents, and the contract that made it could not | Review a feature together with the rules around it | ☑ Rule added to the proposal in R-106. Came out when the owner asked for the full review |
+| 22 | R-10: made validators change every 60 heights, a number of my own, without looking whether the network has one. It has: epochs of 10,000 blocks, with one epoch of notice | Search the configuration and the design for a value before choosing one | ☑ Epochs used. Noticed before the commit, while correcting the guides |
+| 23 | Said "use the fast tree" and removed the two selectable trees, without telling the owner that `LAUNCH_GUIDE`, the whitepaper, two guides and three checklist items say to keep both | Search every document for a decision before undoing it, and name it | ☑ Compared and measured with the owner; one tree stays, all documents corrected. Found in the review the owner asked for |
+| 24 | Switched off registering and assigning TEE services before the review of them that the owner had announced | Build in the order agreed | ☑ Stays refused until built (nothing ever ran or was paid); to be reviewed next. Found in the same review |
+| 25 | Marked the rules on history and on quantum-safe signatures in `29` as the owner's. They were proposals of mine | Only what the owner has said is the owner's | ☑ Marked as proposals |
+| 26 | Extended the vote per round although `29` says it must not be, without mentioning the contradiction | Point out a contradiction at once | ☑ `29` names the one exception and when it ends |
+| 27 | Asked to complete what applies of privacy, stored only the level on objects and did not say that this was all | Say what was not done | ☐ To be reviewed with the owner |
+| 28 | Validator rules of my own: two per TEE platform where `29` asks for four on mainnet; most stake wins where the config said "queued" and `29` says no limit; one with enough stake kept its vote after signing twice | Reread `29` for each rule | ☑ Platforms and punishment corrected; the limit is named in `29` and goes with R-87 |
+| 29 | An epoch of 10,000 heights taken over although the slashing code counts an epoch as a day | Compare every place that uses a value | ☑ An epoch is a day |
+| 30 | Storing through a transaction cost 1 gas per byte, through a contract 25 | One price for one thing | ☑ Corrected |
+| 31 | Recommended up to 256 KB per object without saying that this puts files into every validator's store | Show what a number does elsewhere | ☑ 16 KB |
+| 32 | Answered the question about storage from `LAUNCH_GUIDE` alone; missed the documents of June 2025, `MODIFICATION_GUIDE_PART2` part 14 and G-30 | Read every document on the subject, deleted ones too | ☑ `29` §4.0. Found by the owner |
+| 33 | Reviewed against a commit of October when the owner meant the one before this work | Ask or read back when unsure what is meant | ☑ Repeated against `f681730`. Found by the owner |
+| 34 | Let clients, API and live events call a result "not yet proven" until the validators have signed the next height. With PoU the lane's evidence proves it at once | A checkpoint is a baseline, never a gate (`29` §1.13) | ☑ P-30. Found by the owner |
 
 **Checked, and not a drift: lanes.** The whitepaper of June 2025 (`17eb21e`) already has several validators producing at the same time without voting on each block (Macro-DAG). "Lane" is a later word for one validator's own chain of work (July 2026).
 What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were never in the design, and since privacy belongs to each object, none are needed.
@@ -2112,3 +2134,4 @@ Asked for on 2026-12-24: after the remaining items, go back over everything that
 | R-106, the refusal of R-65 and R-119 (`29` §1.12; approved by the owner first) | Objects have a maker, a kind and a lock; people and contracts create, hand over and delete them; ids are given out by the network; up to 256 KB; conditions on version and fingerprint; a public note of up to 1 KB. The state root covers an object whole: before, a changed owner went unnoticed. TEE service requests are refused. Rules version 18, new transaction format | Everything that wrote objects: `interpreter`, `composed`, `enclave`, `rounds`, `end_to_end`, `aevor-ir` | Tests that wrote to any id, or only declared a write, now use a contract or their own slots. `content_hash_is_real_blake3_of_data` tested the narrow fingerprint: removed. Two TEE service tests replaced by one for the refusal. Added 15, among them every combination of maker, owner, lock, runner and signer, and four validators that end with the same objects. Tried with real programs: deeds, a 200 KB object, a ticket contract, restart |
 | R-44, R-57, R-58, R-90, R-93, R-111, most of R-60 (`29` §4; approved by the owner first) | One record per account; only what changed is saved and hashed. Every height is one unit of work: stored whole and on disk, or taken back whole, events included. An unreadable record or a folder of another layout stops the start. One state tree over objects, accounts and the base fee, in two halves, which proves presence and absence; the sorted and the sparse tree are gone. Lanes sign the objects half. Every stake counts once. Each block names the one before | `merkle`, `objects`, `backend`, the persistence and staking tests of `engine`, `end_to_end` | Trees: random changes against a fresh build, 12 ways to alter a proof. Ledger: 20,000 random changes in nested units taken back; a failing height leaves nothing in memory, on disk or in events; the cost of a change is the same with 10 and 20,000 accounts. The new root showed that a node applying another's batch did not move the base fee: fixed. The sparse-tree test and benchmark went with the tree |
 | the rest of R-60 (`29` §4.2) | The log file is rewritten in a thread of its own once more than half of it is outdated; writing goes on, and the next save changes over | `backend` | Added one: 4,000 saves with rewrites in between and a stop in the middle of one, compared with a model |
+| R-10, R-86, R-115 without P-29, R-130, R-131, R-133, R-134 (`29` §1.8, §4.0; reviewed with the owner on 2026-12-24) | Validators in the state, joining and leaving by transaction, votes by stake, peers that follow the state, answers with proofs and a fast mode; an epoch is a day; punishment ends the vote; delegation to several; one price for storing; staking and reports only as transactions. Rules version 19 | `rounds`, `secure`, `trust`, the staking tests of `engine`, `ledger`, `rest`, `validator` (CLI), `end_to_end` | Removed with the parts they tested: `light_client`, `verification`, `light_node`, the two trees, the single-node staking commands. Added: stake against heads, joining and leaving over two epochs with a client that follows, what was signed proven as it was, a node with another state, blocks in the list, forged answers of every kind, jail and exclusion, platforms, parts of a delegation, prices. The test for forged TEE registrations is back |

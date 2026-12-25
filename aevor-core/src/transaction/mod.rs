@@ -48,6 +48,46 @@ pub enum TransactionType {
     Batch,
 }
 
+/// What the stake of a [`TransactionType::Stake`] is for: its payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StakePurpose {
+    /// Add to one's own stake.
+    Own,
+    /// Let one's whole stake back this validator.
+    Back(crate::primitives::Address),
+    /// Add to one's own stake, if anything is sent, and be a validator with the
+    /// Ed25519 key that signs this.
+    Validate {
+        /// The TEE its lanes will be attested by.
+        platform: crate::tee::TeePlatform,
+        /// Where other validators reach it, `<IP>:<port>`.
+        endpoint: String,
+    },
+}
+
+impl StakePurpose {
+    /// The payload that says this; nothing for one's own stake.
+    ///
+    /// # Panics
+    /// Never in practice: plain data always serializes.
+    #[must_use]
+    pub fn to_payload(&self) -> Vec<u8> {
+        match self {
+            Self::Own => Vec::new(),
+            other => bincode::serialize(other).expect("plain data always serializes"),
+        }
+    }
+
+    /// What a payload says; `None` if it is not exactly one of these.
+    #[must_use]
+    pub fn from_payload(payload: &[u8]) -> Option<Self> {
+        if payload.is_empty() {
+            return Some(Self::Own);
+        }
+        bincode::deserialize::<Self>(payload).ok().filter(|purpose| purpose.to_payload() == payload)
+    }
+}
+
 impl TransactionType {
     /// Returns `true` if this transaction type can modify smart contract state.
     pub fn can_modify_contract_state(&self) -> bool {
@@ -201,6 +241,15 @@ pub struct Transaction {
 
 /// Gas for creating, handing over or deleting one object.
 pub const OBJECT_ACTION_GAS: u64 = 5_000;
+/// Gas for keeping 8 bytes in the chain's state, however they get there. Every
+/// validator keeps them, so it is far above the price of sending them.
+pub const STORED_WORD_GAS: u64 = 200;
+
+/// Gas for keeping `bytes` in the chain's state.
+#[must_use]
+pub const fn storing_gas(bytes: usize) -> u64 {
+    (bytes.div_ceil(8) as u64).saturating_mul(STORED_WORD_GAS)
+}
 /// The most an object adds to that when it has to be read first.
 const OBJECT_READ_GAS: u64 = 64 * 1024;
 
@@ -226,7 +275,23 @@ impl Transaction {
         let created = self.outputs.iter().filter(|o| matches!(o, TransactionOutput::Create { .. })).count() as u64;
         let deleted = self.inputs.iter().filter(|i| i.access_type == InputAccessType::Consume).count() as u64;
         let read = deleted + self.outputs.len() as u64 - created;
-        created * OBJECT_ACTION_GAS + read * (OBJECT_ACTION_GAS + OBJECT_READ_GAS)
+        let data = |output: &TransactionOutput| match output {
+            TransactionOutput::Create { data, .. } => storing_gas(data.len()),
+            TransactionOutput::HandOver { .. } => 0,
+        };
+        let stored = self.outputs.iter().fold(self.code_gas(), |sum, o| sum.saturating_add(data(o)));
+        (created * OBJECT_ACTION_GAS + read * (OBJECT_ACTION_GAS + OBJECT_READ_GAS)).saturating_add(stored)
+    }
+
+    /// Gas for keeping the contract code this deploys, if it does.
+    #[must_use]
+    pub fn code_gas(&self) -> u64 {
+        match self.tx_type {
+            TransactionType::Deploy => storing_gas(self.payload.len()),
+            // The first 32 bytes name the contract.
+            TransactionType::Upgrade => storing_gas(self.payload.len().saturating_sub(32)),
+            _ => 0,
+        }
     }
 
     /// Whether it may only run on objects as its sender saw them.
@@ -509,6 +574,37 @@ impl TransactionReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whatever_is_stored_costs_the_same() {
+        let key = crate::crypto::MultiPublicKey { scheme: crate::crypto::SignatureSchemeId::Ed25519, bytes: vec![1; 32] };
+        let tx = |payload: usize| Transaction::new_simple(key.clone(), crate::primitives::Nonce(1), &[], &[], vec![0; payload]);
+        assert_eq!([0, 1, 8, 9].map(storing_gas), [0, 200, 200, 400]);
+        let mut object = tx(0);
+        let owner = crate::primitives::Address([1; 32]);
+        let level = crate::privacy::PrivacyLevel::Public;
+        object.outputs.push(TransactionOutput::Create { kind: 0, data: vec![0; 800], privacy_level: level, owner });
+        assert_eq!(object.object_gas(), OBJECT_ACTION_GAS + storing_gas(800));
+        let mut deploy = tx(800);
+        deploy.tx_type = TransactionType::Deploy;
+        let mut upgrade = tx(832);
+        upgrade.tx_type = TransactionType::Upgrade;
+        assert_eq!((deploy.code_gas(), upgrade.code_gas()), (storing_gas(800), storing_gas(800)));
+        assert_eq!(tx(800).code_gas(), 0, "a program that is only run is not kept");
+    }
+
+    #[test]
+    fn a_stake_says_what_it_is_for_and_nothing_else_is_taken_for_it() {
+        let validate = StakePurpose::Validate { platform: crate::tee::TeePlatform::AmdSev, endpoint: "1.2.3.4:26800".into() };
+        for purpose in [StakePurpose::Own, StakePurpose::Back(crate::primitives::Address([7; 32])), validate] {
+            let mut payload = purpose.to_payload();
+            assert_eq!(StakePurpose::from_payload(&payload), Some(purpose));
+            payload.push(0);
+            assert_eq!(StakePurpose::from_payload(&payload), None);
+        }
+        assert_eq!(StakePurpose::from_payload(&[0; 4]), None, "one's own stake has one form only");
+        assert_eq!(StakePurpose::from_payload(&[7; 32]), None);
+    }
 
     #[test]
     fn signed_bytes_change_with_every_field_a_relay_could_alter() {

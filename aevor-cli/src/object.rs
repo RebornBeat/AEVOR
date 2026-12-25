@@ -25,7 +25,7 @@ pub struct CreateArgs {
     /// Its contents, as text.
     #[arg(long, conflicts_with = "file")]
     pub text: Option<String>,
-    /// A file with its contents, at most 256 KB.
+    /// A file with its contents, at most 16 KB.
     #[arg(long)]
     pub file: Option<std::path::PathBuf>,
     /// A number saying what sort of object it is.
@@ -89,7 +89,7 @@ impl CreateArgs {
             }
         };
         if data.len() > aevor_vm::interpreter::object_ops::MAX_OBJECT_BYTES {
-            return Err(CliError::InvalidArgument { arg: "file".into(), reason: "an object holds at most 256 KB".into() });
+            return Err(CliError::InvalidArgument { arg: "file".into(), reason: "an object holds at most 16 KB".into() });
         }
         Ok(data)
     }

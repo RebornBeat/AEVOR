@@ -74,18 +74,34 @@ impl Default for EventBus {
 
 /// Publish everything that happens on a node, starting from now, until the bus
 /// is gone. Blocks its thread. After losing the node it carries on where it
-/// stopped.
-pub fn follow_node(node: &aevor_client::transport::TcpNodeConnection, bus: &std::sync::Weak<EventBus>) {
-    use aevor_client::exec::NodeConnection;
-    let mut next: Option<u64> = None;
+/// stopped. Transactions are published as soon as
+/// their lane's evidence holds. `BlockFinalized` follows with the checkpoint that
+/// covers the height.
+pub fn follow_node(
+    node: &aevor_client::transport::TcpNodeConnection,
+    bus: &std::sync::Weak<EventBus>,
+    reading: aevor_client::trust::Reading,
+) {
+    let reader = aevor_client::trust::SharedReader::new(reading);
+    // The next height whose transactions, and whose block, are to be published.
+    let (mut next, mut covered): (Option<u64>, Option<u64>) = (None, None);
     let mut reachable = true;
     while let Some(bus) = bus.upgrade() {
         let step = node.node_status().and_then(|status| {
-            let from = *next.get_or_insert(status.height + 1);
-            for height in from..=status.height {
-                let Some(block) = node.block(height)? else { break };
-                publish_block(&bus, &block);
+            for height in *next.get_or_insert(status.height + 1)..=status.height {
+                let Some((block, _)) = reader.ask(node, |reader, node| reader.block_so_far(node, height))? else { break };
+                for tx in &block.transactions {
+                    // Not before it is proven, by a checkpoint or by its lane.
+                    let Some(found) = reader.ask(node, |reader, node| reader.outcome(node, tx.hash))? else { continue };
+                    publish_transaction(&bus, tx, found.outcome.succeeded);
+                }
                 next = Some(height + 1);
+            }
+            let newest = if reader.is_checked() { status.signed_height.unwrap_or(0) } else { status.height };
+            for height in *covered.get_or_insert(status.height + 1)..=newest {
+                let Some(block) = reader.ask(node, |reader, node| reader.block(node, height))? else { break };
+                bus.publish(Event::BlockFinalized { height, state_root_hex: hex::encode(block.state_root.0) });
+                covered = Some(height + 1);
             }
             Ok(())
         });
@@ -102,16 +118,13 @@ pub fn follow_node(node: &aevor_client::transport::TcpNodeConnection, bus: &std:
     }
 }
 
-fn publish_block(bus: &EventBus, block: &aevor_client::transport::BlockSummary) {
-    for tx in &block.transactions {
-        let (tx_hash_hex, address_hex) = (hex::encode(tx.hash.0), Some(hex::encode(tx.sender.0)));
-        bus.publish(if tx.succeeded {
-            Event::TxConfirmed { tx_hash_hex, address_hex }
-        } else {
-            Event::TxFailed { tx_hash_hex, address_hex }
-        });
-    }
-    bus.publish(Event::BlockFinalized { height: block.height, state_root_hex: hex::encode(block.state_root.0) });
+fn publish_transaction(bus: &EventBus, tx: &aevor_client::transport::BlockTransaction, succeeded: bool) {
+    let (tx_hash_hex, address_hex) = (hex::encode(tx.hash.0), Some(hex::encode(tx.sender.0)));
+    bus.publish(if succeeded {
+        Event::TxConfirmed { tx_hash_hex, address_hex }
+    } else {
+        Event::TxFailed { tx_hash_hex, address_hex }
+    });
 }
 
 /// What the handlers share: the events of the one network this server serves.

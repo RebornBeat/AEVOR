@@ -492,7 +492,7 @@ fn client_submits_and_queries_verified_state() {
     // the mutable borrow of `node` is released before we produce a block.
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-        let mut client = Client::new(wallet, EngineConnection::new(&mut node));
+        let mut client = Client::new(wallet, EngineConnection::new(&mut node)).fast();
         let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction");
     }
@@ -504,7 +504,7 @@ fn client_submits_and_queries_verified_state() {
     // Client queries the object and verifies the proof.
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-        let client = Client::new(wallet, EngineConnection::new(&mut node));
+        let client = Client::new(wallet, EngineConnection::new(&mut node)).fast();
         let data = client.get_object(obj(10)).unwrap();
         assert!(data.is_some(), "object present and Merkle proof verified");
         // A non-existent object returns None (no proof to verify).
@@ -516,12 +516,9 @@ fn client_submits_and_queries_verified_state() {
 
 #[test]
 fn node_modes_apply_distinct_policies() {
-    // All three modes drive the SAME NodeEngine and differ only in policy:
-    // a full node executes and produces blocks, a validator additionally
-    // finalizes over a committee, and a light node verifies proofs against a
-    // trusted root WITHOUT executing or holding full state.
+    // Both modes drive the same NodeEngine and differ only in policy: a full node
+    // executes and produces blocks, a validator also finalizes over a committee.
     use node::full_node::FullNode;
-    use node::light_node::LightNode;
     use node::validator::ValidatorNode;
 
     // --- Full node: executes and produces a block (full state), no finalize ---
@@ -561,17 +558,6 @@ fn node_modes_apply_distinct_policies() {
     assert!(finality.finalized, "validator finalized over the committee");
     assert!(finality.bls_verified, "validator's BLS aggregate finality verifies");
 
-    // --- Light node: verifies a proof against a trusted root, no engine ---
-    let proof = engine.prove_object(&obj(10)).unwrap();
-    let trusted_root = engine.state_root();
-    let light = LightNode::new(Some("trusted-checkpoint".into()));
-    assert!(light.verify_object(&proof, &trusted_root), "light node verified inclusion");
-    // The same proof must be rejected against a different (untrusted) root.
-    assert!(
-        !light.verify_object(&proof, &engine2.state_root()),
-        "light node rejects a proof rooted elsewhere"
-    );
-
     let _ = std::fs::remove_file(dir.join("state.log"));
     let _ = std::fs::remove_file(dir2.join("state.log"));
 }
@@ -597,7 +583,7 @@ fn client_submits_and_queries_over_real_socket() {
     // Client submits a transaction over the socket into the node's mempool.
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-        let mut client = Client::new(wallet, TcpNodeConnection::connect(server_addr));
+        let mut client = Client::new(wallet, TcpNodeConnection::connect(server_addr)).fast();
         let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction over TCP");
     }
@@ -612,7 +598,7 @@ fn client_submits_and_queries_over_real_socket() {
     // Client queries the object back over the socket and verifies its proof.
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-        let client = Client::new(wallet, TcpNodeConnection::connect(server_addr));
+        let client = Client::new(wallet, TcpNodeConnection::connect(server_addr)).fast();
         let data = client.get_object(obj(10)).unwrap();
         assert!(data.is_some(), "object present and Merkle proof verified over TCP");
         assert!(client.get_object(obj(200)).unwrap().is_none());

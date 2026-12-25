@@ -11,6 +11,7 @@ use clap::Parser;
 use tracing::{error, info, warn};
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
+use aevor_client::trust::Reading;
 use aevor_api::{
     grpc::{GrpcConfig, GrpcServer},
     middleware::MiddlewareStack,
@@ -66,6 +67,17 @@ struct Cli {
     /// socket, not the backend connection.
     #[arg(long, value_name = "HEX")]
     node_tls_fingerprint: Option<String>,
+
+    /// The network's published fingerprint (64 hex characters; `aevor status node`
+    /// shows it). Without it, the node is believed once, at the first request, about
+    /// which network it is on.
+    #[arg(long, value_name = "HEX", conflicts_with = "trust_node")]
+    network_fingerprint: Option<String>,
+
+    /// Take the node's answers as they are instead of checking each against what
+    /// the validators have signed. Faster; right for a node of one's own.
+    #[arg(long)]
+    trust_node: bool,
 
     /// Network to serve (mainnet, testnet, devnet, or subnet ID).
     #[arg(short, long, default_value = "mainnet")]
@@ -250,6 +262,9 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
     // mode for someone who explicitly passed this flag.
     let node_tls_fingerprint = parse_node_tls_fingerprint(cli.node_tls_fingerprint.as_deref())?;
 
+    let network = parse_node_tls_fingerprint(cli.network_fingerprint.as_deref())?.map(aevor_core::primitives::Hash256);
+    let reading = if cli.trust_node { Reading::Fast } else { Reading::Checked { network } };
+
     if cli.api_keys.is_some() && cli.tls_cert.is_none() {
         warn!("API keys are in use without --tls-cert: anyone on the network path can read them");
     }
@@ -266,6 +281,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
             node_tls_fingerprint,
+            reading,
         };
         let rest_server = RestServer::new(rest_config, backend_addr, middleware.clone(), network_router.clone());
         servers.spawn(async move { ("REST", rest_server.serve().await) });
@@ -279,6 +295,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
             node_tls_fingerprint,
+            reading,
         };
         let grpc_server = GrpcServer::new(grpc_config, backend_addr, network_router.clone()).gated(middleware.clone());
         servers.spawn(async move { ("gRPC", grpc_server.serve().await) });
@@ -302,7 +319,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             None => aevor_client::transport::TcpNodeConnection::connect(backend_addr),
         };
         let bus = std::sync::Arc::downgrade(&ws_server.event_bus());
-        std::thread::spawn(move || aevor_api::websocket::follow_node(&node, &bus));
+        std::thread::spawn(move || aevor_api::websocket::follow_node(&node, &bus, reading));
         servers.spawn(async move { ("WebSocket", ws_server.serve().await) });
         info!(addr = %cli.ws_listen, "WebSocket API server started");
     }
@@ -313,6 +330,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
             node_tls_fingerprint,
+            reading,
         };
         let server = RestServer::new(graphql_config, backend_addr, middleware.clone(), network_router.clone());
         servers.spawn(async move { ("GraphQL", server.serve_graphql().await) });

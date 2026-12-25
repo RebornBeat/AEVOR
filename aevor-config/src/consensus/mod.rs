@@ -20,26 +20,20 @@ pub struct ConsensusConfig {
     pub min_validator_stake: u128,
     /// Maximum number of validators in the **active set** for a given epoch.
     ///
-    /// This is a configurable active-set size limit, not a hard ceiling on
-    /// network participation. Operators may raise or lower this value through
-    /// governance. Validators beyond this limit are queued and rotate in as
-    /// others leave, preserving open participation.
-    ///
-    /// **Not currently enforced anywhere (§17.205), confirmed by direct
-    /// search — stated honestly rather than left implied as active
-    /// policy.** `register_validator` performs no check against this
-    /// value; the active set is, today, effectively uncapped by omission
-    /// rather than by design. Whether a real cap should exist depends on
-    /// the real consensus algorithm's messaging complexity at genuinely
-    /// large scale, which has not yet been measured (the same real-
-    /// hardware, multi-node dependency `WU-16`'s threshold tuning is
-    /// already gated on) — left unenforced deliberately rather than
-    /// picking an arbitrary number now, since a validator-set restriction
-    /// is a real, live-network-affecting behavior change, not something
-    /// to introduce speculatively alongside a documentation pass.
+    /// Those with the most stake behind them are in; it is chosen anew with every
+    /// epoch.
     pub max_validators: usize,
-    /// Number of blocks per epoch.
+    /// Number of blocks per epoch. An epoch is meant to be a day: validators
+    /// change with it, and waiting and jail times count in it.
     pub blocks_per_epoch: u64,
+    /// How many validators a TEE platform needs to take part, since they check each
+    /// other. A single validator is a network of its own.
+    #[serde(default = "two")]
+    pub min_validators_per_platform: usize,
+}
+
+fn two() -> usize {
+    2
 }
 
 impl Default for ConsensusConfig {
@@ -52,7 +46,8 @@ impl Default for ConsensusConfig {
             attestation: AttestationConfig::default(),
             min_validator_stake: 100_000 * 1_000_000_000u128, // 100,000 AEVOR
             max_validators: 256,
-            blocks_per_epoch: 10_000,
+            blocks_per_epoch: 86_400,
+            min_validators_per_platform: 4,
         }
     }
 }
@@ -198,7 +193,7 @@ mod tests {
     fn consensus_config_default_validators() {
         let cfg = ConsensusConfig::default();
         assert_eq!(cfg.max_validators, 256);
-        assert_eq!(cfg.blocks_per_epoch, 10_000);
+        assert_eq!((cfg.blocks_per_epoch, cfg.min_validators_per_platform), (86_400, 4));
         assert!(cfg.min_validator_stake > 0);
     }
 

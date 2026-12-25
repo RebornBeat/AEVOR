@@ -1,6 +1,6 @@
 //! Status query commands.
 use clap::{Args, Subcommand};
-use aevor_client::exec::NodeConnection;
+use aevor_client::trust::Reading;
 use crate::{CliError, CliResult, context::CliContext, output::OutputWriter};
 
 #[derive(Debug, Args)]
@@ -91,6 +91,8 @@ pub enum StatusCommand {
 struct BlockReport {
     height: u64,
     found: bool,
+    /// Whether a checkpoint covers it; so from the next height on.
+    checkpoint: bool,
     block_hash_hex: Option<String>,
     state_root_hex: Option<String>,
     transactions: Vec<BlockTransactionReport>,
@@ -107,6 +109,8 @@ struct BlockTransactionReport {
 struct BalanceReport {
     address_hex: String,
     nano: u128,
+    /// Whether this was checked, or is the node's word (`--trust-node`).
+    proven: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -115,12 +119,18 @@ struct TransactionReport {
     included_at_height: Option<u64>,
     succeeded: Option<bool>,
     note: std::collections::BTreeMap<String, String>,
+    /// Whether its lane's evidence holds, or this is the node's word (`--trust-node`).
+    proven: bool,
+    /// Whether a checkpoint covers it. Nothing has to wait for that.
+    checkpoint: bool,
 }
 
 #[derive(serde::Serialize)]
 struct ObjectReport {
     id_hex: String,
     found: bool,
+    /// Whether this was checked, or is the node's word (`--trust-node`).
+    proven: bool,
     value_hex: Option<String>,
     owner_hex: Option<String>,
     /// The contract whose code alone may change it.
@@ -134,11 +144,12 @@ struct ObjectReport {
 }
 
 impl ObjectReport {
-    fn of(id: aevor_core::primitives::ObjectId, object: Option<&aevor_storage::objects::ObjectRecord>) -> Self {
+    fn of(id: aevor_core::primitives::ObjectId, object: Option<&aevor_storage::objects::ObjectRecord>, proven: bool) -> Self {
         let about = object.map(|o| &o.metadata);
         Self {
             id_hex: hex::encode(id.0 .0),
             found: object.is_some(),
+            proven,
             value_hex: object.map(|o| hex::encode(&o.data)),
             owner_hex: about.map(|m| hex::encode(m.owner.0)),
             maker_hex: about.and_then(|m| m.maker).map(|maker| hex::encode(maker.0)),
@@ -156,6 +167,8 @@ impl ObjectReport {
 struct EventsReport {
     hash_hex: String,
     events: Option<Vec<(u64, u64)>>,
+    /// Whether its lane's evidence holds, or this is the node's word (`--trust-node`).
+    proven: bool,
 }
 
 impl StatusCommand {
@@ -167,10 +180,12 @@ impl StatusCommand {
         match self {
             Self::Block(args) => {
                 let conn = ctx.network.connect()?;
-                let block = conn.block(args.height).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                let found = ctx.network.ask(&conn, |reader, node| reader.block_so_far(node, args.height))?;
+                let (block, checkpoint) = found.map_or((None, false), |(block, covered)| (Some(block), covered));
                 output.print(&BlockReport {
                     height: args.height,
                     found: block.is_some(),
+                    checkpoint,
                     block_hash_hex: block.as_ref().map(|b| hex::encode(b.block_hash.0)),
                     state_root_hex: block.as_ref().map(|b| hex::encode(b.state_root.0)),
                     transactions: block
@@ -204,20 +219,23 @@ impl StatusCommand {
                 let address_bytes = crate::parse_hex32("address", &args.address)?;
                 let address = aevor_core::primitives::Address(address_bytes);
                 let conn = ctx.network.connect()?;
-                let balance = conn.balance(address).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                output.print(&BalanceReport { address_hex: hex::encode(address.0), nano: balance.0 });
+                let balance = ctx.network.ask(&conn, |reader, node| reader.balance(node, address))?;
+                output.print(&BalanceReport { address_hex: hex::encode(address.0), nano: balance.0, proven: ctx.network.reading != Reading::Fast });
                 Ok(())
             }
             Self::Transaction(args) => {
                 let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
                 let hash = aevor_core::primitives::Hash256(hash_bytes);
                 let conn = ctx.network.connect()?;
-                let outcome = conn.transaction_status(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+                let found = ctx.network.ask(&conn, |reader, node| reader.outcome(node, hash))?;
+                let outcome = found.as_ref().map(|found| &found.outcome);
                 output.print(&TransactionReport {
                     hash_hex: hex::encode(hash.0),
-                    included_at_height: outcome.as_ref().map(|o| o.height),
-                    succeeded: outcome.as_ref().map(|o| o.succeeded),
-                    note: outcome.as_ref().map(aevor_client::exec::readable_note).unwrap_or_default(),
+                    included_at_height: outcome.map(|o| o.height),
+                    succeeded: outcome.map(|o| o.succeeded),
+                    note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
+                    proven: found.is_some() && ctx.network.reading != Reading::Fast,
+                    checkpoint: found.as_ref().is_some_and(|found| found.checkpoint),
                 });
                 Ok(())
             }
@@ -231,20 +249,18 @@ impl StatusCommand {
                     None => aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id_bytes)),
                 };
                 let conn = ctx.network.connect()?;
-                let proof = conn.query_object(id).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                let object = proof
-                    .map(|p| aevor_client::exec::object_in(&p, id))
-                    .transpose()
-                    .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                output.print(&ObjectReport::of(id, object.as_ref()));
+                let object = ctx.network.ask(&conn, |reader, node| reader.object(node, id))?;
+                output.print(&ObjectReport::of(id, object.as_ref(), ctx.network.reading != Reading::Fast));
                 Ok(())
             }
             Self::Events(args) => {
                 let hash_bytes = crate::parse_hex32("hash", &args.hash)?;
                 let hash = aevor_core::primitives::Hash256(hash_bytes);
                 let conn = ctx.network.connect()?;
-                let events = conn.events_for_transaction(hash).map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-                output.print(&EventsReport { hash_hex: hex::encode(hash.0), events });
+                let found = ctx.network.ask(&conn, |reader, node| reader.outcome(node, hash))?;
+                let proven = found.is_some() && ctx.network.reading != Reading::Fast;
+                let events = found.map(|found| found.events).filter(|events| !events.is_empty());
+                output.print(&EventsReport { hash_hex: hex::encode(hash.0), events, proven });
                 Ok(())
             }
             Self::Node | Self::Network | Self::Consensus => {

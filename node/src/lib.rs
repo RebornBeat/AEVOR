@@ -45,8 +45,7 @@
 //! **Archive Node**: Stores complete historical blockchain state including pruned
 //! state for historical queries.
 //!
-//! **Light Node**: Verifies only headers and relevant Merkle proofs. Minimal
-//! resource requirements for edge deployment.
+//! A client that checks answers (`aevor_client::trust`) needs no node of its own.
 //!
 //! ## Revolutionary Capabilities Demonstration
 //!
@@ -110,8 +109,6 @@ pub mod archive;
 /// whatever processing units it has.
 pub mod compute;
 
-/// Light node: header-only verification for edge deployment.
-pub mod light_node;
 
 /// Process management: signal handling, process supervision.
 pub mod process;

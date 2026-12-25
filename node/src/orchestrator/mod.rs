@@ -287,13 +287,9 @@ impl NodeOrchestrator {
             None => tracing::info!("no TEE hardware; the software TEE attests"),
         }
 
-        // Who may contribute lanes. With gossip and a validator list, this
-        // node must be on it and be given every other member as a peer:
-        // rounds need messages between every pair.
-        let mut changes: Vec<(u64, Vec<[u8; 32]>)> = Vec::new();
-        let mut followers: Vec<[u8; 32]> = Vec::new();
-        let mut is_follower = false;
-        let validators: Vec<[u8; 32]> = if self.config.gossip_addr.is_some() {
+        // The state names the validators. A node that is none of them follows.
+        let mut trusted: Vec<[u8; 32]> = vec![signing_key.public_key_bytes()];
+        if self.config.gossip_addr.is_some() {
             let invalid = |reason: String| NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
                 reason,
@@ -310,54 +306,52 @@ impl NodeOrchestrator {
                 }
                 Ok(keys)
             };
-            let keys = parse(&genesis.genesis_validators)?;
+            let first = parse(&genesis.genesis_validators)?;
+            let mut sets = vec![first.clone()];
             for change in &self.config.validator_changes {
-                if change.validators.is_empty() || keys.is_empty() {
-                    return Err(invalid("validator_changes need genesis_validators and a non-empty set".to_string()));
+                if first.is_empty() {
+                    return Err(invalid("validator_changes need genesis_validators".to_string()));
                 }
-                changes.push((change.from_height, parse(&change.validators)?));
-            }
-            for change in &self.config.validator_changes {
+                let set = parse(&change.validators)?;
+                engine.plan_seats(change.from_height, set.clone())?;
                 engine.declare_validator_platforms(&change.validators)?;
+                sets.push(set);
             }
-            if !keys.is_empty() {
-                for set in std::iter::once(&keys).chain(changes.iter().map(|(_, set)| set)) {
-                    let mut on_platform = std::collections::BTreeMap::<&str, usize>::new();
-                    for platform in set.iter().filter_map(|key| engine.declared_platform(key)) {
-                        *on_platform.entry(platform.name()).or_default() += 1;
-                    }
-                    // Validators of a platform check each other (§17.245).
-                    if let (true, Some((name, _))) = (set.len() > 1, on_platform.iter().find(|(_, n)| **n < 2)) {
-                        return Err(invalid(format!(
-                            "only one validator is declared on {name}; a TEE platform needs at least two, because its validators check each other's lanes"
-                        )));
-                    }
+            for set in &sets {
+                let mut on_platform = std::collections::BTreeMap::<&str, usize>::new();
+                for platform in set.iter().filter_map(|key| engine.declared_platform(key)) {
+                    *on_platform.entry(platform.name()).or_default() += 1;
                 }
-                let sets = std::iter::once(&keys).chain(changes.iter().map(|(_, set)| set));
-                followers = parse(&self.config.followers)?;
-                let me = signing_key.public_key_bytes();
-                is_follower = !sets.clone().any(|set| set.contains(&me));
-                if is_follower && !followers.contains(&me) {
-                    return Err(invalid("this node's key is in no validator set and not in followers".to_string()));
-                }
-                let largest = sets.map(Vec::len).max().unwrap_or(1);
-                if largest > consensus.max_validators {
+                // Validators of a platform check each other (§17.245).
+                let least = consensus.min_validators_per_platform.max(1);
+                if let (true, Some((name, n))) = (set.len() > 1, on_platform.iter().find(|(_, n)| **n < least)) {
                     return Err(invalid(format!(
-                        "{largest} validators, but this network allows {}",
+"{n} validators are declared on {name}, but a TEE platform needs {least} on this network, because its validators check each other's lanes"
+                    )));
+                }
+                if set.len() > consensus.max_validators {
+                    return Err(invalid(format!(
+                        "{} validators, but this network allows {}",
+                        set.len(),
                         consensus.max_validators
                     )));
                 }
-                if self.config.peers.len() + 1 < largest {
-                    return Err(invalid(format!(
-                        "{largest} validators need {} peers, {} configured",
-                        largest - 1, self.config.peers.len()
-                    )));
-                }
             }
-            keys
-        } else {
-            Vec::new()
-        };
+            // The first validators have no address in the state yet.
+            let me = signing_key.public_key_bytes();
+            if engine.height() == 0 && first.contains(&me) && self.config.peers.len() + 1 < first.len() {
+                return Err(invalid(format!(
+                    "{} validators need {} peers, {} configured",
+                    first.len(),
+                    first.len() - 1,
+                    self.config.peers.len()
+                )));
+            }
+            if !first.is_empty() && !first.contains(&me) && self.config.peers.is_empty() {
+                return Err(invalid("this node is not one of the first validators and needs peers to follow".to_string()));
+            }
+            trusted.extend(parse(&self.config.followers)?);
+        }
         // Only transactions signed for this network are admitted.
         engine.set_chain_id(aevor_core::primitives::ChainId::for_network(&self.config.network).ok_or_else(|| {
             NodeError::InvalidConfiguration {
@@ -365,9 +359,10 @@ impl NodeOrchestrator {
                 reason: format!("no chain ID for network '{}'", self.config.network),
             }
         })?);
-        if is_follower {
-            engine.set_follower();
-        } else if self.config.gossip_addr.is_some()
+        let me = signing_key.public_key_bytes();
+        let votes = engine.seats().now.is_empty() || engine.seats().now.iter().any(|seat| seat.key == me);
+        if votes
+            && self.config.gossip_addr.is_some()
             && !engine.attests_with_hardware()
             && !engine.platform_is_permitted(aevor_core::tee::TeePlatform::Simulation)
         {
@@ -460,11 +455,6 @@ impl NodeOrchestrator {
                     })
                     .collect::<NodeResult<_>>()?;
                 let chain_id = aevor_core::primitives::ChainId::for_network(&self.config.network).map_or(0, |c| c.0);
-                // Without a validator list this node is its own network.
-                let mut trusted = validators.clone();
-                trusted.extend(changes.iter().flat_map(|(_, set)| set.iter().copied()));
-                trusted.extend(followers.iter().copied());
-                trusted.push(signing_key.public_key_bytes());
                 let network = crate::network::ValidatorNetwork::bind_secure(
                     bind_addr,
                     peer_addrs.clone(),
@@ -492,12 +482,10 @@ impl NodeOrchestrator {
                     poll: std::time::Duration::from_millis(100),
                     max_polls: 50,
                 };
-                Some(network.run_continuous_with_changes(
+                Some(network.run_continuous(
                     engine.clone(),
                     round_cfg,
                     crate::network::RoundTiming::live(std::time::Duration::from_secs(1)),
-                    validators,
-                    changes,
                     Some(self.config.data_dir.join(CONSENSUS_DIR)),
                 ))
             }

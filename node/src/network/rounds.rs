@@ -2,10 +2,13 @@
 //!
 //! Every validator produces one lane per height. The set of lanes is then
 //! agreed with the Tendermint algorithm (propose, prevote, precommit, with
-//! locking and round changes), one vote per genesis validator. A decision needs
-//! more than two thirds of the validators, so a network of `n` keeps running
-//! with fewer than `n / 3` of them offline or faulty. With three validators or
-//! fewer, all of them are needed.
+//! locking and round changes). Votes count by the stake behind each validator, as
+//! the state before the round names them; a decision needs more than two thirds.
+//! So the network keeps running while less than a third of the stake is away.
+//!
+//! Every vote also covers the state and the block it builds on. The votes behind a
+//! decision are therefore what clients check answers against
+//! ([`aevor_client::trust`]).
 //!
 //! Before a lane can be part of a round, validators on the lane's own TEE
 //! platform check its evidence and sign a verdict. Two thirds of those assigned
@@ -25,6 +28,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::engine::LaneTxs;
+use aevor_client::trust::{more_than_two_thirds, round_id, vote_bytes as signed_vote_bytes, SignedRoot};
+use aevor_core::primitives::Hash256;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
 use aevor_network::gossip::{MessageTransport, NetworkMessage};
@@ -152,11 +157,20 @@ struct Verdict {
     signature: Vec<u8>,
 }
 
+/// What a round builds on: the root of the state and the newest block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Base {
+    state_root: Hash,
+    block: Hash,
+}
+
 /// A decided round, self-certifying.
 #[derive(Clone, Serialize, Deserialize)]
 struct Decision {
     height: u64,
     round: u32,
+    /// The state and block it builds on.
+    base: Base,
     value: Value,
     lanes: Vec<(LaneBlock, LaneTxs)>,
     precommits: Vec<Vote>,
@@ -203,24 +217,23 @@ struct Journal {
     accepted: BTreeMap<Hash, Hash>,
 }
 
-/// Who may certify a lane.
+/// Who may certify a lane, and what each counts.
 struct Verifiers {
     /// Drawn for this lane.
-    assigned: BTreeSet<Hash>,
+    assigned: BTreeMap<Hash, u128>,
     /// Every validator on its platform except its producer.
-    group: BTreeSet<Hash>,
-}
-
-/// Two thirds of `n`, rounded up.
-fn two_thirds(n: usize) -> usize {
-    (2 * n).div_ceil(3)
+    group: BTreeMap<Hash, u128>,
 }
 
 impl Verifiers {
-    /// Whether these validators are enough: two thirds of those assigned, or
-    /// of the whole group when too many of those assigned are away.
+    /// Whether these validators are enough: two thirds of the stake of those
+    /// assigned, or of the whole group when too many of those assigned are away.
     fn are_enough(&self, voters: &BTreeSet<Hash>) -> bool {
-        let covers = |of: &BTreeSet<Hash>| !of.is_empty() && voters.intersection(of).count() >= two_thirds(of.len());
+        let covers = |of: &BTreeMap<Hash, u128>| {
+            let whole = weight_of(of, of.keys());
+            // At least two thirds: the rest is no more than a third.
+            whole > 0 && whole - weight_of(of, voters) <= whole / 3
+        };
         covers(&self.assigned) || covers(&self.group)
     }
 }
@@ -256,13 +269,21 @@ pub struct RoundDriver<T: MessageTransport> {
     lane_id: u32,
     /// The validators of the current height, sorted.
     validators: Vec<Hash>,
-    /// Validator sets by the height they take effect, oldest first.
-    schedule: Vec<(u64, Vec<Hash>)>,
+    /// What each of their votes counts.
+    weights: BTreeMap<Hash, u128>,
+    /// The same for the next height.
+    next_weights: BTreeMap<Hash, u128>,
+    /// What the current height builds on.
+    base: Base,
+    /// Whom the transport was last told of.
+    peers: BTreeMap<Hash, String>,
+    /// The decision last asked for, and when.
+    asked: Option<(u64, Instant)>,
     timing: RoundTiming,
     dir: Option<PathBuf>,
     journal: Journal,
-    /// The height for which the engine was told the validator set.
-    divided_at: Option<u64>,
+    /// The height for which validators and base were read from the state.
+    prepared_for: Option<u64>,
     /// The journal from before the state was rebuilt, until its height returns.
     kept: Option<Journal>,
     /// Verified lanes of the current height by hash.
@@ -305,25 +326,34 @@ fn verdict_bytes(height: u64, lane: &Hash, accepted: bool) -> Hash {
     sha(&[b"aevor-lane-verdict", &height.to_le_bytes(), lane, &[u8::from(accepted)]])
 }
 
-fn value_id(height: u64, value: &Value) -> Hash {
-    sha(&[b"aevor-round-value", &height.to_le_bytes(), &bincode::serialize(value).unwrap_or_default()])
+fn value_hash(value: &Value) -> Hash {
+    aevor_client::trust::round_lanes_hash(value)
+}
+
+/// What a vote for `value` at `height` names.
+fn value_id(height: u64, base: &Base, value: &Value) -> Hash {
+    round_id(height, &base.state_root, &base.block, &value_hash(value))
 }
 
 fn vote_bytes(height: u64, round: u32, kind: VoteKind, id: Option<Hash>) -> Hash {
-    sha(&[
-        b"aevor-round-vote",
-        &height.to_le_bytes(),
-        &round.to_le_bytes(),
-        &[kind as u8, u8::from(id.is_some())],
-        &id.unwrap_or_default(),
-    ])
+    signed_vote_bytes(height, round, kind as u8, id)
 }
 
-fn proposal_bytes(height: u64, round: u32, value: &Value, valid_round: Option<u32>) -> Hash {
+/// The combined weight of `voters`, each counted once.
+fn weight_of<'a>(weights: &BTreeMap<Hash, u128>, voters: impl IntoIterator<Item = &'a Hash>) -> u128 {
+    let voters: BTreeSet<&Hash> = voters.into_iter().collect();
+    voters.into_iter().filter_map(|v| weights.get(v)).fold(0, |sum, w| sum.saturating_add(*w))
+}
+
+fn is_quorum<'a>(weights: &BTreeMap<Hash, u128>, voters: impl IntoIterator<Item = &'a Hash>) -> bool {
+    more_than_two_thirds(weight_of(weights, voters), weight_of(weights, weights.keys()))
+}
+
+fn proposal_bytes(round: u32, id: &Hash, valid_round: Option<u32>) -> Hash {
     sha(&[
         b"aevor-round-proposal",
         &round.to_le_bytes(),
-        &value_id(height, value),
+        id,
         &bincode::serialize(&valid_round).unwrap_or_default(),
     ])
 }
@@ -351,21 +381,16 @@ fn network_error(reason: impl Into<String>) -> NodeError {
 }
 
 impl<T: MessageTransport> RoundDriver<T> {
-    /// `validators` are the Ed25519 producer keys of the network; messages from
-    /// any other key are ignored. `dir` holds the journal and the decided
-    /// rounds; without it they are kept in memory only.
+    /// The validators come from the state; messages from any other key are
+    /// ignored. A node on its own begins a network of one. `dir` holds the journal
+    /// and the decided rounds; without it they are kept in memory only.
     pub fn new(
         transport: T,
         keys: Ed25519KeyPair,
         lane_id: u32,
-        validators: impl IntoIterator<Item = Hash>,
         dir: Option<PathBuf>,
         timing: RoundTiming,
     ) -> Self {
-        let mut set: BTreeSet<Hash> = validators.into_iter().collect();
-        if set.is_empty() {
-            set.insert(keys.public_key_bytes());
-        }
         if let Some(dir) = &dir {
             if let Err(error) = std::fs::create_dir_all(dir.join("rounds")) {
                 tracing::error!(%error, "cannot create the round directory");
@@ -380,13 +405,17 @@ impl<T: MessageTransport> RoundDriver<T> {
             transport,
             keys,
             lane_id,
-            validators: set.iter().copied().collect(),
-            schedule: vec![(0, set.into_iter().collect())],
+            validators: Vec::new(),
+            weights: BTreeMap::new(),
+            next_weights: BTreeMap::new(),
+            base: Base::default(),
+            peers: BTreeMap::new(),
+            asked: None,
             timing,
             dir,
             journal,
             kept,
-            divided_at: None,
+            prepared_for: None,
             lanes: HashMap::new(),
             proposals: BTreeMap::new(),
             votes: BTreeMap::new(),
@@ -410,24 +439,48 @@ impl<T: MessageTransport> RoundDriver<T> {
         driver
     }
 
-    /// Replace the validator set from the given heights on. Every validator
-    /// must be given the same changes before the first of them takes effect.
-    #[must_use]
-    pub fn with_changes(mut self, changes: impl IntoIterator<Item = (u64, Vec<Hash>)>) -> Self {
-        for (from, keys) in changes {
-            let mut set: Vec<Hash> = keys.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
-            set.sort_unstable();
-            if !set.is_empty() {
-                self.schedule.push((from, set));
-            }
+    /// Read from the state who votes at this height, whom to talk to, and what the
+    /// height builds on.
+    fn prepare(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
+        let height = self.journal.height;
+        if self.prepared_for == Some(height) {
+            return Ok(());
         }
-        self.schedule.sort_by_key(|(from, _)| *from);
-        self.validators = self.set_at(self.journal.height).to_vec();
-        self
+        let mut engine = write_lock(engine);
+        engine.set_attestation_key(self.keys.clone());
+        if engine.seats().now.is_empty() {
+            let alone = engine.seats_for([self.me()]);
+            engine.begin_with(alone.into_iter().map(|seat| aevor_client::trust::Seat { weight: 1, ..seat }).collect())?;
+        }
+        let weights = |seats: &[aevor_client::trust::Seat]| seats.iter().map(|s| (s.key, s.weight)).collect();
+        let seats = engine.seats();
+        self.weights = weights(&seats.now);
+        self.next_weights = weights(seats.next.as_ref().unwrap_or(&seats.now));
+        self.validators = self.weights.keys().copied().collect();
+        self.base = Base { state_root: engine.state_root().0 .0, block: engine.newest_block().0 };
+        engine.set_round_validators(&self.validators);
+        engine.set_follower(!self.is_member());
+        let peers = engine.peers_in_state();
+        if peers != self.peers {
+            let me = self.me();
+            let others = || peers.iter().filter(|(key, _)| **key != me);
+            let keys: Vec<Hash> = others().map(|(key, _)| *key).collect();
+            let addresses: Vec<_> = others().filter_map(|(_, endpoint)| endpoint.parse().ok()).collect();
+            self.transport.set_peers(&keys, &addresses);
+            self.peers = peers;
+        }
+        self.prepared_for = Some(height);
+        Ok(())
     }
 
-    fn set_at(&self, height: u64) -> &[Hash] {
-        self.schedule.iter().rev().find(|(from, _)| *from <= height).map_or(&[], |(_, set)| set)
+    /// Ask the others for the decision of the current height, at most once in
+    /// `pause`.
+    fn ask(&mut self, pause: Duration) {
+        let height = self.journal.height;
+        if self.asked.is_none_or(|(asked, when)| asked != height || when.elapsed() >= pause) {
+            self.asked = Some((height, Instant::now()));
+            self.send(&Message::WantDecision(height));
+        }
     }
 
     /// Whether this node votes and produces at the current height. A node
@@ -452,14 +505,15 @@ impl<T: MessageTransport> RoundDriver<T> {
             .map_err(|e| network_error(format!("cannot save the round journal: {e}")))
     }
 
-    /// More than two thirds of the validators.
-    fn quorum(&self) -> usize {
-        self.validators.len() * 2 / 3 + 1
+    /// Whether `voters` hold more than two thirds of the stake.
+    fn quorum<'a>(&self, voters: impl IntoIterator<Item = &'a Hash>) -> bool {
+        is_quorum(&self.weights, voters)
     }
 
-    /// Enough validators that at least one of them is honest.
-    fn one_honest(&self) -> usize {
-        (self.validators.len() - 1) / 3 + 1
+    /// Whether `voters` hold so much that at least one of them is honest.
+    fn one_honest<'a>(&self, voters: impl IntoIterator<Item = &'a Hash>) -> bool {
+        let whole = weight_of(&self.weights, self.weights.keys());
+        weight_of(&self.weights, voters) > whole.saturating_sub(1) / 3
     }
 
     fn proposer(&self, height: u64, round: u32) -> Hash {
@@ -498,18 +552,19 @@ impl<T: MessageTransport> RoundDriver<T> {
             .map_err(|e| network_error(format!("cannot store a decided round: {e}")))
     }
 
-    /// Whether the precommits of `decision` really commit its lanes.
+    /// Whether the precommits of `decision`, of this height or the next, really
+    /// commit its lanes.
     fn certified(&self, decision: &Decision) -> bool {
-        let id = value_id(decision.height, &decision.value);
+        let weights = if decision.height == self.journal.height { &self.weights } else { &self.next_weights };
+        let id = value_id(decision.height, &decision.base, &decision.value);
         let message = vote_bytes(decision.height, decision.round, VoteKind::Precommit, Some(id));
-        let voters: BTreeSet<Hash> = decision
+        let voters = decision
             .precommits
             .iter()
-            .filter(|v| self.set_at(decision.height).contains(&v.voter) && signed_by(&v.voter, &message, &v.signature))
-            .map(|v| v.voter)
-            .collect();
+            .filter(|v| weights.contains_key(&v.voter) && signed_by(&v.voter, &message, &v.signature))
+            .map(|v| &v.voter);
         let lanes: Value = sorted_value(decision.lanes.iter().map(|(l, _)| l));
-        voters.len() > self.set_at(decision.height).len() * 2 / 3 && lanes == decision.value
+        is_quorum(weights, voters) && lanes == decision.value
     }
 
     /// The validators that may certify this producer's lane at the current
@@ -527,8 +582,9 @@ impl<T: MessageTransport> RoundDriver<T> {
         let draw = sha(&[b"aevor-verifiers", &self.journal.height.to_le_bytes(), &lane.attestation.prior_root, &producer]);
         let mut ranked: Vec<(Hash, Hash)> = group.iter().map(|v| (sha(&[&draw, v]), *v)).collect();
         ranked.sort_unstable();
-        let assigned = ranked.into_iter().take(VERIFIERS_PER_LANE).map(|(_, v)| v).collect();
-        Verifiers { assigned, group: group.into_iter().collect() }
+        let weighed = |keys: Vec<Hash>| keys.into_iter().filter_map(|v| Some((v, *self.weights.get(&v)?))).collect();
+        let assigned = weighed(ranked.into_iter().take(VERIFIERS_PER_LANE).map(|(_, v)| v).collect());
+        Verifiers { assigned, group: weighed(group) }
     }
 
     /// Check the evidence of held lanes from this node's own platform, and tell
@@ -544,7 +600,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             let lane = &held.verified.lane;
             let engine = read_lock(engine);
             let verifiers = self.verifiers(&engine, lane);
-            if !(verifiers.assigned.contains(&me) || waited && verifiers.group.contains(&me)) {
+            if !(verifiers.assigned.contains_key(&me) || waited && verifiers.group.contains_key(&me)) {
                 continue;
             }
             let producer = lane.attestation.producer.0;
@@ -635,7 +691,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                     .verdicts
                     .iter()
                     .filter(|v| v.lane == hash && v.height == decision.height && v.accepted)
-                    .filter(|v| verifiers.group.contains(&v.verifier) && Self::verdict_is_genuine(v))
+                    .filter(|v| verifiers.group.contains_key(&v.verifier) && Self::verdict_is_genuine(v))
                     .map(|v| v.verifier)
                     .collect();
                 verifiers.are_enough(&voters)
@@ -679,7 +735,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             }
             Message::Decision(d) => {
                 // Far-ahead decisions are asked for again later.
-                if d.height >= height && d.height <= height + 8 && self.certified(d) {
+                if (d.height == height || d.height == height + 1) && self.certified(d) {
                     self.decided.insert(d.height, d.as_ref().clone());
                 }
                 return;
@@ -697,17 +753,18 @@ impl<T: MessageTransport> RoundDriver<T> {
         if at > height {
             // Only a sign that this node is behind; a validator of that height
             // must have signed it.
-            let set = self.set_at(at).to_vec();
+            let set = &self.next_weights;
             let trusted = match &message {
-                Message::Vote(v) => set.contains(&v.voter) && self.vote_is_signed(v),
-                Message::Lane(m) => set.contains(&m.lane.attestation.producer.0) && m.lane.attestation.signed_by_producer(),
-                Message::Verdict(v) => set.contains(&v.verifier) && Self::verdict_is_genuine(v),
-                Message::Proposal(p) => set.contains(&p.proposer),
+                Message::Vote(v) => set.contains_key(&v.voter) && self.vote_is_signed(v),
+                Message::Lane(m) => set.contains_key(&m.lane.attestation.producer.0) && m.lane.attestation.signed_by_producer(),
+                Message::Verdict(v) => set.contains_key(&v.verifier) && Self::verdict_is_genuine(v),
+                Message::Proposal(p) => set.contains_key(&p.proposer),
                 _ => false,
             };
             if trusted {
+                let room = self.early.len() < (4 + set.len()) * set.len();
                 self.behind = true;
-                if at == height + 1 && self.early.len() < (4 + set.len()) * set.len() {
+                if at == height + 1 && room {
                     self.early.push(message);
                 }
             }
@@ -777,15 +834,23 @@ impl<T: MessageTransport> RoundDriver<T> {
     fn proposal_is_genuine(&self, p: &Proposal) -> bool {
         p.proposer == self.proposer(p.height, p.round)
             && p.value.len() <= self.validators.len()
-            && signed_by(&p.proposer, &proposal_bytes(p.height, p.round, &p.value, p.valid_round), &p.signature)
+            && signed_by(&p.proposer, &proposal_bytes(p.round, &self.id_of(p), p.valid_round), &p.signature)
     }
 
-    fn count(&self, round: u32, kind: VoteKind, id: Option<Hash>) -> usize {
-        self.votes.get(&(round, kind)).map_or(0, |v| v.values().filter(|x| x.id == id).count())
+    /// What a vote for this proposal names.
+    fn id_of(&self, p: &Proposal) -> Hash {
+        value_id(p.height, &self.base, &p.value)
     }
 
-    fn any(&self, round: u32, kind: VoteKind) -> usize {
-        self.votes.get(&(round, kind)).map_or(0, HashMap::len)
+    /// Whether a quorum has voted for `id`, or for nothing.
+    fn agreed(&self, round: u32, kind: VoteKind, id: Option<Hash>) -> bool {
+        let votes = self.votes.get(&(round, kind)).into_iter().flat_map(HashMap::values);
+        self.quorum(votes.filter(|v| v.id == id).map(|v| &v.voter))
+    }
+
+    /// Whether a quorum has voted, for whatever.
+    fn voted(&self, round: u32, kind: VoteKind) -> bool {
+        self.quorum(self.votes.get(&(round, kind)).into_iter().flat_map(HashMap::keys))
     }
 
     fn vote(&mut self, kind: VoteKind, id: Option<Hash>) -> NodeResult<()> {
@@ -829,7 +894,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         }
         accounted.extend(self.refused.keys());
         for (hash, held) in &self.lanes {
-            if accounted.len() >= self.quorum() {
+            if self.quorum(&accounted) {
                 return true;
             }
             let lane = &held.verified.lane;
@@ -842,7 +907,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                 accounted.insert(lane.attestation.producer.0);
             }
         }
-        accounted.len() >= self.quorum()
+        self.quorum(&accounted)
     }
 
     /// Whether `value` is a round this node can apply.
@@ -905,7 +970,8 @@ impl<T: MessageTransport> RoundDriver<T> {
             let Some(value) = self.compose(engine) else { return Ok(()) };
             (value, None)
         };
-        let signature = self.keys.sign(&proposal_bytes(height, round, &value, valid_round)).0 .0.to_vec();
+        let id = value_id(height, &self.base, &value);
+        let signature = self.keys.sign(&proposal_bytes(round, &id, valid_round)).0 .0.to_vec();
         let proposal = Proposal { height, round, value, valid_round, proposer: self.me(), signature };
         self.journal.proposals.push(proposal.clone());
         self.save()?;
@@ -943,7 +1009,6 @@ impl<T: MessageTransport> RoundDriver<T> {
     /// The Tendermint rules that apply to the messages held now.
     fn step_rules(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
         let step = self.timing.step;
-        let quorum = self.quorum();
         // Others have moved on to a later round.
         let later = self
             .votes
@@ -956,7 +1021,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                     .filter_map(|k| self.votes.get(&(*r, *k)))
                     .flat_map(HashMap::keys)
                     .collect();
-                voters.len() >= self.one_honest()
+                self.one_honest(voters)
             })
             .max();
         if let Some(round) = later {
@@ -967,11 +1032,11 @@ impl<T: MessageTransport> RoundDriver<T> {
         let timeout = step + step / 2 * round.min(20);
 
         if let Some(p) = self.proposals.get(&round).cloned() {
-            let id = value_id(p.height, &p.value);
+            let id = self.id_of(&p);
             if self.journal.step == Step::Propose {
                 let justified = match p.valid_round {
                     None => true,
-                    Some(vr) => vr < round && self.count(vr, VoteKind::Prevote, Some(id)) >= quorum,
+                    Some(vr) => vr < round && self.agreed(vr, VoteKind::Prevote, Some(id)),
                 };
                 if justified {
                     if self.holds(&p.value) {
@@ -988,7 +1053,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             }
             if !self.polka_seen
                 && self.journal.step != Step::Propose
-                && self.count(round, VoteKind::Prevote, Some(id)) >= quorum
+                && self.agreed(round, VoteKind::Prevote, Some(id))
                 && self.holds(&p.value)
                 && self.valid(engine, &p.value)
             {
@@ -1006,16 +1071,16 @@ impl<T: MessageTransport> RoundDriver<T> {
             self.vote(VoteKind::Prevote, None)?;
         }
         if self.journal.step == Step::Prevote {
-            if self.count(round, VoteKind::Prevote, None) >= quorum {
+            if self.agreed(round, VoteKind::Prevote, None) {
                 self.vote(VoteKind::Precommit, None)?;
-            } else if self.any(round, VoteKind::Prevote) >= quorum {
+            } else if self.voted(round, VoteKind::Prevote) {
                 let since = *self.prevote_timer.get_or_insert_with(Instant::now);
                 if since.elapsed() >= timeout {
                     self.vote(VoteKind::Precommit, None)?;
                 }
             }
         }
-        if self.any(round, VoteKind::Precommit) >= quorum {
+        if self.voted(round, VoteKind::Precommit) {
             let since = *self.precommit_timer.get_or_insert_with(Instant::now);
             if since.elapsed() >= timeout {
                 self.start_round(round + 1);
@@ -1028,8 +1093,8 @@ impl<T: MessageTransport> RoundDriver<T> {
     /// A proposal with a precommit quorum, in any round.
     fn find_decision(&self) -> Option<Decision> {
         for (round, p) in &self.proposals {
-            let id = value_id(p.height, &p.value);
-            if self.count(*round, VoteKind::Precommit, Some(id)) < self.quorum() {
+            let id = self.id_of(p);
+            if !self.agreed(*round, VoteKind::Precommit, Some(id)) {
                 continue;
             }
             if !self.holds(&p.value) {
@@ -1049,7 +1114,7 @@ impl<T: MessageTransport> RoundDriver<T> {
                 .cloned()
                 .collect();
             let verdicts = p.value.iter().flat_map(|(_, h)| self.approvals(h)).cloned().collect();
-            return Some(Decision { height: p.height, round: *round, value: p.value.clone(), lanes, precommits, verdicts });
+            return Some(Decision { height: p.height, round: *round, base: self.base, value: p.value.clone(), lanes, precommits, verdicts });
         }
         None
     }
@@ -1065,6 +1130,9 @@ impl<T: MessageTransport> RoundDriver<T> {
     }
 
     fn apply(&mut self, engine: &RwLock<NodeEngine>, decision: &Decision) -> NodeResult<LaneRoundOutcome> {
+        if decision.base != self.base {
+            return Err(self.require_resync("this node's state is not the one the validators have signed"));
+        }
         let mut lanes = Vec::with_capacity(decision.lanes.len());
         for (lane, txs) in &decision.lanes {
             let hash = lane.digest();
@@ -1080,7 +1148,15 @@ impl<T: MessageTransport> RoundDriver<T> {
             lanes.push(verified);
         }
         self.store(decision)?;
-        let committed = write_lock(engine).commit_round(lanes);
+        let root = SignedRoot {
+            height: decision.height,
+            round: decision.round,
+            state_root: Hash256(decision.base.state_root),
+            block_hash: Hash256(decision.base.block),
+            lanes: Hash256(value_hash(&decision.value)),
+            signatures: decision.precommits.iter().map(|v| (v.voter, v.signature.clone())).collect(),
+        };
+        let committed = write_lock(engine).commit_signed_round(lanes, root);
         let outcome = committed
             .map_err(|error| self.require_resync(&format!("a decided round does not apply here ({error})")))?;
         // Transactions in a lane the round left out wait for the next one.
@@ -1099,7 +1175,7 @@ impl<T: MessageTransport> RoundDriver<T> {
     fn advance(&mut self, height: u64) -> NodeResult<()> {
         let kept = self.kept.take_if(|j| j.height <= height).filter(|j| j.height == height);
         self.journal = kept.unwrap_or(Journal { height, ..Journal::default() });
-        self.validators = self.set_at(height).to_vec();
+        self.prepared_for = None;
         self.save()?;
         self.lanes.clear();
         self.proposals.clear();
@@ -1179,12 +1255,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         if self.journal.height != height {
             self.advance(height)?;
         }
-        if self.divided_at != Some(height) {
-            let mut e = write_lock(engine);
-            e.set_attestation_key(self.keys.clone());
-            e.set_round_validators(&self.validators);
-            self.divided_at = Some(height);
-        }
+        self.prepare(engine)?;
         // After a restart, this node's lane is in the journal only.
         if let Some((own, txs, ledger)) = self.journal.own.clone() {
             let hash = own.digest();
@@ -1225,16 +1296,12 @@ impl<T: MessageTransport> RoundDriver<T> {
         if self.journal.own.is_none() {
             if !self.is_member() {
                 // Follow the chain by asking for each decision.
-                if self.ticks % 25 == 1 {
-                    self.send(&Message::WantDecision(self.journal.height));
-                }
+                self.ask(self.timing.step / 4);
                 return Ok(RoundProgress::Waiting(0));
             }
             if self.behind {
                 // Catch up before producing anything.
-                if self.ticks % 5 == 1 {
-                    self.send(&Message::WantDecision(self.journal.height));
-                }
+                self.ask(self.timing.step / 20);
                 if self.ticks.is_multiple_of(REPEAT_TICKS * 5) {
                     self.behind = false;
                 }
@@ -1342,8 +1409,16 @@ mod tests {
         (0..n).map(|i| keys(i).public_key_bytes()).collect()
     }
 
-    fn driver(net: &LocalNetwork, i: u8, n: u8) -> RoundDriver<LocalEndpoint> {
-        RoundDriver::new(net.connect(), keys(i), u32::from(i), set(n), None, RoundTiming::fast())
+    fn driver(net: &LocalNetwork, i: u8) -> RoundDriver<LocalEndpoint> {
+        RoundDriver::new(net.connect(), keys(i), u32::from(i), None, RoundTiming::fast())
+    }
+
+    /// An engine of a network of `n` validators with one vote each.
+    fn seated(tag: &str, n: u8) -> RwLock<NodeEngine> {
+        let engine = engine(tag);
+        let seats = read_lock(&engine).seats_for(set(n));
+        write_lock(&engine).begin_with(seats).unwrap();
+        engine
     }
 
     struct Node {
@@ -1354,7 +1429,7 @@ mod tests {
     fn network(tag: &str, n: u8, running: u8) -> (LocalNetwork, Vec<Node>) {
         let net = LocalNetwork::new();
         let nodes = (0..running)
-            .map(|i| Node { driver: driver(&net, i, n), engine: engine(&format!("{tag}-{i}")) })
+            .map(|i| Node { driver: driver(&net, i), engine: seated(&format!("{tag}-{i}"), n) })
             .collect();
         (net, nodes)
     }
@@ -1367,6 +1442,19 @@ mod tests {
                 if read_lock(&node.engine).height() < height || node.driver.journal.own.is_some() {
                     node.driver.tick(&node.engine).unwrap();
                 }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(Instant::now() < deadline, "rounds stopped at {:?}", nodes.iter().map(|n| n.driver.journal.height).collect::<Vec<_>>());
+        }
+    }
+
+    /// As [`run`], but everyone goes on until the last is there: whoever has no
+    /// vote has to ask the others.
+    fn tick_all_until(nodes: &mut [Node], height: u64) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while nodes.iter().any(|n| read_lock(&n.engine).height() < height) {
+            for node in nodes.iter_mut() {
+                node.driver.tick(&node.engine).unwrap();
             }
             std::thread::sleep(Duration::from_millis(2));
             assert!(Instant::now() < deadline, "rounds stopped");
@@ -1397,7 +1485,7 @@ mod tests {
         run(&mut nodes, 7);
         assert_eq!(ledgers(&nodes).len(), 1);
 
-        nodes.push(Node { driver: driver(&net, 3, 4), engine: engine("offline-late") });
+        nodes.push(Node { driver: driver(&net, 3), engine: seated("offline-late", 4) });
         run(&mut nodes, 12);
         assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([6; 32])), Amount::from_nano(5));
         let digests: BTreeSet<Hash> =
@@ -1411,9 +1499,14 @@ mod tests {
         let changes = [(4u64, set(5)), (9u64, set(4))];
         let mut nodes: Vec<Node> = (0..5)
             .map(|i| Node {
-                driver: RoundDriver::new(net.connect(), keys(i), u32::from(i), set(4), None, RoundTiming::fast())
-                    .with_changes(changes.clone()),
-                engine: engine(&format!("change-{i}")),
+                driver: driver(&net, i),
+                engine: {
+                    let engine = seated(&format!("change-{i}"), 4);
+                    for (height, keys) in &changes {
+                        write_lock(&engine).plan_seats(*height, keys.clone()).unwrap();
+                    }
+                    engine
+                },
             })
             .collect();
         assert!(write_lock(&nodes[0].engine).submit(transfer(8, 9, 1)));
@@ -1438,8 +1531,7 @@ mod tests {
     #[test]
     fn a_follower_replays_every_round_without_a_vote() {
         let (net, mut nodes) = network("follow", 4, 4);
-        let outsider = RoundDriver::new(net.connect(), keys(7), 7, set(4), None, RoundTiming::fast());
-        nodes.push(Node { driver: outsider, engine: engine("follow-full") });
+        nodes.push(Node { driver: driver(&net, 7), engine: seated("follow-full", 4) });
         assert!(write_lock(&nodes[1].engine).submit(transfer(9, 4, 1)));
         let deadline = Instant::now() + Duration::from_secs(60);
         while nodes.iter().any(|n| read_lock(&n.engine).height() < 6) {
@@ -1450,6 +1542,248 @@ mod tests {
             assert!(Instant::now() < deadline, "rounds stopped");
         }
         assert_eq!(read_lock(&nodes[4].engine).balance_of(Address::from_bytes([9; 32])), Amount::from_nano(4));
+    }
+
+    /// Votes count by stake: with 60, 10, 10 and 10, the first and any other go on
+    /// without the rest, and the three others together do not.
+    #[test]
+    fn stake_decides_and_not_the_number_of_validators() {
+        let weights = [60, 10, 10, 10];
+        let start = |tag: &str, running: &[u8]| -> Vec<Node> {
+            let net = LocalNetwork::new();
+            let node = |i: &u8| {
+                let engine = engine(&format!("{tag}-{i}"));
+                let mut seats = read_lock(&engine).seats_for(set(4));
+                for seat in &mut seats {
+                    seat.weight = weights[(0..4).position(|n| keys(n).public_key_bytes() == seat.key).unwrap()];
+                }
+                write_lock(&engine).begin_with(seats).unwrap();
+                Node { driver: driver(&net, *i), engine }
+            };
+            running.iter().map(node).collect()
+        };
+        let mut heavy = start("heavy", &[0, 1]);
+        run(&mut heavy, 4);
+        assert_eq!(ledgers(&heavy).len(), 1);
+        let mut light = start("light", &[1, 2, 3]);
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            for node in &mut light {
+                node.driver.tick(&node.engine).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(light.iter().all(|n| read_lock(&n.engine).height() == 0));
+    }
+
+    /// Someone registers with a transaction, catches up, votes, and leaves by
+    /// unstaking. A client that knows only the first validators checks every answer
+    /// on the way.
+    #[test]
+    fn validators_join_and_leave_on_the_chain_and_clients_follow() {
+        use crate::engine::EngineConnection;
+        use aevor_client::trust::{Reader, Trust};
+        use aevor_core::transaction::{StakePurpose, Transaction, TransactionType};
+        use aevor_crypto::agility::{sign_transaction, Signer};
+        const STAKE: u128 = 1_000;
+        const EPOCH: u64 = 60;
+        let net = LocalNetwork::new();
+        let account = |i: u8| aevor_crypto::agility::derive_address(&keys(i).public_key_multi());
+        let start = |i: u8| {
+            let engine = engine(&format!("join-{i}"));
+            {
+                let mut e = write_lock(&engine);
+                e.set_min_validator_stake(Amount::from_nano(STAKE));
+                e.set_epoch(EPOCH);
+                for n in 0..5 {
+                    e.fund(account(n), Amount::from_nano(crate::engine::FEES));
+                }
+                for n in 0..4 {
+                    e.stake(account(n), Amount::from_nano(STAKE)).unwrap();
+                    e.offer_for_test(account(n), set(4)[usize::from(n)]);
+                }
+                let seats = e.seats_for(set(4));
+                e.begin_with(seats).unwrap();
+            }
+            Node { driver: driver(&net, i), engine }
+        };
+        let mut nodes: Vec<Node> = (0..4).map(start).collect();
+        let reader = |nodes: &[Node]| {
+            let mut e = write_lock(&nodes[0].engine);
+            Reader::Checked(Trust::first_contact(&EngineConnection::new(&mut e), None).unwrap())
+        };
+        let mut client = reader(&nodes);
+        run(&mut nodes, 2);
+        let submit = |nodes: &[Node], signer: u8, nonce, kind, amount, purpose: &StakePurpose| {
+            let mut tx = Transaction::new_simple(keys(signer).public_key_multi(), Nonce(nonce), &[], &[], purpose.to_payload());
+            tx.tx_type = kind;
+            tx.value = Amount::from_nano(amount);
+            let signed = sign_transaction(tx, &keys(signer));
+            assert_eq!(nodes.iter().filter(|n| write_lock(&n.engine).submit(signed.clone())).count(), 1);
+            signed.hash()
+        };
+        let platform = aevor_core::tee::TeePlatform::Simulation;
+        let at = |endpoint: &str| StakePurpose::Validate { platform, endpoint: endpoint.to_string() };
+        // Without an address others can reach, or with too little stake: refused.
+        let nowhere = submit(&nodes, 4, 1, TransactionType::Stake, STAKE, &at("0.0.0.0:0"));
+        let poor = submit(&nodes, 4, 2, TransactionType::Stake, STAKE - 1, &at("10.0.0.5:26800"));
+        let joins = submit(&nodes, 4, 3, TransactionType::Stake, 2 * STAKE, &at("10.0.0.5:26800"));
+        run(&mut nodes, 5);
+        let ask = |nodes: &[Node], client: &mut Reader, hash| {
+            let mut e = write_lock(&nodes[0].engine);
+            client.outcome(&EngineConnection::new(&mut e), hash).unwrap().map(|found| found.outcome.succeeded)
+        };
+        assert_eq!([nowhere, poor, joins].map(|tx| ask(&nodes, &mut client, tx)), [Some(false), Some(false), Some(true)]);
+        // Everybody would talk to it already; it has no vote yet.
+        assert_eq!(read_lock(&nodes[0].engine).peers_in_state()[&set(5)[4]], "10.0.0.5:26800");
+        assert_eq!(read_lock(&nodes[0].engine).seats().now.len(), 4);
+        nodes.push(start(4));
+        run(&mut nodes, EPOCH + 6);
+        let seats = read_lock(&nodes[0].engine).seats().now.clone();
+        let mut weights: Vec<u128> = seats.iter().map(|s| s.weight).collect();
+        weights.sort_unstable();
+        assert_eq!(weights, [STAKE, STAKE, STAKE, STAKE, 2 * STAKE]);
+        let lanes = |nodes: &[Node], height| nodes[0].driver.stored(height).map_or(0, |d| d.lanes.len());
+        assert_eq!((lanes(&nodes, 10), lanes(&nodes, EPOCH)), (4, 4));
+        assert!((EPOCH + 1..EPOCH + 6).any(|h| lanes(&nodes, h) == 5), "the new one contributes");
+
+        // The client follows, and money moved is proven, before and after.
+        let moved = transfer(77, 5, 1);
+        assert_eq!(nodes.iter().filter(|n| write_lock(&n.engine).submit(moved.clone())).count(), 1);
+        run(&mut nodes, EPOCH + 10);
+        let look = |nodes: &[Node], client: &mut Reader| {
+            let mut e = write_lock(&nodes[0].engine);
+            client.balance(&EngineConnection::new(&mut e), Address::from_bytes([77; 32])).unwrap()
+        };
+        let mut late = reader(&nodes);
+        for client in [&mut client, &mut late] {
+            assert_eq!(look(&nodes, client), Amount::from_nano(5));
+            assert_eq!(ask(&nodes, client, moved.hash()), Some(true));
+            assert_eq!(ask(&nodes, client, joins), Some(true), "from before the change");
+            let Reader::Checked(trust) = client else { unreachable!() };
+            assert_eq!(trust.seats(), seats);
+        }
+
+        // It takes its stake back, and has no vote from the next change on.
+        submit(&nodes, 4, 4, TransactionType::Unstake, 2 * STAKE, &StakePurpose::Own);
+        // Until then it is needed: the others have two thirds, not more.
+        tick_all_until(&mut nodes, 2 * EPOCH + 2);
+        nodes.truncate(4);
+        let on = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 3;
+        run(&mut nodes, on);
+        assert_eq!(read_lock(&nodes[0].engine).seats().now.len(), 4);
+        assert!(!read_lock(&nodes[0].engine).peers_in_state().contains_key(&set(5)[4]));
+        assert_eq!(look(&nodes, &mut client), Amount::from_nano(5));
+        assert_eq!(look(&nodes, &mut late), Amount::from_nano(5));
+        assert_eq!(ledgers(&nodes).len(), 1);
+    }
+
+    /// An object and what became of a transaction are proven by the lane that did it,
+    /// at once: at the very height, before the next vote makes it a checkpoint.
+    #[test]
+    fn what_a_lane_did_is_proven_at_once_on_every_node() {
+        use crate::engine::EngineConnection;
+        use aevor_client::trust::{Reader, StateItem, Trust};
+        use aevor_core::privacy::PrivacyLevel;
+        use aevor_core::transaction::{created_object_id, Transaction, TransactionOutput};
+        use aevor_crypto::agility::{sign_without_program, Signer};
+        let (_net, mut nodes) = network("at-once", 4, 4);
+        run(&mut nodes, 1);
+        let (key, sender) = funded();
+        let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(1), &[], &[], Vec::new());
+        let output = TransactionOutput::Create { kind: 1, data: b"deed".to_vec(), privacy_level: PrivacyLevel::Public, owner: sender };
+        tx.outputs.push(output);
+        tx.metadata.push(("for".into(), b"the house".to_vec()));
+        let tx = sign_without_program(tx, &key);
+        assert_eq!(nodes.iter().filter(|n| write_lock(&n.engine).submit(tx.clone())).count(), 1);
+        let id = created_object_id(&sender, &sender, Nonce(1), 0);
+        let mut height = 1;
+        while read_lock(&nodes[0].engine).transaction_outcome(tx.hash()).is_none() {
+            height += 1;
+            run(&mut nodes, height);
+        }
+        for node in &nodes {
+            let mut e = write_lock(&node.engine);
+            assert_eq!(e.signed_height(), Some(height - 1), "no checkpoint covers it");
+            let connection = EngineConnection::new(&mut e);
+            let mut trust = Trust::first_contact(&connection, None).unwrap();
+            let deed = trust.ask(&connection, &StateItem::Object(id)).unwrap();
+            assert_eq!((deed.height, deed.checkpoint, deed.value.is_some()), (height, false, true));
+            let Some(found) = Reader::Checked(trust).outcome(&connection, tx.hash()).unwrap() else { panic!("not found") };
+            assert_eq!((found.outcome.height, found.outcome.succeeded, found.checkpoint), (height, true, false));
+            assert_eq!(found.outcome.metadata[0].1, b"the house");
+        }
+        // One height later a checkpoint covers it; nothing else has changed.
+        run(&mut nodes, height + 1);
+        let mut e = write_lock(&nodes[0].engine);
+        let connection = EngineConnection::new(&mut e);
+        let mut trust = Trust::first_contact(&connection, None).unwrap();
+        assert!(trust.ask(&connection, &StateItem::Object(id)).unwrap().checkpoint);
+        assert!(trust.ask_outcome(&connection, tx.hash()).unwrap().unwrap().checkpoint);
+    }
+
+    /// While heights go on, what is signed is always one height behind; whatever
+    /// has changed since is still proven as it was.
+    #[test]
+    fn what_the_validators_signed_is_proven_as_it_was() {
+        use aevor_client::trust::StateItem;
+        use aevor_core::storage::AccountRecord;
+        let (_net, mut nodes) = network("proven", 4, 4);
+        assert!(read_lock(&nodes[0].engine).proven(&StateItem::Validators).unwrap().is_none(), "nothing signed yet");
+        let target = StateItem::Account(Address::from_bytes([9; 32]));
+        let mut seen = Vec::new();
+        run(&mut nodes, 1);
+        for n in 1..=6u64 {
+            let tx = transfer(9, 10, n);
+            assert_eq!(nodes.iter().filter(|node| write_lock(&node.engine).submit(tx.clone())).count(), 1);
+            run(&mut nodes, n + 1);
+            for node in &nodes {
+                let e = read_lock(&node.engine);
+                let answer = e.proven(&target).unwrap().unwrap();
+                assert_eq!(answer.root.height + 1, e.height());
+                assert!(answer.root.is_signed_by(&e.seats().now));
+                let (area, key) = target.key();
+                let value = answer.proof.is_inclusion.then(|| answer.proof.value.0.clone());
+                assert!(answer.proof.verify_against(&answer.root.state_root, area, &key, value.as_deref()));
+                let balance = value.map_or(0, |v| bincode::deserialize::<AccountRecord>(&v).unwrap().balance.0);
+                seen.push((balance, e.balance_of(Address::from_bytes([9; 32])).0));
+            }
+        }
+        assert!(seen.iter().any(|(signed, now)| signed < now), "a change of the last height: {seen:?}");
+        assert!(seen.iter().all(|(signed, now)| signed <= now));
+        let e = read_lock(&nodes[0].engine);
+        for height in 1..e.height() {
+            assert!(e.proven_block(height).unwrap().is_some());
+        }
+        assert!(e.proven_block(e.height()).unwrap().is_none());
+    }
+
+    /// A node whose state differs from the signed one says so and rebuilds; it does
+    /// not go on with another state.
+    #[test]
+    fn a_node_with_another_state_than_the_signed_one_stops() {
+        let (_net, mut nodes) = network("other-state", 4, 4);
+        run(&mut nodes, 2);
+        {
+            let mut e = write_lock(&nodes[3].engine);
+            e.stake(funded().1, Amount::from_nano(1)).unwrap();
+        }
+        nodes[3].driver.prepared_for = None;
+        let until = Instant::now() + Duration::from_secs(20);
+        let error = loop {
+            assert!(Instant::now() < until, "it never noticed: {:?}", nodes.iter().map(|n| (n.driver.journal.height, n.driver.behind, n.driver.journal.own.is_some(), n.driver.lanes.len())).collect::<Vec<_>>());
+            let mut found = None;
+            for node in &mut nodes {
+                found = node.driver.tick(&node.engine).err().or(found);
+            }
+            if let Some(error) = found {
+                break error.to_string();
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(error.contains("rebuild its state"), "{error}");
+        assert!(nodes[3].driver.halted);
+        run(&mut nodes[..3], 5);
     }
 
     #[test]
@@ -1481,7 +1815,7 @@ mod tests {
             outsider.broadcast(NetworkMessage::Block(bincode::serialize(&Message::Vote(vote)).unwrap()));
         }
         node.driver.tick(&node.engine).unwrap();
-        assert_eq!(node.driver.count(0, VoteKind::Precommit, id), 0);
+        assert!(!node.driver.votes.contains_key(&(0, VoteKind::Precommit)));
     }
 
     #[test]
@@ -1780,7 +2114,7 @@ mod tests {
             assert_eq!(lane.attestation.platform(), Simulation);
             let verifiers = nodes[5].driver.verifiers(&engine, lane);
             assert_eq!(verifiers.group.len(), 3, "the other software TEE validators");
-            assert!(!verifiers.group.contains(&lane.attestation.producer.0));
+            assert!(!verifiers.group.contains_key(&lane.attestation.producer.0));
         }
         let sgx: Vec<Hash> = (4..6).map(|i| keys(i).public_key_bytes()).collect();
         assert!(sgx.iter().all(|k| engine.declared_platform(k) == Some(IntelSgx)));
@@ -1845,7 +2179,7 @@ mod tests {
     #[test]
     fn a_validator_never_certifies_two_lanes_of_one_producer() {
         let (net, mut nodes) = network("two-lanes", 4, 1);
-        let cheat = engine("two-lanes-cheat");
+        let cheat = seated("two-lanes-cheat", 4);
         let node = &mut nodes[0];
         node.driver.tick(&node.engine).unwrap();
         let ledger = read_lock(&node.engine).ledger_digest();
@@ -1940,7 +2274,7 @@ mod tests {
     }
 
     #[test]
-    fn double_signing_is_reported_and_punished_once() {
+    fn double_signing_is_reported_and_punished_once_and_costs_the_vote() {
         let (net, mut nodes) = network("report", 4, 4);
         let offender = keys(1);
         let address = {
@@ -1950,12 +2284,17 @@ mod tests {
         let stake = Amount::from_nano(10_000);
         for node in &nodes {
             let mut e = write_lock(&node.engine);
-            e.fund(address, stake);
-            e.stake(address, stake).unwrap();
             // Reporting costs a fee like any transaction.
-            for i in 0..4 {
-                e.fund(aevor_core::primitives::PublicKey(keys(i).public_key_bytes()).to_address(), Amount::from_nano(crate::engine::FEES));
+            for key in set(4) {
+                let account = aevor_core::primitives::PublicKey(key).to_address();
+                e.fund(account, Amount::from_nano(stake.0 + crate::engine::FEES));
+                e.stake(account, stake).unwrap();
+                e.offer_for_test(account, key);
             }
+            // Far more than the least stake: it is not the loss that excludes.
+            e.set_min_validator_stake(Amount::from_nano(1));
+            let seats = e.seats_for(set(4));
+            e.begin_with(seats).unwrap();
         }
         // Everyone's lane for height 0, then a rival from validator 1.
         for node in &mut nodes {
@@ -1965,12 +2304,17 @@ mod tests {
         let rival = write_lock(&nodes[1].engine).build_lane(1, vec![transfer(9, 1, 1)]).unwrap();
         let message = LaneMessage { height: 0, ledger, lane: rival.lane.clone(), txs: rival.txs };
         net.connect().broadcast(NetworkMessage::Block(bincode::serialize(&Message::Lane(Box::new(message))).unwrap()));
-        run(&mut nodes, 6);
-        assert_eq!(ledgers(&nodes).len(), 1);
+        tick_all_until(&mut nodes, 6);
+        let blocks: BTreeSet<_> = nodes.iter().map(|n| read_lock(&n.engine).block_hash_at_height(6)).collect();
+        assert_eq!(blocks.len(), 1);
         for node in &nodes {
             let e = read_lock(&node.engine);
             assert_eq!(e.slashing_history().slash_count_for(&rival.lane.producer), 1);
             assert!(e.stake_of(address) < stake);
+            // It has no vote any more, long before the epoch ends.
+            let voters: Vec<Hash> = e.seats().now.iter().map(|seat| seat.key).collect();
+            assert!(voters.len() == 3 && !voters.contains(&offender.public_key_bytes()));
+            assert!(e.handover_after(0).is_some());
         }
     }
 
@@ -1980,22 +2324,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let (old, new) = (base.join("old"), base.join("new"));
         let start = |dir: &std::path::Path| {
-            RoundDriver::new(LocalNetwork::new().connect(), keys(0), 0, set(4), Some(dir.to_path_buf()), RoundTiming::fast())
+            RoundDriver::new(LocalNetwork::new().connect(), keys(0), 0, Some(dir.to_path_buf()), RoundTiming::fast())
         };
         let mut before = start(&old);
-        before.tick(&engine("kept-before")).unwrap();
+        before.tick(&seated("kept-before", 4)).unwrap();
         let own = before.journal.own.clone().unwrap().0.digest();
         keep_signatures(&old, &new).unwrap();
         let mut after = start(&new);
         after.advance(0).unwrap();
-        let rebuilt = engine("kept-after");
+        let rebuilt = seated("kept-after", 4);
         after.tick(&rebuilt).unwrap();
         assert_eq!(after.journal.own.clone().unwrap().0.digest(), own, "the same lane, not a second one");
         // On a different ledger the old lane belongs nowhere: a new one is made.
         let mut other = start(&base.join("other"));
         other.kept = read_journal(&new.join(KEPT_JOURNAL));
         other.advance(0).unwrap();
-        let different = engine("kept-different");
+        let different = seated("kept-different", 4);
         write_lock(&different).fund(Address::from_bytes([3; 32]), Amount::from_nano(5));
         other.tick(&different).unwrap();
         assert_ne!(other.journal.own.clone().unwrap().0.digest(), own);
@@ -2028,15 +2372,21 @@ mod tests {
     }
 
     #[test]
-    fn enough_verifiers_is_two_thirds_of_those_drawn_or_of_the_group() {
+    fn enough_verifiers_is_two_thirds_of_the_stake_drawn_or_of_the_group() {
         let set = |r: std::ops::Range<u8>| r.map(|i| [i; 32]).collect::<BTreeSet<Hash>>();
-        let verifiers = Verifiers { assigned: set(0..3), group: set(0..9) };
+        let one_each = |r: std::ops::Range<u8>| r.map(|i| ([i; 32], 1)).collect::<BTreeMap<Hash, u128>>();
+        let verifiers = Verifiers { assigned: one_each(0..3), group: one_each(0..9) };
         assert!(verifiers.are_enough(&set(0..2)));
         assert!(!verifiers.are_enough(&set(1..2)));
         assert!(!verifiers.are_enough(&set(3..8)));
         assert!(verifiers.are_enough(&set(3..9)));
         assert!(!verifiers.are_enough(&set(20..40)));
-        let nobody = Verifiers { assigned: set(0..0), group: set(0..0) };
+        let four = Verifiers { assigned: one_each(0..4), group: one_each(0..4) };
+        assert!(!four.are_enough(&set(0..2)) && four.are_enough(&set(0..3)));
+        let heavy: BTreeMap<Hash, u128> = [([0; 32], 60), ([1; 32], 10), ([2; 32], 10)].into();
+        let heavy = Verifiers { assigned: heavy.clone(), group: heavy };
+        assert!(heavy.are_enough(&set(0..1)) && !heavy.are_enough(&set(1..3)));
+        let nobody = Verifiers { assigned: one_each(0..0), group: one_each(0..0) };
         assert!(!nobody.are_enough(&set(0..9)));
     }
 

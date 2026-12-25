@@ -85,6 +85,7 @@ async fn rest_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
         tls_cert: None,
         tls_key: None,
         node_tls_fingerprint: Some(identity.fingerprint),
+        reading: aevor_client::trust::Reading::Fast,
     };
     let app = RestServer::with_node_addr(config, node_addr).router();
     let body = serde_json::to_vec(&SubmitRequest { transaction: self_stake_tx(&wallet) }).unwrap();
@@ -118,6 +119,7 @@ async fn rest_over_tls_with_the_wrong_pinned_fingerprint_is_rejected() {
         tls_cert: None,
         tls_key: None,
         node_tls_fingerprint: Some(wrong_fingerprint),
+        reading: aevor_client::trust::Reading::Fast,
     };
     let app = RestServer::with_node_addr(config, node_addr).router();
     let body = serde_json::to_vec(&SubmitRequest { transaction: self_stake_tx(&wallet) }).unwrap();
@@ -150,6 +152,7 @@ async fn grpc_over_tls_with_the_correct_pinned_fingerprint_reaches_the_real_node
         tls_cert: None,
         tls_key: None,
         node_tls_fingerprint: Some(identity.fingerprint),
+        reading: aevor_client::trust::Reading::Fast,
     };
     let server = GrpcServer::new(cfg, node_addr, aevor_api::network_routing::MultiNetworkApi::default());
     let svc: AevorGrpcService<TcpNodeConnection> = AevorGrpcService::new(

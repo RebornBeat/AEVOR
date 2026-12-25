@@ -18,10 +18,11 @@ use crate::instructions::Instruction;
 use crate::objects::GatedObjectStore;
 use crate::{VmError, VmResult};
 
-/// Most bytes of data one object holds.
-pub const MAX_OBJECT_BYTES: usize = 256 * 1024;
+/// Most bytes of data one object holds. Every validator keeps them for ever;
+/// files belong to AEVOR Storage (`29` §4.0).
+pub const MAX_OBJECT_BYTES: usize = 16 * 1024;
 /// Gas for each 8 bytes a program adds to the state.
-const GAS_PER_STORED_WORD: u64 = 200;
+use aevor_core::transaction::STORED_WORD_GAS as GAS_PER_STORED_WORD;
 
 /// On whose behalf a program runs.
 #[derive(Clone, Copy, Debug)]

@@ -41,7 +41,7 @@ pub fn mainnet_defaults() -> AevorConfig {
         consensus: ConsensusConfig {
             min_validator_stake: 100_000 * 1_000_000_000u128,
             max_validators: 256,
-            blocks_per_epoch: 10_000,
+            blocks_per_epoch: 86_400,
             ..Default::default()
         },
         economics: EconomicsConfig {
@@ -64,6 +64,7 @@ pub fn testnet_defaults() -> AevorConfig {
     config.tee.attestation.require_production = false;
     config.consensus.min_validator_stake = 1_000 * 1_000_000_000u128;
     config.consensus.max_validators = 64;
+    config.consensus.min_validators_per_platform = 2;
     config.deployment.mode = DeploymentMode::PublicTestnet;
     config
 }
@@ -117,7 +118,7 @@ mod tests {
         let cfg = mainnet_defaults();
         assert!(cfg.consensus.min_validator_stake > 0);
         assert_eq!(cfg.consensus.max_validators, 256);
-        assert_eq!(cfg.consensus.blocks_per_epoch, 10_000);
+        assert_eq!(cfg.consensus.blocks_per_epoch, 86_400);
     }
 
     #[test]

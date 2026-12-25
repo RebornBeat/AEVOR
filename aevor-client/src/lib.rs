@@ -1,7 +1,9 @@
 //! # AEVOR Client: talking to a node
 //!
 //! - [`exec::Client`]: sign and send transactions, wait for their result, and
-//!   read objects with their Merkle proof checked.
+//!   read objects and balances.
+//! - [`trust`]: how answers are checked against what the validators have signed.
+//!   This is the default; a client may choose to skip it.
 //! - [`transport::TcpNodeConnection`]: the connection to a node, with optional
 //!   TLS pinned to the node's certificate ([`tls`]).
 //! - [`subscription::Subscription`]: live events from an API server.
@@ -23,17 +25,17 @@ pub mod auth;
 /// Subscription: event subscription and live feed management.
 pub mod subscription;
 
-/// Light client: minimal verification client for wallets and mobile.
-pub mod light_client;
-
 /// Multi-network: managing connections across multiple network types.
 pub mod multi_network;
 
 /// Request signing: cryptographic signing of API requests.
 pub mod signing;
 
-/// Response verification: Merkle proof and attestation verification.
-pub mod verification;
+/// Lanes and the evidence of their TEE.
+pub mod lane;
+
+/// Checking a node's answers against what the validators have signed.
+pub mod trust;
 
 /// Agility-aware transaction submission and querying.
 pub mod exec;
@@ -60,10 +62,6 @@ pub mod prelude {
         ClientAuth, ApiKeyAuth, JwtAuth, TeeBackedClientAuth,
         AuthCredentials, AuthToken, AuthRefresh,
     };
-    pub use crate::light_client::{
-        LightClient, LightClientConfig, HeaderSyncState, MerkleVerifiedResponse,
-        LightClientProof,
-    };
     pub use crate::multi_network::{
         MultiNetworkClient, NetworkHandle, NetworkId as ClientNetworkId,
         NetworkSelector,
@@ -71,10 +69,7 @@ pub mod prelude {
     pub use crate::signing::{
         RequestSigner, SigningKey, SignedRequest, SignatureAlgorithm,
     };
-    pub use crate::verification::{
-        ResponseVerifier, MerkleVerifier, AttestationVerifier as ClientAttestationVerifier,
-        VerifiedResponse,
-    };
+    pub use crate::trust::{Reader, Reading, SharedReader, Trust};
     pub use crate::exec::{Client, NodeConnection, SubmitResponse};
     pub use crate::subscription::{Event, Subscription, SubscriptionFilter};
     pub use crate::transport::TcpNodeConnection;

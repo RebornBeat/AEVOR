@@ -636,12 +636,12 @@ fn act_on_objects(
     let missing = |id: &ObjectId| VmError::ObjectNotFound { object_id: format!("{id:?}") };
     for output in &tx.outputs {
         match output {
-            // Its bytes are paid for as part of the transaction, like deployed code.
             TransactionOutput::Create { kind, data, privacy_level, owner } => {
                 meter.charge(GasAmount(Instruction::ObjCreate.base_gas()))?;
                 if data.len() > MAX_OBJECT_BYTES {
                     return Err(VmError::ObjectTooLarge);
                 }
+                meter.charge(GasAmount(aevor_core::transaction::storing_gas(data.len())))?;
                 let id = gate.next_created_id(&me, tx.nonce);
                 if gate.load(&id, meter)?.is_some() {
                     return Err(VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
@@ -783,7 +783,8 @@ mod tests {
         // Create one for herself and one for Bob.
         let out = act(&mut exec, alice, 1, vec![], vec![new(5, b"deed", alice), new(6, b"gift", bob)]);
         assert_eq!((out.accepted, out.objects_written, out.programs_executed), (1, 2, 0));
-        assert_eq!(out.total_gas_used, 10_000);
+        // Two actions, and one word stored in each.
+        assert_eq!(out.total_gas_used, 10_000 + 2 * aevor_core::transaction::storing_gas(4));
         let deed = exec.object(&first).unwrap().unwrap();
         assert_eq!((deed.metadata.owner, deed.metadata.kind, deed.metadata.maker, &deed.data[..]), (alice, 5, None, &b"deed"[..]));
         assert_eq!(exec.object(&second).unwrap().unwrap().metadata.owner, bob);

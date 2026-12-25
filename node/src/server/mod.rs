@@ -382,7 +382,7 @@ impl NodeServer {
     fn is_read_only(request: &NodeRequest) -> bool {
         matches!(
             request,
-            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_)
+            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) | NodeRequest::Proven(_) | NodeRequest::ProvenBlock(_) | NodeRequest::HandoverAfter(_) | NodeRequest::FirstValidators | NodeRequest::FreshOutcome(_) | NodeRequest::AcceptedCode
         )
     }
 
@@ -401,6 +401,16 @@ impl NodeServer {
             }),
             NodeRequest::ValidatorStatus(addr) => Some(NodeResponse::ValidatorStatus(Self::validator_status_reply(engine, *addr))),
             NodeRequest::Block(height) => Some(NodeResponse::Block(engine.block(*height))),
+            NodeRequest::Proven(item) => {
+                Some(engine.proven(item).map_or_else(|e| NodeResponse::Error(e.to_string()), NodeResponse::Proven))
+            }
+            NodeRequest::ProvenBlock(height) => {
+                Some(engine.proven_block(*height).map_or_else(|e| NodeResponse::Error(e.to_string()), NodeResponse::ProvenBlock))
+            }
+            NodeRequest::FreshOutcome(hash) => Some(NodeResponse::FreshOutcome(engine.fresh_outcome(*hash).map(Box::new))),
+            NodeRequest::AcceptedCode => Some(NodeResponse::AcceptedCode(engine.accepted_code())),
+            NodeRequest::HandoverAfter(height) => Some(NodeResponse::HandoverAfter(engine.handover_after(*height))),
+            NodeRequest::FirstValidators => Some(NodeResponse::FirstValidators(engine.first_validators().to_vec())),
             NodeRequest::NodeStatus => Some(NodeResponse::NodeStatus(engine.status_reply())),
             NodeRequest::ListValidators => {
                 let list = engine
@@ -422,10 +432,10 @@ impl NodeServer {
     /// runs. Called only for a request [`Self::is_read_only`] says is not
     /// read-only.
     fn process_write(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
-        // These change only this node's state. With peers that is a fork.
-        if engine.is_networked() && matches!(request, NodeRequest::Stake(_) | NodeRequest::SlashReport(_)) {
+        // These change only this node's state, which nobody votes on.
+        if (engine.is_networked() || engine.is_in_rounds()) && matches!(request, NodeRequest::Stake(_) | NodeRequest::SlashReport(_)) {
             return NodeResponse::Error(
-                "this node has peers: submit it network-wide, as a transaction".to_string(),
+                "send this as a transaction, so that the whole network does it".to_string(),
             );
         }
         match request {
@@ -445,7 +455,7 @@ impl NodeServer {
                 Ok(penalties) => NodeResponse::SlashReport(penalties),
                 Err(reason) => NodeResponse::Error(reason),
             },
-            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) => {
+            NodeRequest::Query(_) | NodeRequest::NodeStatus | NodeRequest::Block(_) | NodeRequest::ValidatorStatus(_) | NodeRequest::ListValidators | NodeRequest::Balance(_) | NodeRequest::TransactionStatus(_) | NodeRequest::TransactionEvents(_) | NodeRequest::Proven(_) | NodeRequest::ProvenBlock(_) | NodeRequest::HandoverAfter(_) | NodeRequest::FirstValidators | NodeRequest::FreshOutcome(_) | NodeRequest::AcceptedCode => {
                 unreachable!("read-only requests are routed to process_read by is_read_only, never here")
             }
         }
@@ -480,14 +490,16 @@ impl NodeServer {
         if stake == aevor_core::primitives::Amount::ZERO {
             return None;
         }
-        // Only THIS node's own identity has a real ValidatorInfo (role/
-        // status/weight) tracked — see NodeEngine's own doc on why it
-        // tracks its own validator_info and not a full validator-set.
-        // Other staked addresses are real (their stake is genuine) but
-        // report a generic "Candidate"/"Joining" role/status here, stated
-        // honestly rather than fabricated.
-        let is_self = addr == engine.attestation_address();
-        let (role, status, weight) = if is_self {
+        use aevor_core::validator::{ValidatorRole, ValidatorStatus};
+        let seats = engine.seats();
+        let of = |seats: &[aevor_client::trust::Seat]| {
+            seats.iter().find(|s| aevor_core::primitives::PublicKey(s.key).to_address() == addr).map(|s| s.weight)
+        };
+        let (role, status, weight) = if let Some(weight) = of(&seats.now) {
+            let leaves = seats.next.as_ref().is_some_and(|next| of(next).is_none());
+            let status = if leaves { ValidatorStatus::Leaving } else { ValidatorStatus::Active };
+            (ValidatorRole::Full.to_string(), status.to_string(), u64::try_from(weight).unwrap_or(u64::MAX))
+        } else if addr == engine.attestation_address() && !engine.is_in_rounds() {
             (
                 engine.validator_info().role.to_string(),
                 engine.validator_info().status.to_string(),
@@ -495,8 +507,8 @@ impl NodeServer {
             )
         } else {
             (
-                aevor_core::validator::ValidatorRole::Candidate.to_string(),
-                aevor_core::validator::ValidatorStatus::Joining.to_string(),
+                ValidatorRole::Candidate.to_string(),
+                ValidatorStatus::Joining.to_string(),
                 0,
             )
         };

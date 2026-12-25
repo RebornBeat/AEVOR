@@ -3,7 +3,7 @@
 //! # Why this delegates to `RestBridge` rather than reimplementing anything
 //!
 //! Same reasoning as [`crate::graphql`]: [`crate::rest::RestBridge`] is the
-//! single place that decides whether a proof verifies or a transaction was
+//! single place that decides whether an answer holds or a transaction was
 //! forwarded unmodified. This module is a third transport onto the same
 //! logic, not a third implementation of it.
 //!
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use aevor_client::exec::NodeConnection;
 use aevor_client::transport::TcpNodeConnection;
+use aevor_client::trust::Reading;
 use aevor_core::primitives::{Hash256, ObjectId};
 use aevor_core::transaction::SignedTransaction;
 use tonic::{Request, Response, Status};
@@ -53,6 +54,8 @@ pub struct GrpcConfig {
     /// explanation; the same field, the same reason, shared by REST, gRPC,
     /// and GraphQL since all three go through [`RestBridge`].
     pub node_tls_fingerprint: Option<[u8; 32]>,
+    /// Whether the node's answers are checked.
+    pub reading: Reading,
 }
 
 /// The real service implementation. Generic over [`NodeConnection`] — see the
@@ -165,9 +168,7 @@ impl<C: NodeConnection + Send + Sync + 'static> Aevor for AevorGrpcService<C> {
         }))
     }
 
-    /// Query an object and **verify its Merkle proof** before returning data —
-    /// a forged or unverifiable proof surfaces as a gRPC error via
-    /// [`RestBridge::query_object`], never as a successful response.
+    /// The object, checked as [`RestBridge::query_object`] says.
     async fn query_object(
         &self,
         request: Request<QueryObjectRequest>,
@@ -214,7 +215,7 @@ pub struct GrpcServer {
 impl GrpcServer {
     pub fn new(config: GrpcConfig, node_addr: SocketAddr, router: crate::network_routing::MultiNetworkApi) -> Self {
         Self {
-            bridge: Arc::new(crate::rest::bridge_for(config.node_tls_fingerprint, node_addr)),
+            bridge: Arc::new(crate::rest::bridge_for(config.node_tls_fingerprint, node_addr, config.reading)),
             config,
             multi_network: Arc::new(router),
             middleware: crate::middleware::MiddlewareStack::default(),
@@ -383,7 +384,7 @@ mod tests {
     }
 
     fn service_over(verifying: bool) -> AevorGrpcService<FakeConnection> {
-        AevorGrpcService::new(Arc::new(RestBridge::new(FakeConnection { verifying })))
+        AevorGrpcService::new(Arc::new(RestBridge::new(FakeConnection { verifying }).reading(Reading::Fast)))
     }
 
     // --- CAPABILITY ---
@@ -479,7 +480,7 @@ mod tests {
 
     #[test]
     fn grpc_server_listen_addr() {
-        let cfg = GrpcConfig { listen_addr: "127.0.0.1:9090".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
+        let cfg = GrpcConfig { listen_addr: "127.0.0.1:9090".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast };
         let node_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let server = GrpcServer::new(cfg, node_addr, crate::network_routing::MultiNetworkApi::default());
         assert_eq!(server.listen_addr().port(), 9090);
@@ -495,7 +496,7 @@ mod tests {
             listen_addr: "127.0.0.1:1".parse().unwrap(),
             tls_cert: Some("/tmp/does-not-need-to-exist.pem".into()),
             tls_key: None,
-            node_tls_fingerprint: None,
+            node_tls_fingerprint: None, reading: Reading::Fast,
         };
         let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
         let result = server.serve().await;
@@ -509,7 +510,7 @@ mod tests {
             listen_addr: "127.0.0.1:1".parse().unwrap(),
             tls_cert: Some("/tmp/aevor-test-genuinely-does-not-exist.pem".into()),
             tls_key: Some("/tmp/aevor-test-genuinely-does-not-exist.key".into()),
-            node_tls_fingerprint: None,
+            node_tls_fingerprint: None, reading: Reading::Fast,
         };
         let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
         let result = server.serve().await;
@@ -518,7 +519,7 @@ mod tests {
 
     #[tokio::test]
     async fn grpc_serve_still_works_normally_when_neither_tls_field_is_set() {
-        let cfg = GrpcConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None };
+        let cfg = GrpcConfig { listen_addr: "127.0.0.1:0".parse().unwrap(), tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast };
         let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -545,7 +546,7 @@ mod tests {
 
         let port = 21_000 + (std::process::id() % 10_000) as u16;
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let cfg = GrpcConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None };
+        let cfg = GrpcConfig { listen_addr: addr, tls_cert: Some(cert_path), tls_key: Some(key_path), node_tls_fingerprint: None, reading: Reading::Fast };
         let server = GrpcServer::new(cfg, "127.0.0.1:1".parse().unwrap(), crate::network_routing::MultiNetworkApi::default());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -583,7 +584,7 @@ mod tests {
         router: crate::network_routing::MultiNetworkApi,
     ) -> AevorGrpcService<FakeConnection> {
         AevorGrpcService::with_multi_network(
-            Arc::new(RestBridge::new(FakeConnection { verifying })),
+            Arc::new(RestBridge::new(FakeConnection { verifying }).reading(Reading::Fast)),
             Arc::new(router),
         )
     }

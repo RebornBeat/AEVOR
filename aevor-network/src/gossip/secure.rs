@@ -1,16 +1,16 @@
 //! Encrypted, mutually authenticated transport between validators.
 //!
 //! Each connection runs the Noise `XX` handshake with fresh static keys, and
-//! each side signs its Noise key with its validator key. A peer that is not in
-//! the validator set, or that signs for another network, is dropped. Traffic is
+//! each side signs its Noise key with its validator key. A peer that is neither in
+//! the validator set, which may change at any time, nor listed by the operator, or that signs for another network, is dropped. Traffic is
 //! `ChaCha20-Poly1305` with forward secrecy.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use aevor_crypto::hash::Blake3Hasher;
@@ -31,7 +31,7 @@ const PEER_QUEUE: usize = 256;
 #[derive(Clone)]
 struct Identity {
     keys: Ed25519KeyPair,
-    validators: Arc<HashSet<[u8; 32]>>,
+    trusted: Arc<RwLock<HashSet<[u8; 32]>>>,
     chain_id: u64,
 }
 
@@ -55,18 +55,23 @@ impl Identity {
         [&self.keys.public_key_bytes()[..], &signature[..]].concat()
     }
 
-    fn check(&self, initiator: bool, noise_key: Option<&[u8]>, proof: &[u8]) -> io::Result<()> {
+    fn trusts(&self, key: &[u8; 32]) -> bool {
+        self.trusted.read().unwrap_or_else(PoisonError::into_inner).contains(key)
+    }
+
+    /// The validator key of the other side.
+    fn check(&self, initiator: bool, noise_key: Option<&[u8]>, proof: &[u8]) -> io::Result<[u8; 32]> {
         let noise_key = noise_key.ok_or_else(|| failed("no remote key"))?;
         let (key, signature) = proof.split_at_checked(32).ok_or_else(|| failed("short proof"))?;
         let key: [u8; 32] = key.try_into().map_err(failed)?;
         let signature: [u8; 64] = signature.try_into().map_err(failed)?;
-        if !self.validators.contains(&key) {
+        if !self.trusts(&key) {
             return Err(failed("not a validator of this network"));
         }
         if !Ed25519KeyPair::verify_raw(&key, &self.statement(initiator, noise_key), &signature) {
             return Err(failed("bad identity signature"));
         }
-        Ok(())
+        Ok(key)
     }
 }
 
@@ -86,7 +91,13 @@ fn read_frame(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn handshake(stream: &mut TcpStream, identity: &Identity, initiator: bool) -> io::Result<snow::TransportState> {
+/// An encrypted connection and who is at the other end.
+struct Link {
+    noise: snow::TransportState,
+    peer: [u8; 32],
+}
+
+fn handshake(stream: &mut TcpStream, identity: &Identity, initiator: bool) -> io::Result<Link> {
     let params: snow::params::NoiseParams = PATTERN.parse().map_err(failed)?;
     let builder = snow::Builder::new(params);
     let noise = builder.generate_keypair().map_err(failed)?;
@@ -95,21 +106,22 @@ fn handshake(stream: &mut TcpStream, identity: &Identity, initiator: bool) -> io
     let mut out = vec![0u8; NOISE_MAX];
     let mut payload = vec![0u8; NOISE_MAX];
     let proof = identity.proof(initiator, &noise.public);
-    if initiator {
+    let peer = if initiator {
         let n = state.write_message(&[], &mut out).map_err(failed)?;
         write_frame(stream, &out[..n])?;
         let n = state.read_message(&read_frame(stream)?, &mut payload).map_err(failed)?;
-        identity.check(false, state.get_remote_static(), &payload[..n])?;
+        let peer = identity.check(false, state.get_remote_static(), &payload[..n])?;
         let n = state.write_message(&proof, &mut out).map_err(failed)?;
         write_frame(stream, &out[..n])?;
+        peer
     } else {
         state.read_message(&read_frame(stream)?, &mut payload).map_err(failed)?;
         let n = state.write_message(&proof, &mut out).map_err(failed)?;
         write_frame(stream, &out[..n])?;
         let n = state.read_message(&read_frame(stream)?, &mut payload).map_err(failed)?;
-        identity.check(true, state.get_remote_static(), &payload[..n])?;
-    }
-    state.into_transport_mode().map_err(failed)
+        identity.check(true, state.get_remote_static(), &payload[..n])?
+    };
+    Ok(Link { noise: state.into_transport_mode().map_err(failed)?, peer })
 }
 
 /// A message is its length in one Noise message, then its bytes in chunks.
@@ -151,11 +163,14 @@ fn timeouts(stream: &TcpStream, read: Duration) -> io::Result<()> {
 
 fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox) -> io::Result<()> {
     timeouts(&stream, Duration::from_secs(5))?;
-    let mut noise = handshake(&mut stream, identity, false)?;
+    let Link { mut noise, peer } = handshake(&mut stream, identity, false)?;
     // An authenticated peer may stay quiet for a while.
     timeouts(&stream, Duration::from_secs(120))?;
     loop {
         let bytes = receive_message(&mut stream, &mut noise)?;
+        if !identity.trusts(&peer) {
+            return Err(failed("no longer a validator of this network"));
+        }
         if let Some(message) = decode_message(&bytes) {
             let mut queue = inbox.lock().unwrap_or_else(PoisonError::into_inner);
             if queue.len() >= MAX_QUEUED_MESSAGES {
@@ -168,21 +183,21 @@ fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox) -> io::Resul
 
 /// Keep one connection to `peer` and write what is queued for it.
 fn deliver(peer: SocketAddr, identity: &Identity, queue: &Receiver<Arc<Vec<u8>>>) {
-    let connect = || -> io::Result<(TcpStream, snow::TransportState)> {
+    let connect = || -> io::Result<(TcpStream, Link)> {
         let mut stream = TcpStream::connect_timeout(&peer, Duration::from_secs(2))?;
         timeouts(&stream, Duration::from_secs(5))?;
         let noise = handshake(&mut stream, identity, true)?;
         Ok((stream, noise))
     };
-    let mut link = None;
+    let mut link: Option<(TcpStream, Link)> = None;
     while let Ok(bytes) = queue.recv() {
         // A second try covers a connection the peer has since dropped.
         for _ in 0..2 {
-            if link.is_none() {
+            if link.as_ref().is_none_or(|(_, link)| !identity.trusts(&link.peer)) {
                 link = connect().ok();
             }
-            let Some((stream, noise)) = link.as_mut() else { break };
-            if send_message(stream, noise, &bytes).is_ok() {
+            let Some((stream, open)) = link.as_mut() else { break };
+            if send_message(stream, &mut open.noise, &bytes).is_ok() {
                 break;
             }
             link = None;
@@ -192,14 +207,19 @@ fn deliver(peer: SocketAddr, identity: &Identity, queue: &Receiver<Arc<Vec<u8>>>
 
 /// The transport validators use between each other.
 pub struct SecureTransport {
-    peers: Vec<SyncSender<Arc<Vec<u8>>>>,
+    /// A queue and a thread for each address; they end when it is taken out.
+    peers: Mutex<HashMap<SocketAddr, SyncSender<Arc<Vec<u8>>>>>,
+    identity: Identity,
+    /// What the operator has configured; it stays whatever the state says.
+    configured: (HashSet<[u8; 32]>, HashSet<SocketAddr>),
     inbox: Inbox,
     local_addr: SocketAddr,
 }
 
 impl SecureTransport {
     /// Listen on `bind_addr` and send to `peers`. Only holders of a key in
-    /// `validators`, on the network `chain_id`, are talked to.
+    /// `trusted`, on the network `chain_id`, are talked to, and those named later
+    /// by [`MessageTransport::set_peers`].
     ///
     /// # Errors
     /// The listener cannot bind.
@@ -207,12 +227,13 @@ impl SecureTransport {
         bind_addr: SocketAddr,
         peers: Vec<SocketAddr>,
         keys: Ed25519KeyPair,
-        validators: impl IntoIterator<Item = [u8; 32]>,
+        trusted: impl IntoIterator<Item = [u8; 32]>,
         chain_id: u64,
     ) -> io::Result<Self> {
         let listener = TcpListener::bind(bind_addr)?;
         let local_addr = listener.local_addr()?;
-        let identity = Identity { keys, validators: Arc::new(validators.into_iter().collect()), chain_id };
+        let trusted: HashSet<[u8; 32]> = trusted.into_iter().collect();
+        let identity = Identity { keys, trusted: Arc::new(RwLock::new(trusted.clone())), chain_id };
         let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
         let (inbound, accepting) = (Arc::clone(&inbox), identity.clone());
         std::thread::spawn(move || {
@@ -230,16 +251,10 @@ impl SecureTransport {
                 });
             }
         });
-        let peers = peers
-            .into_iter()
-            .map(|peer| {
-                let (sender, queue) = sync_channel(PEER_QUEUE);
-                let identity = identity.clone();
-                std::thread::spawn(move || deliver(peer, &identity, &queue));
-                sender
-            })
-            .collect();
-        Ok(Self { peers, inbox, local_addr })
+        let configured = (trusted, peers.into_iter().collect());
+        let transport = Self { peers: Mutex::default(), identity, configured, inbox, local_addr };
+        transport.set_peers(&[], &[]);
+        Ok(transport)
     }
 
     /// The bound address (useful when binding to port 0).
@@ -252,7 +267,7 @@ impl SecureTransport {
 impl MessageTransport for SecureTransport {
     fn broadcast(&self, message: NetworkMessage) {
         let bytes = Arc::new(encode_message(&message));
-        for peer in &self.peers {
+        for peer in self.peers.lock().unwrap_or_else(PoisonError::into_inner).values() {
             // A full queue means the peer is away; it will be repeated to.
             let _ = peer.try_send(Arc::clone(&bytes));
         }
@@ -260,6 +275,23 @@ impl MessageTransport for SecureTransport {
 
     fn drain_inbound(&self) -> Vec<NetworkMessage> {
         self.inbox.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
+    }
+
+    fn set_peers(&self, trusted: &[[u8; 32]], addresses: &[SocketAddr]) {
+        let (always, dialled) = &self.configured;
+        *self.identity.trusted.write().unwrap_or_else(PoisonError::into_inner) =
+            always.iter().chain(trusted).copied().collect();
+        let wanted: HashSet<SocketAddr> = dialled.iter().chain(addresses).copied().collect();
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        peers.retain(|address, _| wanted.contains(address));
+        for address in wanted {
+            peers.entry(address).or_insert_with(|| {
+                let (sender, queue) = sync_channel(PEER_QUEUE);
+                let identity = self.identity.clone();
+                std::thread::spawn(move || deliver(address, &identity, &queue));
+                sender
+            });
+        }
     }
 }
 
@@ -317,5 +349,29 @@ mod tests {
         let plain = super::super::TcpTransport::bind(any(), vec![b.local_addr()]).unwrap();
         plain.broadcast(NetworkMessage::Block(vec![3]));
         assert!(receive(&b, Duration::from_millis(800)).is_empty());
+    }
+
+    /// A validator joins, is talked to in both directions without a restart, and is
+    /// cut off again when it leaves, even on the connection it already has.
+    #[test]
+    fn validators_that_join_are_let_in_and_those_that_leave_are_cut_off() {
+        let a = node(1, &[1], 3, vec![]);
+        let b = node(2, &[1, 2], 3, vec![a.local_addr()]);
+        let key = keys(2).public_key_bytes();
+        let say = |from: &SecureTransport, n| from.broadcast(NetworkMessage::Block(vec![n]));
+        say(&b, 1);
+        assert!(receive(&a, Duration::from_millis(500)).is_empty());
+
+        a.set_peers(&[key], &[b.local_addr()]);
+        say(&b, 2);
+        assert_eq!(receive(&a, Duration::from_secs(10)), vec![NetworkMessage::Block(vec![2])]);
+        say(&a, 3);
+        assert_eq!(receive(&b, Duration::from_secs(10)), vec![NetworkMessage::Block(vec![3])]);
+
+        a.set_peers(&[], &[]);
+        say(&b, 4);
+        say(&a, 5);
+        assert!(receive(&a, Duration::from_millis(500)).is_empty());
+        assert!(receive(&b, Duration::from_millis(500)).is_empty());
     }
 }

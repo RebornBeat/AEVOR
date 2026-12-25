@@ -28,6 +28,7 @@ use aevor_core::primitives::{
     Address, Amount, BlockHash, GasAmount, GasPrice, Hash256, ObjectId, Signature, ValidatorWeight,
 };
 use aevor_core::privacy::PrivacyLevel;
+pub use aevor_core::storage::AccountRecord;
 use aevor_core::storage::{account_state_key, object_state_key, MerkleProof, MerkleRoot, StateArea};
 use aevor_crypto::agility::verify_transaction;
 use aevor_crypto::hash::Blake3Hasher;
@@ -35,7 +36,7 @@ use aevor_vm::context::BlockContext;
 use aevor_crypto::bls::{aggregate_public_keys, BlsAggregator};
 use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
 use aevor_dag::macro_dag::LaneAssignment;
-use aevor_core::transaction::TransactionOutput;
+use aevor_core::transaction::{StakePurpose, TransactionOutput};
 use aevor_execution::composed::{ComposedExecutor, Program};
 use aevor_storage::backend::{BackendConfig, LogBackend};
 use aevor_storage::merkle::StateTree;
@@ -43,10 +44,12 @@ use aevor_storage::objects::ObjectRecord;
 
 use crate::{NodeError, NodeResult};
 
+pub use aevor_client::lane::{software_measurement, transactions_commitment, ExecutionAttestation, PROTOCOL_RULES_VERSION};
+
 mod ledger;
 mod replay;
+mod signed;
 
-pub use ledger::AccountRecord;
 pub use replay::LaneTxs;
 pub use replay::{LaneEffects, VerifiedLane};
 
@@ -247,6 +250,12 @@ pub struct NodeEngine {
     _folder_lock: std::fs::File,
     /// Accepted transactions of the last batch, in commitment order.
     last_included: Vec<Hash256>,
+    /// The newest state clients can check answers against.
+    signed: Option<signed::SignedState>,
+    /// While a round is committed: the objects it changes, as they were.
+    replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
+    /// See [`Self::plan_seats`].
+    planned_seats: std::collections::BTreeMap<u64, Vec<[u8; 32]>>,
     /// Transactions of the last batch that failed.
     last_failed: Vec<Hash256>,
     /// Contract events of the lane last built: transaction, topic, data.
@@ -336,6 +345,9 @@ impl std::fmt::Display for ConservationReport {
     }
 }
 
+/// An account, and what part of its stake backs whom after the lane.
+pub type Delegated = (Address, Vec<(Address, u128)>);
+
 /// the attestation body — NOT into the Merkle state root — so verifiers stay
 /// balance-consistent without the per-insert Merkle cost that root commitment
 /// would impose (measured at +112–136% on the verify path).
@@ -368,7 +380,7 @@ pub struct StateDelta {
     /// already locks them — this field only records *whose weight* that
     /// stake counts toward. Committed via
     /// `ExecutionAttestation::delegation_commitment`.
-    pub delegations: Vec<(Address, Address)>,
+    pub delegations: Vec<Delegated>,
     /// Changed sender -> their new highest-seen nonce (§17.172 — closes a
     /// real gap: `Self::submit`'s nonce check only ran at mempool
     /// admission, so a producer feeding `produce_attested_batch` directly
@@ -595,11 +607,15 @@ impl StateDelta {
     /// order) — the same real security property `balance_commitment`/
     /// `stake_commitment` provide, applied to delegation (§17.164).
     #[must_use]
-    pub fn delegation_commitment(delegations: &[(Address, Address)]) -> [u8; 32] {
+    pub fn delegation_commitment(delegations: &[Delegated]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        for (delegator, validator) in delegations {
+        for (delegator, parts) in delegations {
             h.update(&delegator.0);
-            h.update(&validator.0);
+            h.update(&(parts.len() as u64).to_le_bytes());
+            for (validator, amount) in parts {
+                h.update(&validator.0);
+                h.update(&amount.to_le_bytes());
+            }
         }
         h.finalize().0 .0
     }
@@ -653,11 +669,14 @@ impl LaneBlock {
     /// Identifies this exact lane: its attestation, evidence and changes.
     #[must_use]
     pub fn digest(&self) -> [u8; 32] {
-        let bytes = bincode::serialize(self).unwrap_or_default();
+        aevor_client::lane::lane_digest(self.lane_id, &self.attestation, &self.delta_hash())
+    }
+
+    /// Stands for its changes in [`Self::digest`].
+    #[must_use]
+    pub fn delta_hash(&self) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        h.update(b"aevor-lane");
-        h.update(&(bytes.len() as u64).to_le_bytes());
-        h.update(&bytes);
+        h.update(&bincode::serialize(&self.delta).unwrap_or_default());
         h.finalize().0 .0
     }
 }
@@ -692,6 +711,14 @@ fn account_of(validator: aevor_core::primitives::ValidatorId) -> Address {
     aevor_core::primitives::PublicKey(validator.0).to_address()
 }
 
+fn staking_error(reason: String) -> NodeError {
+    NodeError::SubsystemCrash { subsystem: "staking".to_string(), reason }
+}
+
+fn amounts_of(parts: &[(Address, u128)]) -> Vec<(Address, Amount)> {
+    parts.iter().map(|(validator, part)| (*validator, Amount(*part))).collect()
+}
+
 /// Money for fees, for the tests.
 #[cfg(test)]
 pub(crate) const FEES: u128 = 10_000_000_000;
@@ -700,6 +727,8 @@ pub(crate) const FEES: u128 = 10_000_000_000;
 /// transfers, deployments and upgrades.
 #[derive(Default)]
 struct Direct {
+    /// Gas for contract code that was stored.
+    stored: Vec<(Hash256, u64)>,
     accepted: Vec<(Hash256, Address)>,
     credits: Vec<(Address, u128)>,
 }
@@ -768,492 +797,12 @@ const MAX_TRANSACTION_BYTES: u64 = 256 * 1024;
 /// Transaction bytes taken into one lane.
 const MAX_LANE_TRANSACTION_BYTES: u64 = 4 * 1024 * 1024;
 
-/// An attestation over a state transition produced by a validator's TEE.
-///
-/// Binds the prior state root, the new state root, and a commitment to the
-/// accepted transactions, sealed by the producing validator. Verifying it is
-/// the evidence that the transition came from uncorrupted execution — so other
-/// validators can apply the delta without re-executing. (Seal/verify use the
-/// simulation attestation key today; real hardware attestation replaces the
-/// seal without changing this shape.)
-/// Version of the finalized protocol *rules* — the fee formula, gas schedule,
-/// per-transaction settlement, and account abuse guard. It is folded into every
-/// execution attestation ([`ExecutionAttestation::body`]), so two validators
-/// running different rule versions produce mutually unverifiable attestations and
-/// reject each other's blocks. Bump this whenever the economics or execution
-/// semantics change; a network upgrade is the coordinated act of every validator
-/// moving to the same new version. This is the mechanism that keeps every node on
-/// the same finalized code — divergence is not merely discouraged, it is
-/// cryptographically rejected at verification.
-/// The identity the software TEE attests: this release and its rules. Builds of
-/// one release agree on it whatever machine compiled them.
-#[must_use]
-pub fn software_measurement() -> Vec<u8> {
-    let mut h = Blake3Hasher::new();
-    h.update(b"aevor-software-tee-v1");
-    h.update(env!("CARGO_PKG_VERSION").as_bytes());
-    h.update(&PROTOCOL_RULES_VERSION.to_le_bytes());
-    h.finalize().0 .0.to_vec()
-}
-
-/// What a lane signs about its transactions: those that took effect, those that
-/// failed and the events, in order.
-fn transactions_commitment(included: &[Hash256], failed: &[Hash256], events: &[(Hash256, u64, u64)]) -> [u8; 32] {
-    let mut h = Blake3Hasher::new();
-    for hash in included {
-        h.update(&hash.0);
-    }
-    if !failed.is_empty() {
-        let mut f = Blake3Hasher::new();
-        f.update(b"aevor-lane-failed");
-        for hash in failed {
-            f.update(&hash.0);
-        }
-        h.update(&f.finalize().0 .0);
-    }
-    if let Some(digest) = events_digest(events) {
-        h.update(&digest);
-    }
-    h.finalize().0 .0
-}
-
-/// What a lane's transaction commitment ends with when its contracts emitted
-/// events, so nodes that do not execute the lane can record them.
-fn events_digest(events: &[(Hash256, u64, u64)]) -> Option<[u8; 32]> {
-    if events.is_empty() {
-        return None;
-    }
-    let mut h = Blake3Hasher::new();
-    h.update(b"aevor-lane-events");
-    for (tx, topic, data) in events {
-        h.update(&tx.0);
-        h.update(&topic.to_le_bytes());
-        h.update(&data.to_le_bytes());
-    }
-    Some(h.finalize().0 .0)
-}
-
-/// What a TEE's report binds: a digest of the transition, because SGX and SEV-SNP
-/// reports have room for 64 bytes.
-fn report_data(body: &[u8]) -> [u8; 64] {
-    let mut out = [0u8; 64];
-    let (first, second) = out.split_at_mut(32);
-    for (half, tag) in [(first, b"aevor-lane-0"), (second, b"aevor-lane-1")] {
-        let mut h = Blake3Hasher::new();
-        h.update(tag);
-        h.update(body);
-        half.copy_from_slice(&h.finalize().0 .0);
-    }
-    out
-}
-
-/// What a producer signs: the transition, and the measurement when nothing but
-/// this signature vouches for it.
-fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::AttestationEvidence>) -> Vec<u8> {
-    if let Some(aevor_tee::evidence::AttestationEvidence::Simulation { measurement }) = evidence {
-        body.extend_from_slice(measurement);
-    }
-    body
-}
-
-pub const PROTOCOL_RULES_VERSION: u32 = 18; // 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
-
 /// Where slashed stake goes. No key can produce this address, so what it holds
 /// is out of circulation, and anyone can see how much that is.
 pub const BURN_ADDRESS: Address = Address([0; 32]);
 
 /// The reporter of an offence earns one part in this many of the penalty.
 const REPORTER_SHARE: u128 = 10;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExecutionAttestation {
-    /// The validator that produced this transition. Bound into the signed body,
-    /// so it cannot be altered without invalidating the attestation — this is what
-    /// prevents an attacker from attributing a bad lane to a victim validator and
-    /// having the victim slashed.
-    pub producer: aevor_core::primitives::ValidatorId,
-    /// State root before the batch.
-    pub prior_root: [u8; 32],
-    /// State root after the batch.
-    pub new_root: [u8; 32],
-    /// BLAKE3 commitment over the accepted transaction hashes.
-    pub tx_commitment: [u8; 32],
-    /// BLAKE3 commitment over the per-account balance changes (see
-    /// [`StateDelta::balance_commitment`]). Binds the settlement result into the
-    /// attested body without paying the Merkle cost of state-root commitment: a
-    /// verifier rejects balance deltas that do not hash to this, and a
-    /// re-executing validator that recomputes a different value has caught a
-    /// corrupt producer.
-    pub balance_commitment: [u8; 32],
-    /// BLAKE3 commitment over the per-account stake changes (see
-    /// [`StateDelta::stake_commitment`]) — the same real security property
-    /// `balance_commitment` provides, applied to stake (§17.159, closing the
-    /// gap §17.158 found: staking was a direct RPC mutation with no
-    /// consensus-level verification at all). `#[serde(default)]` so an
-    /// attestation sealed before this field existed still deserializes.
-    #[serde(default)]
-    pub stake_commitment: [u8; 32],
-    /// BLAKE3 commitment over delegation changes (see
-    /// [`StateDelta::delegation_commitment`]) — the same real security
-    /// property `balance_commitment`/`stake_commitment` provide, applied to
-    /// delegation (§17.164). `#[serde(default)]` so an attestation sealed
-    /// before this field existed still deserializes.
-    #[serde(default)]
-    pub delegation_commitment: [u8; 32],
-    /// BLAKE3 commitment over nonce changes (see [`StateDelta::nonce_commitment`])
-    /// — closes the real gap that nonce enforcement previously only happened
-    /// at mempool admission (§17.172); a verifier both checks this
-    /// commitment matches *and* independently re-derives the
-    /// strictly-increasing rule against its own prior state, so a
-    /// malicious producer cannot get a replay accepted merely by computing
-    /// the hash correctly. `#[serde(default)]` so an attestation sealed
-    /// before this field existed still deserializes.
-    #[serde(default)]
-    pub nonce_commitment: [u8; 32],
-    /// BLAKE3 commitment over deployed-contract-code changes (see
-    /// [`StateDelta::contract_code_commitment`]) — closes a real,
-    /// confirmed bug (§17.182): without this, a validator that did not
-    /// itself process a `Deploy` transaction could never locally execute
-    /// `CallContract` into that contract, since `apply_owned_delta` had no
-    /// path into the executing engine's own object store at all, in any
-    /// sharding mode. `#[serde(default)]` so an attestation sealed before
-    /// this field existed still deserializes.
-    #[serde(default)]
-    pub contract_code_commitment: [u8; 32],
-    /// TEE seal over the canonical body (64 bytes) — the simulation signature,
-    /// used off-hardware (tests, non-enclave nodes).
-    pub signature: Vec<u8>,
-    /// **Real** hardware attestation evidence, in whichever TEE format this
-    /// validator's platform produces (Nitro document, SGX quote, SEV-SNP report,
-    /// PSA token, or Keystone report). It binds the canonical body, so verifying
-    /// it proves the correct code ran in a genuine enclave and produced exactly
-    /// this transition. `None` off-hardware (the `signature` field is used).
-    #[serde(default)]
-    pub tee_evidence: Option<aevor_tee::evidence::AttestationEvidence>,
-    /// The Execution-DAG flow commitment (§6.4u6/v7/c5) — bound into the same
-    /// attested body as the state transition, closing the gap where
-    /// `aevor-execution::enclave::AttestedOutcome` already bound a flow
-    /// commitment (m66/m67) but that mechanism was never reachable from this,
-    /// the real node's actual attestation path (confirmed by exhaustive grep,
-    /// `CHECKLIST.md` §17.136). An attestation for the right final state,
-    /// reached by a *different* causal path than the one attested, must fail
-    /// to verify here exactly as it already did in the (unreachable) other
-    /// mechanism. Currently always the well-defined **empty**-DAG commitment
-    /// — not because the property is unimportant, but honestly: the current
-    /// minimal bytecode ISA has no cross-contract-call instruction yet
-    /// (confirmed §17.109), so there is no real causal flow to bind until
-    /// that capability exists. Wiring the binding now means the day
-    /// cross-contract calling lands, no further change to this attestation
-    /// type is needed.
-    #[serde(default)]
-    pub flow_commitment: [u8; 32],
-    /// BLAKE3 commitment over declared reads (rc10, see
-    /// [`StateDelta::read_commitment`]) — closes a real asymmetry: intra-lane
-    /// conflict detection (`aevor-dag::dependency`) is complete (WAW/RAW/WAR),
-    /// but inter-lane checking compared writes against writes only, sound
-    /// *only* because every lane forked from the same `prior_root` (snapshot
-    /// isolation over that common point). `#[serde(default)]` so an
-    /// attestation sealed before this field existed still deserializes.
-    #[serde(default)]
-    pub read_commitment: [u8; 32],
-    /// BLAKE3 commitment over unbonding entries (C-21, see
-    /// [`StateDelta::unbonding_commitment`]) — closes the state-sync gap
-    /// where a verifier had no path to learn that another producer's
-    /// unstake moved value `stakes → unbonding`: only that stake decreased,
-    /// with nothing accounting for where it went, making a genuine unstake
-    /// indistinguishable from value destruction under rc4's conservation
-    /// check. `#[serde(default)]` for the same reason as every field added
-    /// after this type's first version.
-    #[serde(default)]
-    pub unbonding_commitment: [u8; 32],
-    /// Total fees this batch settled (rc4) — bound into the attested body
-    /// so a verifier can check the conservation invariant
-    /// (`Σ(Δbalances) + Σ(Δstakes) + settled_fees - issuance == 0`,
-    /// [`StateDelta::conservation_holds`]) without re-executing: every other
-    /// term is computable from the delta and the verifier's own prior
-    /// state, but fees settled are not otherwise part of the attested body.
-    /// `#[serde(default)]` for the same reason as every other field added
-    /// after this type's first version.
-    #[serde(default)]
-    pub settled_fees: u128,
-    /// Total new value issued this batch (rc4) — carried for completeness
-    /// alongside `settled_fees` in the same conservation check. Always `0`
-    /// on a running chain: `fund()` already returns `false` at any
-    /// `height != 0`, so there is no minting primitive past genesis: this
-    /// field exists so the invariant is stated completely, not because
-    /// anything today produces a nonzero value for it.
-    #[serde(default)]
-    pub issuance: u128,
-    /// Where on the chain this lane belongs: a digest of the network, the
-    /// height and the ledger it builds on ([`NodeEngine::lane_position`]).
-    /// `prior_root` cannot say so, because balances are not part of it. Zero
-    /// outside rounds.
-    #[serde(default)]
-    pub position: [u8; 32],
-}
-
-impl ExecutionAttestation {
-    #[allow(clippy::too_many_arguments)]
-    fn body(
-        producer: &aevor_core::primitives::ValidatorId,
-        prior: &[u8; 32],
-        new: &[u8; 32],
-        txc: &[u8; 32],
-        balc: &[u8; 32],
-        stkc: &[u8; 32],
-        delc: &[u8; 32],
-        noc: &[u8; 32],
-        ccc: &[u8; 32],
-        flow: &[u8; 32],
-        readc: &[u8; 32],
-        settled_fees: u128,
-        issuance: u128,
-        unbc: &[u8; 32],
-        position: &[u8; 32],
-    ) -> Vec<u8> {
-        let mut b = Vec::with_capacity(388);
-        // Bind WHO produced this transition. Without it, lane attribution is
-        // attacker-mutable metadata: a forged lane could name a victim as its
-        // producer and the victim would be slashed for it.
-        b.extend_from_slice(&producer.0);
-        b.extend_from_slice(prior);
-        b.extend_from_slice(new);
-        b.extend_from_slice(txc);
-        b.extend_from_slice(balc);
-        b.extend_from_slice(stkc);
-        b.extend_from_slice(delc);
-        b.extend_from_slice(noc);
-        b.extend_from_slice(ccc);
-        b.extend_from_slice(flow);
-        // rc10/rc4: read commitment, settled fees, issuance — all part of
-        // the finalized rule set this PROTOCOL_RULES_VERSION bump covers.
-        b.extend_from_slice(readc);
-        b.extend_from_slice(&settled_fees.to_le_bytes());
-        b.extend_from_slice(&issuance.to_le_bytes());
-        // C-21: unbonding commitment — added within the same unreleased v6
-        // body as the fields above, not a further version bump.
-        b.extend_from_slice(unbc);
-        b.extend_from_slice(position);
-        // Pin the finalized protocol rules (fee formula, gas schedule, settlement,
-        // abuse guard) into the attested body. A validator running a different
-        // rule version signs a different body, so verifiers on another version
-        // reject its blocks — this is what forces every node onto the same
-        // finalized economics, not just the same state.
-        b.extend_from_slice(&PROTOCOL_RULES_VERSION.to_le_bytes());
-        b
-    }
-
-    /// Seal an attestation over a transition (producing validator's TEE).
-    ///
-    /// **Production-first:** when running inside a Nitro Enclave this binds the
-    /// canonical body into a *real* hardware attestation document (via the NSM
-    /// device). Off-hardware (tests, non-enclave nodes) there is no device, so it
-    /// falls back to the simulation signature — the same call, correct in both
-    /// environments.
-    ///
-    /// # Producer authenticity (D-9)
-    ///
-    /// Takes the signer's real keypair, never a bare `ValidatorId`. `producer`
-    /// is derived here, from `signer.public_key_bytes()` — it is not accepted
-    /// from the caller, so an attestation naming a producer whose key the
-    /// caller does not hold cannot be constructed at all. This closes a real
-    /// forgery hole: off-hardware, the previous signature signed every body
-    /// with `sim_sign`'s fixed, publicly-known key regardless of which
-    /// `producer` value was passed in, so any observer could mint an
-    /// attestation naming any validator as producer, and `detect_lane_corruption`'s
-    /// own "attribute to the ATTESTED producer, never the claimed field" defense
-    /// was hollow off-hardware — attested and claimed were the same forgeable
-    /// value. Signing with the producer's own key makes that structurally
-    /// impossible rather than merely checked.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn seal(
-        signer: &aevor_crypto::signatures::Ed25519KeyPair,
-        prior_root: [u8; 32],
-        new_root: [u8; 32],
-        tx_commitment: [u8; 32],
-        balance_commitment: [u8; 32],
-        stake_commitment: [u8; 32],
-        delegation_commitment: [u8; 32],
-        nonce_commitment: [u8; 32],
-        contract_code_commitment: [u8; 32],
-        flow_commitment: [u8; 32],
-        read_commitment: [u8; 32],
-        settled_fees: u128,
-        issuance: u128,
-        unbonding_commitment: [u8; 32],
-    ) -> Self {
-        Self::seal_with(
-            signer, true, [0; 32], prior_root, new_root, tx_commitment, balance_commitment, stake_commitment,
-            delegation_commitment, nonce_commitment, contract_code_commitment, flow_commitment, read_commitment,
-            settled_fees, issuance, unbonding_commitment,
-        )
-    }
-
-    /// As [`Self::seal`]. Without `hardware` the software TEE attests even on
-    /// a machine that has one, for a network that lists no code for it.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn seal_with(
-        signer: &aevor_crypto::signatures::Ed25519KeyPair,
-        hardware: bool,
-        position: [u8; 32],
-        prior_root: [u8; 32],
-        new_root: [u8; 32],
-        tx_commitment: [u8; 32],
-        balance_commitment: [u8; 32],
-        stake_commitment: [u8; 32],
-        delegation_commitment: [u8; 32],
-        nonce_commitment: [u8; 32],
-        contract_code_commitment: [u8; 32],
-        flow_commitment: [u8; 32],
-        read_commitment: [u8; 32],
-        settled_fees: u128,
-        issuance: u128,
-        unbonding_commitment: [u8; 32],
-    ) -> Self {
-        let producer = aevor_core::primitives::Hash256(signer.public_key_bytes());
-        let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment, &read_commitment, settled_fees, issuance, &unbonding_commitment, &position);
-        // Hardware evidence where the machine has it, the software TEE otherwise.
-        let tee_evidence = Some(
-            hardware
-                .then(|| aevor_tee::evidence::produce(&report_data(&body)).ok().flatten())
-                .flatten()
-                .unwrap_or_else(|| aevor_tee::evidence::AttestationEvidence::Simulation {
-                    measurement: software_measurement(),
-                }),
-        );
-        // The producer's own key signs every lane, whatever the platform.
-        let signature = signer.sign(&signed_message(body, tee_evidence.as_ref())).0 .0.to_vec();
-        Self {
-            producer,
-            prior_root,
-            new_root,
-            tx_commitment,
-            balance_commitment,
-            stake_commitment,
-            delegation_commitment,
-            nonce_commitment,
-            contract_code_commitment,
-            signature,
-            tee_evidence,
-            flow_commitment,
-            read_commitment,
-            unbonding_commitment,
-            settled_fees,
-            issuance,
-            position,
-        }
-    }
-
-    /// Verify the attestation (verifying validator).
-    ///
-    /// When a real hardware attestation document is present it is verified
-    /// cryptographically — certificate chain to the pinned AWS Nitro root and the
-    /// `COSE_Sign1` ES384 signature — and checked to bind exactly this transition's
-    /// body. Otherwise **the producer's own signature is checked against the
-    /// producer id, which IS its Ed25519 public key** (D-9) — there is
-    /// deliberately no fallback to a shared simulation key: that fallback is
-    /// exactly what made off-hardware attestations forgeable and slashing
-    /// attribution reversible. This is the
-    /// per-attestation self-check; a production deployment additionally calls
-    /// [`Self::check_measurement`] to enforce *which* enclave image is allowed.
-    ///
-    /// # `roots` — fixed after a real bug this signature change closes
-    ///
-    /// Previously defaulted to `TeeTrustRoots::default()` internally. Since
-    /// `TrustZone` and Keystone strictly require their root configured (unlike
-    /// SGX/SEV-SNP's graceful degradation), and since `apply_attested_batch`
-    /// calls this method *before* `check_measurement`, the old internal
-    /// default meant those two platforms could never be accepted — rejected
-    /// here, before a validator's configured roots (previously used only by
-    /// `check_measurement`) ever got a chance to matter. Callers now pass
-    /// the same configured roots to both.
-    #[must_use]
-    pub fn verify(&self, roots: &aevor_tee::evidence::TeeTrustRoots) -> bool {
-        let body = self.own_body();
-        self.evidence_binds(&body, roots) && self.signed_over(body)
-    }
-
-    /// Whether the producer signed this attestation. Says nothing about the
-    /// TEE evidence, which the validators of that platform check.
-    #[must_use]
-    pub fn signed_by_producer(&self) -> bool {
-        self.signed_over(self.own_body())
-    }
-
-    fn signed_over(&self, body: Vec<u8>) -> bool {
-        let message = signed_message(body, self.tee_evidence.as_ref());
-        <[u8; 64]>::try_from(self.signature.as_slice())
-            .is_ok_and(|s| aevor_crypto::signatures::Ed25519KeyPair::verify_raw(&self.producer.0, &message, &s))
-    }
-
-    fn own_body(&self) -> Vec<u8> {
-        Self::body(
-            &self.producer,
-            &self.prior_root,
-            &self.new_root,
-            &self.tx_commitment,
-            &self.balance_commitment,
-            &self.stake_commitment,
-            &self.delegation_commitment,
-            &self.nonce_commitment,
-            &self.contract_code_commitment,
-            &self.flow_commitment,
-            &self.read_commitment,
-            self.settled_fees,
-            self.issuance,
-            &self.unbonding_commitment,
-            &self.position,
-        )
-    }
-
-    /// The verified evidence, if it is genuine and attests exactly `body`.
-    fn verified_evidence(
-        &self,
-        body: &[u8],
-        roots: &aevor_tee::evidence::TeeTrustRoots,
-    ) -> Option<aevor_tee::registry::VerifiedEnclave> {
-        let mut enclave = self.tee_evidence.as_ref()?.verify(roots).ok()?;
-        // The software TEE is bound to the body by the producer's signature,
-        // which covers both; hardware carries the body in its own report.
-        if enclave.platform == aevor_core::tee::TeePlatform::Simulation {
-            enclave.user_data = report_data(body).to_vec();
-        }
-        (enclave.user_data == report_data(body)).then_some(enclave)
-    }
-
-    fn evidence_binds(&self, body: &[u8], roots: &aevor_tee::evidence::TeeTrustRoots) -> bool {
-        self.verified_evidence(body, roots).is_some()
-    }
-
-    /// The platform this lane was attested on.
-    #[must_use]
-    pub fn platform(&self) -> aevor_core::tee::TeePlatform {
-        self.tee_evidence
-            .as_ref()
-            .map_or(aevor_core::tee::TeePlatform::Simulation, aevor_tee::evidence::AttestationEvidence::platform)
-    }
-
-    /// Enforce that the producing enclave runs a network-accepted image (the
-    /// code-identity / corruption-detection step): verifies the hardware
-    /// attestation, that it binds this body, that it is fresh, and that its PCR
-    /// measurements are in `registry`. The check is the same for the software
-    /// TEE and for hardware: a validator running unapproved code produces an
-    /// attestation every verifier rejects — instant, O(1), no re-execution.
-    #[must_use]
-    pub fn check_measurement(
-        &self,
-        registry: &aevor_tee::registry::CodeRegistry,
-        roots: &aevor_tee::evidence::TeeTrustRoots,
-        now_ms: u64,
-        max_age_ms: u64,
-    ) -> bool {
-        let body = self.own_body();
-        self.verified_evidence(&body, roots)
-            .is_some_and(|v| aevor_tee::registry::check_policy(&v, registry, &report_data(&body), now_ms, max_age_ms).is_ok())
-    }
-}
 
 #[cfg(test)]
 mod execution_attestation_tests {
@@ -1486,6 +1035,7 @@ mod code_registry_wiring_tests {
     // needing real hardware) — real end-to-end validation of this path
     // would need actual TEE hardware.
     use super::*;
+    use aevor_client::lane::{report_data, signed_message};
     use aevor_crypto::agility::Signer;
 
     fn open(tag: &str) -> NodeEngine {
@@ -1800,7 +1350,7 @@ mod code_registry_wiring_tests {
         assert_eq!(penalties[0].jail_epochs, 14);
         assert_eq!(
             node.validator_info().status,
-            aevor_core::validator::ValidatorStatus::Jailed { release_epoch: before_height + 14 }
+            aevor_core::validator::ValidatorStatus::Jailed { release_epoch: before_height + 14 * node.chain.blocks_per_epoch }
         );
         assert!(!node.validator_info().is_voting());
     }
@@ -1945,9 +1495,6 @@ struct BatchApplied {
 enum StakingTxResult {
     Accepted {
         addr: Address,
-        /// The validator this stake now delegates its weight to (§17.164),
-        /// or `None` for a plain self-stake.
-        delegated_to: Option<Address>,
     },
     Rejected,
 }
@@ -2102,6 +1649,9 @@ impl NodeEngine {
             round_validators: Vec::new(),
             position: None,
             last_included: Vec::new(),
+            signed: None,
+            replaced_objects: None,
+            planned_seats: std::collections::BTreeMap::new(),
             last_failed: Vec::new(),
             last_events: Vec::new(),
             validator_info: aevor_core::validator::ValidatorInfo {
@@ -2173,6 +1723,12 @@ impl NodeEngine {
     #[must_use]
     pub fn is_networked(&self) -> bool {
         self.networked
+    }
+
+    /// Whether this node takes part in rounds or follows them.
+    #[must_use]
+    pub fn is_in_rounds(&self) -> bool {
+        self.in_rounds
     }
 
     /// The account address this node's attestation key derives to (D-9).
@@ -2341,8 +1897,7 @@ impl NodeEngine {
         self.chain.code_registry = aevor_tee::registry::CodeRegistry::new();
     }
 
-    /// Declare the platforms of validators that join after genesis, from the
-    /// network's agreed `validator_changes`.
+    /// Declare the platforms of validators named in `validator_changes`.
     ///
     /// # Errors
     /// An unknown platform name.
@@ -2414,7 +1969,7 @@ impl NodeEngine {
     /// `DoS` defence from §17.245.
     #[must_use]
     pub fn platform_has_sufficient_verifiers(&self, platform: aevor_core::tee::TeePlatform) -> bool {
-        self.platform_verifier_count(platform) >= 2
+        self.platform_verifier_count(platform) >= self.chain.min_per_platform
     }
 
     /// pa2: the sorted indices (into the sorted registry) of validators
@@ -2936,30 +2491,29 @@ impl NodeEngine {
     /// Returns an error if `addr`'s spendable balance is insufficient, or if
     /// the resulting total stake would fall below the configured minimum.
     pub fn stake(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
-        let balance = self.ledger.balances.get(&addr).copied().unwrap_or(Amount::ZERO);
-        if balance < amount {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "staking".to_string(),
-                reason: format!(
-                    "insufficient balance to stake: has {}, wants to stake {}",
-                    balance.0, amount.0
-                ),
-            });
+        let total = self.ledger.own_stake(&addr).saturating_add(amount);
+        if total < self.chain.min_validator_stake {
+            return Err(staking_error(format!(
+                "resulting stake {} is below the configured minimum {}",
+                total.0, self.chain.min_validator_stake.0
+            )));
         }
-        let existing = self.ledger.stakes.get(&addr).copied().unwrap_or(Amount::ZERO);
-        let new_total = Amount(existing.0.saturating_add(amount.0));
-        if new_total < self.chain.min_validator_stake {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "staking".to_string(),
-                reason: format!(
-                    "resulting stake {} is below the configured minimum {}",
-                    new_total.0, self.chain.min_validator_stake.0
-                ),
-            });
-        }
-        self.ledger.balances.insert(addr, Amount(balance.0 - amount.0));
-        self.ledger.set_stake(addr, new_total);
+        self.bond(addr, amount)?;
         self.keep();
+        Ok(())
+    }
+
+    /// Move `amount` from the balance into the stake.
+    fn bond(&mut self, addr: Address, amount: Amount) -> NodeResult<()> {
+        let balance = self.balance_of(addr);
+        if balance < amount {
+            return Err(staking_error(format!(
+                "insufficient balance to stake: has {}, wants to stake {}",
+                balance.0, amount.0
+            )));
+        }
+        self.ledger.balances.insert(addr, balance.saturating_sub(amount));
+        self.ledger.set_stake(addr, self.stake_of(addr).saturating_add(amount));
         Ok(())
     }
 
@@ -2991,32 +2545,60 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Stake `amount` of `delegator`'s balance, and record that this
-    /// stake's weight now backs `validator` rather than `delegator`
-    /// themself (§17.164). Locks funds exactly [`Self::stake`] already
-    /// does. Deliberately does **not** promote `validator`'s own role/
-    /// status — only [`Self::register_validator`] does that; delegating
-    /// *to* someone is the delegator's unilateral choice, not something
-    /// the target validator opted into.
+    /// Stake `amount` of `delegator`'s balance so that it backs `validator`. The
+    /// rest of its stake is not affected, and `validator` does not become one by it.
     ///
     /// # Errors
-    /// Returns an error if `delegator == validator` (self-delegation is
-    /// meaningless — self-staking already exists as
-    /// [`Self::register_validator`]/a payload-less `Stake` transaction,
-    /// and allowing both to apply to the same address would double-count
-    /// the same stake in [`Self::total_backing`]'s own sum), or the same
-    /// errors as [`Self::stake`].
+    /// To oneself, below the least amount, to too many validators, or more than
+    /// the balance.
     pub fn delegate_stake(&mut self, delegator: Address, amount: Amount, validator: Address) -> NodeResult<()> {
         if delegator == validator {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "staking".to_string(),
-                reason: "cannot delegate to oneself — self-staking already exists as a separate operation".to_string(),
-            });
+            return Err(staking_error("cannot delegate to oneself; stake instead".to_string()));
         }
-        self.stake(delegator, amount)?;
-        self.ledger.delegate(delegator, validator);
+        let mut parts = self.delegations_of(delegator);
+        let at = parts.iter().position(|(v, _)| *v == validator).unwrap_or(parts.len());
+        if at == parts.len() {
+            if at >= self.chain.max_delegations {
+                return Err(staking_error(format!("already backs {at} validators")));
+            }
+            parts.push((validator, Amount::ZERO));
+        }
+        parts[at].1 = parts[at].1.saturating_add(amount);
+        let now = parts[at].1;
+        if now < self.chain.min_delegation {
+            return Err(staking_error(format!("at least {} nano per validator", self.chain.min_delegation.0)));
+        }
+        self.bond(delegator, amount)?;
+        self.ledger.set_delegated(delegator, parts);
         self.keep();
         Ok(())
+    }
+
+    /// Take back `amount` of what `delegator` gave to `validator`. It is free after
+    /// the waiting time, like one's own stake.
+    ///
+    /// # Errors
+    /// There is not that much, or what stays is below the least amount.
+    pub fn undelegate(&mut self, delegator: Address, amount: Amount, validator: Address, blocks: u64) -> NodeResult<()> {
+        let mut parts = self.delegations_of(delegator);
+        let part = parts.iter_mut().find(|(v, _)| *v == validator).map(|(_, part)| part);
+        let Some(part) = part.filter(|part| **part >= amount) else {
+            return Err(staking_error("not that much is delegated to this validator".to_string()));
+        };
+        *part = part.saturating_sub(amount);
+        if *part > Amount::ZERO && *part < self.chain.min_delegation {
+            return Err(staking_error("what stays would be too little; take back all of it".to_string()));
+        }
+        self.ledger.set_delegated(delegator, parts);
+        self.release_later(delegator, amount, blocks);
+        Ok(())
+    }
+
+    /// Take `amount` out of the stake, to be spent after `blocks` heights.
+    fn release_later(&mut self, addr: Address, amount: Amount, blocks: u64) {
+        self.ledger.set_stake(addr, self.stake_of(addr).saturating_sub(amount));
+        self.ledger.withdraw_at(addr, amount, self.chain.height.saturating_add(blocks));
+        self.keep();
     }
 
     /// The stake that speaks for `validator`: its own and what others delegate to
@@ -3027,10 +2609,10 @@ impl NodeEngine {
         self.ledger.backing(&validator)
     }
 
-    /// Who `delegator` currently delegates to, if anyone (§17.164).
+    /// What `delegator` gave to whom, sorted by validator.
     #[must_use]
-    pub fn delegation_of(&self, delegator: Address) -> Option<Address> {
-        self.ledger.delegations.get(&delegator).copied()
+    pub fn delegations_of(&self, delegator: Address) -> Vec<(Address, Amount)> {
+        self.ledger.delegations.get(&delegator).cloned().unwrap_or_default()
     }
 
     /// Begin unbonding `amount` of `addr`'s stake (§17.146). Moves it out of
@@ -3047,18 +2629,15 @@ impl NodeEngine {
     /// # Errors
     /// Returns an error if `addr` does not have `amount` currently staked.
     pub fn unstake(&mut self, addr: Address, amount: Amount, unbonding_period_blocks: u64) -> NodeResult<()> {
-        let existing = self.stake_of(addr);
-        if existing < amount {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "staking".to_string(),
-                reason: format!("insufficient stake to unstake: has {}, wants to unstake {}", existing.0, amount.0),
-            });
+        let own = self.ledger.own_stake(&addr);
+        if own < amount {
+            return Err(staking_error(format!(
+                "insufficient stake to unstake: has {}, wants to unstake {}",
+                own.0, amount.0
+            )));
         }
-        let remaining = Amount(existing.0 - amount.0);
-        self.ledger.set_stake(addr, remaining);
-        self.ledger.withdraw_at(addr, amount, self.chain.height + unbonding_period_blocks);
-        self.keep();
-        if addr == self.attestation_address() && remaining == Amount::ZERO {
+        self.release_later(addr, amount, unbonding_period_blocks);
+        if addr == self.attestation_address() && own == amount {
             self.validator_info.status = aevor_core::validator::ValidatorStatus::Leaving;
         }
         Ok(())
@@ -3187,7 +2766,7 @@ impl NodeEngine {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Tombstoned;
                 } else if penalty.jail_epochs > 0 {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Jailed {
-                        release_epoch: self.chain.height + penalty.jail_epochs,
+                        release_epoch: self.chain.height + penalty.jail_epochs * self.chain.blocks_per_epoch,
                     };
                 }
             }
@@ -3369,6 +2948,11 @@ impl NodeEngine {
     /// Take over an object as another validator's lane left it: into the state
     /// tree, and into the store from which this node's own programs read.
     fn apply_object(&mut self, record: &ObjectRecord) {
+        if let Some(replaced) = &mut self.replaced_objects {
+            let executor = &self.executor;
+            let before = || executor.object(&record.metadata.id).ok().flatten().map(|r| r.to_state());
+            replaced.entry(record.metadata.id).or_insert_with(before);
+        }
         Self::object_into(&mut self.state, record);
         let _ = self.executor.put_object(record);
     }
@@ -3379,7 +2963,7 @@ impl NodeEngine {
         objects: &[ObjectRecord],
         balances: &[(Address, u128)],
         stakes: &[(Address, u128)],
-        delegations: &[(Address, Address)],
+        delegations: &[Delegated],
         nonces: &[(Address, u64)],
         contract_code: &[ObjectRecord],
     ) -> usize {
@@ -3407,9 +2991,9 @@ impl NodeEngine {
             }
         }
         // Same ownership gating again, for delegation (§17.164).
-        for (delegator, validator) in delegations {
+        for (delegator, parts) in delegations {
             if self.sharding.owns_account(delegator) {
-                self.ledger.delegate(*delegator, *validator);
+                self.ledger.set_delegated(*delegator, amounts_of(parts));
             }
         }
         // Same ownership gating again, for nonces (§17.172). The caller has
@@ -3618,7 +3202,7 @@ impl NodeEngine {
         if body.value != Amount::ZERO && !matches!(body.tx_type, Type::Transfer | Type::Stake | Type::Unstake) {
             return Some("a contract cannot receive money yet");
         }
-        if body.gas_limit.0 < tx.basic_gas() {
+        if body.gas_limit.0 < tx.basic_gas().saturating_add(body.code_gas()) {
             return Some("its gas limit does not cover its size");
         }
         self.costs_too_much(tx).then_some("the fee is above its highest price")
@@ -3711,13 +3295,14 @@ impl NodeEngine {
         set_aside: &std::collections::BTreeMap<Address, u128>,
         basic: &std::collections::HashMap<Hash256, (Address, u64)>,
         applied: &BatchApplied,
+        stored: &[(Hash256, u64)],
     ) -> (u64, Amount) {
         let price = u128::from(self.current_base_fee());
         for (sender, amount) in set_aside {
             let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
             self.ledger.balances.insert(*sender, whole);
         }
-        let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas);
+        let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas).chain(stored);
         let used = programs.filter_map(|(hash, gas)| Some((basic.get(hash)?.0, *gas)));
         let mut gas = 0u64;
         for (sender, used) in basic.values().copied().chain(used) {
@@ -3881,6 +3466,7 @@ impl NodeEngine {
         consensus: &aevor_config::consensus::ConsensusConfig,
     ) -> NodeResult<()> {
         self.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
+        self.chain.min_per_platform = consensus.min_validators_per_platform.max(1);
         // Balances come only from the explicit allocation list, so every
         // node builds the same ledger. A chain with neither allocations
         // nor validators is a local scratch chain: its operator holds
@@ -3910,8 +3496,23 @@ impl NodeEngine {
                 reason: format!("unknown TEE platform in genesis validator '{key_str}'"),
             })?;
             self.chain.validator_platforms.insert(addr, platform);
+            if let (aevor_core::crypto::SignatureSchemeId::Ed25519, Ok(key)) =
+                (pubkey.scheme, <[u8; 32]>::try_from(pubkey.bytes.as_slice()))
+            {
+                self.offer(addr, signed::Offer { key, platform, endpoint: String::new() });
+            }
             self.keep();
         }
+        self.chain.max_validators = consensus.max_validators;
+        let staking = aevor_config::economics::StakingConfig::default();
+        self.chain.min_delegation = Amount::from_nano(staking.min_delegation_nano);
+        self.chain.max_delegations = staking.max_delegations_per_address;
+        self.chain.blocks_per_epoch = consensus.blocks_per_epoch.max(1);
+        // Longer than an epoch, so nobody has a vote and nothing to lose.
+        let epochs = consensus.validator_set.unbonding_epochs.max(2);
+        self.set_unbonding_period_blocks(epochs.saturating_mul(self.chain.blocks_per_epoch));
+        let seats = self.seats_for(self.chain.offers.values().map(|offer| offer.key).collect::<Vec<_>>());
+        self.begin_with(seats)?;
         // ep5.8: genesis validation AFTER registration — a permitted-
         // platform set that no registered validator can satisfy means
         // the network cannot produce blocks for that platform. Fail
@@ -3921,8 +3522,9 @@ impl NodeEngine {
                 return Err(NodeError::InitializationFailed {
                     subsystem: "genesis".to_string(),
                     reason: format!(
-                        "permitted platform {} has fewer than 2 registered verifiers — the network cannot form a quorum for this platform",
-                        platform.name()
+                        "permitted platform {} has fewer than {} registered validators, which it needs to check each other",
+                        platform.name(),
+                        self.chain.min_per_platform
                     ),
                 });
             }
@@ -3945,10 +3547,7 @@ impl NodeEngine {
 
     /// The platform called `name`, such as `amd-sev`.
     pub(crate) fn platform_by_name(name: &str) -> Option<aevor_core::tee::TeePlatform> {
-        use aevor_core::tee::TeePlatform as P;
-        [P::IntelSgx, P::AmdSev, P::ArmTrustZone, P::RiscvKeystone, P::AwsNitro, P::Simulation]
-            .into_iter()
-            .find(|p| p.name().eq_ignore_ascii_case(name))
+        aevor_core::tee::TeePlatform::by_name(name)
     }
 
     /// Parse a genesis validator key string into its real `MultiPublicKey`
@@ -4146,8 +3745,8 @@ impl NodeEngine {
 
     /// Make this a full node: it follows the chain and answers queries, and
     /// refuses transactions, which only a validator can include.
-    pub fn set_follower(&mut self) {
-        self.follower = true;
+    pub fn set_follower(&mut self, follower: bool) {
+        self.follower = follower;
     }
 
     /// Set the network this node accepts transactions for (default mainnet).
@@ -4183,6 +3782,13 @@ impl NodeEngine {
             base_fee: self.current_base_fee(),
             rules_version: PROTOCOL_RULES_VERSION,
             networked: self.networked,
+            network: hex::encode(aevor_client::trust::network_fingerprint(&self.chain.first_seats).0),
+            signed_height: self.signed_height(),
+            validators: self.chain.seats.now.len() as u64,
+            epoch: self.chain.height / self.chain.blocks_per_epoch,
+            epoch_height: self.chain.height % self.chain.blocks_per_epoch,
+            epoch_length: self.chain.blocks_per_epoch,
+            validators_change: self.chain.seats.next.is_some(),
             tee_platform: aevor_tee::evidence::detect_platform().map(|p| format!("{p:?}")),
         }
     }
@@ -4257,7 +3863,7 @@ impl NodeEngine {
         let rejected = applied.rejected;
         // This path executes locally and ships nothing, so the validator is
         // paid here.
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &[]);
         self.apply_credits(&[(self.attestation_address(), block_fee.0)]);
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
@@ -4381,44 +3987,39 @@ impl NodeEngine {
                     let hash = tx.transaction.hash;
                     let sender = tx.transaction.sender;
                     let amount = tx.transaction.value;
-                    if amount == Amount::ZERO {
-                        staking_results.push((hash, StakingTxResult::Rejected));
-                        continue;
-                    }
-                    // §17.164: a Stake transaction's payload selects
-                    // self-stake (empty) vs. delegation (exactly 32 bytes —
-                    // the validator to delegate to). Any other length is
-                    // malformed, rejected the same way a bad signature is.
-                    let delegate_target: Option<Result<Address, ()>> = match tx.transaction.tx_type {
-                        aevor_core::transaction::TransactionType::Stake if !tx.transaction.payload.is_empty() => {
-                            Some(
-                                <[u8; 32]>::try_from(tx.transaction.payload.as_slice())
-                                    .map(Address::from_bytes)
-                                    .map_err(|_| ()),
-                            )
+                    let staking = tx.transaction.tx_type == aevor_core::transaction::TransactionType::Stake;
+                    let result = match (staking, signed::purpose(&tx)) {
+                        (true, Some(StakePurpose::Own)) if amount > Amount::ZERO => self.register_staker(sender, amount),
+                        (true, Some(StakePurpose::Back(validator))) if amount > Amount::ZERO => {
+                            self.delegate_stake(sender, amount, validator)
                         }
-                        _ => None,
-                    };
-                    let (result, delegated_to) = match (tx.transaction.tx_type, delegate_target) {
-                        (aevor_core::transaction::TransactionType::Stake, Some(Err(()))) => {
+                        (false, Some(StakePurpose::Back(validator))) if amount > Amount::ZERO => {
+                            self.undelegate(sender, amount, validator, self.unbonding_period_blocks())
+                        }
+                        // With nothing sent, a validator changes its address or TEE.
+                        (true, Some(StakePurpose::Validate { platform, endpoint })) => {
+                            let Some(offer) = self.offer_in(&tx, platform, endpoint) else {
+                                staking_results.push((hash, StakingTxResult::Rejected));
+                                continue;
+                            };
+                            let result = self.register_staker(sender, amount);
+                            if result.is_ok() {
+                                self.offer(sender, offer);
+                            }
+                            result
+                        }
+                        (false, Some(StakePurpose::Own)) if amount > Amount::ZERO => {
+                            self.unstake(sender, amount, self.unbonding_period_blocks())
+                        }
+                        _ => {
                             staking_results.push((hash, StakingTxResult::Rejected));
                             continue;
                         }
-                        (aevor_core::transaction::TransactionType::Stake, Some(Ok(validator))) => {
-                            (self.delegate_stake(sender, amount, validator), Some(validator))
-                        }
-                        (aevor_core::transaction::TransactionType::Stake, None) => {
-                            (self.register_staker(sender, amount), None)
-                        }
-                        (aevor_core::transaction::TransactionType::Unstake, _) => {
-                            (self.unstake(sender, amount, self.unbonding_period_blocks()), None)
-                        }
-                        _ => unreachable!("outer match already narrowed to Stake | Unstake"),
                     };
                     match result {
                         Ok(()) => staking_results.push((
                             hash,
-                            StakingTxResult::Accepted { addr: sender, delegated_to },
+                            StakingTxResult::Accepted { addr: sender },
                         )),
                         Err(_) => staking_results.push((hash, StakingTxResult::Rejected)),
                     }
@@ -4447,10 +4048,7 @@ impl NodeEngine {
                                 let offender_addr = aevor_core::primitives::PublicKey(penalty.offender.0).to_address();
                                 staking_results.push((
                                     hash,
-                                    StakingTxResult::Accepted {
-                                        addr: offender_addr,
-                                        delegated_to: None,
-                                    },
+                                    StakingTxResult::Accepted { addr: offender_addr },
                                 ));
                             }
                             if taken != Amount::ZERO {
@@ -4459,10 +4057,7 @@ impl NodeEngine {
                                 self.ledger.credit(reporter_addr, reward);
                                 staking_results.push((
                                     hash,
-                                    StakingTxResult::Accepted {
-                                        addr: reporter_addr,
-                                        delegated_to: None,
-                                    },
+                                    StakingTxResult::Accepted { addr: reporter_addr },
                                 ));
                             }
                         }
@@ -4524,6 +4119,7 @@ impl NodeEngine {
             let written = self.executor.deploy_contract_code(address, &tx.transaction.payload, sender);
             if written.is_ok() {
                 direct.accepted.push((hash, sender));
+                direct.stored.push((hash, tx.transaction.code_gas()));
             }
             match written {
                 Ok(()) => deploy_results.push((hash, DeployTxResult::Accepted { address })),
@@ -4580,6 +4176,7 @@ impl NodeEngine {
             let written = self.executor.upgrade_contract_code(target_address, &new_bytecode, sender);
             if written.is_ok() {
                 direct.accepted.push((hash, sender));
+                direct.stored.push((hash, tx.transaction.code_gas()));
             }
             match written {
                 Ok(()) => upgrade_results.push((hash, UpgradeTxResult::Accepted { address: target_address })),
@@ -4598,7 +4195,11 @@ impl NodeEngine {
         // What the sender signed, less the part its size uses.
         let gas_limits: Vec<GasAmount> = txs
             .iter()
-            .map(|tx| GasAmount(tx.transaction.gas_limit.0.saturating_sub(tx.basic_gas()).min(self.gas_limit_per_tx.0)))
+            .map(|tx| {
+                // Storing without a program is bounded by the size of objects.
+                let most = self.gas_limit_per_tx.0.max(tx.transaction.object_gas());
+                GasAmount(tx.transaction.gas_limit.0.saturating_sub(tx.basic_gas()).min(most))
+            })
             .collect();
         // A program sees its sender's balance as it was before the batch.
         let valid: Vec<Program> = txs
@@ -4857,7 +4458,7 @@ impl NodeEngine {
             }
         }
 
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored);
         // Every account whose balance changed, whatever changed it.
         let mut balances_by_addr: std::collections::HashMap<Address, u128> =
             set_aside.keys().map(|a| (*a, self.balance_of(*a).0)).collect();
@@ -4935,17 +4536,17 @@ impl NodeEngine {
             })
             .collect();
         let stakes: Vec<(Address, u128)> = stakes.into_iter().collect();
-        // §17.164: real delegation dispatch — only the subset of accepted
-        // staking results that were genuinely a delegation (a self-stake's
-        // `delegated_to` is `None` and contributes nothing here).
-        let delegations: std::collections::BTreeMap<Address, Address> = staking_results
-            .iter()
-            .filter_map(|(_, result)| match result {
-                StakingTxResult::Accepted { addr, delegated_to: Some(validator), .. } => Some((*addr, *validator)),
-                _ => None,
+        let mut delegations: Vec<Delegated> = self
+            .ledger
+            .delegations
+            .before(start.delegations())
+            .into_keys()
+            .map(|account| {
+                let parts = self.ledger.delegations.get(&account).into_iter().flatten();
+                (account, parts.map(|(validator, part)| (*validator, part.0)).collect())
             })
             .collect();
-        let delegations: Vec<(Address, Address)> = delegations.into_iter().collect();
+        delegations.sort_unstable_by_key(|(account, _)| *account);
         let stake_commitment = StateDelta::stake_commitment(&stakes);
         let unbonding_commitment = StateDelta::unbonding_commitment(&unbondings, &unbonding_cuts);
         let delegation_commitment = StateDelta::delegation_commitment(&delegations);
@@ -5260,8 +4861,8 @@ impl NodeEngine {
         for (account, new_stake) in &delta.stakes {
             self.ledger.set_stake(*account, Amount::from_nano(*new_stake));
         }
-        for (delegator, validator) in &delta.delegations {
-            self.ledger.delegate(*delegator, *validator);
+        for (delegator, parts) in &delta.delegations {
+            self.ledger.set_delegated(*delegator, amounts_of(parts));
         }
         // Same for nonces (§17.172) — already independently validated above,
         // this step only records the result.
@@ -6602,7 +6203,9 @@ impl NodeEngine {
                 .delta
                 .delegations
                 .iter()
-                .any(|(delegator, validator)| self.sharding.owns_account(delegator) || self.sharding.owns_account(validator))
+                .any(|(delegator, parts)| {
+                    self.sharding.owns_account(delegator) || parts.iter().any(|(v, _)| self.sharding.owns_account(v))
+                })
             // C-21: found missing this pass — an unstake escrowing value
             // for an account in this shard matters exactly as much as a
             // direct balance/stake write to it; omitting it here would mean
@@ -6803,6 +6406,33 @@ impl NodeConnection for EngineConnection<'_> {
         hash: aevor_core::primitives::Hash256,
     ) -> aevor_client::ClientResult<Option<aevor_core::transaction::TransactionOutcome>> {
         Ok(self.engine.transaction_outcome(hash))
+    }
+
+    fn proven(
+        &self,
+        item: &aevor_client::trust::StateItem,
+    ) -> aevor_client::ClientResult<Option<aevor_client::trust::ProvenAnswer>> {
+        self.engine.proven(item).map_err(|e| aevor_client::ClientError::InvalidResponse { reason: e.to_string() })
+    }
+
+    fn proven_block(&self, height: u64) -> aevor_client::ClientResult<Option<aevor_client::trust::ProvenBlock>> {
+        self.engine.proven_block(height).map_err(|e| aevor_client::ClientError::InvalidResponse { reason: e.to_string() })
+    }
+
+    fn handover_after(&self, height: u64) -> aevor_client::ClientResult<Option<aevor_client::trust::Handover>> {
+        Ok(self.engine.handover_after(height))
+    }
+
+    fn fresh_outcome(&self, hash: Hash256) -> aevor_client::ClientResult<Option<aevor_client::trust::FreshOutcome>> {
+        Ok(self.engine.fresh_outcome(hash))
+    }
+
+    fn accepted_code(&self) -> aevor_client::ClientResult<aevor_client::trust::AcceptedCode> {
+        Ok(self.engine.accepted_code())
+    }
+
+    fn first_validators(&self) -> aevor_client::ClientResult<Vec<aevor_client::trust::Seat>> {
+        Ok(self.engine.first_validators().to_vec())
     }
 
     fn block(&self, height: u64) -> aevor_client::ClientResult<Option<aevor_client::transport::BlockSummary>> {
@@ -7243,7 +6873,7 @@ mod staking_transaction_tests {
 mod delegated_staking_tests {
     // §17.164 — a delegator locks their own funds (exactly as a self-stake
     // does) but its weight counts toward a DIFFERENT validator, dispatched
-    // via a Stake transaction whose payload is the 32-byte target address.
+    // via a Stake transaction that names it (`StakePurpose::Back`).
     use super::*;
     use aevor_crypto::agility::{sign_transaction, Signer};
     use aevor_crypto::signatures::Ed25519KeyPair;
@@ -7271,7 +6901,7 @@ mod delegated_staking_tests {
             aevor_core::primitives::Nonce(nonce),
             &[],
             &[],
-            target.0.to_vec(),
+            StakePurpose::Back(target).to_payload(),
         );
         tx.tx_type = aevor_core::transaction::TransactionType::Stake;
         tx.value = Amount::from_nano(amount_nano);
@@ -7287,7 +6917,7 @@ mod delegated_staking_tests {
         assert!(node.delegate_stake(delegator, Amount::from_nano(2_000), validator).is_ok());
         assert_eq!(node.stake_of(delegator), Amount::from_nano(2_000));
         assert_eq!(node.balance_of(delegator), Amount::from_nano(3_000 + FEES));
-        assert_eq!(node.delegation_of(delegator), Some(validator));
+        assert_eq!(node.delegations_of(delegator).iter().map(|(v, _)| *v).collect::<Vec<_>>(), [validator]);
     }
 
     #[test]
@@ -7298,7 +6928,7 @@ mod delegated_staking_tests {
         let result = node.delegate_stake(addr, Amount::from_nano(500), addr);
         assert!(result.is_err(), "delegating to oneself must be rejected — self-staking already exists as a separate operation");
         assert_eq!(node.stake_of(addr), Amount::ZERO, "a rejected delegation must have no partial effect");
-        assert_eq!(node.delegation_of(addr), None);
+        assert!(node.delegations_of(addr).is_empty());
     }
 
     #[test]
@@ -7348,7 +6978,7 @@ mod delegated_staking_tests {
         let result = node.produce_attested_batch(vec![tx]);
         assert!(result.is_ok(), "a delegation transaction must be accepted: {result:?}");
         assert_eq!(node.stake_of(delegator), Amount::from_nano(600));
-        assert_eq!(node.delegation_of(delegator), Some(validator));
+        assert_eq!(node.delegations_of(delegator).iter().map(|(v, _)| *v).collect::<Vec<_>>(), [validator]);
         assert_eq!(node.total_backing(validator), Amount::from_nano(600));
     }
 
@@ -7363,7 +6993,7 @@ mod delegated_staking_tests {
             aevor_core::primitives::Nonce(0),
             &[],
             &[],
-            vec![1, 2, 3], // not 32 bytes — neither empty (self-stake) nor a valid address
+            vec![1, 2, 3], // says nothing a stake can be for
         );
         tx.tx_type = aevor_core::transaction::TransactionType::Stake;
         tx.value = Amount::from_nano(500);
@@ -7371,7 +7001,7 @@ mod delegated_staking_tests {
         let result = node.produce_attested_batch(vec![signed]);
         assert!(result.is_ok(), "a malformed delegation payload must be a clean rejection, not a batch error: {result:?}");
         assert_eq!(node.stake_of(addr), Amount::ZERO, "a malformed payload must have no partial effect");
-        assert_eq!(node.delegation_of(addr), None);
+        assert!(node.delegations_of(addr).is_empty());
     }
 
     #[test]
@@ -7389,11 +7019,11 @@ mod delegated_staking_tests {
         let (_, attestation, mut delta) = producer.produce_attested_batch(vec![tx]).unwrap();
 
         let fake_validator = Address::from_bytes([99u8; 32]);
-        delta.delegations = vec![(delegator, fake_validator)]; // tampered after the fact
+        delta.delegations = vec![(delegator, vec![(fake_validator, 400)])]; // tampered after the fact
 
         let result = verifier.apply_attested_batch(&attestation, &delta);
         assert!(result.is_err(), "a delegation delta not matching the attested delegation_commitment must be rejected");
-        assert_eq!(verifier.delegation_of(delegator), None, "the tampered delegation must never have been applied");
+        assert!(verifier.delegations_of(delegator).is_empty(), "the tampered delegation must never have been applied");
     }
 
     #[test]
@@ -7411,13 +7041,13 @@ mod delegated_staking_tests {
         let tx = delegate_tx(&wallet, 300, validator, 0);
         let (_, attestation, delta) = producer.produce_attested_batch(vec![tx]).unwrap();
 
-        assert_eq!(verifier.delegation_of(delegator), None, "the verifier must not have any delegation yet");
+        assert!(verifier.delegations_of(delegator).is_empty(), "the verifier must not have any delegation yet");
         let apply_result = verifier.apply_attested_batch(&attestation, &delta);
         assert!(apply_result.is_ok(), "the verifier must accept the producer's attestation + delta: {apply_result:?}");
 
         assert_eq!(
-            verifier.delegation_of(delegator),
-            producer.delegation_of(delegator),
+            verifier.delegations_of(delegator),
+            producer.delegations_of(delegator),
             "the verifier, which never called delegate_stake() itself, must independently converge on the identical delegation"
         );
         assert_eq!(verifier.total_backing(validator), producer.total_backing(validator));
@@ -8546,6 +8176,13 @@ mod genesis_tests {
         let kp = aevor_crypto::signatures::Ed25519KeyPair::from_seed([42u8; 32]);
         let expected_addr = aevor_crypto::agility::derive_address(&kp.public_key_multi());
         assert_eq!(node.stake_of(expected_addr), Amount::from_nano(1_000_000_000));
+        // It has a vote as large as its stake, and stake stays bound for as long as
+        // the network says.
+        let seats = &node.seats().now;
+        assert_eq!((seats.len(), seats[0].key, seats[0].weight), (1, kp.public_key_bytes(), 1_000_000_000));
+        assert_eq!(node.first_validators(), seats);
+        assert_eq!(node.unbonding_period_blocks(), consensus.validator_set.unbonding_epochs * consensus.blocks_per_epoch);
+        assert!(node.unbonding_period_blocks() > consensus.blocks_per_epoch);
     }
 
     #[test]
@@ -9398,14 +9035,15 @@ mod extended_engine_state_persistence_tests {
             let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open must succeed");
             engine.fund(delegator, Amount::from_nano(1_000));
+            engine.chain.min_delegation = Amount::ZERO;
             engine.delegate_stake(delegator, Amount::from_nano(600), owner).expect("delegation must succeed");
             assert_eq!(engine.stake_of(delegator), Amount::from_nano(600));
-            assert_eq!(engine.delegation_of(delegator), Some(owner));
+            assert_eq!(engine.delegations_of(delegator).iter().map(|(v, _)| *v).collect::<Vec<_>>(), [owner]);
         }
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(restarted.stake_of(delegator), Amount::from_nano(600), "stake must survive a restart, not reset to zero");
-        assert_eq!(restarted.delegation_of(delegator), Some(owner), "delegation must survive a restart");
+        assert_eq!(restarted.delegations_of(delegator).iter().map(|(v, _)| *v).collect::<Vec<_>>(), [owner], "delegation must survive a restart");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -9575,6 +9213,32 @@ mod extended_engine_state_persistence_tests {
             "an operator-configured trust root must survive a restart -- losing it would silently break TrustZone/Keystone verification until manually reconfigured again"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nodes refuse TEE services until they exist, but the check of who registers
+    /// stays right meanwhile.
+    #[test]
+    fn a_tee_provider_registration_altered_after_signing_is_rejected() {
+        let mut node = NodeEngine::open(
+            std::env::temp_dir().join(format!("aevor-tee-forged-{}", std::process::id())),
+            Address::from_bytes([1; 32]),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        let mut request = aevor_client::transport::SignedTeeProviderRequest::sign(
+            &Ed25519KeyPair::from_seed([202; 32]),
+            aevor_core::tee::TeeServiceType::Storage,
+            aevor_core::tee::TeePlatform::AmdSev,
+            64 * 1024,
+            2,
+            10,
+            1,
+        );
+        request.price_per_request_nano = 1;
+        assert!(!node.register_tee_provider(&request));
+        request.price_per_request_nano = 10;
+        assert!(node.register_tee_provider(&request));
     }
 
     #[test]

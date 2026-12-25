@@ -207,7 +207,15 @@ that no money is created; that the changes match the signed commitments; that pr
 **The network's clock.** With independent lanes there is no common block height. Contracts, waiting periods for stake, penalties and prices that need a time use the number and time of the newest checkpoint the lane
 names, which never goes backwards within a lane. `CurrentHeight` means that number, `BlockHashAt` the checkpoint's hash. A person sees a transaction by its lane and position, and which checkpoint covers it.
 
-**Until lanes are independent (owner, 2026-12-24):** every height has a vote anyway, so the root goes into it: the vote of a height covers the root after the one before. No extra messages. Measured: 5 ms for 3,000 changes among a million entries.
+**Until lanes are independent (the owner asked why not at every height, 2026-12-24):** every height has a vote anyway, so the root goes into it: the vote of a height covers the root after the one before. No extra messages. Measured: 5 ms for 3,000 changes among a million entries.
+**How often:** today every height becomes a checkpoint with the vote on the next, so one comes every 1 to 5 seconds. Once lanes are independent, the next begins when the last is decided, at least 1 second apart. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
+**Built 2026-12-24 (R-115, R-10, R-86):**
+- **Who votes** is part of the state: each validator's key, address and stake. Votes count by stake. Validators change with the epoch, which is a day (86,400 heights; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
+- **Joining** is a transaction with stake, TEE platform and address; leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, two weeks, so nobody has a vote and nothing to lose.
+- **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its lane (§1.13).
+- **A client** starts from the network's fingerprint, which stands for the first validators, and follows every change. One that was away for longer than stake stays bound has to compare the fingerprint again or ask several nodes.
+- **Chosen by the model and not confirmed by the owner:** lane certificates count by stake until the draw of §1.7 exists (step 4); networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
+- **Still a limit:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
 **How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
 proven, and it is harmless here: **no transaction ever waits for it.** Starting value: the next one begins when the last is decided, at least 1 second apart (it said about every 10 seconds). Waiting times below that count checkpoints were chosen for 10 seconds and are to be restated in seconds. By stake, because votes per validator could be bought by splitting into many small
@@ -218,9 +226,9 @@ more than half of the group, so it cannot miss a certified lane; it records the 
 
 **A new or returning node (O-4)** follows the checkpoints from genesis or from one younger than the waiting time for stake, fetches the partitions of the newest one from several peers, each checked against the state root, and then the lanes since. For this every node keeps the state of the two newest checkpoints.
 Checkpoints are kept forever, their signatures only for the newest and wherever the validators change, since each covers the ones before.
-**History (owner, 2026-12-24; replaces "30 days").** Each node chooses how long it keeps full lanes: all, which is the default, or a number of days, at least 30. The network keeps all of them for ever: a validator that keeps less stores its share of the pieces made by the existing Reed-Solomon code, any third of which restores a lane, is asked for random pieces, and earns nothing without an answer. With fewer than 10 validators everyone keeps everything. The state itself is never discarded.
+**History (settled 2026-12-25; the owner left it to the model; replaces "30 days").** Each node chooses how long it keeps full lanes: all, which is the default, or a number of days, at least 30. The network keeps all of them for ever: a validator that keeps less stores its share of the pieces made by the existing Reed-Solomon code, any third of which restores a lane, is asked for random pieces, and earns nothing without an answer. With fewer than 10 validators everyone keeps everything. The state itself is never discarded.
 
-**Quantum computers (O-11).** About once a minute checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid); at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
+**Quantum computers (O-11).** Checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). Settled 2026-12-25 (left to the model): only about once a minute; at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
 Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
 
 **If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
@@ -228,7 +236,7 @@ would remove each other and two chains would remain. Such a loss is repaired by 
 
 **Why the present voting goes.** A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
 offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a vote on every
-round. That treats the symptom. §1.4 to §1.6 remove the causes; then the vote per round goes. **It must not be extended.**
+round. That treats the symptom. §1.4 to §1.6 remove the causes; then the vote per round goes. **No further duty may be added to it.** The state root in it (above) is the one exception: it costs no message, no transaction waits for it, and it moves to the checkpoint in step 7.
 
 ### 1.9 The rules by number
 D1–D11 are quoted by checklist items.
@@ -307,7 +315,7 @@ lane while its other users see failures that are not their fault. The cost of or
 **Three words, used strictly.** *Refused*: never ran, costs nothing. *Failed*: ran, stored nothing, pays gas. *Final*: is not undone. "Rolled back" is not used for transactions.
 
 ### 1.12 Objects
-**Canonical. Approved by the owner on 2026-12-24, built the same day (R-106).** It restores the design of April 2025 (`84c6db1`, `cd6b182`) and adds what is marked +.
+**Canonical. Approved by the owner on 2026-12-24, built the same day (R-106).** It restores the design of April 2025 (`84c6db1`, `cd6b182`) and adds what is marked +. ☐ Two consequences were not put to the owner at the time: handing over contract code also hands over the right to upgrade it, and a person's objects live in that person's partition.
 
 An object has an owner, a kind, data, a privacy level and a version. + It also records its **maker**, the contract that created it.
 
@@ -317,12 +325,30 @@ An object has an owner, a kind, data, a privacy level and a version. + It also r
 | Hand over, delete | The owner, unless the maker locked the object (+); or the maker's code under the same condition as above |
 | New ids | Only the network gives them out, from maker, signer, nonce and a counter. An id begins like its maker's address, so an object lives in its maker's partition (§1.4), a person's object in that person's (+). Handing over changes the owner, not the home |
 | Deleted | Marked, not erased; the id is never used again (+) |
-| Size | 256 KB (+, starting value) |
+| Size | 16 KB (+; owner left the number to the model, 2026-12-25). It was 256 KB for a day, which let files into the chain (§4.0) |
+| Price of storing | The same per byte however it gets there: 200 gas for 8 bytes (+) |
 | Contract code | Can be handed over, and with it the right to upgrade; not changed or deleted by a program |
 | Conditions | A transaction may insist on the version or the fingerprint its sender saw. It is judged at the object's home, when the transaction's turn comes; the transaction *fails* (§1.11), never the lane |
 | State root | Covers the object whole, not only its data |
 
 People create, hand over and delete without a contract by a transaction with an empty program. Tokens that are money are balances, not objects (§5.2). A transaction may carry a note of up to 1 KB (+) that everyone can read. The security level is not part of a transaction: it is what a transaction *has reached* (§1.10).
+
+### 1.13 Proven at once; a checkpoint is a baseline, never a gate
+**Owner, 2026-12-25.** PoU is evidence, not opinion. A lane whose evidence holds is correct from that moment. A checkpoint does not make it so.
+
+| | What it is |
+|---|---|
+| **The lane's evidence** | Proves that the accepted code ran, on exactly these inputs, with exactly this result |
+| **The checkpoint** | A common starting point: from it, anyone can work forward without knowing anything older. It is also where validators, stake and homes change |
+
+- **Anyone can check any object, account or stake by themselves:** take the value and proof from the last checkpoint, then the lanes since then from that thing's one home (§1.4), and check the evidence of each. Nobody has to be asked, and nothing older is needed.
+- **What it takes:** the vendor's public keys and the network's list of accepted code (§3.2). Someone with the same TEE and version can also run a lane again. Neither needs a vote.
+- **Nothing waits for a checkpoint:** no transaction, no object, no app and no display. An app shows a result as soon as its lane's evidence holds, and may show how much stake has confirmed it (§1.10) and whether a checkpoint covers it as further information.
+- **Words.** *Proven* means the evidence holds. *Covered by a checkpoint* is said separately. Nothing proven is called unproven because no checkpoint covers it yet.
+- **What evidence alone cannot show** is that a producer has not signed a second lane for the same position. The lane key in the hardware prevents that (§1.6), and the certificate of the checkers is the second barrier (§1.7). With the software TEE neither is a guarantee.
+
+**Built 2026-12-25 (P-30):** objects, and what became of a transaction with its note and events, are proven by the lane at once: last checkpoint, then the evidence of the lane that changed it. `proven` and `checkpoint` are told separately everywhere; live events are sent when the lane's evidence holds.
+☐ **Still to come:** balances and stake are proven as of the last checkpoint, one height back, because today a lane states totals and several lanes may change one account (step 3 ends that). And every transaction still waits for the vote of its height; steps 3 to 7 end that.
 
 ---
 
@@ -465,13 +491,27 @@ The software TEE is one of these platforms, for machines without hardware. It ta
 
 ## 4. Storage
 
+### 4.0 What belongs where
+**Reviewed with the owner on 2026-12-24.** Sources: `Project-Structure-Overview.md` (`d00d073`, June 2025) and `new-project-structure.md` (`f828155`), both deleted since; the article on consensus and service TEEs (`da6dcd2`); `Tokenomics`; `LAUNCH_GUIDE` (names, storage strategy); `MODIFICATION_GUIDE_PART2` part 14. It settles G-30.
+
+| Area | Holds | Kept by | Who pays |
+|---|---|---|---|
+| **1. Core records** (`aevor-storage`) | Accounts, validators, settings; later names with their basic DNS records | Every validator | Nobody extra. A name pays when it is registered, basic service included |
+| **2. Contract data** (`aevor-storage`, an area of its own) | Contract slots, objects, contract code | Every validator | Whoever stores it, per byte, once |
+| **3. AEVOR Storage** (a TEE service, §7) | Files, mail, video, large data of dapps | The providers of the service, in a store of their own | The customer, per GB and day and per MB served |
+
+- **No contract can write into area 1.** Names get an area of their own there; a name is owned like an object, but only the network's own code changes it.
+- **Area 3 never shares a store with areas 1 and 2,** so customers' files can neither slow nor fill what validators need. The chain holds a file's fingerprint, not the file.
+- AevorVM never had a store of its own; since July 2025 it uses `aevor-storage`.
+- A registration includes 12 changes of DNS records a year, paid in advance with it; further ones cost the normal fee. So nothing is free (§5.1) and basic service is included (`LAUNCH_GUIDE`). The number was left to the model (2026-12-25).
+
 ### 4.1 State root
 **Canonical (final review, F-7).** A tree over the 65,536 partitions, each with its own tree by key hash in which empty branches are skipped, so its depth follows the number of entries.
-Nodes of the tree are stored on disk. At a checkpoint all changes since the last one are put in together, partitions in parallel. The cost follows the number of changes, not the size of the state.
+The tree has two halves, objects, and accounts with settings, so a lane can sign the objects half alone. It is kept in memory and worked out again from the records at every start; storing its nodes belongs to O-12 (§4.2). At a checkpoint all changes since the last one are put in together, partitions in parallel. The cost follows the number of changes, not the size of the state.
 
 **Measured 2026-12-23** against the two existing trees (one laptop, 4 threads, in memory, 60-byte values; milliseconds to apply the changes and get the root):
 
-| Entries in the state | Changes | Sorted tree (used today) | Sparse tree, 256 steps | This tree |
+| Entries in the state | Changes | Sorted tree (removed) | Sparse tree, 256 steps | This tree |
 |---|---|---|---|---|
 | 10,000 | 10,000 | 13.8 | 1,440 | **11.9** |
 | 100,000 | 10,000 | 60.8 | — | **21.5** |
@@ -479,7 +519,9 @@ Nodes of the tree are stored on disk. At a checkpoint all changes since the last
 | 1,000,000 | 100,000 | 715 | — | **97** |
 
 A proof from the sorted tree takes 264 ms at a million entries, since it recomputes everything; here it is a walk of 22 steps. The earlier advice (`15` §1b) was to keep both trees: sorted for validators, sparse for answering with proofs. This one is
-faster than each at its own job, so one is enough. ☐ Not measured yet: nodes of the tree on disk (step 2).
+faster than each at its own job, so one is enough.
+**Measured again 2026-12-24 with the real old code,** because `LAUNCH_GUIDE`, the whitepaper, two guides and the checklist said to keep both: 1,000 changes among a million entries 6.8 ms (sorted 247 ms); a proof 0.003 ms (sorted 272 ms; sparse 0.045 ms at 10,000 entries); 413 MB of memory for a million entries (sorted 340 MB; sparse 618 MB for 30,000). Only below some 10,000 entries is sorted slightly faster (3.2 against 4.0 ms).
+**Two trees could not have worked side by side:** they give different roots for the same data, and validators compare roots. The new one also proves that something does not exist.
 
 ### 4.2 Saving
 **Canonical.** Everything a lane changes is written as one unit, together with its position. Each account and object is its own record. After a crash the node finds the last complete
@@ -495,7 +537,7 @@ position of each lane. An unreadable record stops the node; it is never read as 
 | Memory for keys | about 118 bytes each | almost none |
 | Read one partition | 974 ms | 0.01 ms |
 
-AEVOR writes far more than anything else, so the log is the right kind of store. What it lacked can be added: damage stops the start, a failed write leaves nothing behind, one process per folder (R-91, R-92); keys grouped by partition, rewriting in the background (step 2).
+AEVOR writes far more than anything else, so the log is the right kind of store. What it lacked can be added: damage stops the start, a failed write leaves nothing behind, one process per folder (R-91, R-92); keys grouped by partition, rewriting in the background. All built 2026-12-24 (R-60).
 
 ☐ **Open question (O-12): keys out of memory.** Every key is held in memory, about 12 GB for 100 million records, and opening takes longer as the file grows. Not a problem at launch; to be answered before the chain gets that large.
 
@@ -539,7 +581,7 @@ old key gains nothing.
 ---
 
 ## 6. Privacy
-**Privacy per object with levels: in the whitepaper since April 2025.** The table of five levels follows `WHITEPAPER` §5 and guides 02.06 and 02.06b. What is marked **+**, and how keys are kept (§6.3), was added by a model (Claude Opus 5.6) on 2026-12-23. ☐ **The owner has not confirmed those parts; build none of them before that.**
+**Privacy per object with levels: in the whitepaper since April 2025.** The table of five levels follows `WHITEPAPER` §5 and guides 02.06 and 02.06b. What is marked **+**, and how keys are kept (§6.3), was added by a model (Claude Opus 5.6) on 2026-12-23. The owner left them to the model on 2026-12-25: all are taken, private balances only once O-13 is answered.
 
 ### 6.1 What it is
 Privacy belongs to each **object** and to each **transaction**: what a transaction carries and what a dapp stores. The owner chooses. One transaction may use objects of several levels.
@@ -625,7 +667,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | `aevor-dag` | Keep parallel execution within a lane; build the graph of lanes from §1.5; remove the rest (R-78) |
 | `aevor-tee` | Keep `evidence`, `registry`, `verify`; remove the imitations **at once** (R-85) |
 | `aevor-security` | Remove. The protections it names are built where they work: R-62, R-87, R-128 |
-| Empty types in `core`, `storage`, `execution`, `vm`, `network`, `client`, `node` | Remove, unless an item in the checklist builds them (R-71, R-88, R-94, R-95, R-103, R-108) |
+| Empty types in `core`, `storage`, `execution`, `vm`, `network`, `client`, `node` | Remove, unless an item in the checklist builds them (R-71, R-88, R-94, R-95, R-103, R-108). **Not to be removed:** `encrypted`, `indexing`, `snapshots`, `pruning`, `versioned`, `cache`, `blocks`, `transactions`, `validators` in `aevor-storage`, which items t1 to t10 are to connect |
 
 ---
 

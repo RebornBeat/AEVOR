@@ -6,7 +6,7 @@ With your node running ([2](02-run-a-node.md)), open a second terminal and set t
 ```bash
 A="target/debug/aevor -n devnet"
 $A status balance <address>
-$A validator stake --amount 1000000000 --validator ~/aevor-test/key.json --network-wide
+$A validator stake --amount 1000000000 --validator ~/aevor-test/key.json
 $A validator list
 $A status balance <address>       # lower by the staked amount, after a few seconds
 ```

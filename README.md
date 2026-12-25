@@ -35,7 +35,7 @@ For the full vision, technology, economics, and honest status, see the **[Whitep
 |---|---|
 | **Proof of Uncorruption** | Hardware-attested execution across five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), verified against real roots of trust. |
 | **Parallel execution** | Micro-DAG (parallel transactions via pre-execution conflict rejection, uniform across every transaction type) + Macro-DAG (concurrent block production, deterministic fork resolution) + Execution DAG (VM cross-contract causal record, bound into the same attestation — built, tested, and populated on the node's production path). |
-| **Selectable Merkle backend** | Sorted (fast batch-apply, for validators executing blocks) or sparse (fast individual proofs, for light-client-facing nodes) — a measured, per-role deployment choice, not one default. |
+| **One proven state** | A single tree over objects, accounts and settings. Its root is in every vote, so clients can check any answer against what the validators signed, or skip that and trust their node. |
 | **Five privacy levels** | Public · Protected · Private · Confidential (TEE) · Secret-Shared (MPC), as a native object property. |
 | **Post-quantum ready** | Ed25519, ML-DSA-65, and hybrid signatures; quantum-safe account migration without a new wallet. |
 | **Byte-fair economics** | Intrinsic gas of 100 + 1/byte — larger (post-quantum) signatures priced exactly by the data they add. |
@@ -51,7 +51,7 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 **Foundation**
 - `aevor-core` **[core]** — primitives, the object model, the five privacy levels, economics, and shared types.
 - `aevor-crypto` **[core]** — signatures (Ed25519 / ML-DSA-65 / hybrid), aggregate signatures, hashing, encryption, key migration.
-- `aevor-storage` **[core]** — durable log-structured persistence and authenticated state (selective Merkle strategy).
+- `aevor-storage` **[core]** — durable log-structured persistence and authenticated state (one state tree with proofs of presence and absence).
 
 **Execution & consensus**
 - `aevor-dag` **[core]** — the Dual-DAG: Micro-DAG (transaction parallelism), Macro-DAG (concurrent blocks), the Uncorrupted Frontier.
@@ -82,7 +82,7 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 - `aevor-metrics` — observability.
 
 **Integration**
-- `node` **[core]** — assembles everything into a runnable node: the engine (wiring dag + execution + consensus + storage + crypto), the real TCP RPC server, the selective Merkle backend, subnets, sharding, and node lifecycle.
+- `node` **[core]** — assembles everything into a runnable node: the engine (wiring dag + execution + consensus + storage + crypto), the real TCP RPC server, subnets, sharding, and node lifecycle.
 
 ---
 

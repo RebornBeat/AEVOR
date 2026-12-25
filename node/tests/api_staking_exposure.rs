@@ -30,6 +30,7 @@ use aevor_api::grpc::proto::aevor_server::Aevor;
 use aevor_api::grpc::proto::SubmitTransactionRequest;
 use aevor_api::grpc::AevorGrpcService;
 use aevor_api::rest::{JsonResponse, RestBridge, RestConfig, RestServer, SubmitReply, SubmitRequest};
+use aevor_client::trust::Reading;
 use aevor_client::transport::TcpNodeConnection;
 use aevor_consensus::slashing::{SlashingEvidence, SlashingEvidenceType};
 use aevor_core::consensus::{ConsensusTimestamp, SecurityLevel};
@@ -70,7 +71,7 @@ fn real_node(tag: &str) -> (Arc<RwLock<NodeEngine>>, SocketAddr) {
 }
 
 fn rest_config(addr: SocketAddr) -> RestConfig {
-    RestConfig { listen_addr: addr, tls_cert: None, tls_key: None, node_tls_fingerprint: None }
+    RestConfig { listen_addr: addr, tls_cert: None, tls_key: None, node_tls_fingerprint: None, reading: Reading::Fast }
 }
 
 fn staking_tx(wallet: &Ed25519KeyPair, tx_type: TransactionType, payload: Vec<u8>, value_nano: u128, nonce: u64) -> SignedTransaction {
@@ -152,7 +153,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let validator = Address::from_bytes([44u8; 32]);
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
-    let tx = staking_tx(&wallet, TransactionType::Stake, validator.0.to_vec(), 2_500, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 2_500, 0);
     let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
     let req = axum::http::Request::builder()
         .method("POST")
@@ -166,7 +167,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
-    assert_eq!(eng.delegation_of(delegator), Some(validator), "the real node must record the delegation the REST call carried");
+    assert_eq!(eng.delegations_of(delegator)[0].0, validator, "the real node must record the delegation the REST call carried");
     assert_eq!(eng.total_backing(validator), Amount::from_nano(2_500));
 }
 
@@ -214,7 +215,7 @@ async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
 // ============================================================
 
 fn grpc_service_over(node_addr: SocketAddr) -> AevorGrpcService<TcpNodeConnection> {
-    AevorGrpcService::new(Arc::new(RestBridge::over_tcp(node_addr)))
+    AevorGrpcService::new(Arc::new(RestBridge::over_tcp(node_addr).reading(Reading::Fast)))
 }
 
 #[tokio::test]
@@ -250,7 +251,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let validator = Address::from_bytes([55u8; 32]);
 
     let svc = grpc_service_over(node_addr);
-    let tx = staking_tx(&wallet, TransactionType::Stake, validator.0.to_vec(), 1_800, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 1_800, 0);
     let json = serde_json::to_string(&tx).unwrap();
     let resp = svc
         .submit_transaction(tonic::Request::new(SubmitTransactionRequest { signed_transaction_json: json, network: String::new() }))
@@ -262,7 +263,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let mut eng = engine.write().unwrap();
     let pending = eng.drain_mempool();
     eng.produce_attested_batch(pending).expect("batch must apply");
-    assert_eq!(eng.delegation_of(delegator), Some(validator));
+    assert_eq!(eng.delegations_of(delegator)[0].0, validator);
     assert_eq!(eng.total_backing(validator), Amount::from_nano(1_800));
 }
 
@@ -321,7 +322,7 @@ async fn rest_bridge_pool_spreads_across_multiple_real_connections_and_reuses_th
     let server = NodeServer::bind(Arc::clone(&engine), SocketAddr::new(lo, 0)).expect("server binds");
     let node_addr = server.addr();
 
-    let bridge = Arc::new(RestBridge::over_tcp(node_addr));
+    let bridge = Arc::new(RestBridge::over_tcp(node_addr).reading(Reading::Fast));
     assert_eq!(server.connections_accepted(), 0, "no connection yet");
 
     // 20 sequential requests, round-robin across an 8-connection pool,
@@ -402,7 +403,7 @@ async fn a_subscriber_hears_what_became_of_transactions() {
     let server = WsServer::new(config, aevor_api::middleware::MiddlewareStack::default(), aevor_api::network_routing::MultiNetworkApi::default());
     let bus = Arc::downgrade(&server.event_bus());
     tokio::spawn(async move { server.serve().await });
-    std::thread::spawn(move || follow_node(&TcpNodeConnection::connect(node_addr), &bus));
+    std::thread::spawn(move || follow_node(&TcpNodeConnection::connect(node_addr), &bus, Reading::Fast));
     tokio::time::sleep(std::time::Duration::from_millis(900)).await;
 
     let url = format!("ws://{port}/ws");
@@ -415,7 +416,8 @@ async fn a_subscriber_hears_what_became_of_transactions() {
             aevor_core::primitives::ChainId::MAINNET,
             aevor_core::primitives::GasPrice(1000),
             1,
-        );
+        )
+        .fast();
         let paid = client.transfer(Address([5; 32]), Amount::from_nano(3)).unwrap();
         let unpayable = client.transfer(Address([5; 32]), Amount::from_nano(u128::MAX / 2)).unwrap();
         assert!(paid.admitted && unpayable.admitted);

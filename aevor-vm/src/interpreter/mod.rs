@@ -886,7 +886,7 @@ impl Interpreter {
                     // safely represent. Priced per word, not per byte,
                     // matching the granularity `memory` itself is staged
                     // in.
-                    let per_word_gas = 200u64;
+                    let per_word_gas = aevor_core::transaction::STORED_WORD_GAS;
                     let dynamic_cost = count
                         .try_into()
                         .ok()

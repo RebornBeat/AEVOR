@@ -9,8 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use aevor_core::primitives::{Address, Amount};
-use aevor_core::storage::{account_state_key, setting_state_key, StateArea};
-use serde::{Deserialize, Serialize};
+use aevor_core::storage::{account_state_key, setting_state_key, AccountRecord, StateArea};
 
 use super::NodeEngine;
 use crate::{NodeError, NodeResult};
@@ -75,11 +74,12 @@ pub(crate) type Withdrawal = (Amount, u64);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Ledger {
     pub balances: Table<Amount>,
-    /// Bonded stake, delegated stake included. Changed only by [`Self::set_stake`].
+    /// All bonded stake, what is delegated included. Changed only by
+    /// [`Self::set_stake`].
     pub stakes: Table<Amount>,
-    /// Whom an account's stake backs, if not itself. Changed only by
-    /// [`Self::delegate`].
-    pub delegations: Table<Address>,
+    /// What part of an account's stake backs whom, sorted. Never more than its
+    /// stake. Changed only by [`Self::set_delegated`] and [`Self::set_stake`].
+    pub delegations: Table<Vec<(Address, Amount)>>,
     /// The highest nonce used.
     pub tx_nonces: Table<u64>,
     /// In the order they were asked for.
@@ -89,21 +89,6 @@ pub(crate) struct Ledger {
     due: BTreeMap<u64, BTreeSet<Address>>,
     /// The stake that backs each account, worked out from the two above.
     backing: HashMap<Address, u128>,
-}
-
-/// An account as it is stored and as the state root covers it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountRecord {
-    /// Spendable money.
-    pub balance: Amount,
-    /// Bonded stake.
-    pub stake: Amount,
-    /// Whom the stake backs, if not the account itself.
-    pub delegates_to: Option<Address>,
-    /// The highest nonce used.
-    pub nonce: Option<u64>,
-    /// Stake on its way back: amount and the height at which it is free.
-    pub unbonding: Vec<(Amount, u64)>,
 }
 
 /// How far each table's notes went at some moment.
@@ -116,6 +101,9 @@ impl Mark {
     }
     pub fn stakes(self) -> usize {
         self.0[1]
+    }
+    pub fn delegations(self) -> usize {
+        self.0[2]
     }
     pub fn unbonding(self) -> usize {
         self.0[4]
@@ -164,6 +152,41 @@ impl Ledger {
             .collect()
     }
 
+    /// The accounts changed since `mark`, as they were then.
+    pub fn before(&self, mark: Mark) -> HashMap<Address, AccountRecord> {
+        let (balances, stakes) = (self.balances.before(mark.0[0]), self.stakes.before(mark.0[1]));
+        let (delegations, nonces) = (self.delegations.before(mark.0[2]), self.tx_nonces.before(mark.0[3]));
+        let unbonding = self.unbonding.before(mark.0[4]);
+        let changed: HashSet<Address> = balances
+            .keys()
+            .chain(stakes.keys())
+            .chain(delegations.keys())
+            .chain(nonces.keys())
+            .chain(unbonding.keys())
+            .copied()
+            .collect();
+        let of = |account: Address| {
+            let mut record = self.record(&account);
+            if let Some(before) = balances.get(&account) {
+                record.balance = before.unwrap_or(Amount::ZERO);
+            }
+            if let Some(before) = stakes.get(&account) {
+                record.stake = before.unwrap_or(Amount::ZERO);
+            }
+            if let Some(before) = delegations.get(&account) {
+                record.delegated = before.clone().unwrap_or_default();
+            }
+            if let Some(before) = nonces.get(&account) {
+                record.nonce = *before;
+            }
+            if let Some(before) = unbonding.get(&account) {
+                record.unbonding = before.clone().unwrap_or_default();
+            }
+            (account, record)
+        };
+        changed.into_iter().map(of).collect()
+    }
+
     fn forget_changes(&mut self) {
         self.balances.undo.clear();
         self.stakes.undo.clear();
@@ -177,7 +200,7 @@ impl Ledger {
         AccountRecord {
             balance: self.balances.get(account).copied().unwrap_or(Amount::ZERO),
             stake: self.stakes.get(account).copied().unwrap_or(Amount::ZERO),
-            delegates_to: self.delegations.get(account).copied(),
+            delegated: self.delegations.get(account).cloned().unwrap_or_default(),
             nonce: self.tx_nonces.get(account).copied(),
             unbonding: self.unbonding.get(account).cloned().unwrap_or_default(),
         }
@@ -190,7 +213,9 @@ impl Ledger {
         if record.stake > Amount::ZERO {
             self.stakes.rows.insert(account, record.stake);
         }
-        self.delegations.rows.extend(record.delegates_to.map(|to| (account, to)));
+        if !record.delegated.is_empty() {
+            self.delegations.rows.insert(account, record.delegated);
+        }
         self.tx_nonces.rows.extend(record.nonce.map(|nonce| (account, nonce)));
         self.count_backing(&account, true);
         for (_, height) in &record.unbonding {
@@ -211,46 +236,70 @@ impl Ledger {
         self.balances.insert(account, now);
     }
 
-    /// Add an account's stake to whom it backs, or take it away there.
+    /// The part of an account's stake that backs itself.
+    pub fn own_stake(&self, account: &Address) -> Amount {
+        let whole = self.stakes.get(account).copied().unwrap_or(Amount::ZERO);
+        self.delegations.get(account).into_iter().flatten().fold(whole, |left, (_, part)| left.saturating_sub(*part))
+    }
+
+    /// Add an account's stake to those it backs, or take it away there.
     fn count_backing(&mut self, account: &Address, add: bool) {
-        let stake = self.stakes.get(account).map_or(0, |stake| stake.0);
-        if stake == 0 {
-            return;
-        }
-        let backed = self.delegations.get(account).copied().unwrap_or(*account);
-        let total = self.backing.entry(backed).or_default();
-        *total = if add { total.saturating_add(stake) } else { total.saturating_sub(stake) };
-        if *total == 0 {
-            self.backing.remove(&backed);
+        let mut parts = self.delegations.get(account).cloned().unwrap_or_default();
+        parts.push((*account, self.own_stake(account)));
+        for (backed, part) in parts.into_iter().filter(|(_, part)| *part > Amount::ZERO) {
+            let total = self.backing.entry(backed).or_default();
+            *total = if add { total.saturating_add(part.0) } else { total.saturating_sub(part.0) };
+            if *total == 0 {
+                self.backing.remove(&backed);
+            }
         }
     }
 
-    /// The stake that backs `account`: its own unless it delegates it, and what
-    /// others delegate to it. Every stake counts once.
+    /// The stake that backs `account`: its own, less what it delegates,
+    /// and what others delegate to it. Every stake counts once.
     pub fn backing(&self, account: &Address) -> Amount {
         Amount(self.backing.get(account).copied().unwrap_or(0))
     }
 
-    /// Set a stake; none is no entry, and ends a delegation.
+    /// Set the whole stake; none is no entry. What is taken away comes out of the
+    /// account's own part first, then out of what it delegates.
     pub fn set_stake(&mut self, account: Address, stake: Amount) {
         self.count_backing(&account, false);
+        let mut left = stake;
+        if let Some(before) = self.delegations.get(&account).cloned() {
+            let mut kept = before.clone();
+            for (_, part) in &mut kept {
+                *part = (*part).min(left);
+                left = left.saturating_sub(*part);
+            }
+            kept.retain(|(_, part)| *part > Amount::ZERO);
+            if kept != before {
+                self.put_delegations(account, kept);
+            }
+        }
         if stake == Amount::ZERO {
             self.stakes.remove(&account);
-            self.delegations.remove(&account);
         } else {
             self.stakes.insert(account, stake);
         }
         self.count_backing(&account, true);
     }
 
-    /// Let the whole stake of `account` back `validator`.
-    pub fn delegate(&mut self, account: Address, validator: Address) {
-        self.count_backing(&account, false);
-        if account == validator {
+    fn put_delegations(&mut self, account: Address, parts: Vec<(Address, Amount)>) {
+        if parts.is_empty() {
             self.delegations.remove(&account);
         } else {
-            self.delegations.insert(account, validator);
+            self.delegations.insert(account, parts);
         }
+    }
+
+    /// Say what part of `account`'s stake backs whom. Together no more than its
+    /// stake.
+    pub fn set_delegated(&mut self, account: Address, mut parts: Vec<(Address, Amount)>) {
+        self.count_backing(&account, false);
+        parts.retain(|(validator, part)| *part > Amount::ZERO && *validator != account);
+        parts.sort_unstable_by_key(|(validator, _)| *validator);
+        self.put_delegations(account, parts);
         self.count_backing(&account, true);
     }
 
@@ -339,6 +388,26 @@ chain_state! {
     stake_request_nonces: HashMap<Address, u64> = HashMap::new(),
     permitted_platforms: HashSet<aevor_core::tee::TeePlatform> = HashSet::new(),
     validator_registry: HashSet<Address> = HashSet::new(),
+    /// The validators; covered by the state root.
+    seats: aevor_client::trust::Seats = aevor_client::trust::Seats::default(),
+    /// Those the network began with.
+    first_seats: Vec<aevor_client::trust::Seat> = Vec::new(),
+    /// Who wants to be a validator.
+    offers: BTreeMap<Address, super::signed::Offer> = BTreeMap::new(),
+    max_validators: usize = usize::MAX,
+    /// Heights in an epoch. Validators change with the epoch.
+    blocks_per_epoch: u64 = 86_400,
+    /// Validators a TEE platform needs to take part.
+    min_per_platform: usize = 2,
+    /// The least that can be delegated to one validator, and to how many.
+    min_delegation: Amount = Amount::ZERO,
+    max_delegations: usize = 16,
+    /// Punished validators and the height until which they have no vote.
+    barred: BTreeMap<Address, u64> = BTreeMap::new(),
+    /// All blocks before the newest; covered by the state root.
+    blocks: aevor_client::trust::BlockList = aevor_client::trust::BlockList::default(),
+    /// The heights whose state names other validators.
+    handovers: Vec<u64> = Vec::new(),
     validator_platforms: HashMap<Address, aevor_core::tee::TeePlatform> = HashMap::new(),
     /// Double signings already punished: the offender and the position.
     punished: BTreeSet<([u8; 32], [u8; 32])> = BTreeSet::new(),
@@ -356,7 +425,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-1";
+const LAYOUT: &[u8] = b"accounts-2";
 
 /// What a unit of work starts from.
 pub(super) struct Start {
@@ -408,6 +477,10 @@ impl NodeEngine {
     fn settings_into(chain: &ChainState, state: &mut aevor_storage::merkle::StateTree) {
         let fee = chain.base_fee.map(u64::to_le_bytes);
         let _ = state.set(StateArea::Accounts, &setting_state_key("base-fee"), fee.as_ref().map(|b| &b[..]));
+        let seats = (!chain.seats.now.is_empty()).then(|| chain.seats.to_state());
+        let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::SEATS), seats.as_deref());
+        let blocks = (chain.blocks.count > 0).then(|| chain.blocks.to_state());
+        let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
     }
 
     /// Bring the state tree up to date with the accounts and settings.
@@ -548,7 +621,12 @@ mod tests {
     fn counted(ledger: &Ledger) -> HashMap<Address, u128> {
         let mut total = HashMap::new();
         for (account, stake) in ledger.stakes.iter() {
-            *total.entry(ledger.delegations.get(account).copied().unwrap_or(*account)).or_default() += stake.0;
+            let parts = ledger.delegations.get(account).cloned().unwrap_or_default();
+            let given: u128 = parts.iter().map(|(_, part)| part.0).sum();
+            assert!(given <= stake.0, "no more is given than there is");
+            for (backed, part) in parts.into_iter().chain([(*account, nano(stake.0 - given))]).filter(|(_, p)| p.0 > 0) {
+                *total.entry(backed).or_default() += part.0;
+            }
         }
         total
     }
@@ -578,7 +656,15 @@ mod tests {
                     money += amount.0;
                 }
                 1 => ledger.set_stake(who, amount),
-                2 => ledger.delegate(who, account(u8::try_from(roll(12)).unwrap())),
+                2 => {
+                    let mut parts: std::collections::BTreeMap<Address, Amount> = std::collections::BTreeMap::new();
+                    let mut left = ledger.stakes.get(&who).map_or(0, |s| s.0);
+                    for _ in 0..roll(4) {
+                        let part = u128::from(roll(20)).min(left);
+                        left -= parts.insert(account(u8::try_from(roll(12)).unwrap()), nano(part)).map_or(part, |_| part);
+                    }
+                    ledger.set_delegated(who, parts.into_iter().collect());
+                }
                 3 => ledger.withdraw_at(who, amount, step + roll(300)),
                 4 => ledger.release_until(step),
                 5 => ledger.tx_nonces.insert(who, step),
@@ -722,14 +808,42 @@ mod tests {
         node.fund(b, nano(1_000));
         node.register_validator(a, nano(300)).unwrap();
         node.register_validator(b, nano(500)).unwrap();
-        // `b` gives its weight to `a`: 800 in all, not 1,300.
+        node.fund(account(4), nano(1_000));
+        // Of what `b` has, 100 back `a` and 50 back another. The rest stays its own.
         node.delegate_stake(b, nano(100), a).unwrap();
-        assert_eq!((node.total_backing(a), node.total_backing(b)), (nano(900), nano(0)));
-        assert_eq!(node.total_staked(), nano(900));
-        node.unstake(b, nano(600), 5).unwrap();
-        assert_eq!((node.total_backing(a), node.delegation_of(b)), (nano(300), None));
+        node.delegate_stake(b, nano(50), account(4)).unwrap();
+        let backing = |node: &NodeEngine| [a, b, account(4)].map(|v| node.total_backing(v).0);
+        assert_eq!((backing(&node), node.total_staked()), ([400, 500, 50], nano(950)));
+        // Each part is taken back where it was given, and no more than that.
+        assert!(node.undelegate(b, nano(101), a, 5).is_err() && node.unstake(b, nano(501), 5).is_err());
+        node.undelegate(b, nano(40), a, 5).unwrap();
+        node.unstake(b, nano(500), 5).unwrap();
+        assert_eq!((backing(&node), node.delegations_of(b)), ([360, 0, 50], vec![(a, nano(60)), (account(4), nano(50))]));
+        // A punishment takes one's own first, then what is given away.
+        node.ledger.set_stake(b, nano(70));
+        assert_eq!(node.total_staked().0, backing(&node).iter().sum::<u128>());
+        assert_eq!(node.ledger.own_stake(&b), nano(0));
         node.register_validator(b, nano(50)).unwrap();
         assert_eq!(node.total_backing(b), nano(50));
+    }
+
+    #[test]
+    fn a_delegation_has_a_least_amount_and_few_enough_parts() {
+        let mut node = open(&folder("least")).unwrap();
+        let who = account(2);
+        node.fund(who, nano(10_000));
+        node.set_min_validator_stake(nano(5_000));
+        (node.chain.min_delegation, node.chain.max_delegations) = (nano(10), 3);
+        assert!(node.delegate_stake(who, nano(9), account(3)).is_err());
+        for n in 3..6 {
+            node.delegate_stake(who, nano(10), account(n)).unwrap();
+        }
+        assert!(node.delegate_stake(who, nano(10), account(6)).is_err(), "a fourth");
+        node.delegate_stake(who, nano(1), account(3)).unwrap();
+        assert!(node.undelegate(who, nano(5), account(3), 1).is_err(), "too little would be left");
+        node.undelegate(who, nano(11), account(3), 1).unwrap();
+        node.delegate_stake(who, nano(10), account(6)).unwrap();
+        assert_eq!(node.total_staked(), nano(30));
     }
 
     #[test]

@@ -171,7 +171,8 @@ impl ValidatorNetwork {
     }
 
     /// As [`Self::bind`], with every connection encrypted and limited to the
-    /// holders of `validators` keys on `chain_id`. This is what a node uses.
+    /// holders of `trusted` keys on `chain_id` and to those the state names. This is
+    /// what a node uses.
     ///
     /// # Errors
     /// Returns an error if the listener cannot bind.
@@ -179,11 +180,11 @@ impl ValidatorNetwork {
         bind_addr: std::net::SocketAddr,
         peers: Vec<std::net::SocketAddr>,
         keys: aevor_crypto::signatures::Ed25519KeyPair,
-        validators: &[[u8; 32]],
+        trusted: &[[u8; 32]],
         chain_id: u64,
     ) -> NodeResult<Self> {
         let transport =
-            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, validators.iter().copied(), chain_id)
+            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, trusted.iter().copied(), chain_id)
                 .map_err(|e| NodeError::SubsystemCrash {
                     subsystem: "network".to_string(),
                     reason: format!("failed to bind transport: {e}"),
@@ -211,36 +212,21 @@ impl ValidatorNetwork {
         run_round(engine, &self.transport, cfg, my_txs)
     }
 
-    /// Run rounds continuously in a background thread with a [`RoundDriver`].
-    /// `dir` holds the round journal and decided rounds.
+    /// Run rounds continuously in a background thread with a [`RoundDriver`], among
+    /// the validators the state names. `dir` holds the round journal and decided
+    /// rounds.
     #[must_use]
     pub fn run_continuous(
         self,
         engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
         cfg: RoundConfig,
         timing: RoundTiming,
-        validators: Vec<[u8; 32]>,
-        dir: Option<std::path::PathBuf>,
-    ) -> SyncHandle {
-        self.run_continuous_with_changes(engine, cfg, timing, validators, Vec::new(), dir)
-    }
-
-    /// As [`Self::run_continuous`], with scheduled validator set changes.
-    #[must_use]
-    pub fn run_continuous_with_changes(
-        self,
-        engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
-        cfg: RoundConfig,
-        timing: RoundTiming,
-        validators: Vec<[u8; 32]>,
-        changes: Vec<(u64, Vec<[u8; 32]>)>,
         dir: Option<std::path::PathBuf>,
     ) -> SyncHandle {
         let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, validators, dir, timing)
-                .with_changes(changes);
+            let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, dir, timing);
             let mut quiet_since = std::time::Instant::now();
             while !should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -364,7 +350,11 @@ mod tests {
             max_polls: cfg_a.max_polls,
         };
 
-        let keys = vec![cfg_a.producer.public_key_bytes(), cfg_b.producer.public_key_bytes()];
+        for engine in [&engine_a, &engine_b] {
+            let mut engine = engine.write().unwrap();
+            let seats = engine.seats_for([cfg_a.producer.public_key_bytes(), cfg_b.producer.public_key_bytes()]);
+            engine.begin_with(seats).unwrap();
+        }
 
         // Give A a real, signed transaction to propose in its first round.
         let tx = {
@@ -381,8 +371,8 @@ mod tests {
         };
         assert!(engine_a.write().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
 
-        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, keys.clone(), None);
-        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, keys, None);
+        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, None);
+        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, None);
 
         // Real wall-clock wait for real rounds to actually run and converge
         // over real sockets — not a fixed single-shot call.
@@ -442,7 +432,7 @@ mod tests {
             poll: std::time::Duration::from_millis(10),
             max_polls: 3,
         };
-        let handle = net.run_continuous(engine.clone(), cfg, RoundTiming::fast(), Vec::new(), None);
+        let handle = net.run_continuous(engine.clone(), cfg, RoundTiming::fast(), None);
         std::thread::sleep(std::time::Duration::from_millis(100));
         let height_before_shutdown = engine.write().unwrap().height();
         handle.shutdown(); // joins — genuinely waits for the loop to exit

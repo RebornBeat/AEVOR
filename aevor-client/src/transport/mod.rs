@@ -233,6 +233,20 @@ pub struct NodeStatusReply {
     pub rules_version: u32,
     /// Whether the node runs rounds with peers.
     pub networked: bool,
+    /// The network's fingerprint, hex; see [`crate::trust::network_fingerprint`].
+    pub network: String,
+    /// The height of the newest checkpoint: a state the validators have signed.
+    /// Today every height becomes one with the vote on the next.
+    pub signed_height: Option<u64>,
+    /// The present epoch, counted from 0.
+    pub epoch: u64,
+    /// Heights of the present epoch that are done, of [`Self::epoch_length`].
+    pub epoch_height: u64,
+    pub epoch_length: u64,
+    /// Whether other validators vote from the next height on.
+    pub validators_change: bool,
+    /// Validators with a vote.
+    pub validators: u64,
     /// The TEE detected on the node's machine, if any.
     pub tee_platform: Option<String>,
 }
@@ -244,10 +258,32 @@ pub struct BlockSummary {
     pub height: u64,
     /// Its hash.
     pub block_hash: aevor_core::primitives::Hash256,
+    /// The hash of the block before it; zero for the first.
+    pub previous: aevor_core::primitives::Hash256,
     /// The root of the state after it.
     pub state_root: aevor_core::primitives::Hash256,
     /// Its transactions, by lane.
     pub transactions: Vec<BlockTransaction>,
+}
+
+impl BlockSummary {
+    /// The hash that belongs to its content.
+    #[must_use]
+    pub fn computed_hash(&self) -> aevor_core::primitives::Hash256 {
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-block");
+        hasher.update(&self.height.to_le_bytes());
+        hasher.update(&self.previous.0);
+        hasher.update(&self.state_root.0);
+        hasher.update(&(self.transactions.len() as u64).to_le_bytes());
+        for tx in &self.transactions {
+            hasher.update(&tx.hash.0);
+            hasher.update(&tx.sender.0);
+            hasher.update(&[u8::from(tx.succeeded)]);
+            hasher.update(&tx.details.0);
+        }
+        hasher.finalize().0
+    }
 }
 
 /// A transaction in a [`BlockSummary`].
@@ -259,6 +295,19 @@ pub struct BlockTransaction {
     pub sender: aevor_core::primitives::Address,
     /// Whether it took effect.
     pub succeeded: bool,
+    /// Stands for its note and its events; see [`Self::details_of`].
+    pub details: aevor_core::primitives::Hash256,
+}
+
+impl BlockTransaction {
+    /// What stands for a transaction's note and its events (topic and data).
+    #[must_use]
+    pub fn details_of(note: &[(String, Vec<u8>)], events: &[(u64, u64)]) -> aevor_core::primitives::Hash256 {
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-details");
+        hasher.update(&bincode::serialize(&(note, events)).unwrap_or_default());
+        hasher.finalize().0
+    }
 }
 
 /// A request from a client to a node.
@@ -305,6 +354,18 @@ pub enum NodeRequest {
     NodeStatus,
     /// What the block at this height contains.
     Block(u64),
+    /// Something in the state, with its proof and the validators' signatures.
+    Proven(crate::trust::StateItem),
+    /// A block, with its proof and the validators' signatures.
+    ProvenBlock(u64),
+    /// A transaction of the newest height, with the evidence of its lane.
+    FreshOutcome(aevor_core::primitives::Hash256),
+    /// The code the network accepts.
+    AcceptedCode,
+    /// The first change of validators after a height.
+    HandoverAfter(u64),
+    /// The validators the network began with.
+    FirstValidators,
     /// Real, verified slashing evidence submission (§17.156) — the wire
     /// protocol on top of `NodeEngine::submit_verified_slashing_evidence`
     /// (§17.155). Reuses `aevor_consensus::slashing::SlashingEvidence`
@@ -347,6 +408,16 @@ pub enum NodeResponse {
     NodeStatus(NodeStatusReply),
     /// A block, or `None` if the node does not have it.
     Block(Option<BlockSummary>),
+    /// `None`: nothing is signed yet.
+    Proven(Option<crate::trust::ProvenAnswer>),
+    /// `None`: no signed state covers it yet.
+    ProvenBlock(Option<crate::trust::ProvenBlock>),
+    /// `None`: it is not in the newest height.
+    FreshOutcome(Option<Box<crate::trust::FreshOutcome>>),
+    AcceptedCode(crate::trust::AcceptedCode),
+    /// `None`: there is none.
+    HandoverAfter(Option<crate::trust::Handover>),
+    FirstValidators(Vec<crate::trust::Seat>),
     /// Result of a slash report — the real, applied penalties, only present
     /// when the evidence genuinely verified.
     SlashReport(Vec<aevor_consensus::slashing::SlashingPenalty>),
@@ -612,6 +683,54 @@ impl NodeConnection for TcpNodeConnection {
             NodeResponse::Block(block) => Ok(block),
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to block query") }),
+        }
+    }
+
+    fn proven(&self, item: &crate::trust::StateItem) -> ClientResult<Option<crate::trust::ProvenAnswer>> {
+        match self.round_trip(&NodeRequest::Proven(item.clone()))? {
+            NodeResponse::Proven(answer) => Ok(answer),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
+        }
+    }
+
+    fn proven_block(&self, height: u64) -> ClientResult<Option<crate::trust::ProvenBlock>> {
+        match self.round_trip(&NodeRequest::ProvenBlock(height))? {
+            NodeResponse::ProvenBlock(answer) => Ok(answer),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
+        }
+    }
+
+    fn handover_after(&self, height: u64) -> ClientResult<Option<crate::trust::Handover>> {
+        match self.round_trip(&NodeRequest::HandoverAfter(height))? {
+            NodeResponse::HandoverAfter(answer) => Ok(answer),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
+        }
+    }
+
+    fn first_validators(&self) -> ClientResult<Vec<crate::trust::Seat>> {
+        match self.round_trip(&NodeRequest::FirstValidators)? {
+            NodeResponse::FirstValidators(answer) => Ok(answer),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
+        }
+    }
+
+    fn fresh_outcome(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<crate::trust::FreshOutcome>> {
+        match self.round_trip(&NodeRequest::FreshOutcome(hash))? {
+            NodeResponse::FreshOutcome(answer) => Ok(answer.map(|fresh| *fresh)),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
+        }
+    }
+
+    fn accepted_code(&self) -> ClientResult<crate::trust::AcceptedCode> {
+        match self.round_trip(&NodeRequest::AcceptedCode)? {
+            NodeResponse::AcceptedCode(answer) => Ok(answer),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
         }
     }
 

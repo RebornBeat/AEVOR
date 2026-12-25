@@ -20,7 +20,7 @@ use aevor_core::transaction::{
 use aevor_crypto::agility::{sign_transaction, sign_without_program, Signer};
 use aevor_storage::objects::ObjectRecord;
 
-use crate::verification::MerkleVerifier;
+use crate::trust::{Reader, Reading, SharedReader, Trust};
 use crate::{ClientError, ClientResult};
 
 /// Result of submitting a transaction.
@@ -68,6 +68,56 @@ pub trait NodeConnection {
     /// Returns a client error if the underlying transport fails.
     fn block(&self, height: u64) -> ClientResult<Option<crate::transport::BlockSummary>>;
 
+    /// Something in the newest signed state; `None` if the node has none yet.
+    /// [`crate::trust::Trust`] checks it.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn proven(&self, _item: &crate::trust::StateItem) -> ClientResult<Option<crate::trust::ProvenAnswer>> {
+        Err(no_proofs())
+    }
+
+    /// A block covered by the newest signed state; `None` if it is not.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn proven_block(&self, _height: u64) -> ClientResult<Option<crate::trust::ProvenBlock>> {
+        Err(no_proofs())
+    }
+
+    /// The first change of validators after `height`.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn handover_after(&self, _height: u64) -> ClientResult<Option<crate::trust::Handover>> {
+        Err(no_proofs())
+    }
+
+    /// The validators the network began with.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn first_validators(&self) -> ClientResult<Vec<crate::trust::Seat>> {
+        Err(no_proofs())
+    }
+
+    /// A transaction of the newest height with the evidence of its lane; `None` if
+    /// it is not there.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn fresh_outcome(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<crate::trust::FreshOutcome>> {
+        Err(no_proofs())
+    }
+
+    /// The code the network accepts.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn accepted_code(&self) -> ClientResult<crate::trust::AcceptedCode> {
+        Err(no_proofs())
+    }
+
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
     /// `ea3`) — `None` if this transaction emitted nothing, or if this
@@ -97,6 +147,10 @@ pub trait NodeConnection {
     fn allocate_tee_service(&mut self, req: &aevor_tee::service::TeeServiceRequest) -> ClientResult<aevor_tee::service::TeeServiceResponse>;
 }
 
+fn no_proofs() -> ClientError {
+    ClientError::InvalidResponse { reason: "this connection offers no proofs".to_string() }
+}
+
 /// The note its sender put on a transaction. Values that are not text are given
 /// in hex.
 #[must_use]
@@ -108,14 +162,14 @@ pub fn readable_note(outcome: &TransactionOutcome) -> std::collections::BTreeMap
 /// The object that `proof` answers for `id`.
 ///
 /// This checks the answer in itself: the object belongs to the root the proof
-/// names, and is undamaged. **It does not show that the network has this root**,
-/// so a dishonest node could still make up both (CHECKLIST R-115).
+/// names, and is undamaged. **It does not show that the network has this root**;
+/// a [`Reader`] that checks does.
 ///
 /// # Errors
 /// [`ClientError::VerificationFailed`] if it does not hold together.
 pub fn object_in(proof: &MerkleProof, id: ObjectId) -> ClientResult<ObjectRecord> {
     let failed = |reason: &str| ClientError::VerificationFailed { reason: reason.to_string() };
-    if !proof.is_inclusion || !MerkleVerifier::verify(proof) {
+    if !proof.is_inclusion || !proof.verify() {
         return Err(failed("object Merkle proof did not verify"));
     }
     let record = ObjectRecord::from_state(&proof.value.0).ok_or_else(|| failed("the answer is not an object"))?;
@@ -125,19 +179,48 @@ pub fn object_in(proof: &MerkleProof, id: ObjectId) -> ClientResult<ObjectRecord
     Ok(record)
 }
 
-/// A client that submits transactions and queries verified state from a node.
+/// A client that submits transactions and reads from a node. It checks every
+/// answer against the state the validators have signed, unless told to be
+/// [`Client::fast`].
 pub struct Client<C: NodeConnection, S: Signer> {
     wallet: S,
     connection: C,
     nonce: u64,
     chain: ChainId,
     max_gas_price: GasPrice,
+    reader: SharedReader,
 }
 
 impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// Create a client with a wallet and a node connection.
     pub fn new(wallet: S, connection: C) -> Self {
-        Self { wallet, connection, nonce: 0, chain: ChainId::MAINNET, max_gas_price: GasPrice::ZERO }
+        Self { wallet, connection, nonce: 0, chain: ChainId::MAINNET, max_gas_price: GasPrice::ZERO, reader: SharedReader::default() }
+    }
+
+    /// Check answers from what is already known about the network: a [`Trust`] kept
+    /// from last time, or made with the published fingerprint. Without this, the
+    /// client believes the node once about who the first validators were.
+    #[must_use]
+    pub fn trusting(mut self, trust: Trust) -> Self {
+        self.reader = SharedReader::knowing(trust);
+        self
+    }
+
+    /// Take the node's answers as they are: faster, and about one height newer.
+    /// Right for a node of one's own.
+    #[must_use]
+    pub fn fast(mut self) -> Self {
+        self.reader = SharedReader::new(Reading::Fast);
+        self
+    }
+
+    /// What this client knows about the network, to be kept for next time.
+    pub fn trust(&self) -> Option<Trust> {
+        self.reader.trust()
+    }
+
+    fn read<R>(&self, question: impl FnOnce(&mut Reader, &C) -> ClientResult<R>) -> ClientResult<R> {
+        self.reader.ask(&self.connection, question)
     }
 
     /// Build, sign, and submit a transaction that reads `reads`, writes
@@ -165,9 +248,17 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// none with this id.
     ///
     /// # Errors
-    /// As [`object_in`], or a transport error.
+    /// The node cannot be reached, or its answer does not hold.
     pub fn get_object(&self, id: ObjectId) -> ClientResult<Option<ObjectRecord>> {
-        self.connection.query_object(id)?.map(|proof| object_in(&proof, id)).transpose()
+        self.read(|reader, node| reader.object(node, id))
+    }
+
+    /// The money an account can spend.
+    ///
+    /// # Errors
+    /// As [`Self::get_object`].
+    pub fn balance(&self, account: Address) -> ClientResult<Amount> {
+        self.read(|reader, node| reader.balance(node, account))
     }
 
     /// Create objects, hand them over or delete them. The ids of new ones follow
@@ -220,7 +311,8 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
         self.connection.submit_transaction(&signed)
     }
 
-    /// Wait until the network has processed a transaction. `None` if that takes
+    /// Wait until the network has processed a transaction, and unless the client is
+    /// [`Self::fast`], until the validators have signed that. `None` if it takes
     /// longer than `timeout`.
     ///
     /// # Errors
@@ -228,7 +320,7 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     pub fn wait_for(&self, hash: TransactionHash, timeout: Duration) -> ClientResult<Option<TransactionOutcome>> {
         let started = Instant::now();
         loop {
-            let outcome = self.connection.transaction_status(hash)?;
+            let outcome = self.read(|reader, node| reader.outcome(node, hash))?.map(|found| found.outcome);
             if outcome.is_some() || started.elapsed() >= timeout {
                 return Ok(outcome);
             }
