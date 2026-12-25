@@ -235,7 +235,7 @@ Checkpoints are kept forever, their signatures only for the newest and wherever 
 Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
 
 **If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
-would remove each other and two chains would remain. Such a loss is repaired by people, with a new genesis from the last checkpoint.
+would remove each other and two chains would remain. Such a loss is repaired by people, with a new genesis from the last checkpoint. ☐ Under review: that would be a new network (`CHECKLIST` Part G).
 
 **Why the present voting goes.** A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
 offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a vote on every
@@ -645,7 +645,8 @@ Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can m
 **Subnets (O-7).** A subnet is a network of its own with the same software: its own genesis, validators, fees and checkpoints. Mainnet knows it by its validator set and follows its checkpoints, and the other way round, so both can check proofs from each other. Money sent to a subnet is locked on mainnet, and never more comes back than was locked, so a
 broken subnet can harm only itself. Three ways to run one: on its own; anchored, where it pays to have its checkpoints recorded on mainnet so that they cannot be rewritten; or secured, where it pays mainnet validators to run it (the launch guide's rule).
 
-**Governance (O-10).** Anyone with 0.1% of the stake may propose, with a deposit that is lost if fewer than a tenth agree. Voting lasts 7 days, by stake.
+**Governance (O-10).** ☐ Written by a model on 2026-12-23, not confirmed by the owner; under review (`CHECKLIST` Part G). Settled by the owner on 2026-12-25: nobody can end mainnet, governance included; how a subnet decides is defined when it is deployed.
+Anyone with 0.1% of the stake may propose, with a deposit that is lost if fewer than a tenth agree. Voting lasts 7 days, by stake.
 
 | What | Needed | Takes effect |
 |---|---|---|
