@@ -2936,6 +2936,10 @@ mod tests {
                 e.stake(account, stake).unwrap();
                 e.offer_for_test(account, key);
             }
+            // The offender backs another validator as well. Its home is not the reporter's.
+            let other = aevor_core::primitives::PublicKey(set(4)[2]).to_address();
+            e.fund(address, stake);
+            e.delegate_stake(address, stake, other).unwrap();
             // Far more than the least stake: it is not the loss that excludes.
             e.set_min_validator_stake(Amount::from_nano(1));
             let seats = e.seats_for(set(4));
@@ -2955,7 +2959,7 @@ mod tests {
         for node in &nodes {
             let e = read_lock(&node.engine);
             assert_eq!(e.slashing_history().slash_count_for(&rival.lane.producer), 1);
-            assert!(e.stake_of(address) < stake);
+            assert!(e.stake_of(address) < stake.saturating_add(stake));
             // It has no vote any more, long before the epoch ends.
             let voters: Vec<Hash> = e.seats().now.iter().map(|seat| seat.key).collect();
             assert!(voters.len() == 3 && !voters.contains(&offender.public_key_bytes()));

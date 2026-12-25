@@ -186,11 +186,11 @@ impl Work<'_> {
 impl NodeEngine {
     /// The account whose lane is being worked out: this validator's, or that of another
     /// whose lane is run again.
-    fn lane_owner(&self) -> Address {
+    pub(super) fn lane_owner(&self) -> Address {
         self.running_lane_of.unwrap_or_else(|| self.attestation_address())
     }
 
-    fn is_home_of(&self, account: &Address) -> bool {
+    pub(super) fn is_home_of(&self, account: &Address) -> bool {
         self.homes.of(account).is_none_or(|home| *home == self.lane_owner())
     }
 

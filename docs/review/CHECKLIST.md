@@ -56,7 +56,7 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | Step | Done | Missing |
 |---|---|---|
 | Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | Lane key (step 4); a run with real nodes |
-| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Stake as changes; naming payments; reads elsewhere; declaring a whole contract |
+| 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Naming payments; reads elsewhere; declaring a whole contract |
 | 4, 5, 6, 7, 10 | Nothing | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | Tool built | Runs after step 7 |
@@ -197,9 +197,17 @@ A second pass found three faults in the new text itself, also corrected: checker
   never affects consensus (owner's decision 2026-12-23, `29` §1.9 D3, how in §1.10). ☐ Count from the lanes themselves, no extra messages (after P-3b)
   ☐ level in the transaction status on every API ☐ a stream and a client call "wait for level X" ☐ CLI and wallet show it ☐ proof a contract can check
   ☐ guide 02.05 ☐ tests: levels only rise, a missing validator delays nothing, production speed is the same with and without watchers. Replaces the accelerator (R-77).
+- **How steps 4 to 7 are built** (worked out from the code, 2026-12-25; `29` §1.5–1.8 is the design, this is only the way there). A new driver, `node/src/lanes/`, grows beside `node/src/network/rounds.rs` until it passes everything that one passes; then `rounds.rs` goes.
+  1. **State.** The engine holds the newest checkpoint. Lanes that came after it are applied on top and can be taken back (`begin`/`take_back`, as trials are today). A checkpoint takes them back, applies the lanes it covers in one fixed order, and puts the rest on top again.
+  2. **Naming.** What a lane sends to another home (payments, calls, objects given back) is held until that home's lane names it, or a checkpoint covers it. So the table of balances *is* the named view, and everybody judges a lane alike.
+  3. **Lanes** carry the lane before, the checkpoint they build on, the lanes they name, and a root over the objects they changed. No root of the whole state.
+  4. **Nothing runs twice.** Joining, rules and reports of cheating travel as attested requests and take effect at the checkpoint, reports after everybody has checked the proof. Then no lane touches anybody else's stake.
+  5. **Enclave.** Holds the lane key; signs each position once, approves one lane per producer and position, proves checkpoints. The operator's key signs confirmations.
+  6. **Checkpoints.** Anybody publishes; a drawn order says which is confirmed if several come. Everybody goes on at once with the one it holds. More than half of the list confirming makes it final and written to disk; if another becomes final, the node takes its own back. Clients keep checking the signatures they check today.
+  ☐ 1 ☐ 2 ☐ 3 ☐ 4 ☐ 5 ☐ 6 ☐ tests of `rounds.rs` carried over ☐ switched over ☐ `rounds.rs` deleted ☐ four real nodes
 - ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
   - ☐ **P-3a** Lanes state additions and subtractions, never totals, and name the payments they rely on; every node judges by the named ones. Versions of home objects are recorded and compared. Reads elsewhere are a separate instruction.
-    ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☐ Stake, withdrawals and what backs whom. ☐ Naming payments and judging by them. ☐ Versions. ☐ Reads elsewhere.
+    ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☑ Stake (2026-12-25, rules version 28); withdrawals were changes already; what an account backs others with only its home writes. ☐ Naming payments and judging by them. ☐ Versions. ☐ Reads elsewhere.
   - ☐ **P-3b** One chain of lanes per validator, naming the lanes each depends on; apply when those are applied.
   - ☐ **P-3c** 65,536 partitions; an object's id begins with its owner contract's partition; calls go to the contract's home; hand-over when a call needs several homes; a whole contract can be declared.
     ☑ Calls, deployments and upgrades run at the home of what they change; lending for several homes, from the highest partition down (2026-12-25). ☑ Every node checks objects, code and storage. ☐ Declaring a whole contract. ☐ Without the wait of a height for each step (step 5). ☐ Keep contracts that call each other often in one home (P-10): one contract served about one call with several homes every four heights in the test.
@@ -1550,6 +1558,7 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | 62 | While making the registration decide the TEE, dropped the check that stops a validator whose platform has no accepted code. Changed the ids of contract storage without looking at sharding, which split by four bytes and could have torn a contract apart | After each change compare with the last commit what no longer happens, not only what was deleted | ☑ Found in the review the owner asked for; both corrected before the commit |
 | 63 | Wrote into `29` (§1.5, O-3) that calls lend in order of id with the lowest last, "so two such calls cannot block each other", and had a model for lending that never tried two calls crossing | A claim that something cannot happen needs a model that tries to make it happen | ☑ Found before building; `lending_order.py` shows both orders |
 | 64 | Two tests compared the states of nodes that may be at different heights. They failed 30 times in 40 on a busy machine, which looked like nodes that disagree | Compare the same block on all nodes | ☑ `same_blocks` compares every block; 40 of 40 pass |
+| 65 | The check of homes (59) also hit punishments: if the cheat backed other validators, the reporter's lane listed that and every node refused it, so the cheat went free | For each new check go through everything that writes the same field | ☑ Everybody works that part out from the stake; the test's offender now backs another validator |
 | `aevor-core/src/protocol/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/state/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/storage/mod.rs` | 7 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |

@@ -369,16 +369,9 @@ pub struct StateDelta {
     /// `balances` of the round are in.
     #[serde(default)]
     pub credits: Vec<(Address, u128)>,
-    /// Changed account -> new absolute stake (nano), canonically sorted by
-    /// address (§17.159 — staking as a real transaction type, replacing the
-    /// direct-RPC mutation §17.158 found never reached consensus). Same
-    /// shape as `balances` deliberately: a validator applying a lane it
-    /// didn't produce needs to converge on stake the identical way it
-    /// already converges on balances. Committed via
-    /// `ExecutionAttestation::stake_commitment`. Populated by
-    /// `apply_staking_transactions` from real `Stake`/`Unstake`
-    /// transactions.
-    pub stakes: Vec<(Address, u128)>,
+    /// What the lane adds to or takes from stakes, sorted by address; like `balances`, never
+    /// a new total. Committed via `ExecutionAttestation::stake_commitment`.
+    pub stakes: Vec<(Address, i128)>,
     /// Changed delegator -> the validator they now delegate their stake's
     /// weight to (§17.164). Same shape and reasoning as `stakes`. A
     /// delegator's own funds are locked in `stakes` exactly as a self-stake
@@ -545,13 +538,15 @@ impl StateDelta {
         }
         let mut stake_delta: i128 = 0;
         let mut stake_breakdown = Vec::with_capacity(self.stakes.len());
-        for (addr, new_stake) in &self.stakes {
+        for (addr, change) in &self.stakes {
             let prior = prior_stake(addr);
-            let (pos, neg) = if *new_stake >= prior { (*new_stake - prior, 0) } else { (0, prior - *new_stake) };
+            let after = prior.checked_add_signed(*change);
+            overdrawn |= after.is_none();
+            let size = change.unsigned_abs();
+            let (pos, neg) = if *change >= 0 { (size, 0) } else { (0, size) };
             account(pos, neg, &mut acc);
-            let d = i128::try_from(*new_stake).unwrap_or(i128::MAX) - i128::try_from(prior).unwrap_or(i128::MAX);
-            stake_delta += d;
-            stake_breakdown.push((*addr, prior, *new_stake, d));
+            stake_delta = stake_delta.saturating_add(*change);
+            stake_breakdown.push((*addr, prior, after.unwrap_or(0), *change));
         }
         // C-21: unbonding entries in the delta are NEWLY-CREATED escrow
         // entries this batch (an unstake moving value out of `stakes`), not
@@ -615,7 +610,7 @@ impl StateDelta {
     /// change produces an attestation a verifier's own recomputation
     /// rejects, exactly like a misreported balance.
     #[must_use]
-    pub fn stake_commitment(stakes: &[(Address, u128)]) -> [u8; 32] {
+    pub fn stake_commitment(stakes: &[(Address, i128)]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         for (addr, amt) in stakes {
             h.update(&addr.0);
@@ -1520,15 +1515,10 @@ struct BatchApplied {
     flow_commitment: [u8; 32],
 }
 
-/// Real, per-transaction result of a staking-type transaction (§17.159) —
-/// `Accepted` carries the address's *resulting absolute* stake (the same
-/// "new absolute value" shape `StateDelta::balances` already uses), so it
-/// merges into a [`StateDelta`] identically to how balance changes do.
-#[derive(Debug)]
+/// Whether a transaction about stake or the rules took effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StakingTxResult {
-    Accepted {
-        addr: Address,
-    },
+    Accepted,
     Rejected,
 }
 
@@ -1544,6 +1534,26 @@ fn moves_property_out(tx: &aevor_core::transaction::Transaction) -> bool {
         }
         _ => false,
     }
+}
+
+/// What was added to or taken from each of these accounts, sorted. `before` is what they had.
+fn changes(
+    before: std::collections::HashMap<Address, Option<Amount>>,
+    now: impl Fn(&Address) -> u128,
+) -> NodeResult<Vec<(Address, i128)>> {
+    let mut changes = Vec::with_capacity(before.len());
+    for (account, before) in before {
+        let (before, after) = (before.map_or(0, |amount| amount.0), now(&account));
+        let size = i128::try_from(after.abs_diff(before)).map_err(|_| NodeError::SubsystemCrash {
+            subsystem: "economics".to_string(),
+            reason: "an amount changed by more than there can be".to_string(),
+        })?;
+        if size != 0 {
+            changes.push((account, if after >= before { size } else { -size }));
+        }
+    }
+    changes.sort_unstable_by_key(|(account, _)| account.0);
+    Ok(changes)
 }
 
 /// The transactions whose signature, sender and hash are genuine, in their
@@ -2973,6 +2983,18 @@ impl NodeEngine {
         Ok(())
     }
 
+    /// Add to a stake or take from it, never more than there is.
+    fn change_stake(&mut self, account: &Address, change: i128) -> NodeResult<()> {
+        let Some(after) = self.stake_of(*account).0.checked_add_signed(change) else {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "macro_dag".to_string(),
+                reason: format!("a lane takes more of the stake of {account:?} than there is"),
+            });
+        };
+        self.ledger.set_stake(*account, Amount::from_nano(after));
+        Ok(())
+    }
+
     /// Apply a lane's object writes and balance changes, storing only the state
     /// this validator owns — all of it when [`Monolithic`], the owned shard when
     /// [`Sharded`]. Returns the number of objects stored. Conflict/double-spend
@@ -2986,7 +3008,7 @@ impl NodeEngine {
         &mut self,
         objects: &[ObjectRecord],
         balances: &[(Address, i128)],
-        stakes: &[(Address, u128)],
+        stakes: &[(Address, i128)],
         delegations: &[Delegated],
         nonces: &[(Address, u64)],
         contract_code: &[ObjectRecord],
@@ -3009,9 +3031,9 @@ impl NodeEngine {
         }
         // Same ownership gating as balances (§17.159) — a sharded validator
         // owning an address's balance is assumed to own its stake too.
-        for (account, new_stake) in stakes {
+        for (account, change) in stakes {
             if self.sharding.owns_account(account) {
-                self.ledger.set_stake(*account, Amount::from_nano(*new_stake));
+                self.change_stake(account, *change)?;
             }
         }
         // Same ownership gating again, for delegation (§17.164).
@@ -4157,7 +4179,7 @@ impl NodeEngine {
                     match result {
                         Ok(()) => staking_results.push((
                             hash,
-                            StakingTxResult::Accepted { addr: sender },
+                            StakingTxResult::Accepted,
                         )),
                         Err(_) => staking_results.push((hash, StakingTxResult::Rejected)),
                     }
@@ -4175,7 +4197,7 @@ impl NodeEngine {
                             false
                         }
                     });
-                    let accepted = StakingTxResult::Accepted { addr: sender };
+                    let accepted = StakingTxResult::Accepted;
                     staking_results.push((hash, if done { accepted } else { StakingTxResult::Rejected }));
                 }
                 aevor_core::transaction::TransactionType::Slash => {
@@ -4196,24 +4218,14 @@ impl NodeEngine {
                             // destroyed, so an offender that reports itself
                             // still loses nearly all of it.
                             let reporter_addr = aevor_crypto::agility::derive_address(&tx.transaction.sender_public_key);
-                            let mut taken = Amount::ZERO;
-                            for penalty in &penalties {
-                                taken = taken.saturating_add(penalty.slash_amount);
-                                let offender_addr = aevor_core::primitives::PublicKey(penalty.offender.0).to_address();
-                                staking_results.push((
-                                    hash,
-                                    StakingTxResult::Accepted { addr: offender_addr },
-                                ));
-                            }
+                            let taken = penalties.iter().fold(Amount::ZERO, |sum, p| sum.saturating_add(p.slash_amount));
                             if taken != Amount::ZERO {
                                 let reward = Amount(taken.0 / REPORTER_SHARE);
                                 burned = burned.saturating_add(taken.saturating_sub(reward));
                                 self.ledger.credit(reporter_addr, reward);
-                                staking_results.push((
-                                    hash,
-                                    StakingTxResult::Accepted { addr: reporter_addr },
-                                ));
                             }
+                            let result = if penalties.is_empty() { StakingTxResult::Rejected } else { StakingTxResult::Accepted };
+                            staking_results.push((hash, result));
                         }
                         Err(_) => staking_results.push((hash, StakingTxResult::Rejected)),
                     }
@@ -4602,31 +4614,9 @@ impl NodeEngine {
 
         let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored, &routed, &mut direct.credits);
         self.apply_calls(&routed.changes);
-        // Every account whose balance changed, whatever changed it.
-        let mut balances_by_addr: std::collections::HashMap<Address, u128> =
-            set_aside.keys().map(|a| (*a, self.balance_of(*a).0)).collect();
-        for (_, result) in &staking_results {
-            if let StakingTxResult::Accepted { addr, .. } = result {
-                balances_by_addr.insert(*addr, self.ledger.balances.get(addr).copied().unwrap_or(Amount::ZERO).0);
-            }
-        }
-        for (_, sender) in &direct.accepted {
-            balances_by_addr.insert(*sender, self.balance_of(*sender).0);
-        }
         // As changes: what others pay in meanwhile must not be lost.
         let old_balances = self.ledger.balances.before(start.balances());
-        let mut balances: Vec<(Address, i128)> = Vec::with_capacity(balances_by_addr.len());
-        for (account, after) in balances_by_addr {
-            let before = old_balances.get(&account).map_or(after, |old| old.map_or(0, |amount| amount.0));
-            let size = i128::try_from(after.abs_diff(before)).map_err(|_| NodeError::SubsystemCrash {
-                subsystem: "economics".to_string(),
-                reason: "a balance changed by more than there can be".to_string(),
-            })?;
-            if size != 0 {
-                balances.push((account, if after >= before { size } else { -size }));
-            }
-        }
-        balances.sort_unstable_by_key(|(a, _)| a.0);
+        let balances = changes(old_balances.clone(), |account| self.balance_of(*account).0)?;
         let mut credits = direct.credits;
         let settled = block_fee.0;
         if settled > 0 {
@@ -4663,7 +4653,7 @@ impl NodeEngine {
             .tx_hashes
             .iter()
             .copied()
-            .chain(staking_results.iter().filter(|(_, r)| matches!(r, StakingTxResult::Accepted { .. })).map(|(h, _)| *h))
+            .chain(staking_results.iter().filter(|(_, r)| *r == StakingTxResult::Accepted).map(|(h, _)| *h))
             .chain(direct.accepted.iter().map(|(h, _)| *h))
             .collect();
         let done: std::collections::HashSet<Hash256> = included.iter().copied().collect();
@@ -4685,21 +4675,7 @@ impl NodeEngine {
         self.last_failed = failed;
         let balance_commitment = StateDelta::balance_commitment(&balances, &credits, &routed.changes);
 
-        // §17.159: real staking dispatch — every address whose stake
-        // genuinely changed, mapped to its new absolute value (accepted
-        // results only; bad-signature/rejected staking transactions have no
-        // stake effect, matching how a VM-rejected transaction has no
-        // balance effect).
-        // One final value per account, however many of its transactions
-        // changed it.
-        let stakes: std::collections::BTreeMap<Address, u128> = staking_results
-            .iter()
-            .filter_map(|(_, result)| match result {
-                StakingTxResult::Accepted { addr, .. } => Some((*addr, self.stake_of(*addr).0)),
-                StakingTxResult::Rejected => None,
-            })
-            .collect();
-        let stakes: Vec<(Address, u128)> = stakes.into_iter().collect();
+        let stakes = changes(self.ledger.stakes.before(start.stakes()), |account| self.stake_of(*account).0)?;
         let mut delegations: Vec<Delegated> = self
             .ledger
             .delegations
@@ -4710,6 +4686,10 @@ impl NodeEngine {
                 (account, parts.map(|(validator, part)| (*validator, part.0)).collect())
             })
             .collect();
+        // A punishment reaches accounts at home elsewhere. What they back others with follows
+        // from their stake, and everybody works it out alike.
+        let own = self.lane_owner();
+        delegations.retain(|(account, _)| *account == own || self.is_home_of(account));
         delegations.sort_unstable_by_key(|(account, _)| *account);
         let stake_commitment = StateDelta::stake_commitment(&stakes);
         let unbonding_commitment = StateDelta::unbonding_commitment(&unbondings, &unbonding_cuts);
@@ -5030,8 +5010,8 @@ impl NodeEngine {
             self.change_balance(account, *change)?;
         }
         // Same for stake (§17.159), and delegation on top of that (§17.164).
-        for (account, new_stake) in &delta.stakes {
-            self.ledger.set_stake(*account, Amount::from_nano(*new_stake));
+        for (account, change) in &delta.stakes {
+            self.change_stake(account, *change)?;
         }
         for (delegator, parts) in &delta.delegations {
             self.ledger.set_delegated(*delegator, amounts_of(parts));
@@ -7712,7 +7692,7 @@ mod delegated_staking_tests {
             },
             {
                 let mut l = LaneBlock { lane_id: 3, producer: att.producer, attestation: att.clone(), delta: delta.clone() };
-                l.delta.stakes = vec![(delegator, 999u128)];
+                l.delta.stakes = vec![(delegator, 999)];
                 ("tampered-stake-delta", l)
             },
             {
