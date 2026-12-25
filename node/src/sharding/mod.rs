@@ -40,7 +40,8 @@ impl ShardAssignment {
     }
 
     fn shard_of_bytes(&self, b: &[u8; 32]) -> u32 {
-        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) % self.total_shards
+        // By partition, so that a contract and all it stores stay together.
+        u32::from(u16::from_be_bytes([b[0], b[1]])) % self.total_shards
     }
 
     /// The shard that owns `object`.

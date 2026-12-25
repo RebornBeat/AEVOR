@@ -74,6 +74,13 @@ impl CallDepthGuard {
     pub fn exit(&mut self) { self.current_depth = self.current_depth.saturating_sub(1); }
 }
 
+/// An id in the partition of `account`, which its first two bytes name (`29` §1.4): a
+/// contract, its code and its storage have one home. The other 30 bytes keep ids apart.
+fn at_home_with(account: &Address, mut id: [u8; 32]) -> aevor_core::primitives::ObjectId {
+    id[..2].copy_from_slice(&account.0[..2]);
+    aevor_core::primitives::ObjectId(Hash256(id))
+}
+
 /// Where a deployed contract's bytecode lives in the *same* gated object
 /// store every other object lives in (Subject 6 / WU-23, `s6.1`) — not a
 /// separate, ungated registry. Domain-separated so this can never collide
@@ -84,7 +91,7 @@ pub fn contract_code_object_id(address: &Address) -> aevor_core::primitives::Obj
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"aevor-contract-code-v1");
     hasher.update(&address.0);
-    aevor_core::primitives::ObjectId(Hash256(*hasher.finalize().as_bytes()))
+    at_home_with(address, *hasher.finalize().as_bytes())
 }
 
 /// Precedes stored contract code. Only a deployment or upgrade writes it, so
@@ -111,7 +118,7 @@ pub fn slot_object_id(owner: &Address, key: &[u8; 32]) -> aevor_core::primitives
     hasher.update(b"aevor-storage-slot-v1");
     hasher.update(&owner.0);
     hasher.update(key);
-    aevor_core::primitives::ObjectId(Hash256(*hasher.finalize().as_bytes()))
+    at_home_with(owner, *hasher.finalize().as_bytes())
 }
 
 /// Everything a nested cross-contract call needs to carry forward through
@@ -447,6 +454,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_contract_and_all_it_stores_have_one_home() {
+        let [shop, other] = [Address([7; 32]), Address([8; 32])];
+        let ids = [contract_code_object_id(&shop), slot_object_id(&shop, &[1; 32]), slot_object_id(&shop, &[2; 32])];
+        assert!(ids.iter().all(|id| id.0 .0[..2] == shop.0[..2]));
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        assert_ne!(slot_object_id(&other, &[1; 32]).0 .0[2..], ids[1].0 .0[2..]);
+    }
+
 
     #[test]
     fn depth_guard_allows_up_to_max() {

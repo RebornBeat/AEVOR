@@ -130,7 +130,7 @@ cargo +stable clippy
 
 **Developer preview, on test networks only:** several validators running rounds over TCP, value transfers, staking, contract deploy and invoke, and a faucet. See the [tester guides](docs/guides/testing/README.md).
 
-**Important limits:** without TEE hardware, nodes use AEVOR's software TEE: the same checks as hardware, but nothing proves that a node really runs the code it reports, so use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Until lanes are independent, more than half of the validators on the list have to be there and honest. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
+**Important limits:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Until lanes are independent, more than half of the validators on the list have to be there and honest. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 

@@ -326,16 +326,20 @@ impl NodeOrchestrator {
             });
         }
         engine.set_waiting_limit(self.config.waiting_transactions);
-        match aevor_tee::evidence::detect_platform() {
-            Some(platform) if engine.attests_with_hardware() => {
-                tracing::info!(platform = platform.name(), "lanes are attested by this machine's TEE");
-            }
-            Some(platform) => tracing::warn!(
-                platform = platform.name(),
-                "this network's config lists no accepted code for this machine's TEE; the software TEE attests instead"
-            ),
-            None => tracing::info!("no TEE hardware; the software TEE attests"),
+        let registered = engine.registered_platform();
+        if engine.attests_with_hardware() && aevor_tee::evidence::detect_platform() != Some(registered) {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: format!("this validator is registered on {}, and this machine does not have it", registered.name()),
+            });
         }
+        if engine.attests_with_hardware() && !engine.accepts_code_on(registered) {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: format!("this validator is registered on {}, for which this network accepts no code yet ([tee] accepted_code)", registered.name()),
+            });
+        }
+        tracing::info!(platform = registered.name(), "lanes are attested by the registered TEE");
 
         // The state names the validators. A node that is none of them follows.
         let mut trusted: Vec<[u8; 32]> = vec![signing_key.public_key_bytes()];
@@ -415,7 +419,7 @@ impl NodeOrchestrator {
             return Err(NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
                 reason: format!(
-                    "validators on '{}' need a hardware TEE listed in [tee] accepted_code; without one, use devnet or testnet",
+                    "validators on '{}' must be registered on a hardware TEE listed in [tee] accepted_code; to use the software TEE, take devnet or testnet",
                     self.config.network
                 ),
             });

@@ -228,6 +228,7 @@ impl ValidatorNetwork {
         let thread = std::thread::spawn(move || {
             let mut driver = RoundDriver::new(self.transport, cfg.producer, cfg.lane_id, dir, timing);
             let mut quiet_since = std::time::Instant::now();
+            let mut told: Option<(String, std::time::Instant)> = None;
             while !should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 match driver.tick(&engine) {
@@ -247,7 +248,14 @@ impl ValidatorNetwork {
                             tracing::warn!(missing, "slow round: waiting for absent validators (at least half of those on the list must be online)");
                         }
                     }
-                    Err(error) => tracing::error!(%error, "round failed"),
+                    Err(error) => {
+                        // The same trouble comes back with every tick.
+                        let reason = error.to_string();
+                        if told.as_ref().is_none_or(|(last, when)| *last != reason || when.elapsed().as_secs() >= 10) {
+                            tracing::error!(%error, "round failed");
+                            told = Some((reason, std::time::Instant::now()));
+                        }
+                    }
                 }
             }
         });

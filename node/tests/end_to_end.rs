@@ -18,7 +18,11 @@ use node::engine::{CommitteeMember, LaneBlock, NodeEngine, SignedTransaction};
 
 /// A contract that everyone may write to, in every test node from the start: it
 /// stores its first argument at the key in the next four.
-const BOARD: Address = Address([0xBD; 32]);
+///
+/// There are eight of them, with different homes: all that one contract stores is in one place.
+fn board(key: &[u8; 32]) -> Address {
+    Address([0xB0 | (key[0] & 7); 32])
+}
 
 /// What the board holds at key `[n; 32]`. The same for every sender, so that
 /// transactions of different senders can meet on it.
@@ -27,18 +31,18 @@ fn obj(n: u8) -> ObjectId {
 }
 
 fn at_key(key: [u8; 32]) -> ObjectId {
-    aevor_vm::cross_contract::slot_object_id(&BOARD, &key)
+    aevor_vm::cross_contract::slot_object_id(&board(&key), &key)
 }
 
-fn board_code() -> ObjectId {
-    aevor_vm::cross_contract::contract_code_object_id(&BOARD)
+fn board_code(key: [u8; 32]) -> ObjectId {
+    aevor_vm::cross_contract::contract_code_object_id(&board(&key))
 }
 
 /// Put the word on top of the stack on the board at `key`.
 fn to_board(key: [u8; 32]) -> Vec<aevor_vm::instructions::Instruction> {
     let mut program: Vec<_> = words_be(key).map(Ld).to_vec();
     program.push(Ld(5));
-    program.extend(words_be(BOARD.0).map(Ld));
+    program.extend(words_be(board(&key).0).map(Ld));
     program.push(aevor_vm::instructions::Instruction::CallWithArgs);
     program
 }
@@ -52,7 +56,9 @@ fn with_board(dir: &std::path::Path) {
     std::fs::create_dir_all(dir).unwrap();
     let config = aevor_storage::backend::BackendConfig { path: dir.join("state.log"), ..Default::default() };
     let mut store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::LogBackend::open(config).unwrap()));
-    store.put(&aevor_storage::objects::ObjectRecord::new(board_code(), Address::ZERO, code)).unwrap();
+    for n in 0..8 {
+        store.put(&aevor_storage::objects::ObjectRecord::new(board_code([n; 32]), Address::ZERO, code.clone())).unwrap();
+    }
     store.flush().unwrap();
 }
 
@@ -106,8 +112,11 @@ fn signed_tx(
     writes: &[u8],
     bytecode: Vec<u8>,
 ) -> SignedTransaction {
-    let reads: Vec<ObjectId> = std::iter::once(board_code()).chain(reads.iter().map(|&n| obj(n))).collect();
     let keys: Vec<[u8; 32]> = writes.iter().map(|&n| [n; 32]).collect();
+    let mut boards: Vec<ObjectId> = keys.iter().map(|key| board_code(*key)).collect();
+    boards.sort_unstable_by_key(|id| id.0 .0);
+    boards.dedup();
+    let reads: Vec<ObjectId> = boards.into_iter().chain(reads.iter().map(|&n| obj(n))).collect();
     let writes: Vec<ObjectId> = keys.iter().map(|key| at_key(*key)).collect();
     // Build the canonical rich transaction (nonce carries `tx_id` so distinct
     // ids are distinct transactions) and sign it with the wallet (any scheme).
@@ -493,7 +502,7 @@ fn client_submits_and_queries_verified_state() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, EngineConnection::new(&mut node)).fast();
-        let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
+        let resp = client.submit(&[board_code([10; 32])], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction");
     }
 
@@ -584,7 +593,7 @@ fn client_submits_and_queries_over_real_socket() {
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, TcpNodeConnection::connect(server_addr)).fast();
-        let resp = client.submit(&[board_code()], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
+        let resp = client.submit(&[board_code([10; 32])], &[obj(10)], storing(prog, &[[10; 32]])).unwrap();
         assert!(resp.admitted, "node admitted the client's transaction over TCP");
     }
 
@@ -621,7 +630,8 @@ fn the_engine_proves_what_is_there_and_what_is_not() {
         let value = (n < 40).then_some(&proof.value.0[..]);
         assert!(proof.verify_against(&root, StateArea::Objects, &object_state_key(&obj(n)), value), "{n}");
         assert!(NodeEngine::verify_proof(&proof));
-        assert!(proof.siblings.len() < 30, "a path is as long as the number of entries needs");
+        // 16 steps lead to the partition, the rest depends on how much is in it.
+        assert!(proof.siblings.len() < 16 + 20, "a path is as long as the number of entries needs");
     }
 }
 
@@ -1009,7 +1019,7 @@ fn signed_tx_from_id(
     let tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(u64::from(nonce)),
-        &[board_code()],
+        &[board_code(bytes)],
         &[write],
         storing(bytecode, &[bytes]),
     );
@@ -2257,7 +2267,7 @@ fn deploy_then_call_from_another_transaction_through_the_real_node_produces_a_re
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(call_nonce),
-        &[code_id, board_code()],
+        &[code_id, board_code([50; 32])],
         &[observable],
         caller_bytecode,
     );
@@ -2470,7 +2480,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[code_id, board_code()],
+        &[code_id, board_code([51; 32])],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2621,7 +2631,7 @@ fn upgrading_as_the_real_owner_through_the_real_node_genuinely_changes_the_bytec
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(3u64),
-        &[code_id, board_code()],
+        &[code_id, board_code([60; 32])],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2690,7 +2700,7 @@ fn upgrading_as_a_different_sender_through_the_real_node_is_rejected() {
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         real_owner_wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[code_id, board_code()],
+        &[code_id, board_code([61; 32])],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2770,7 +2780,7 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     let call_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(3u64),
-        &[code_id, board_code()],
+        &[code_id, board_code([62; 32])],
         &[observable],
         BytecodeCodec::encode(&caller_program),
     );
@@ -2800,7 +2810,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     let write_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(1u64),
-        &[board_code()],
+        &[board_code([70; 32])],
         &[target],
         BytecodeCodec::encode(&write_program),
     );
@@ -2827,7 +2837,7 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
     let read_tx = aevor_core::transaction::Transaction::new_simple(
         wallet.public_key_multi(),
         aevor_core::primitives::Nonce(2u64),
-        &[target, board_code()],
+        &[target, board_code([71; 32])],
         &[observable],
         BytecodeCodec::encode(&read_program),
     );

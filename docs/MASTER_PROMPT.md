@@ -45,8 +45,10 @@ give it access to the repository. For a session on the web that only tests and m
 >
 > **Where things stand (2026-12-25).** Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
-> list, are punished and come back; history has files of its own. **Next: the rest of the tests of step 1 (T-5), then step 3** (one home for every account and object; lanes state
-> changes, not totals), which with steps 4 to 7 ends the voting on every height. What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
+> list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
+> validator **registered** decides, never its machine. Every node checks the homes of accounts. **In work: step 3** (calls run at the contract's home, then homes of objects; lanes state
+> changes, not totals), which with steps 4 to 7 ends the voting on every height. The table "State on 2026-12-25" in CHECKLIST §0.0 says what is missing.
+> **Test and extend the software TEE; leave the code of the five hardware TEEs as it is** until there are machines to try it on (owner). What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
 > Modules without a user stay until the step that needs them (owner).
 >
 > **How the owner wants to work.**

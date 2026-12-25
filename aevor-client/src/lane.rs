@@ -95,7 +95,7 @@ pub fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::
 
 /// Version of the protocol rules. Every lane signs it, so nodes of different
 /// versions refuse each other's. Raise it whenever economics or execution change.
-pub const PROTOCOL_RULES_VERSION: u32 = 23; // 23: the software TEE makes a report of its own, and producers sign the evidence too. 22: validators that vanish leave the list, and more than half of it decides. 21: the rules of a network stand in the state in versions, changed by its validators. 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
+pub const PROTOCOL_RULES_VERSION: u32 = 24; // 24: contract code and storage have ids in their contract's partition. 23: the software TEE makes a report of its own, and producers sign the evidence too. 22: validators that vanish leave the list, and more than half of it decides. 21: the rules of a network stand in the state in versions, changed by its validators. 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
 
 /// What a lane's validator signs: the change from one state to the next, and
 /// commitments to everything in it, with the evidence of its TEE.
@@ -318,14 +318,14 @@ impl ExecutionAttestation {
         unbonding_commitment: [u8; 32],
     ) -> Self {
         Self::seal_with(
-            signer, true, [0; 32], prior_root, new_root, tx_commitment, balance_commitment, stake_commitment,
+            signer, false, [0; 32], prior_root, new_root, tx_commitment, balance_commitment, stake_commitment,
             delegation_commitment, nonce_commitment, contract_code_commitment, flow_commitment, read_commitment,
             settled_fees, issuance, unbonding_commitment,
         )
     }
 
-    /// As [`Self::seal`]. Without `hardware` the software TEE attests even on
-    /// a machine that has one, for a network that lists no code for it.
+    /// Attested by this machine's TEE hardware, or without `hardware` by the software TEE,
+    /// as the validator registered.
     #[must_use]
     #[allow(clippy::too_many_arguments)]
     pub fn seal_with(
@@ -348,12 +348,14 @@ impl ExecutionAttestation {
     ) -> Self {
         let producer = aevor_core::primitives::Hash256(signer.public_key_bytes());
         let body = Self::body(&producer, &prior_root, &new_root, &tx_commitment, &balance_commitment, &stake_commitment, &delegation_commitment, &nonce_commitment, &contract_code_commitment, &flow_commitment, &read_commitment, settled_fees, issuance, &unbonding_commitment, &position);
-        // Hardware evidence where the machine has it, the software TEE otherwise.
+        // Evidence of the platform the validator registered, never of another.
         let data = report_data(&body);
-        let tee_evidence = hardware.then(|| aevor_tee::evidence::produce(&data).ok().flatten()).flatten().or_else(|| {
-            let report = aevor_tee::software::attest(&software_measurement(), &data).ok()?;
-            Some(aevor_tee::evidence::AttestationEvidence::Simulation { report })
-        });
+        let tee_evidence = if hardware {
+            aevor_tee::evidence::produce(&data).ok().flatten()
+        } else {
+            let report = aevor_tee::software::attest(&software_measurement(), &data).ok();
+            report.map(|report| aevor_tee::evidence::AttestationEvidence::Simulation { report })
+        };
         // The producer's own key signs every lane, whatever the platform.
         let signature = signer.sign(&signed_message(body, tee_evidence.as_ref())).0 .0.to_vec();
         Self {

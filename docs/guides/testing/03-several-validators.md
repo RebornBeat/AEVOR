@@ -74,10 +74,11 @@ from that validator are then refused unless they carry evidence from that platfo
 **Each platform needs at least two validators.** Validators check the lanes of their own platform and sign the
 result; the others rely on those signatures, so an SGX machine never has to understand SEV evidence. A node
 refuses to start if a platform has only one. If a platform's validators are away, its lanes wait and the rest of
-the network carries on. A machine with a TEE uses it only if its validator is declared on that platform.
+the network carries on. The declaration alone decides which TEE is used, never what the machine has: without one it is the
+software TEE (`simulation`), and a validator declared on hardware its machine lacks does not start.
 
-**Use `network = "devnet"` or `"testnet"` without a TEE.** Validators on `mainnet` need a hardware TEE and a node
-without one refuses to start.
+**Use `network = "devnet"` or `"testnet"` without a TEE.** Validators on `mainnet` must be declared on a hardware
+TEE; others refuse to start.
 
 On those networks there is nothing to configure: every node runs AEVOR's software TEE, and nodes on the same
 release accept each other. **All nodes must run the same release.** The software TEE reports its own code

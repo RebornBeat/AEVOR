@@ -1249,7 +1249,15 @@ impl<T: MessageTransport> RoundDriver<T> {
             let ledger = e.ledger_digest();
             e.set_attestation_key(self.keys.clone());
             let txs = e.drain_mempool();
-            (e.build_lane(self.lane_id, txs)?, ledger)
+            match e.build_lane(self.lane_id, txs.clone()) {
+                Ok(lane) => (lane, ledger),
+                Err(error) => {
+                    for tx in txs {
+                        e.requeue(tx);
+                    }
+                    return Err(error);
+                }
+            }
         };
         self.journal.own = Some((verified.lane.clone(), verified.txs.clone(), ledger));
         // Saved before it leaves, so a restart cannot offer a different one.
@@ -1381,7 +1389,11 @@ impl<T: MessageTransport> RoundDriver<T> {
             if since < self.timing.min_interval || !wanted {
                 return Ok(RoundProgress::Waiting(self.validators.len()));
             }
-            self.produce(engine)?;
+            if let Err(error) = self.produce(engine) {
+                // Without its TEE it can vouch for nothing. It follows the others.
+                self.ask(self.timing.step / 4);
+                return Err(error);
+            }
             for message in std::mem::take(&mut self.early) {
                 self.handle(message, engine);
             }
@@ -2475,9 +2487,17 @@ mod tests {
         nodes.iter().for_each(|node| declare(&node.engine, |i| if others.contains(&i) { "intel-sgx" } else { "simulation" }));
         let viewer = usize::from(others[0]);
         assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
-        // No SGX machine here, so two validators have no evidence to offer:
-        // their lanes are refused and the others go on without them.
-        run(&mut nodes, 4);
+        // No SGX machine here, so two validators make no lanes. They follow the others,
+        // who go on without them.
+        let until = Instant::now() + Duration::from_secs(60);
+        while nodes.iter().any(|n| read_lock(&n.engine).height() < 4) {
+            assert!(Instant::now() < until, "{:?}", nodes.iter().map(|n| read_lock(&n.engine).height()).collect::<Vec<_>>());
+            for (i, node) in nodes.iter_mut().enumerate() {
+                let ticked = node.driver.tick(&node.engine);
+                assert!(ticked.is_ok() || others.iter().any(|o| usize::from(*o) == i), "{ticked:?}");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(ledgers(&nodes).len(), 1);
         let decision = RoundDriver::<LocalEndpoint>::stored(&nodes[viewer].engine, 1).unwrap();
         let engine = read_lock(&nodes[viewer].engine);
@@ -2835,6 +2855,21 @@ mod tests {
                 assert!(i == home || checked.unwrap_err().to_string().contains("another home"));
             }
         }
+    }
+
+    /// What a validator registered decides which TEE attests, not what the machine has.
+    #[test]
+    fn a_validator_attests_only_with_the_tee_it_registered() {
+        use aevor_core::tee::TeePlatform::{IntelSgx, Simulation};
+        let (_net, mut nodes) = network("registered", 1, 1);
+        assert_eq!(read_lock(&nodes[0].engine).registered_platform(), Simulation);
+        write_lock(&nodes[0].engine).set_declared_platforms([(keys(0).public_key_bytes(), IntelSgx)]);
+        assert!(write_lock(&nodes[0].engine).submit(transfer(5, 7, 1)));
+        // No SGX here: no lane at all, and what waited for one still waits.
+        let Node { driver, engine } = &mut nodes[0];
+        assert!((0..50).any(|_| driver.tick(engine).is_err_and(|e| e.to_string().contains("made no report"))));
+        assert!(driver.lanes.is_empty());
+        assert_eq!(read_lock(engine).pending_count(), 1);
     }
 
     #[test]

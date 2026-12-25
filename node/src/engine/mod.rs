@@ -1861,15 +1861,25 @@ impl NodeEngine {
         self.keep();
     }
 
-    /// Whether this machine's own TEE attests its lanes: it needs one whose
-    /// code this network accepts, and this validator must be declared on it,
-    /// because the validators of that platform check the lane. Otherwise the
-    /// software TEE attests.
+    /// The TEE platform this validator registered. It alone decides which TEE attests the
+    /// lanes, not what the machine happens to have; the software TEE is registered like any
+    /// other, and is meant where none is named.
+    #[must_use]
+    pub fn registered_platform(&self) -> aevor_core::tee::TeePlatform {
+        let registered = self.chain.validator_platforms.get(&self.attestation_address());
+        registered.copied().unwrap_or(aevor_core::tee::TeePlatform::Simulation)
+    }
+
+    /// Whether the network lists any code it accepts on `platform`.
+    #[must_use]
+    pub fn accepts_code_on(&self, platform: aevor_core::tee::TeePlatform) -> bool {
+        self.chain.code_registry.lists(platform)
+    }
+
+    /// Whether this validator registered TEE hardware.
     #[must_use]
     pub fn attests_with_hardware(&self) -> bool {
-        let declared = self.chain.validator_platforms.get(&self.attestation_address());
-        aevor_tee::evidence::detect_platform()
-            .is_some_and(|p| self.chain.code_registry.lists(p) && declared.is_none_or(|d| *d == p))
+        self.registered_platform() != aevor_core::tee::TeePlatform::Simulation
     }
 
     /// Whether the lane was attested on the platform its validator declared.
@@ -4703,6 +4713,13 @@ impl NodeEngine {
             issuance,
             unbonding_commitment,
         );
+
+        if attestation.tee_evidence.is_none() {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: format!("the registered TEE, {}, made no report", self.registered_platform().name()),
+            });
+        }
 
         let mut hasher = Blake3Hasher::new();
         hasher.update(&self.chain.height.to_le_bytes());

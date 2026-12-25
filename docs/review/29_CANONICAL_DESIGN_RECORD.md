@@ -78,10 +78,10 @@ attestation.
 to one validator, whose lane is its **home**. Only the home lane may change what is in it. **One exception:** any lane may add a payment to a balance anywhere, because additions can be applied in any order. What a contract stores gets ids in the contract's own partition, so a contract and its
 storage are always together. The table of assignments is part of each checkpoint.
 
-**Every node checks this for every lane** (§1.7). **Built 2026-12-25 for accounts** (balances, nonces, delegations; `node/src/engine/homes.rs`). **Not yet for objects:** what a contract stores has
-ids that are hashes and do not begin with the contract's partition, so nobody can tell its home. A validator's own account may also act in its own lane, to report double signing and to decide on rules.
+**Every node checks this for every lane** (§1.7). **Built 2026-12-25 for accounts** (balances, nonces, delegations; `node/src/engine/homes.rs`). Since the same day the ids of a contract's code and storage begin with
+its partition. **Nobody checks the home of objects yet:** a call still runs in its sender's lane, and must first be handed to the contract's home (§1.5). A validator's own account may also act in its own lane, to report double signing and to decide on rules.
 
-**For now, not decided by the owner:** the home follows from the validator list by a hash (the highest number wins), because there are no checkpoints yet to carry a table. When a validator leaves,
+**Not the design, to be replaced:** in the code of 2026-12-25 the home follows from the validator list by a hash (the highest number wins), because there are no checkpoints yet to carry a table. When a validator leaves,
 only its partitions move. **Known weakness:** whoever tries enough keys before joining can become home to an account of their choice; the table in the checkpoint must not allow that. A transaction waiting at a validator that is no longer the sender's home is dropped with that reason and has to be sent again.
 
 ---
@@ -532,7 +532,9 @@ and update every vendor's roots, code lists and version rules.
 
 The software TEE is one of these platforms, for machines without hardware. It takes exactly the same path. **Since 2026-12-25 that is true of its evidence too** (`aevor-tee/src/software.rs`): a device key made at start and
 certified by a root, a report with code measurement, security version and bound data, checked from the root down. Before, it only named its measurement, and the checker filled in the bound data itself.
-It still proves nothing against its operator: the root's key is public and the device's key lies in ordinary memory. Its lane key belongs to step 4 (§1.6).
+**Which TEE a validator uses is what it registered** (R-07; owner, 2026-12-25), never what its machine happens to have. The software TEE is registered like any other and is the path for tests; where none is named, it is meant.
+If the registered TEE makes no report, there is no lane; that validator follows the others. The code of the five hardware platforms stays as it is until there are machines to test it on (owner, 2026-12-25); the software TEE is what is tested and extended now.
+The software TEE still proves nothing against its operator: the root's key is public and the device's key lies in ordinary memory. Its lane key belongs to step 4 (§1.6).
 
 ---
 
