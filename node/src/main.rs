@@ -50,9 +50,10 @@ struct Cli {
     #[arg(short, long, value_name = "DIR", global = true)]
     data_dir: Option<std::path::PathBuf>,
 
-    /// Override the log level (trace, debug, info, warn, error).
-    #[arg(short, long, value_name = "LEVEL", global = true, default_value = "info")]
-    log_level: String,
+    /// The log level (trace, debug, info, warn, error) instead of the one in the
+    /// configuration file.
+    #[arg(short, long, value_name = "LEVEL", global = true)]
+    log_level: Option<String>,
 
     /// Enable structured JSON logging (for production deployments).
     #[arg(long, global = true)]
@@ -67,8 +68,7 @@ struct Cli {
     tls: bool,
 
     /// A genesis validator's public key (repeatable — pass once per
-    /// validator), in `"ed25519:<64 hex>"`/`"mldsa65:<3904 hex>"`/
-    /// `"hybrid:<3968 hex>"`/bare-hex form. Overrides the network preset's
+    /// validator): 64 hex characters, with or without `ed25519:`. Overrides the network preset's
     /// own (genuinely empty, for every preset today) `genesis_validators`
     /// default. Only takes effect on a genuinely fresh data directory —
     /// genesis logic never re-runs against an existing one.
@@ -150,8 +150,10 @@ fn main() {
     // Parse command-line arguments first so we can use log-level before anything else.
     let cli = Cli::parse();
 
-    // Initialize logging subsystem.
-    if let Err(e) = init_logging(&cli.log_level, cli.json_logs) {
+    // The file may say how much to log, so it is read first.
+    let config = load_config(&cli);
+    let level = cli.log_level.as_deref().or(config.as_ref().ok().map(|c| c.log_level.as_str())).unwrap_or("info");
+    if let Err(e) = init_logging(level, cli.json_logs) {
         eprintln!("Failed to initialize logging: {e}");
         process::exit(1);
     }
@@ -160,7 +162,7 @@ fn main() {
     print_banner();
 
     // Run the async runtime.
-    let exit_code = match run_node(cli) {
+    let exit_code = match config.and_then(|config| run_node(cli, config)) {
         Ok(()) => {
             info!("AEVOR node exited cleanly");
             0
@@ -178,7 +180,7 @@ fn main() {
 // NODE RUNNER
 // ============================================================
 
-fn run_node(cli: Cli) -> NodeResult<()> {
+fn run_node(cli: Cli, config: NodeConfig) -> NodeResult<()> {
     // Build the async runtime.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -189,13 +191,13 @@ fn run_node(cli: Cli) -> NodeResult<()> {
             reason: e.to_string(),
         })?;
 
-    runtime.block_on(async_run_node(cli))
+    runtime.block_on(async_run_node(cli, config))
 }
 
-async fn async_run_node(cli: Cli) -> NodeResult<()> {
-    // Load configuration.
-    info!("Loading node configuration");
-    let node_config = load_config(&cli)?;
+async fn async_run_node(cli: Cli, node_config: NodeConfig) -> NodeResult<()> {
+    if cli.config.is_none() && !default_config_path().exists() {
+        warn!(path = %default_config_path().display(), "no configuration file, using defaults");
+    }
 
     // Build orchestrator configuration from CLI + config file.
     let orch_config = build_orchestrator_config(&cli, node_config)?;
@@ -241,16 +243,16 @@ fn load_config(cli: &Cli) -> NodeResult<NodeConfig> {
         .unwrap_or_else(default_config_path);
 
     if config_path.exists() {
-        info!(path = %config_path.display(), "Loading configuration file");
         NodeConfig::from_file(&config_path).map_err(|e| NodeError::InvalidConfiguration {
             node_type: "node".into(),
             reason: format!("Failed to load config from {}: {e}", config_path.display()),
         })
+    } else if cli.config.is_some() {
+        Err(NodeError::InvalidConfiguration {
+            node_type: "node".into(),
+            reason: format!("there is no configuration file at {}", config_path.display()),
+        })
     } else {
-        warn!(
-            path = %config_path.display(),
-            "Config file not found — using defaults"
-        );
         Ok(NodeConfig::default())
     }
 }
@@ -391,10 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn cli_defaults_to_info_log_level() {
-        let args = vec!["aevor-node"];
-        let cli = Cli::parse_from(args);
-        assert_eq!(cli.log_level, "info");
+    fn the_flag_decides_the_log_level_before_the_file() {
+        assert_eq!(Cli::parse_from(["aevor-node"]).log_level, None);
+        assert_eq!(Cli::parse_from(["aevor-node", "--log-level", "debug"]).log_level.as_deref(), Some("debug"));
+        // A file that was named must exist.
+        assert!(load_config(&Cli::parse_from(["aevor-node", "--config", "/nowhere/node.toml"])).is_err());
     }
 
     #[test]

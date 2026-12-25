@@ -14,7 +14,7 @@
 //! man-in-the-middle; it can detect every subsequent one. Standing up a real
 //! CA is a bigger operational and centralization commitment than this
 //! protocol's threat model calls for, and mTLS would be redundant here — the
-//! application layer (`SignedTransaction`/`SignedStakeRequest`) already
+//! application layer (`SignedTransaction`) already
 //! authenticates the caller cryptographically; TLS's job is confidentiality
 //! and server-identity pinning, not caller authentication.
 //!

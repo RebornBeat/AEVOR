@@ -6,13 +6,50 @@
 //! place of whoever pays least.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 
 use aevor_core::primitives::{Address, Hash256};
 use aevor_core::transaction::SignedTransaction;
 
 /// Most transactions of one sender that wait at a time.
 pub const MAX_WAITING_PER_SENDER: usize = 100;
+
+/// Dropped transactions remembered at a time.
+const MAX_DROPPED: usize = 10_000;
+
+/// Why transactions this node had accepted will not run after all. Only this node
+/// knows; nothing on the chain says so.
+#[derive(Default)]
+pub(crate) struct Dropped {
+    reasons: HashMap<Hash256, &'static str>,
+    oldest: VecDeque<Hash256>,
+}
+
+impl Dropped {
+    pub fn note(&mut self, hash: Hash256, reason: &'static str) {
+        if self.reasons.insert(hash, reason).is_none() {
+            self.oldest.push_back(hash);
+        }
+        if self.oldest.len() > MAX_DROPPED {
+            self.oldest.pop_front().and_then(|hash| self.reasons.remove(&hash));
+        }
+    }
+
+    pub fn reason(&self, hash: &Hash256) -> Option<&'static str> {
+        self.reasons.get(hash).copied()
+    }
+}
+
+/// What became of an offered transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Offered {
+    Refused,
+    Taken,
+    /// It took the place of this one with the same nonce.
+    Replaced(Hash256),
+    /// It took the place of this one, which paid less.
+    PushedOut(Hash256),
+}
 
 struct Waiting {
     tx: SignedTransaction,
@@ -57,29 +94,32 @@ impl WaitingList {
 
     /// Put `tx` in if there is a place for it. One with the same nonce is replaced
     /// if this one pays more.
-    pub fn offer(&mut self, tx: SignedTransaction, price: u64, cost: u128) -> bool {
+    pub fn offer(&mut self, tx: SignedTransaction, price: u64, cost: u128) -> Offered {
         let (sender, nonce) = (tx.sender(), tx.transaction.nonce.0);
         let own = self.senders.get(&sender);
-        let replaced = own.and_then(|own| own.get(&nonce)).map(|w| w.price);
-        if replaced.is_some_and(|before| price <= before) {
-            return false;
+        let before = own.and_then(|own| own.get(&nonce)).map(|w| (w.price, w.tx.transaction.hash));
+        if before.is_some_and(|(before, _)| price <= before) {
+            return Offered::Refused;
         }
-        if replaced.is_none() {
+        let mut result = before.map_or(Offered::Taken, |(_, hash)| Offered::Replaced(hash));
+        if before.is_none() {
             if own.is_some_and(|own| own.len() >= MAX_WAITING_PER_SENDER) {
-                return false;
+                return Offered::Refused;
             }
             if self.len() >= self.limit {
-                let Some((least, _, whose, at)) = self.cheapest.first().copied() else { return false };
+                let Some((least, _, whose, at)) = self.cheapest.first().copied() else { return Offered::Refused };
                 if price <= least || whose == sender {
-                    return false;
+                    return Offered::Refused;
                 }
                 // What comes after it from the same sender stays; it only needs a
                 // higher nonce than the last that ran.
-                self.remove(&whose, at);
+                if let Some(out) = self.remove(&whose, at) {
+                    result = Offered::PushedOut(out.transaction.hash);
+                }
             }
         }
         self.put(tx, price, cost);
-        true
+        result
     }
 
     /// Put `tx` in whatever the limits say: it has had its place before.
@@ -146,7 +186,7 @@ mod tests {
         let (a, b) = (tx(1, 1).sender(), tx(2, 1).sender());
         let mut list = WaitingList::new(100);
         for (who, nonce, price) in [(1, 3, 9), (2, 7, 5), (1, 1, 1), (1, 2, 9), (2, 6, 5)] {
-            assert!(list.offer(tx(who, nonce), price, 1));
+            assert_eq!(list.offer(tx(who, nonce), price, 1), Offered::Taken);
         }
         // `a`'s first is cheap and holds back its dear ones.
         assert_eq!(order(&mut list, u64::MAX, |_| false), [(b, 6), (b, 7), (a, 1), (a, 2), (a, 3)]);
@@ -172,17 +212,34 @@ mod tests {
     #[test]
     fn nobody_can_fill_it_and_more_money_makes_room() {
         let mut list = WaitingList::new(150);
-        let taken = (1..=200).filter(|n| list.offer(tx(1, *n), 1, 1)).count();
+        let taken = (1..=200).filter(|n| list.offer(tx(1, *n), 1, 1) != Offered::Refused).count();
         assert_eq!(taken, MAX_WAITING_PER_SENDER);
-        let taken = (1..=200).filter(|n| list.offer(tx(2, *n), 2, 1)).count();
+        let taken = (1..=200).filter(|n| list.offer(tx(2, *n), 2, 1) != Offered::Refused).count();
         assert_eq!((taken, list.len()), (100, 150), "50 free places, then 50 of the cheaper ones");
-        assert!(!list.offer(tx(3, 1), 1, 1), "paying no more than the cheapest");
-        assert!(list.offer(tx(3, 1), 2, 1));
+        assert_eq!(list.offer(tx(3, 1), 1, 1), Offered::Refused, "paying no more than the cheapest");
+        assert!(matches!(list.offer(tx(3, 1), 2, 1), Offered::PushedOut(_)));
         // The same nonce again only for more.
-        assert!(!list.offer(tx(3, 1), 2, 1) && list.offer(tx(3, 1), 3, 1));
+        assert_eq!(list.offer(tx(3, 1), 2, 1), Offered::Refused);
+        assert_eq!(list.offer(tx(3, 1), 3, 1), Offered::Replaced(tx(3, 1).hash()));
         // What had its place gets it back.
         list.put(tx(4, 1), 1, 1);
         assert_eq!(list.len(), 151);
         assert!(list.contains(&tx(4, 1).sender(), 1, &tx(4, 1).hash()));
+    }
+
+    #[test]
+    fn the_newest_drops_are_remembered() {
+        let mut dropped = Dropped::default();
+        let hash = |n: usize| {
+            let mut bytes = [0; 32];
+            bytes[..8].copy_from_slice(&n.to_le_bytes());
+            Hash256(bytes)
+        };
+        for n in 0..=MAX_DROPPED {
+            dropped.note(hash(n), "full");
+        }
+        dropped.note(hash(1), "again");
+        assert_eq!((dropped.reason(&hash(0)), dropped.reason(&hash(1))), (None, Some("again")));
+        assert_eq!(dropped.reasons.len(), MAX_DROPPED);
     }
 }

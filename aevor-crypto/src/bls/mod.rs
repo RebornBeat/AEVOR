@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use aevor_core::primitives::Hash256;
-use crate::signatures::{BlsPublicKey, BlsSignature};
+use crate::signatures::{BlsPublicKey, BlsSignature, OwnedBlsKey};
 
 /// Aggregated BLS signature from multiple validators.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,14 +21,15 @@ pub struct BlsAggregateSignature {
 }
 
 impl BlsAggregateSignature {
-    /// Verify the aggregate signature against the participant public keys.
+    /// Verify the aggregate signature. `public_keys` must hold the key of everyone
+    /// marked as having signed.
     ///
     /// # Errors
     /// Returns an error if the aggregate public key assembly fails.
     pub fn verify(
         &self,
         message: &[u8],
-        public_keys: &[(usize, BlsPublicKey)],
+        public_keys: &[(usize, OwnedBlsKey)],
     ) -> crate::CryptoResult<bool> {
         use blst::min_sig::{AggregatePublicKey, Signature};
 
@@ -40,18 +41,12 @@ impl BlsAggregateSignature {
             return Ok(false);
         };
 
-        let mut pk_refs = Vec::new();
-        for (idx, pk) in public_keys {
-            if self.participant_bitmap.is_set(*idx) {
-                if let Ok(bls_pk) = blst::min_sig::PublicKey::uncompress(&pk.0) {
-                    pk_refs.push(bls_pk);
-                }
-            }
-        }
-
-        if pk_refs.is_empty() {
+        let signers: std::collections::BTreeMap<usize, &OwnedBlsKey> =
+            public_keys.iter().filter(|(at, _)| self.participant_bitmap.is_set(*at)).map(|(at, key)| (*at, key)).collect();
+        if signers.is_empty() || signers.len() != self.participant_bitmap.count() || signers.len() != self.signer_count {
             return Ok(false);
         }
+        let pk_refs: Vec<_> = signers.values().filter_map(|key| blst::min_sig::PublicKey::uncompress(&key.key().0).ok()).collect();
 
         let pk_ref_slice: Vec<&blst::min_sig::PublicKey> = pk_refs.iter().collect();
         let agg_pk = AggregatePublicKey::aggregate(&pk_ref_slice, true)
@@ -106,13 +101,13 @@ impl BlsAggregateSignature {
 /// [`BlsAggregateSignature::verify_with_aggregate_key`].
 ///
 /// # Errors
-/// Returns an error if the set is empty or the keys are malformed.
-pub fn aggregate_public_keys(keys: &[BlsPublicKey]) -> crate::CryptoResult<Vec<u8>> {
+/// Returns an error if the set is empty.
+pub fn aggregate_public_keys(keys: &[OwnedBlsKey]) -> crate::CryptoResult<Vec<u8>> {
     use blst::min_sig::AggregatePublicKey;
 
     let pks: Vec<blst::min_sig::PublicKey> = keys
         .iter()
-        .filter_map(|k| blst::min_sig::PublicKey::uncompress(&k.0).ok())
+        .filter_map(|k| blst::min_sig::PublicKey::uncompress(&k.key().0).ok())
         .collect();
     if pks.is_empty() {
         return Err(crate::CryptoError::CommitmentError(
@@ -149,11 +144,12 @@ impl BlsAggregator {
         }
     }
 
-    /// Add a validator's BLS signature. Duplicate indices are silently ignored.
+    /// Add a validator's BLS signature. A second one of the same validator is
+    /// ignored.
     ///
     /// # Errors
-    /// This function currently always succeeds; the `Result` type allows future
-    /// validation of signature bytes before accumulation.
+    /// The signature is not a valid point, or the validator is not in the set. It is
+    /// not counted.
     pub fn add_signature(
         &mut self,
         validator_index: usize,
@@ -161,6 +157,12 @@ impl BlsAggregator {
     ) -> crate::CryptoResult<()> {
         if self.participant_indices.contains(&validator_index) {
             return Ok(());
+        }
+        let valid = blst::min_sig::Signature::sig_validate(&signature.0, true).is_ok();
+        if !valid || validator_index >= self.total_validators {
+            return Err(crate::CryptoError::BlsAggregationError(format!(
+                "the signature of validator {validator_index} is malformed or not of this set"
+            )));
         }
         self.signatures.push(signature.0.clone());
         self.participant_indices.push(validator_index);
@@ -374,7 +376,7 @@ mod tests {
         assert_eq!(agg.signer_count(), 5);
 
         // The committee precomputes its aggregate public key ONCE.
-        let pubkeys: Vec<_> = keys.iter().map(BlsKeyPair::public_key).collect();
+        let pubkeys: Vec<_> = keys.iter().map(BlsKeyPair::owned_key).collect();
         let committee_key = aggregate_public_keys(&pubkeys).unwrap();
 
         // O(1) verification against the precomputed key succeeds…
@@ -383,5 +385,36 @@ mod tests {
         assert!(!agg.verify_with_aggregate_key(b"other-message", &committee_key));
         let wrong_key = aggregate_public_keys(&pubkeys[..4]).unwrap();
         assert!(!agg.verify_with_aggregate_key(message, &wrong_key));
+    }
+
+    /// Without the proof, someone could name a key made from the others' keys and
+    /// then sign for all of them alone.
+    #[test]
+    fn a_key_counts_only_with_proof_that_its_secret_is_known() {
+        use crate::signatures::BlsKeyPair;
+        let (a, b) = (BlsKeyPair::from_ikm([1; 32]), BlsKeyPair::from_ikm([2; 32]));
+        assert!(OwnedBlsKey::check(a.public_key(), &a.prove_ownership()).is_ok());
+        assert!(OwnedBlsKey::check(a.public_key(), &b.prove_ownership()).is_err());
+        // An ordinary signature over the key is no proof.
+        assert!(OwnedBlsKey::check(a.public_key(), &a.sign(&a.public_key().0)).is_err());
+        assert!(OwnedBlsKey::check(BlsPublicKey(vec![7; 96]), &a.prove_ownership()).is_err());
+    }
+
+    #[test]
+    fn a_malformed_signature_is_refused_and_not_counted() {
+        use crate::signatures::BlsKeyPair;
+        let keys: Vec<BlsKeyPair> = (1..4u8).map(|i| BlsKeyPair::from_ikm([i; 32])).collect();
+        let mut all = BlsAggregator::new(Hash256::ZERO, 3);
+        all.add_signature(0, &keys[0].sign(b"m")).unwrap();
+        assert!(all.add_signature(1, &BlsSignature(vec![9; 48])).is_err());
+        assert!(all.add_signature(3, &keys[2].sign(b"m")).is_err());
+        all.add_signature(2, &keys[2].sign(b"m")).unwrap();
+        let mut all = all.aggregate().unwrap();
+        assert_eq!((all.signer_count(), all.participant_bitmap.is_set(1)), (2, false));
+        let owned: Vec<(usize, OwnedBlsKey)> = keys.iter().map(BlsKeyPair::owned_key).enumerate().collect();
+        assert!(all.verify(b"m", &owned).unwrap());
+        assert!(!all.verify(b"m", &owned[..1]).unwrap(), "the key of a signer is missing");
+        all.participant_bitmap.set(1);
+        assert!(!all.verify(b"m", &owned).unwrap(), "marked, but did not sign");
     }
 }

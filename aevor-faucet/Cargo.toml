@@ -1,6 +1,6 @@
 [package]
 name = "aevor-faucet"
-description = "AEVOR testnet faucet: decentralized token distribution with validator-coordinated rate limiting, no identity verification"
+description = "AEVOR testnet faucet: hands out test tokens, limited by work and cooldowns, without identity verification"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,7 +1,7 @@
 //! # AEVOR Faucet Server: Entry Point
 //!
-//! Launches the decentralized testnet/devnet token distribution server.
-//! Uses validator-coordinated rate limiting without identity verification.
+//! Hands out test tokens from its own account. Work and cooldowns limit how much
+//! anyone gets; nobody has to say who they are.
 
 use std::net::SocketAddr;
 use std::process;
@@ -20,22 +20,22 @@ use aevor_faucet::{
 // CLI ARGUMENTS
 // ============================================================
 
-/// AEVOR Faucet Server — Decentralized Testnet Token Distribution
+/// AEVOR Faucet Server — Testnet Token Distribution
 ///
-/// Provides testnet/devnet token distribution through validator-coordinated
-/// rate limiting, without identity verification or centralized control.
+/// Hands out test tokens from its own account. Work and cooldowns limit how much
+/// anyone gets; nobody has to say who they are.
 #[derive(Debug, Parser)]
 #[command(
     name = "aevor-faucet",
     version,
-    about = "AEVOR Faucet Server — Decentralized Testnet Token Distribution"
+    about = "AEVOR Faucet Server — Testnet Token Distribution"
 )]
 struct Cli {
     /// Socket address to listen on.
     #[arg(short, long, default_value = "0.0.0.0:8740")]
     listen: SocketAddr,
 
-    /// AEVOR node RPC endpoint for validator coordination.
+    /// RPC endpoint of the node the transfers go to.
     #[arg(short = 'n', long, default_value = "http://127.0.0.1:26658")]
     node_endpoint: String,
 
@@ -63,6 +63,11 @@ struct Cli {
     /// Path to the faucet key file (signs distribution transactions).
     #[arg(long, value_name = "FILE")]
     key_file: Option<std::path::PathBuf>,
+
+    /// Where the faucet keeps who got tokens and when. Beside the key file unless
+    /// named here.
+    #[arg(long, value_name = "FILE")]
+    state_file: Option<std::path::PathBuf>,
 
     /// Log level (trace, debug, info, warn, error).
     #[arg(long, default_value = "info")]
@@ -171,6 +176,7 @@ fn run_faucet_inner(cli: Cli) -> FaucetResult<()> {
         cooldown_seconds: cli.cooldown_seconds,
         pow_difficulty: cli.pow_difficulty,
         key_file: cli.key_file.clone(),
+        state_file: cli.state_file.clone(),
     };
 
     // Initialize the faucet core.

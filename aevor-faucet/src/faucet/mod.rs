@@ -17,6 +17,9 @@ pub struct FaucetConfig {
     pub cooldown_seconds: u64,
     pub pow_difficulty: u32,
     pub key_file: Option<std::path::PathBuf>,
+    /// Where it is kept who got tokens. Beside the key file unless named.
+    #[serde(default)]
+    pub state_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +58,8 @@ impl FaucetAccount {
     /// Load the keystore named in `config` and target its node.
     ///
     /// # Errors
-    /// No key file, an unreadable keystore, or a bad network or node address.
+    /// No key file, an unreadable keystore, a bad network or node address, or a node
+    /// that cannot be reached or is on another network.
     pub fn open(config: &FaucetConfig, passphrase: &str) -> FaucetResult<Self> {
         let fail = |reason: String| FaucetError::Configuration { reason };
         let path = config.key_file.as_ref().ok_or_else(|| fail("--key-file is required".into()))?;
@@ -65,6 +69,10 @@ impl FaucetAccount {
             .ok_or_else(|| fail(format!("unknown network '{}'", config.network)))?;
         let node = TcpNodeConnection::to_endpoint(&config.node_endpoint, config.node_fingerprint)
             .map_err(|e| fail(e.to_string()))?;
+        let status = node.node_status().map_err(|e| FaucetError::Node { reason: e.to_string() })?;
+        if status.chain_id != chain.0 {
+            return Err(fail(format!("the node is on another network than '{}'", config.network)));
+        }
         Ok(Self { wallet, chain, node, last_nonce: 0 })
     }
 
@@ -141,7 +149,7 @@ mod tests {
     use aevor_core::primitives::Amount;
 
     fn cfg(network: &str) -> FaucetConfig {
-        FaucetConfig { network: network.into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }
+        FaucetConfig { network: network.into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None, state_file: None }
     }
 
     #[test]

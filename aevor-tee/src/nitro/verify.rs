@@ -151,9 +151,10 @@ fn parse_document(payload: &[u8]) -> TeeResult<(VerifiedAttestation, Vec<u8>, Ve
 
 /// Validate the certificate chain: the root (first cabundle entry) must match the
 /// pinned AWS Nitro root fingerprint, each certificate must be signed by the next
-/// one up, and the leaf (the document's `certificate`) must be signed by the last
+/// one up, which must be an authority, all must be valid at the time the document
+/// states, and the leaf (the document's `certificate`) must be signed by the last
 /// cabundle entry. Returns the leaf's DER for signature verification.
-fn verify_chain(leaf_der: &[u8], cabundle: &[Vec<u8>]) -> TeeResult<()> {
+fn verify_chain(leaf_der: &[u8], cabundle: &[Vec<u8>], at_ms: u64) -> TeeResult<()> {
     if cabundle.is_empty() {
         return Err(fail("empty cabundle"));
     }
@@ -168,12 +169,8 @@ fn verify_chain(leaf_der: &[u8], cabundle: &[Vec<u8>]) -> TeeResult<()> {
 
     // Each certificate must be signed by its issuer (the previous one).
     for i in 1..chain_der.len() {
-        let (_, cert) = X509Certificate::from_der(chain_der[i])
-            .map_err(|e| fail(format!("parse cert {i}: {e}")))?;
-        let (_, issuer) = X509Certificate::from_der(chain_der[i - 1])
-            .map_err(|e| fail(format!("parse issuer {i}: {e}")))?;
-        cert.verify_signature(Some(issuer.public_key()))
-            .map_err(|e| fail(format!("chain link {i} signature invalid: {e}")))?;
+        aevor_crypto::tee::nitro::check_issued_by(chain_der[i], chain_der[i - 1], at_ms)
+            .map_err(|e| fail(format!("certificate {i}: {e}")))?;
     }
     Ok(())
 }
@@ -228,7 +225,7 @@ fn verify_cose_signature(
 pub fn verify_document(doc: &[u8]) -> TeeResult<VerifiedAttestation> {
     let (protected, payload, signature) = decode_cose_sign1(doc)?;
     let (verified, leaf_der, cabundle) = parse_document(&payload)?;
-    verify_chain(&leaf_der, &cabundle)?;
+    verify_chain(&leaf_der, &cabundle, verified.timestamp_ms)?;
     verify_cose_signature(&leaf_der, &protected, &payload, &signature)?;
     Ok(verified)
 }

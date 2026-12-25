@@ -5,53 +5,50 @@ use aevor_core::primitives::Hash256;
 pub use aevor_core::crypto::CommitmentScheme;
 
 /// A Pedersen commitment — additively homomorphic, information-theoretically hiding.
+/// It is public; what opens it stays with whoever made it.
+///
+/// For confidential *amounts*, use [`crate::proofs::pedersen::PedersenCommitment`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PedersenCommitment {
     /// The commitment point (compressed elliptic curve point bytes).
     pub point: Vec<u8>,
-    blinding: [u8; 32],
+}
+
+fn random_blinding() -> crate::CryptoResult<[u8; 32]> {
+    let mut blinding = [0u8; 32];
+    getrandom::getrandom(&mut blinding).map_err(|e| crate::CryptoError::CommitmentError(e.to_string()))?;
+    Ok(blinding)
+}
+
+fn opening(scheme: CommitmentScheme, commitment: Vec<u8>, value: &[u8], randomness: [u8; 32]) -> CommitmentOpening {
+    let commitment = CommitmentProof { scheme, commitment, wellformedness_proof: None };
+    // The value and the randomness are the whole proof in these schemes.
+    CommitmentOpening { commitment, value: value.to_vec(), randomness, opening_proof: Vec::new() }
 }
 
 impl PedersenCommitment {
-    /// Create a Pedersen commitment to `value` with a fresh random blinding factor.
+    /// Commit to `value`. The second part reveals it, and is secret until it should.
     ///
     /// # Errors
     /// Returns an error if the OS random number generator fails.
-    pub fn commit(value: &[u8]) -> crate::CryptoResult<Self> {
-        let mut blinding = [0u8; 32];
-        getrandom::getrandom(&mut blinding)
-            .map_err(|e| crate::CryptoError::CommitmentError(e.to_string()))?;
-        Self::commit_with_blinding(value, blinding)
+    pub fn commit(value: &[u8]) -> crate::CryptoResult<(Self, CommitmentOpening)> {
+        Ok(Self::commit_with_blinding(value, random_blinding()?))
     }
 
-    /// Create a Pedersen commitment with a specific blinding factor.
-    ///
-    /// Use `commit()` unless you need a deterministic blinding for testing.
-    ///
-    /// # Errors
-    /// This function currently always succeeds; the `Result` allows future
-    /// elliptic-curve validation of the blinding factor.
-    pub fn commit_with_blinding(value: &[u8], blinding: [u8; 32]) -> crate::CryptoResult<Self> {
-        // Real elliptic-curve Pedersen commitment (single-sourced in
-        // `crate::proofs::pedersen`) rather than a second hash-based scheme —
-        // that role is already served by `HashCommitment`. For confidential
-        // *amounts*, prefer `crate::proofs::pedersen::PedersenCommitment` (u64).
+    /// As [`Self::commit`] with a given blinding factor, which must be random and
+    /// used once.
+    #[must_use]
+    pub fn commit_with_blinding(value: &[u8], blinding: [u8; 32]) -> (Self, CommitmentOpening) {
         let point = crate::proofs::pedersen::commit_bytes(value, &blinding).to_vec();
-        Ok(Self { point, blinding })
+        (Self { point: point.clone() }, opening(CommitmentScheme::Pedersen, point, value, blinding))
     }
 
-    /// Open the commitment, producing an `CommitmentOpening` for verification.
-    pub fn open(&self) -> CommitmentOpening {
-        CommitmentOpening {
-            commitment: CommitmentProof {
-                scheme: CommitmentScheme::Pedersen,
-                commitment: self.point.clone(),
-                wellformedness_proof: None,
-            },
-            value: self.point.clone(),
-            randomness: self.blinding,
-            opening_proof: self.point.clone(),
-        }
+    /// Whether `opening` reveals what this commits to.
+    #[must_use]
+    pub fn verify(&self, opening: &CommitmentOpening) -> bool {
+        opening.commitment.scheme == CommitmentScheme::Pedersen
+            && opening.commitment.commitment == self.point
+            && crate::proofs::pedersen::commit_bytes(&opening.value, &opening.randomness)[..] == self.point[..]
     }
 }
 
@@ -64,39 +61,43 @@ pub struct KzgCommitment {
     pub opening_proof: Option<Vec<u8>>,
 }
 
-/// A hash-based commitment using BLAKE3.
+/// A hash-based commitment using BLAKE3. It is public; what opens it stays with
+/// whoever made it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HashCommitment {
-    /// The commitment hash: BLAKE3(randomness ‖ value).
+    /// BLAKE3(randomness ‖ value).
     pub commitment: Hash256,
-    /// Random blinding factor (must be kept secret until opening).
-    pub randomness: [u8; 32],
 }
 
 impl HashCommitment {
-    /// Create a commitment to `value` with a fresh random blinding factor.
+    /// Commit to `value`. The second part reveals it, and is secret until it should.
     ///
     /// # Errors
     /// Returns an error if the OS random number generator fails.
-    pub fn commit(value: &[u8]) -> crate::CryptoResult<Self> {
-        let mut randomness = [0u8; 32];
-        getrandom::getrandom(&mut randomness)
-            .map_err(|e| crate::CryptoError::CommitmentError(e.to_string()))?;
-        Ok(Self::commit_with_randomness(value, randomness))
+    pub fn commit(value: &[u8]) -> crate::CryptoResult<(Self, CommitmentOpening)> {
+        Ok(Self::commit_with_randomness(value, random_blinding()?))
     }
 
-    /// Create a commitment with a specific randomness value.
-    pub fn commit_with_randomness(value: &[u8], randomness: [u8; 32]) -> Self {
+    /// As [`Self::commit`] with given randomness, which must be used once.
+    #[must_use]
+    pub fn commit_with_randomness(value: &[u8], randomness: [u8; 32]) -> (Self, CommitmentOpening) {
+        let commitment = Self::hash(value, &randomness);
+        (Self { commitment }, opening(CommitmentScheme::Blake3Hash, commitment.0.to_vec(), value, randomness))
+    }
+
+    /// Whether `opening` reveals what this commits to.
+    #[must_use]
+    pub fn verify(&self, opening: &CommitmentOpening) -> bool {
+        opening.commitment.scheme == CommitmentScheme::Blake3Hash
+            && opening.commitment.commitment[..] == self.commitment.0[..]
+            && Self::hash(&opening.value, &opening.randomness) == self.commitment
+    }
+
+    fn hash(value: &[u8], randomness: &[u8; 32]) -> Hash256 {
         let mut hasher = crate::hash::Blake3Hasher::new();
-        hasher.update(&randomness);
+        hasher.update(randomness);
         hasher.update(value);
-        Self { commitment: hasher.finalize().0, randomness }
-    }
-
-    /// Verify that this commitment was created from `value`.
-    pub fn verify(&self, value: &[u8]) -> bool {
-        let expected = Self::commit_with_randomness(value, self.randomness);
-        expected.commitment == self.commitment
+        hasher.finalize().0
     }
 }
 
@@ -117,44 +118,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hash_commitment_verify_roundtrip() {
-        let value = b"committed value";
-        let c = HashCommitment::commit(value).unwrap();
-        assert!(c.verify(value));
-        assert!(!c.verify(b"wrong value"));
+    fn a_commitment_opens_to_its_value_only() {
+        let (hash, hash_opening) = HashCommitment::commit(b"value").unwrap();
+        let (point, point_opening) = PedersenCommitment::commit(b"value").unwrap();
+        assert!(hash.verify(&hash_opening) && point.verify(&point_opening));
+        assert_eq!((&hash_opening.value[..], &point_opening.value[..]), (&b"value"[..], &b"value"[..]));
+        assert!(!hash.verify(&point_opening) && !point.verify(&hash_opening), "of the other kind");
+        for (kind, opening) in [(0, hash_opening), (1, point_opening)] {
+            let check = |o: &CommitmentOpening| if kind == 0 { hash.verify(o) } else { point.verify(o) };
+            assert!(!check(&CommitmentOpening { value: b"other".to_vec(), ..opening.clone() }));
+            assert!(!check(&CommitmentOpening { randomness: [1; 32], ..opening }));
+        }
     }
 
     #[test]
-    fn hash_commitment_different_values_different_commitments() {
-        let c1 = HashCommitment::commit(b"value-1").unwrap();
-        let c2 = HashCommitment::commit(b"value-2").unwrap();
-        assert_ne!(c1.commitment, c2.commitment);
+    fn what_is_published_does_not_hold_the_secret() {
+        let secret = [0xA7; 32];
+        let (hash, _) = HashCommitment::commit_with_randomness(b"value", secret);
+        let (point, _) = PedersenCommitment::commit_with_blinding(b"value", secret);
+        for public in [bincode::serialize(&hash).unwrap(), bincode::serialize(&point).unwrap()] {
+            assert!(!public.windows(8).any(|part| part == &secret[..8]));
+        }
     }
 
     #[test]
-    fn pedersen_commitment_deterministic_with_same_blinding() {
-        let blinding = [1u8; 32];
-        let c1 = PedersenCommitment::commit_with_blinding(b"value", blinding).unwrap();
-        let c2 = PedersenCommitment::commit_with_blinding(b"value", blinding).unwrap();
-        assert_eq!(c1.point, c2.point);
-    }
-
-    #[test]
-    fn pedersen_different_values_different_points() {
-        let blinding = [1u8; 32];
-        let c1 = PedersenCommitment::commit_with_blinding(b"value-a", blinding).unwrap();
-        let c2 = PedersenCommitment::commit_with_blinding(b"value-b", blinding).unwrap();
-        assert_ne!(c1.point, c2.point);
-    }
-
-    #[test]
-    fn hash_commitment_randomness_provides_hiding() {
-        // Same value with different randomness → different commitments
-        let v = b"same value";
-        let c1 = HashCommitment::commit(v).unwrap();
-        let c2 = HashCommitment::commit(v).unwrap();
-        // Extremely unlikely to collide (2^-256 probability)
-        assert_ne!(c1.randomness, c2.randomness);
-        assert_ne!(c1.commitment, c2.commitment);
+    fn the_same_value_twice_gives_different_commitments() {
+        assert_ne!(HashCommitment::commit(b"v").unwrap().0, HashCommitment::commit(b"v").unwrap().0);
+        assert_ne!(PedersenCommitment::commit(b"v").unwrap().0, PedersenCommitment::commit(b"v").unwrap().0);
+        let same = [3; 32];
+        let of = |value: &[u8]| PedersenCommitment::commit_with_blinding(value, same).0;
+        assert_eq!(of(b"v"), of(b"v"));
+        assert_ne!(of(b"v"), of(b"w"));
     }
 }

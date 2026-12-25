@@ -100,6 +100,7 @@ pub struct Interpreter {
 /// Gas for each 8 bytes of memory a program starts to use.
 const GAS_PER_MEMORY_WORD: u64 = 1;
 /// Memory of a program run without a configured heap, in words.
+#[cfg(test)]
 const DEFAULT_MEMORY_WORDS: usize = 1_000_000;
 
 impl Interpreter {
@@ -191,310 +192,14 @@ impl Interpreter {
         Ok(idx)
     }
 
-    /// Execute `program` to completion.
+    /// Execute `program` to completion, with a gated connection to stored objects.
     ///
     /// # Errors
-    /// Returns:
-    /// - [`VmError::OutOfGas`] when the gas limit is exhausted,
-    /// - [`VmError::ContractAbort`] for stack underflow, division by zero, an
-    ///   out-of-bounds jump, or exceeding the step bound,
-    /// - [`VmError::StackOverflow`] when call depth exceeds the configured max,
-    /// - [`VmError::TeeUnavailable`] for `TeeAttest` outside a TEE context.
-    // A bytecode dispatch loop is inherently one large match; splitting it would
-    // reduce clarity without benefit.
-    #[allow(clippy::too_many_lines)]
-    pub fn execute(&mut self, program: &[Instruction]) -> VmResult<ExecutionOutcome> {
-        let mut pc = 0usize;
-        let mut steps = 0u64;
-        // §17.214/WU-26 `ea3`: Emit needs only the stack, unlike the
-        // context-dependent accessors -- genuinely populated here too,
-        // not merely a placeholder the way `written_objects` is in this
-        // function (ObjWrite itself is unreachable without object
-        // context and stub-errors below, so that one stays empty by
-        // construction; Emit has no such dependency).
-        let mut events: Vec<(u64, u64)> = Vec::new();
-
-        while pc < program.len() {
-            steps += 1;
-            if steps > self.max_steps {
-                return Err(VmError::ContractAbort {
-                    code: 2,
-                    message: "step limit exceeded".into(),
-                });
-            }
-
-            let instr = program[pc];
-            // Real gas metering: charge before executing; halts on OutOfGas.
-            self.meter.charge(GasAmount(instr.base_gas()))?;
-
-            // Pop and Free share an implementation today (both discard the top
-            // of stack) but are kept as distinct arms: Free releases an
-            // allocation handle and will diverge once real heap tracking lands.
-            #[allow(clippy::match_same_arms)]
-            match instr {
-                Instruction::Nop => {}
-                Instruction::Pop => {
-                    self.pop()?;
-                }
-                Instruction::Ld(v) => self.stack.push(v),
-                Instruction::St => {
-                    let index = self.pop()?;
-                    let value = self.pop()?;
-                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
-                    self.reach_memory(idx, DEFAULT_MEMORY_WORDS)?;
-                    self.memory[idx] = value;
-                }
-                Instruction::Ldm => {
-                    let index = self.pop()?;
-                    let idx = usize::try_from(index).unwrap_or(usize::MAX);
-                    self.stack.push(self.memory.get(idx).copied().unwrap_or(0));
-                }
-                Instruction::Add => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a.wrapping_add(b));
-                }
-                Instruction::Sub => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a.wrapping_sub(b));
-                }
-                Instruction::Mul => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a.wrapping_mul(b));
-                }
-                Instruction::Div => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    if b == 0 {
-                        return Err(VmError::ContractAbort {
-                            code: 3,
-                            message: "division by zero".into(),
-                        });
-                    }
-                    self.stack.push(a / b);
-                }
-                Instruction::Mod => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    if b == 0 {
-                        return Err(VmError::ContractAbort {
-                            code: 3,
-                            message: "modulo by zero".into(),
-                        });
-                    }
-                    self.stack.push(a % b);
-                }
-                Instruction::And => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a & b);
-                }
-                Instruction::Or => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a | b);
-                }
-                Instruction::Xor => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(a ^ b);
-                }
-                Instruction::Shl => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    // Truncation is intended, not a bug: wrapping_shl
-                    // masks its u32 argument to the bit width internally
-                    // anyway, so any value beyond u32::MAX collapses to
-                    // the same masked result a smaller one would.
-                    #[allow(clippy::cast_possible_truncation)]
-                    let shift = b as u32;
-                    self.stack.push(a.wrapping_shl(shift));
-                }
-                Instruction::Shr => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    #[allow(clippy::cast_possible_truncation)]
-                    let shift = b as u32;
-                    self.stack.push(a.wrapping_shr(shift));
-                }
-                Instruction::Eq => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(u64::from(a == b));
-                }
-                Instruction::Lt => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(u64::from(a < b));
-                }
-                Instruction::Gt => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(u64::from(a > b));
-                }
-                Instruction::Not => {
-                    let a = self.pop()?;
-                    self.stack.push(u64::from(a == 0));
-                }
-                Instruction::Dup => {
-                    let a = self.pop()?;
-                    self.stack.push(a);
-                    self.stack.push(a);
-                }
-                Instruction::Swap => {
-                    let b = self.pop()?;
-                    let a = self.pop()?;
-                    self.stack.push(b);
-                    self.stack.push(a);
-                }
-                // Jmp: pop target address from the stack and jump there.
-                Instruction::Jmp => {
-                    let target = Self::to_index(self.pop()?, program.len())?;
-                    pc = target;
-                    continue;
-                }
-                // Jz: pop condition, then target; jump if condition == 0.
-                Instruction::Jz => {
-                    let cond = self.pop()?;
-                    let target = self.pop()?;
-                    if cond == 0 {
-                        pc = Self::to_index(target, program.len())?;
-                        continue;
-                    }
-                }
-                // Call: pop a target address (same convention as Jmp),
-                // remember the return address (the instruction right
-                // after this Call), then jump to the target -- a real
-                // same-program function call, not just depth bookkeeping
-                // (§17.203, m6: found and fixed while confirming
-                // aevor-ir's multi-function modules could genuinely work
-                // -- previously Call never jumped anywhere at all).
-                Instruction::Call => {
-                    let target = self.pop()?;
-                    self.state.call_depth += 1;
-                    if self.state.call_depth > self.max_call_depth {
-                        return Err(VmError::StackOverflow {
-                            depth: self.state.call_depth,
-                        });
-                    }
-                    self.return_stack.push(u64::try_from(pc + 1).unwrap_or(0));
-                    pc = Self::to_index(target, program.len())?;
-                    continue;
-                }
-                // Ret: pop the most recent return address, if any, and
-                // jump there. A Ret with nothing on the return stack --
-                // a function's own natural top-level exit, never reached
-                // via Call -- falls through normally, preserving this
-                // instruction's original, narrower bookkeeping-only
-                // behavior for that specific case.
-                Instruction::Ret => {
-                    self.state.call_depth = self.state.call_depth.saturating_sub(1);
-                    if let Some(return_pc) = self.return_stack.pop() {
-                        // A call by the last instruction returns past the end, which ends the program.
-                        pc = usize::try_from(return_pc).unwrap_or(program.len());
-                        continue;
-                    }
-                }
-                Instruction::CallContract => {
-                    return Err(VmError::ContractAbort {
-                        code: 7,
-                        message: "CallContract requires execute_with_objects".into(),
-                    });
-                }
-                // Alloc: grow linear memory by one slot; push its handle (index).
-                Instruction::Alloc => {
-                    let handle = u64::try_from(self.memory.len()).unwrap_or(u64::MAX);
-                    self.memory.push(0);
-                    self.stack.push(handle);
-                }
-                Instruction::Free => {
-                    self.pop()?;
-                }
-                Instruction::ObjRead | Instruction::SlotRead | Instruction::ObjWrite | Instruction::SlotWrite
-                | Instruction::ObjCreate | Instruction::ObjHandOver | Instruction::ObjDelete
-                | Instruction::ObjReadAt | Instruction::ObjWriteAt | Instruction::ObjInfo => {
-                    return Err(VmError::ContractAbort {
-                        code: 5,
-                        message: "object access requires execute_with_objects".into(),
-                    });
-                }
-                Instruction::CurrentHeight => {
-                    return Err(VmError::ContractAbort {
-                        code: 6,
-                        message: "CurrentHeight requires execute_with_objects".into(),
-                    });
-                }
-                // §17.214/WU-26: Revert and GasRemaining need no object or
-                // block context at all -- self.meter and the stack are
-                // always available, so both work fully here, not just in
-                // execute_with_objects. Caller/BlockRound/ChainId/TxValue
-                // genuinely do need tx_context/block_context, which this
-                // plain path has none of.
-                Instruction::Revert => {
-                    let code = self.pop()?;
-                    return Err(VmError::Reverted { code });
-                }
-                Instruction::GasRemaining => {
-                    self.stack.push(self.meter.remaining().as_u64());
-                }
-                Instruction::Emit => {
-                    if self.read_only {
-                        return Err(VmError::ReadOnlyViolation);
-                    }
-                    let data = self.pop()?;
-                    let topic = self.pop()?;
-                    events.push((topic, data));
-                }
-                Instruction::Caller | Instruction::ImmediateCaller | Instruction::CallWithArgs | Instruction::Arg | Instruction::ArgCount | Instruction::ReturnWord | Instruction::BlockRound | Instruction::ChainId | Instruction::TxValue | Instruction::Entropy | Instruction::SelfBalance | Instruction::BlockHashAt | Instruction::DeployFromMemory => {
-                    return Err(VmError::ContractAbort {
-                        code: 10,
-                        message: "environment accessor requires execute_with_objects".into(),
-                    });
-                }
-                Instruction::TeeEnter => self.state.tee_active = true,
-                Instruction::TeeExit => self.state.tee_active = false,
-                Instruction::EnterStatic => self.read_only = true,
-                Instruction::ExitStatic => self.read_only = self.read_only_inherited,
-                Instruction::TeeAttest => {
-                    if !self.state.tee_active {
-                        return Err(VmError::TeeUnavailable {
-                            reason: "TeeAttest outside a TEE context".into(),
-                        });
-                    }
-                    self.attested = true;
-                }
-            }
-
-            pc += 1;
-        }
-
-        self.state.gas_used = self.meter.consumed();
-        Ok(ExecutionOutcome {
-            return_value: self.stack.last().copied().unwrap_or(0),
-            gas_used: self.meter.consumed(),
-            tee_attested: self.attested,
-            final_state: self.state.clone(),
-            written_objects: Vec::new(),
-            events,
-        })
-    }
-
-    /// Execute `program` to completion **with a gated connection to persisted
-    /// objects** (`ObjRead`/`ObjWrite`), the other instructions behaving
-    /// identically to [`Self::execute`].
-    ///
-    /// # Why this is a separate method rather than a shared loop with `execute`
-    ///
-    /// Duplicating the dispatch loop is a conscious, documented tradeoff, not
-    /// an oversight: this 20-instruction ISA is explicitly bridging code
-    /// ahead of WU-12's real contract ISA (`CHECKLIST.md` §6.4m3 — "design
-    /// the 18-instr ISA into a real contract ISA"). Building a generalized
-    /// shared-stepping abstraction now, for an instruction set about to be
-    /// redesigned, would be effort spent on the wrong layer. `execute` is
-    /// left completely untouched — every existing caller (and there are many)
-    /// is unaffected by this addition.
+    /// [`VmError::OutOfGas`] when the gas limit is exhausted,
+    /// [`VmError::ContractAbort`] for a stack underflow, a division by zero, a jump
+    /// out of bounds or too many steps, [`VmError::StackOverflow`] when calls nest
+    /// too deep, [`VmError::TeeUnavailable`] for `TeeAttest` outside a TEE context;
+    /// those of object access are named below.
     ///
     /// # The ID encoding (`ObjRead`/`ObjWrite`)
     ///
@@ -556,20 +261,13 @@ impl Interpreter {
     /// type with nothing reading it.
     ///
     /// # Errors
-    /// All of [`Self::execute`]'s error conditions, plus
     /// [`VmError::UndeclaredObjectAccess`] / [`VmError::ObjectStorageError`]
     /// (object access, §6.4c6), [`VmError::MemoryCapacityExceeded`] (§6.4c8),
     /// and [`VmError::PrivacyViolation`] if a privacy-requiring object is
     /// accessed outside an active TEE context.
     ///
-    /// Thin wrapper: identical to calling
-    /// [`Self::execute_with_objects_and_tracing`] with `cross_call: None` —
-    /// no cross-contract call tracking, `Instruction::CallContract` fails
-    /// exactly as it does in [`Self::execute`] (needs an object store, and
-    /// this call site has one, but not the cross-call state that tracks
-    /// depth/tracing across a chain of calls). Kept unchanged so every
-    /// existing caller of this method keeps working exactly as before
-    /// (Subject 6 / WU-23 — additive, not a breaking signature change).
+    /// Without cross-call state, so `Instruction::CallContract` fails; see
+    /// [`Self::execute_with_objects_and_tracing`].
     pub fn execute_with_objects(
         &mut self,
         program: &[Instruction],
@@ -1241,6 +939,18 @@ impl Interpreter {
 }
 
 #[cfg(test)]
+impl Interpreter {
+    /// Run a program that needs nothing from the chain.
+    fn execute(&mut self, program: &[Instruction]) -> VmResult<ExecutionOutcome> {
+        let store = aevor_storage::objects::ObjectStore::new(Box::new(aevor_storage::backend::MemoryBackend::default()));
+        let declared = tests::rw(Vec::new(), Vec::new());
+        let mut objects = crate::objects::GatedObjectStore::new(&store, &declared);
+        let heap = crate::memory::PrivateHeap::new(DEFAULT_MEMORY_WORDS * 8);
+        self.execute_with_objects(program, &mut objects, &tests::sender_ctx(0), &heap, &tests::block_ctx(0))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
@@ -1597,7 +1307,7 @@ mod tests {
         crate::objects::GatedObjectStore::new(store, declared)
     }
 
-    fn rw(reads: Vec<aevor_core::primitives::ObjectId>, writes: Vec<aevor_core::primitives::ObjectId>) -> ReadWriteSet {
+    pub(super) fn rw(reads: Vec<aevor_core::primitives::ObjectId>, writes: Vec<aevor_core::primitives::ObjectId>) -> ReadWriteSet {
         ReadWriteSet {
             transaction: aevor_core::primitives::Hash256([0xAB; 32]),
             reads,
@@ -1609,7 +1319,7 @@ mod tests {
         aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256([n; 32]))
     }
 
-    fn sender_ctx(sender_byte: u8) -> crate::context::TransactionContext {
+    pub(super) fn sender_ctx(sender_byte: u8) -> crate::context::TransactionContext {
         crate::context::TransactionContext {
             sender: aevor_core::primitives::Address([sender_byte; 32]),
             nonce: aevor_core::primitives::Nonce(0),
@@ -1624,7 +1334,7 @@ mod tests {
         crate::memory::PrivateHeap::new(1024 * 1024) // 1 MiB, plenty for existing tests
     }
 
-    fn block_ctx(height: u64) -> crate::context::BlockContext {
+    pub(super) fn block_ctx(height: u64) -> crate::context::BlockContext {
         crate::context::BlockContext {
             height: aevor_core::primitives::BlockHeight(height),
             timestamp: aevor_core::consensus::ConsensusTimestamp {
@@ -1973,15 +1683,6 @@ mod tests {
         assert_eq!(out.return_value, 2_000, "50,000 - 48,000 = 2,000 blocks remaining");
     }
 
-    #[test]
-    fn current_height_via_plain_execute_fails_closed() {
-        let result = run(&[CurrentHeight], 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 6, .. })),
-            "CurrentHeight through plain execute() must fail closed with a clear error"
-        );
-    }
-
     // §17.214/WU-26 — environment accessors.
 
     #[test]
@@ -2021,31 +1722,12 @@ mod tests {
     }
 
     #[test]
-    fn caller_via_plain_execute_fails_closed() {
-        let result = run(&[Caller], 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
-            "Caller through plain execute() must fail closed, not silently push a placeholder"
-        );
-    }
-
-    #[test]
     fn revert_aborts_with_the_callers_own_chosen_code_not_a_vm_internal_one() {
         let result = run(&[Ld(777), Revert], 100_000);
         assert!(
             matches!(result, Err(VmError::Reverted { code: 777 })),
             "Revert must fail with the exact code the contract pushed, not a VM-internal ContractAbort code"
         );
-    }
-
-    #[test]
-    fn revert_works_via_plain_execute_since_it_needs_no_block_or_object_context() {
-        // Unlike Caller/BlockRound/ChainId/TxValue, Revert needs only the
-        // stack -- confirming it is NOT gated behind execute_with_objects,
-        // since a pure-computation contract with no object access should
-        // still be able to fail a condition.
-        let result = run(&[Ld(1), Ld(2), Eq, Revert], 100_000);
-        assert!(matches!(result, Err(VmError::Reverted { code: 0 })), "1 == 2 is false (0); reverting with that code");
     }
 
     #[test]
@@ -2121,12 +1803,6 @@ mod tests {
     }
 
     #[test]
-    fn gas_remaining_works_via_plain_execute_since_it_needs_no_block_or_object_context() {
-        let result = run(&[GasRemaining], 100_000).expect("GasRemaining should succeed via plain execute");
-        assert!(result.return_value < 100_000, "must reflect real consumption of the GasRemaining instruction's own cost, not the full untouched budget");
-    }
-
-    #[test]
     fn entropy_pushes_the_real_seed_as_four_big_endian_words_not_a_constant() {
         let mut seed_bytes = [0u8; 32];
         seed_bytes[0..8].copy_from_slice(&[0x11; 8]);
@@ -2157,15 +1833,6 @@ mod tests {
     }
 
     #[test]
-    fn entropy_via_plain_execute_fails_closed() {
-        let result = run(&[Entropy], 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
-            "Entropy through plain execute() must fail closed, not silently push zeros"
-        );
-    }
-
-    #[test]
     fn self_balance_pushes_the_real_sender_balance_as_two_words_high_then_low() {
         let big_balance = (3u128 << 64) | 500u128; // hi=3, lo=500 -- both nonzero, both distinguishable
         let ctx = crate::context::TransactionContext {
@@ -2188,15 +1855,6 @@ mod tests {
             .execute_with_objects(&[SelfBalance, Pop], &mut gate2, &ctx, &generous_heap(), &block_ctx(1))
             .expect("SelfBalance + pop should succeed");
         assert_eq!(out2.return_value, 3, "high word must emerge after popping the low word");
-    }
-
-    #[test]
-    fn self_balance_via_plain_execute_fails_closed() {
-        let result = run(&[SelfBalance], 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
-            "SelfBalance through plain execute() must fail closed, not silently push zeros"
-        );
     }
 
     #[test]
@@ -2262,15 +1920,6 @@ mod tests {
             .execute_with_objects(&[Ld(999), BlockHashAt, Pop, Pop, Pop], &mut gate, &sender_ctx(0xAA), &generous_heap(), &block_ctx(1))
             .expect("BlockHashAt should succeed even when nothing is recorded");
         assert_eq!(out.return_value, 0, "an unrecorded height must read as zero, the same convention ObjRead already uses for a missing object");
-    }
-
-    #[test]
-    fn block_hash_at_via_plain_execute_fails_closed() {
-        let result = run(&[Ld(1), BlockHashAt], 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 10, .. })),
-            "BlockHashAt through plain execute() must fail closed, not silently push zeros"
-        );
     }
 
     #[test]
@@ -3098,11 +2747,27 @@ mod tests {
     }
 
     #[test]
-    fn emit_records_the_real_topic_and_data_via_plain_execute() {
+    fn revert_works_without_anything_from_the_chain() {
+        // Unlike Caller/BlockRound/ChainId/TxValue, Revert needs only the
+        // stack -- confirming it is NOT gated behind execute_with_objects,
+        // since a pure-computation contract with no object access should
+        // still be able to fail a condition.
+        let result = run(&[Ld(1), Ld(2), Eq, Revert], 100_000);
+        assert!(matches!(result, Err(VmError::Reverted { code: 0 })), "1 == 2 is false (0); reverting with that code");
+    }
+
+    #[test]
+    fn gas_remaining_works_without_anything_from_the_chain() {
+        let result = run(&[GasRemaining], 100_000).expect("GasRemaining should succeed");
+        assert!(result.return_value < 100_000, "must reflect real consumption of the GasRemaining instruction's own cost, not the full untouched budget");
+    }
+
+    #[test]
+    fn emit_records_the_topic_and_data() {
         // Push topic=7, then data=99, then Emit -- LIFO means Emit pops
         // data (99) first, then topic (7), matching the documented
         // calling convention exactly.
-        let outcome = run(&[Ld(7), Ld(99), Emit], 100_000).expect("Emit should succeed via plain execute");
+        let outcome = run(&[Ld(7), Ld(99), Emit], 100_000).expect("Emit should succeed");
         assert_eq!(outcome.events, vec![(7, 99)], "the exact (topic, data) pair pushed must be recorded, in the right order");
     }
 
@@ -3410,28 +3075,6 @@ mod tests {
     }
 
     // --- SECURITY / NEGATIVE ---
-
-    #[test]
-    fn obj_read_via_plain_execute_fails_closed() {
-        // The plain execute() has no object store at all — it must refuse
-        // ObjRead/ObjWrite outright, never silently no-op or panic.
-        let mut prog = oid_words(1).to_vec();
-        prog.push(ObjRead);
-        let result = run(&prog, 100_000);
-        assert!(
-            matches!(result, Err(VmError::ContractAbort { code: 5, .. })),
-            "ObjRead through plain execute() must fail closed with a clear error"
-        );
-    }
-
-    #[test]
-    fn obj_write_via_plain_execute_fails_closed() {
-        let mut prog = vec![Ld(1)];
-        prog.extend(oid_words(2));
-        prog.push(ObjWrite);
-        let result = run(&prog, 100_000);
-        assert!(matches!(result, Err(VmError::ContractAbort { code: 5, .. })));
-    }
 
     #[test]
     fn an_undeclared_object_read_propagates_as_a_real_error_not_zero() {

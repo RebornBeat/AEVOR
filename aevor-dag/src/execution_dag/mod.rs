@@ -53,8 +53,11 @@
 //! - **edges are included**, each under a distinct domain tag from nodes;
 //! - **addition does not cancel**, so a duplicate node changes the commitment
 //!   (XOR restored the previous value);
-//! - **elements are hashed before combining**, so forging a colliding set means
-//!   breaking BLAKE3 rather than solving a linear equation.
+//! - **elements are hashed before combining**, so a colliding set cannot simply be
+//!   solved for. It is still easier to find than a BLAKE3 collision: a 256-bit sum
+//!   falls to the generalized birthday attack. The transactions of a lane are
+//!   therefore committed to separately; this value alone must not be relied on
+//!   (R-79).
 //!
 //! Measured on this machine at 100k nodes + 100k edges, the additive scheme is
 //! roughly **25% faster than sort-then-hash** (≈23.6 ms vs ≈30.8 ms) in addition
@@ -151,15 +154,9 @@ impl ExecutionDag {
 
     /// Commit to the **entire execution flow** — nodes *and* causal structure.
     ///
-    /// The encoding is canonical: nodes and edges are each sorted before
-    /// hashing, so two nodes that recorded the same execution in a different
-    /// arrival order commit to the same value (determinism), while any
-    /// difference in *which* transactions executed or *how* they causally
-    /// depended produces a different value.
-    ///
-    /// Counts are included before each section so that the node list and the
-    /// edge list cannot be confused for one another by a length-extension-style
-    /// rearrangement.
+    /// A sum of hashes, so two that recorded the same execution in a different
+    /// order commit to the same value. Nodes and edges are hashed under different
+    /// tags, so neither can be taken for the other.
     #[must_use]
     pub fn commitment(&self) -> Hash256 {
         let mut acc = [0u8; 32];

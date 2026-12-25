@@ -1,5 +1,6 @@
 //! Status query commands.
 use clap::{Args, Subcommand};
+use aevor_client::exec::NodeConnection;
 use aevor_client::trust::Reading;
 use crate::{CliError, CliResult, context::CliContext, output::OutputWriter};
 
@@ -120,6 +121,8 @@ struct TransactionReport {
     succeeded: Option<bool>,
     /// Why it failed, if it did.
     failure: Option<String>,
+    /// Why this node dropped it without running it, if it did.
+    dropped: Option<String>,
     note: std::collections::BTreeMap<String, String>,
     /// Whether its lane's evidence holds, or this is the node's word (`--trust-node`).
     proven: bool,
@@ -231,11 +234,13 @@ impl StatusCommand {
                 let conn = ctx.network.connect()?;
                 let found = ctx.network.ask(&conn, |reader, node| reader.outcome(node, hash))?;
                 let outcome = found.as_ref().map(|found| &found.outcome);
+                let dropped = if outcome.is_none() { conn.why_dropped(hash).ok().flatten() } else { None };
                 output.print(&TransactionReport {
                     hash_hex: hex::encode(hash.0),
                     included_at_height: outcome.map(|o| o.height),
                     succeeded: outcome.map(|o| o.succeeded),
                     failure: outcome.and_then(|o| o.failure).map(|reason| reason.to_string()),
+                    dropped,
                     note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
                     proven: found.is_some() && ctx.network.reading != Reading::Fast,
                     checkpoint: found.as_ref().is_some_and(|found| found.checkpoint),

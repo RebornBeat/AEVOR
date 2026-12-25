@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,7 +10,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aevor_core::primitives::Address;
 
-use crate::cooldown::CooldownTracker;
 use crate::faucet::{Faucet, FaucetAccount};
 use crate::{FaucetError, FaucetResult, POW_CHALLENGE_EXPIRY_SECONDS};
 
@@ -60,26 +60,57 @@ fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Who got tokens when: what must outlive a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Grants {
+    /// By address (hex): when.
+    recipients: HashMap<String, u64>,
+    /// Since when, and how many.
+    clients: HashMap<IpAddr, (u64, u32)>,
+    served: u64,
+}
+
 /// Challenges and cooldowns.
 pub struct RequestHandler {
     difficulty: u32,
     cooldown_seconds: u64,
     challenges: HashMap<[u8; 32], u64>,
-    recipients: CooldownTracker,
-    clients: HashMap<IpAddr, (u64, u32)>,
-    served: u64,
+    grants: Grants,
+    /// Where the grants are kept. `None`: in memory only.
+    file: Option<PathBuf>,
 }
 
 impl RequestHandler {
+    /// Limits that a restart lifts, for tests.
     pub fn new(difficulty: u32, cooldown_seconds: u64) -> Self {
-        Self {
-            difficulty,
-            cooldown_seconds,
-            challenges: HashMap::new(),
-            recipients: CooldownTracker::new(cooldown_seconds),
-            clients: HashMap::new(),
-            served: 0,
-        }
+        Self { difficulty, cooldown_seconds, challenges: HashMap::new(), grants: Grants::default(), file: None }
+    }
+
+    /// Limits kept in `file`, continuing with what it holds.
+    ///
+    /// # Errors
+    /// The file exists but cannot be read. Starting without it would lift the limits.
+    pub fn open(difficulty: u32, cooldown_seconds: u64, file: PathBuf) -> FaucetResult<Self> {
+        let fail = |e: String| FaucetError::Configuration { reason: format!("cannot read '{}': {e}", file.display()) };
+        let grants = match std::fs::read(&file) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|e| fail(e.to_string()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Grants::default(),
+            Err(e) => return Err(fail(e.to_string())),
+        };
+        Ok(Self { grants, file: Some(file), ..Self::new(difficulty, cooldown_seconds) })
+    }
+
+    /// Replaced in one step, so a crash leaves the old file or the new one.
+    fn save(&self) -> FaucetResult<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        let next = file.with_extension("new");
+        let text = serde_json::to_vec(&self.grants).unwrap_or_default();
+        let written = std::fs::File::create(&next).and_then(|mut f| {
+            f.write_all(&text)?;
+            f.sync_all()?;
+            std::fs::rename(&next, file)
+        });
+        written.map_err(|e| FaucetError::Configuration { reason: format!("cannot write '{}': {e}", file.display()) })
     }
 
     /// Issue a single-use challenge.
@@ -115,8 +146,15 @@ impl RequestHandler {
         if work_bits(&challenge, &recipient.0, nonce) < self.difficulty {
             return refuse("the nonce does not meet the difficulty");
         }
-        self.recipients.check(&recipient, now)?;
-        if let Some((since, count)) = self.clients.get(&client) {
+        if let Some(at) = self.grants.recipients.get(&hex::encode(recipient.0)) {
+            if now < at + self.cooldown_seconds {
+                return Err(FaucetError::AddressInCooldown {
+                    address: hex::encode(recipient.0),
+                    remaining_seconds: at + self.cooldown_seconds - now,
+                });
+            }
+        }
+        if let Some((since, count)) = self.grants.clients.get(&client) {
             if *count >= GRANTS_PER_CLIENT && now < since + self.cooldown_seconds {
                 return Err(FaucetError::AddressInCooldown {
                     address: client.to_string(),
@@ -127,15 +165,31 @@ impl RequestHandler {
         Ok(())
     }
 
-    /// Record a grant that was actually sent.
-    pub fn granted(&mut self, client: IpAddr, recipient: Address, now: u64) {
-        self.recipients.start(recipient, now);
-        let entry = self.clients.entry(client).or_insert((now, 0));
-        if now >= entry.0 + self.cooldown_seconds {
-            *entry = (now, 0);
+    /// Record a grant, then make it with `send`. Recorded first, so that a crash in
+    /// between cannot give twice; taken back if sending fails.
+    ///
+    /// # Errors
+    /// The record cannot be written, or whatever `send` returned.
+    pub fn grant<T>(
+        &mut self,
+        client: IpAddr,
+        recipient: Address,
+        now: u64,
+        send: impl FnOnce() -> FaucetResult<T>,
+    ) -> FaucetResult<T> {
+        let period = self.cooldown_seconds;
+        self.grants.recipients.retain(|_, at| now < *at + period);
+        self.grants.clients.retain(|_, (since, _)| now < *since + period);
+        let before = self.grants.clone();
+        self.grants.recipients.insert(hex::encode(recipient.0), now);
+        self.grants.clients.entry(client).or_insert((now, 0)).1 += 1;
+        self.grants.served += 1;
+        let sent = self.save().and_then(|()| send());
+        if sent.is_err() {
+            self.grants = before;
+            self.save()?;
         }
-        entry.1 += 1;
-        self.served += 1;
+        sent
     }
 }
 
@@ -165,20 +219,26 @@ impl FaucetServer {
         let passphrase = std::env::var("AEVOR_KEYSTORE_PASSPHRASE").map_err(|_| FaucetError::Configuration {
             reason: "set AEVOR_KEYSTORE_PASSPHRASE to open the faucet key".into(),
         })?;
-        let account = FaucetAccount::open(self.faucet.config(), &passphrase)?;
+        let config = self.faucet.config();
+        let account = FaucetAccount::open(config, &passphrase)?;
+        let file = match (&config.state_file, &config.key_file) {
+            (Some(file), _) => file.clone(),
+            (None, key) => key.clone().unwrap_or_else(|| "faucet".into()).with_extension("grants.json"),
+        };
+        let handler = RequestHandler::open(config.pow_difficulty, config.cooldown_seconds, file)?;
         let listener = TcpListener::bind(self.config.listen_addr).map_err(|e| FaucetError::Configuration {
             reason: format!("cannot listen on {}: {e}", self.config.listen_addr),
         })?;
         tracing::info!(address = %hex::encode(account.address().0), "faucet account");
-        self.serve(&listener, account);
+        self.serve(&listener, account, handler);
         Ok(())
     }
 
     /// Serve connections from an already-bound listener.
-    pub fn serve(&self, listener: &TcpListener, account: FaucetAccount) {
+    pub fn serve(&self, listener: &TcpListener, account: FaucetAccount, handler: RequestHandler) {
         let config = self.faucet.config().clone();
         let shared = Arc::new(Mutex::new(Shared {
-            handler: RequestHandler::new(config.pow_difficulty, config.cooldown_seconds),
+            handler,
             account,
         }));
         let active = Arc::new(AtomicUsize::new(0));
@@ -261,7 +321,7 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                     "balance_nano": balance.as_nano().to_string(),
                     "distribution_amount_nano": config.distribution_amount,
                     "cooldown_seconds": config.cooldown_seconds,
-                    "requests_served": s.handler.served,
+                    "requests_served": s.handler.grants.served,
                 })),
                 Err(e) => (502, serde_json::json!({ "error": e.to_string() })),
             }
@@ -274,16 +334,14 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                 None => Err((400, "expected recipient, challenge (64 hex characters each) and pow_nonce".to_string())),
                 Some((recipient, challenge, nonce)) => {
                     // Held across the send, so limits and nonces stay in order.
-                    let mut s = lock();
+                    let Shared { handler, account } = &mut *lock();
                     let now = now_unix();
-                    s.handler
-                        .admit(client, recipient, challenge, nonce, now)
-                        .map_err(|e| (429, e.to_string()))
-                        .and_then(|()| {
-                            let hash = s.account.send(recipient, config.distribution_amount).map_err(|e| (502, e.to_string()))?;
-                            s.handler.granted(client, recipient, now);
-                            Ok(hex::encode(hash.0))
-                        })
+                    handler.admit(client, recipient, challenge, nonce, now).map_err(|e| (429, e.to_string())).and_then(|()| {
+                        handler
+                            .grant(client, recipient, now, || account.send(recipient, config.distribution_amount))
+                            .map(|hash| hex::encode(hash.0))
+                            .map_err(|e| (502, e.to_string()))
+                    })
                 }
             };
             let (status, response) = match result {
@@ -346,7 +404,7 @@ mod tests {
     use crate::faucet::{Faucet, FaucetConfig};
 
     fn test_faucet() -> Faucet {
-        Faucet::new(FaucetConfig { network: "testnet".into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None }).unwrap()
+        Faucet::new(FaucetConfig { network: "testnet".into(), node_endpoint: "http://localhost:8080".into(), node_fingerprint: None, distribution_amount: 1_000_000_000, cooldown_seconds: 3600, pow_difficulty: 4, key_file: None, state_file: None }).unwrap()
     }
 
     fn http_config() -> HttpConfig {
@@ -382,8 +440,30 @@ mod tests {
         let challenge = h.challenge(now).unwrap();
         let nonce = solve(&challenge, &recipient.0, 8);
         h.admit(ip, recipient, challenge, nonce, now)?;
-        h.granted(ip, recipient, now);
-        Ok(())
+        h.grant(ip, recipient, now, || Ok(()))
+    }
+
+    #[test]
+    fn a_restart_lifts_no_limit() {
+        let file = std::env::temp_dir().join(format!("aevor-faucet-{}.grants.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let open = || RequestHandler::open(8, 100, file.clone());
+        let mut h = open().unwrap();
+        attempt(&mut h, client(1), 1, 0).unwrap();
+        // One that could not be sent does not count.
+        let failed = h.grant(client(9), Address([9; 32]), 0, || {
+            Err::<(), _>(FaucetError::Node { reason: "unreachable".into() })
+        });
+        assert!(failed.is_err());
+        let mut h = open().unwrap();
+        assert_eq!((h.grants.served, h.grants.recipients.len(), h.grants.clients.len()), (1, 1, 1));
+        assert!(attempt(&mut h, client(2), 1, 50).is_err(), "the same recipient after a restart");
+        attempt(&mut h, client(9), 9, 60).unwrap();
+        // What has run out is dropped.
+        attempt(&mut h, client(3), 3, 500).unwrap();
+        assert_eq!((h.grants.served, h.grants.recipients.len(), h.grants.clients.len()), (3, 1, 1));
+        std::fs::write(&file, "damaged").unwrap();
+        assert!(open().is_err(), "a damaged file is not taken for an empty one");
     }
 
     #[test]

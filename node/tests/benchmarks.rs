@@ -306,7 +306,7 @@ fn bench_bls_finality_scaling() {
         let agg_ms = t_agg.elapsed().as_secs_f64() * 1000.0;
 
         // Committee precomputes its aggregate pubkey ONCE (O(N), once per membership change).
-        let pubkeys: Vec<_> = keys.iter().map(BlsKeyPair::public_key).collect();
+        let pubkeys: Vec<_> = keys.iter().map(BlsKeyPair::owned_key).collect();
         let t_pre = Instant::now();
         let committee_key = aggregate_public_keys(&pubkeys).unwrap();
         let pre_ms = t_pre.elapsed().as_secs_f64() * 1000.0;

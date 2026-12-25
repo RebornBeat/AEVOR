@@ -169,6 +169,7 @@ pub struct NodeEngine {
     was_genuinely_fresh_at_open: bool,
     gas_limit_per_tx: GasAmount,
     mempool: waiting::WaitingList,
+    dropped: waiting::Dropped,
     /// The subnet this node participates in — governs fees, admission, and the
     /// enforced privacy baseline.
     subnet: crate::subnet::SubnetPolicy,
@@ -1600,6 +1601,7 @@ impl NodeEngine {
             was_genuinely_fresh_at_open: fresh,
             gas_limit_per_tx: GasAmount(1_000_000),
             mempool: waiting::WaitingList::new(MAX_MEMPOOL_TRANSACTIONS),
+            dropped: waiting::Dropped::default(),
             subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
             // Not persisted (see the field's own doc) — a fresh open always
@@ -2180,25 +2182,6 @@ impl NodeEngine {
     #[must_use]
     pub fn unbonding_period_blocks(&self) -> u64 {
         self.chain.unbonding_period_blocks
-    }
-
-    /// Check `nonce` against the last one accepted from `addr` on the
-    /// direct-RPC staking path, and record it if valid (§17.160). `nonce`
-    /// must be strictly greater than whatever was last accepted for this
-    /// address — the first request ever seen from a given address is always
-    /// accepted. Returns `false` (and does NOT record) for a nonce that is
-    /// equal to or lower than the last one, which is what makes a captured
-    /// `SignedStakeRequest` genuinely non-replayable, closing the gap that
-    /// field's own doc comment previously stated honestly as open.
-    pub(crate) fn check_and_record_stake_nonce(&mut self, addr: Address, nonce: u64) -> bool {
-        match self.chain.stake_request_nonces.get(&addr) {
-            Some(&last) if nonce <= last => false,
-            _ => {
-                self.chain.stake_request_nonces.insert(addr, nonce);
-                self.keep();
-                true
-            }
-        }
     }
 
     /// Configure the event bus this node publishes real state-transition
@@ -3279,13 +3262,19 @@ impl NodeEngine {
             let sender = tx.sender();
             let nonce = tx.transaction.nonce.0;
             let last = admitted.nonces.get(&sender).or_else(|| self.ledger.tx_nonces.get(&sender));
-            if (check_nonces && last.is_some_and(|last| nonce <= *last)) || self.refusal(&tx).is_some() {
+            if check_nonces && last.is_some_and(|last| nonce <= *last) {
+                self.dropped.note(tx.hash(), "another transaction used its nonce");
+                continue;
+            }
+            if let Some(reason) = self.refusal(&tx) {
+                self.dropped.note(tx.hash(), reason);
                 continue;
             }
             let cost = self.most_it_can_cost(&tx);
             if cost > Amount::ZERO {
                 let Some(left) = self.balance_of(sender).checked_sub(cost) else {
                     admitted.insufficient_funds += 1;
+                    self.dropped.note(tx.hash(), "its sender no longer has the money for its gas");
                     continue;
                 };
                 self.ledger.balances.insert(sender, left);
@@ -3532,9 +3521,22 @@ impl NodeEngine {
             let pubkey = Self::parse_genesis_validator_key(key_str).ok_or_else(|| NodeError::InitializationFailed {
                 subsystem: "genesis".to_string(),
                 reason: format!(
-                    "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\", \"mldsa65:<3904 hex>\", \"hybrid:<3968 hex>\", or bare 64-hex-character Ed25519)"
+                    "genesis validator key '{key_str}' could not be parsed (expected \"ed25519:<64 hex>\" or 64 hex characters)"
                 ),
             })?;
+            // Votes are ed25519 signatures; the quantum-safe ones over checkpoints
+            // are made with a second key (`29` §1.8).
+            let (aevor_core::crypto::SignatureSchemeId::Ed25519, Ok(key)) =
+                (pubkey.scheme, <[u8; 32]>::try_from(pubkey.bytes.as_slice()))
+            else {
+                return Err(NodeError::InitializationFailed {
+                    subsystem: "genesis".to_string(),
+                    reason: format!(
+                        "a validator votes with an ed25519 key; '{}...' is another kind and could never take part",
+                        key_str.chars().take(20).collect::<String>()
+                    ),
+                });
+            };
             let addr = aevor_crypto::agility::derive_address(&pubkey);
             self.fund(addr, min_stake);
             self.register_validator(addr, min_stake)?;
@@ -3545,11 +3547,7 @@ impl NodeEngine {
                 reason: format!("unknown TEE platform in genesis validator '{key_str}'"),
             })?;
             self.chain.validator_platforms.insert(addr, platform);
-            if let (aevor_core::crypto::SignatureSchemeId::Ed25519, Ok(key)) =
-                (pubkey.scheme, <[u8; 32]>::try_from(pubkey.bytes.as_slice()))
-            {
-                self.offer(addr, signed::Offer { key, platform, endpoint: String::new() });
-            }
+            self.offer(addr, signed::Offer { key, platform, endpoint: String::new() });
             self.keep();
         }
         self.chain.max_validators = consensus.max_validators;
@@ -3562,22 +3560,6 @@ impl NodeEngine {
         self.set_unbonding_period_blocks(epochs.saturating_mul(self.chain.blocks_per_epoch));
         let seats = self.seats_for(self.chain.offers.values().map(|offer| offer.key).collect::<Vec<_>>());
         self.begin_with(seats)?;
-        // ep5.8: genesis validation AFTER registration — a permitted-
-        // platform set that no registered validator can satisfy means
-        // the network cannot produce blocks for that platform. Fail
-        // loudly at genesis, not silently during operation.
-        for platform in &self.chain.permitted_platforms {
-            if !self.platform_has_sufficient_verifiers(*platform) {
-                return Err(NodeError::InitializationFailed {
-                    subsystem: "genesis".to_string(),
-                    reason: format!(
-                        "permitted platform {} has fewer than {} registered validators, which it needs to check each other",
-                        platform.name(),
-                        self.chain.min_per_platform
-                    ),
-                });
-            }
-        }
         let rules = bincode::serialize(&(
             consensus.min_validator_stake,
             consensus.max_validators as u64,
@@ -3741,7 +3723,20 @@ impl NodeEngine {
             return false;
         }
         let price = self.offered_price(&tx);
-        self.mempool.offer(tx, price, cost)
+        match self.mempool.offer(tx, price, cost) {
+            waiting::Offered::Refused => return false,
+            waiting::Offered::Taken => {}
+            waiting::Offered::Replaced(other) => self.dropped.note(other, "its sender replaced it by one that pays more"),
+            waiting::Offered::PushedOut(other) => self.dropped.note(other, "the waiting list was full and others paid more"),
+        }
+        true
+    }
+
+    /// Why this node dropped a transaction it had accepted, if it did. It may be sent
+    /// again, and may still run if another node has it.
+    #[must_use]
+    pub fn why_dropped(&self, hash: &Hash256) -> Option<&'static str> {
+        self.dropped.reason(hash).filter(|_| self.transaction_outcome(*hash).is_none())
     }
 
     /// What the sender of `tx` would pay per gas at most. Without a highest price,
@@ -3760,6 +3755,8 @@ impl NodeEngine {
         if !used && tx.transaction.chain_id == self.chain_id {
             let (price, cost) = (self.offered_price(&tx), self.most_it_can_cost(&tx).0);
             self.mempool.put(tx, price, cost);
+        } else {
+            self.dropped.note(tx.hash(), "another transaction used its nonce");
         }
     }
 
@@ -6355,7 +6352,7 @@ impl NodeEngine {
         }
         let (bls_verified, aggregate_signature) = match aggregator.aggregate() {
             Ok(agg) => {
-                let pubkeys: Vec<_> = committee.iter().map(|m| m.bls.public_key()).collect();
+                let pubkeys: Vec<_> = committee.iter().map(|m| m.bls.owned_key()).collect();
                 let verified = aggregate_public_keys(&pubkeys)
                     .is_ok_and(|key| agg.verify_with_aggregate_key(&msg, &key));
                 (verified, agg.aggregate)
@@ -8001,8 +7998,7 @@ mod slashing_transaction_tests {
         // to construct a mismatched signature: it would just produce a
         // different, still-valid transaction. The genuine way to break
         // verification is to sign correctly, then tamper with `sender`
-        // afterward, exactly as the direct-RPC tests already do for
-        // SignedStakeRequest.
+        // afterward.
         let mut forged = slash_tx(&reporter, &genuine_equivocation_evidence(offender), 0);
         forged.transaction.sender = Address::from_bytes([0xFFu8; 32]);
         let result = node.produce_attested_batch(vec![forged]);
@@ -8344,34 +8340,21 @@ mod genesis_tests {
     }
 
     #[test]
-    fn a_pure_post_quantum_genesis_validator_is_registered_with_its_real_derived_address() {
-        use aevor_crypto::agility::Signer;
-        let owner = Address::from_bytes([1u8; 32]);
-        let (kp, key_str) = pq_validator_key_hex();
-        let genesis = GenesisConfig { genesis_validators: vec![key_str], ..Default::default() };
-        let consensus = ConsensusConfig { min_validator_stake: 1_000_000_000, ..Default::default() };
-        let node = NodeEngine::open_from_genesis(
-            genesis_dir("pq-validator"), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus,
-        )
-        .unwrap();
-        let expected_addr = aevor_crypto::agility::derive_address(&kp.public_key_multi());
-        assert_eq!(node.stake_of(expected_addr), Amount::from_nano(1_000_000_000));
-        assert!(kp.scheme().is_post_quantum(), "sanity check: this really is a post-quantum scheme");
-    }
-
-    #[test]
-    fn a_hybrid_genesis_validator_is_registered_with_its_real_derived_address() {
-        use aevor_crypto::agility::Signer;
-        let owner = Address::from_bytes([1u8; 32]);
-        let (kp, key_str) = hybrid_validator_key_hex();
-        let genesis = GenesisConfig { genesis_validators: vec![key_str], ..Default::default() };
-        let consensus = ConsensusConfig { min_validator_stake: 1_000_000_000, ..Default::default() };
-        let node = NodeEngine::open_from_genesis(
-            genesis_dir("hybrid-validator"), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus,
-        )
-        .unwrap();
-        let expected_addr = aevor_crypto::agility::derive_address(&kp.public_key_multi());
-        assert_eq!(node.stake_of(expected_addr), Amount::from_nano(1_000_000_000));
+    fn a_genesis_validator_that_could_never_vote_is_refused() {
+        for key in [pq_validator_key_hex().1, hybrid_validator_key_hex().1] {
+            let genesis = GenesisConfig { genesis_validators: vec![validator_key_hex(61), key], ..Default::default() };
+            let error = NodeEngine::open_from_genesis(
+                genesis_dir("pq-validator"),
+                Address::from_bytes([1u8; 32]),
+                PrivacyLevel::Public,
+                SecurityLevel::Minimal,
+                &genesis,
+                &ConsensusConfig::default(),
+            )
+            .err()
+            .map(|e| e.to_string());
+            assert!(error.is_some_and(|e| e.contains("ed25519")));
+        }
     }
 
     #[test]
@@ -8389,31 +8372,6 @@ mod genesis_tests {
         let kp = aevor_crypto::signatures::Ed25519KeyPair::from_seed([60u8; 32]);
         let expected_addr = aevor_crypto::agility::derive_address(&kp.public_key_multi());
         assert_eq!(node.stake_of(expected_addr), Amount::from_nano(1_000_000_000));
-    }
-
-    #[test]
-    fn a_mixed_genesis_validator_set_registers_every_scheme_correctly() {
-        // The full taxonomy in one genesis: classical, pure post-quantum,
-        // and hybrid, all in the same validator list.
-        use aevor_crypto::agility::Signer;
-        let owner = Address::from_bytes([1u8; 32]);
-        let ed_kp = aevor_crypto::signatures::Ed25519KeyPair::from_seed([61u8; 32]);
-        let ed_key = hex::encode(ed_kp.public_key_multi().bytes);
-        let (pq_kp, pq_key) = pq_validator_key_hex();
-        let (hybrid_kp, hybrid_key) = hybrid_validator_key_hex();
-        let genesis = GenesisConfig {
-            genesis_validators: vec![ed_key, pq_key, hybrid_key],
-            ..Default::default()
-        };
-        let consensus = ConsensusConfig { min_validator_stake: 1_000_000_000, ..Default::default() };
-        let node = NodeEngine::open_from_genesis(
-            genesis_dir("mixed-scheme"), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus,
-        )
-        .unwrap();
-        assert_eq!(node.total_staked(), Amount::from_nano(1_000_000_000 * 3));
-        assert_eq!(node.stake_of(aevor_crypto::agility::derive_address(&ed_kp.public_key_multi())), Amount::from_nano(1_000_000_000));
-        assert_eq!(node.stake_of(aevor_crypto::agility::derive_address(&pq_kp.public_key_multi())), Amount::from_nano(1_000_000_000));
-        assert_eq!(node.stake_of(aevor_crypto::agility::derive_address(&hybrid_kp.public_key_multi())), Amount::from_nano(1_000_000_000));
     }
 
     // --- SECURITY / NEGATIVE ---
@@ -8843,6 +8801,8 @@ mod transaction_nonce_tracking_tests {
         assert!(node.submit(paying(base, 0)));
         assert!(!node.submit(paying(base, 1)), "no more than the first");
         assert!(node.submit(paying(base + 1, 2)));
+        assert_eq!(node.why_dropped(&paying(base, 0).hash()), Some("its sender replaced it by one that pays more"));
+        assert_eq!(node.why_dropped(&paying(base + 1, 2).hash()), None);
         assert_eq!(node.pending_count(), 1);
         assert_eq!(node.drain_mempool()[0].transaction.payload, [2]);
     }

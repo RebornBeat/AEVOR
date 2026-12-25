@@ -217,8 +217,9 @@ impl SubnetPolicy {
     /// `permitted_participants` are parsed as 32-byte hex addresses.
     ///
     /// # Errors
-    /// Returns an error string if `enforced_privacy_level` is not a known level
-    /// name (`public` / `protected` / `private`).
+    /// `enforced_privacy_level` is not a known level name (`public` / `protected` /
+    /// `private`), a participant is not an address, or `fee_policy` asks for fees of
+    /// its own, which a subnet cannot have yet.
     pub fn from_deployment_config(cfg: &SubnetDeploymentConfig) -> Result<Self, String> {
         let min_privacy_level = match cfg.enforced_privacy_level.as_deref() {
             None | Some("public" | "Public") => PrivacyLevel::Public,
@@ -226,6 +227,9 @@ impl SubnetPolicy {
             Some("private" | "Private") => PrivacyLevel::Private,
             Some(other) => return Err(format!("unknown enforced privacy level: {other}")),
         };
+        if let Some(policy) = &cfg.fee_policy {
+            return Err(format!("a subnet has the common fees or none; '{policy}' is not supported"));
+        }
         let fee = if cfg.fees_enabled {
             FeeConfig::default()
         } else {
@@ -234,8 +238,8 @@ impl SubnetPolicy {
         let permitted = cfg
             .permitted_participants
             .iter()
-            .filter_map(|s| parse_hex_address(s))
-            .collect();
+            .map(|s| parse_hex_address(s).ok_or_else(|| format!("not an address among the permitted participants: '{s}'")))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             fee,
             min_privacy_level,
@@ -390,5 +394,12 @@ mod tests {
             enforced_privacy_level: Some("ultra".into()),
         };
         assert!(SubnetPolicy::from_deployment_config(&cfg).is_err());
+        let good = SubnetDeploymentConfig { enforced_privacy_level: None, ..cfg };
+        assert!(SubnetPolicy::from_deployment_config(&good).is_ok());
+        // Nothing the operator wrote is dropped without a word.
+        let mistyped = SubnetDeploymentConfig { permitted_participants: vec!["0x11".into()], ..good.clone() };
+        assert!(SubnetPolicy::from_deployment_config(&mistyped).is_err());
+        let own_fees = SubnetDeploymentConfig { fee_policy: Some("fixed".into()), ..good };
+        assert!(SubnetPolicy::from_deployment_config(&own_fees).is_err());
     }
 }

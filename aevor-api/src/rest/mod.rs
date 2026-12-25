@@ -147,6 +147,9 @@ pub struct TransactionStatusReply {
     /// Why it failed, if it did.
     #[serde(default)]
     pub failure: Option<String>,
+    /// Why the node dropped it without running it, if it did.
+    #[serde(default)]
+    pub dropped: Option<String>,
     /// The sender's note, by name. Values that are not text are in hex.
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
@@ -158,12 +161,13 @@ pub struct TransactionStatusReply {
     pub checkpoint: bool,
 }
 
-fn status_reply(found: Option<&ProvenOutcome>, checked: bool) -> TransactionStatusReply {
+fn status_reply(found: Option<&ProvenOutcome>, dropped: Option<String>, checked: bool) -> TransactionStatusReply {
     let outcome = found.map(|found| &found.outcome);
     TransactionStatusReply {
         included_at_height: outcome.map(|o| o.height),
         succeeded: outcome.map(|o| o.succeeded),
         failure: outcome.and_then(|o| o.failure).map(|reason| reason.to_string()),
+        dropped,
         note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
         proven: checked && found.is_some(),
         checkpoint: found.is_some_and(|found| found.checkpoint),
@@ -349,6 +353,14 @@ impl<C: NodeConnection> RestBridge<C> {
         self.ask(|reader, node| reader.outcome(node, hash))
     }
 
+    /// Why the node dropped a transaction it had accepted, if it did.
+    ///
+    /// # Errors
+    /// The node cannot be reached.
+    pub fn why_dropped(&self, hash: Hash256) -> ClientResult<Option<String>> {
+        self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner).why_dropped(hash)
+    }
+
     /// What the block at `height` contains, and whether a checkpoint covers it.
     ///
     /// # Errors
@@ -449,12 +461,19 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking block query task panicked: {e}") })?
     }
 
-    /// Async wrapper around [`Self::outcome`].
+    /// What became of a transaction; if nothing yet, why the node dropped it, if it
+    /// did.
     ///
     /// # Errors
     /// As [`Self::outcome`].
-    pub async fn outcome_async(self: std::sync::Arc<Self>, hash: Hash256) -> ClientResult<Option<ProvenOutcome>> {
-        tokio::task::spawn_blocking(move || self.outcome(hash))
+    pub async fn outcome_async(
+        self: std::sync::Arc<Self>,
+        hash: Hash256,
+    ) -> ClientResult<(Option<ProvenOutcome>, Option<String>)> {
+        tokio::task::spawn_blocking(move || match self.outcome(hash)? {
+            None => Ok((None, self.why_dropped(hash)?)),
+            found => Ok((found, None)),
+        })
             .await
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction query task panicked: {e}") })?
     }
@@ -979,7 +998,7 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
     let hash = Hash256(bytes);
     let checked = bridge.reader.is_checked();
     match bridge.outcome_async(hash).await {
-        Ok(outcome) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref(), checked), success: true })).into_response(),
+        Ok((outcome, dropped)) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref(), dropped, checked), success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1004,7 +1023,7 @@ async fn handle_transaction_events<C: NodeConnection + Send + Sync + 'static>(
     let hash = Hash256(bytes);
     let checked = bridge.reader.is_checked();
     match bridge.outcome_async(hash).await {
-        Ok(found) => {
+        Ok((found, _)) => {
             let proven = checked && found.is_some();
             let events = found.map(|found| found.events).filter(|events| !events.is_empty());
             let data = TransactionEventsReply { events, proven };
@@ -1900,13 +1919,12 @@ mod tests {
 
         // ===== §6.4q1 (WU-04): the REST bridge to the node's wire protocol =====
 
-    use aevor_core::consensus::SecurityLevel;
     use aevor_core::crypto::{MultiPublicKey, MultiSignature, SignatureSchemeId};
     use aevor_core::primitives::{
         Address, Amount, ChainId, GasAmount, GasPrice, Hash256, Nonce, ObjectId as ObjectIdT,
     };
     use aevor_core::privacy::PrivacyLevel;
-    use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+    use aevor_core::storage::MerkleProof;
     use aevor_core::transaction::{Transaction, TransactionType};
     use aevor_client::exec::SubmitResponse;
 

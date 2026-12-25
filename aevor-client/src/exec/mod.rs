@@ -62,6 +62,16 @@ pub trait NodeConnection {
     /// Returns a client error if the underlying transport fails.
     fn transaction_status(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<aevor_core::transaction::TransactionOutcome>>;
 
+    /// Why the node dropped a transaction it had accepted; `None` if it did not. This
+    /// is the word of that node: no chain records what never ran.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn why_dropped(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<String>> {
+        let _ = hash;
+        Ok(None)
+    }
+
     /// What a block contains, or `None` if the node does not have it.
     ///
     /// # Errors
@@ -316,13 +326,16 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// longer than `timeout`.
     ///
     /// # Errors
-    /// A transport error.
+    /// A transport error, or the node dropped the transaction.
     pub fn wait_for(&self, hash: TransactionHash, timeout: Duration) -> ClientResult<Option<TransactionOutcome>> {
         let started = Instant::now();
         loop {
             let outcome = self.read(|reader, node| reader.outcome(node, hash))?.map(|found| found.outcome);
             if outcome.is_some() || started.elapsed() >= timeout {
                 return Ok(outcome);
+            }
+            if let Some(reason) = self.connection.why_dropped(hash)? {
+                return Err(ClientError::TransactionRejected { reason });
             }
             std::thread::sleep(Duration::from_millis(200).min(timeout));
         }

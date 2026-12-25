@@ -1826,6 +1826,31 @@ mod tests {
         assert!(!node.driver.votes.contains_key(&(0, VoteKind::Precommit)));
     }
 
+    /// Taking it as a sign of being behind stops a validator from producing, so
+    /// anyone could stop everyone by naming a validator.
+    #[test]
+    fn a_later_proposal_counts_only_if_its_validator_signed_it() {
+        let (net, mut nodes) = network("later", 2, 1);
+        let other = net.connect();
+        let node = &mut nodes[0];
+        node.driver.tick(&node.engine).unwrap();
+        let (height, base) = (node.driver.journal.height + 1, node.driver.base);
+        for (signer, trusted) in [(9, false), (1, true)] {
+            let value = Value::default();
+            let bytes = proposal_bytes(0, &value_id(height, &base, &value), None);
+            let signature = keys(signer).sign(&bytes).0 .0.to_vec();
+            let proposer = keys(1).public_key_bytes();
+            let message = Message::Proposal(Proposal { height, round: 0, base, value, valid_round: None, proposer, signature });
+            other.broadcast(NetworkMessage::Block(bincode::serialize(&message).unwrap()));
+            for message in node.driver.transport.drain_inbound() {
+                let NetworkMessage::Block(bytes) = message else { continue };
+                let message = bincode::deserialize(&bytes).unwrap();
+                node.driver.handle(message, &node.engine);
+            }
+            assert_eq!((node.driver.behind, node.driver.early.len()), (trusted, usize::from(trusted)));
+        }
+    }
+
     #[test]
     fn a_decision_without_a_quorum_of_signatures_is_refused() {
         let (_net, mut nodes) = network("cert", 4, 4);

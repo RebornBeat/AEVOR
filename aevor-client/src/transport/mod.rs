@@ -19,103 +19,8 @@ use aevor_core::transaction::SignedTransaction;
 use crate::exec::{NodeConnection, SubmitResponse};
 use crate::{ClientError, ClientResult};
 
-/// Which staking operation a [`SignedStakeRequest`] performs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StakeOperationKind {
-    /// Lock funds into stake.
-    Stake,
-    /// Begin unbonding previously-staked funds. The unbonding period itself
-    /// is the *server's* configured policy, not something a client
-    /// requests — a client cannot pick its own unbonding period.
-    Unstake,
-    /// Lock funds into stake AND register as a validator — identical to
-    /// `Stake` except the server also runs its self-promotion check (see
-    /// `NodeEngine::register_validator`'s own doc).
-    RegisterValidator,
-}
-
-/// A signed request to change a stake (§17.150/Subject 4) — proves the
-/// caller genuinely controls the address whose funds are being locked or
-/// unlocked. Without this, a bare `Stake{address, amount}` RPC would let
-/// *anyone* force *another* address's funds into a locked, unbonding-
-/// delayed state — not theft (the funds still belong to that address), but
-/// real griefing (temporary denial of that address's own access to its
-/// funds) — with no proof of ownership required at all.
-///
-/// Reuses the same scheme-agile signature verification transactions already
-/// use (`aevor_crypto::agility::verify_multi`), not a new signing scheme —
-/// the same Ed25519/post-quantum/hybrid taxonomy this build's
-/// sender-derivation work already covers works here unchanged.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SignedStakeRequest {
-    pub sender_public_key: aevor_core::crypto::MultiPublicKey,
-    pub operation: StakeOperationKind,
-    pub amount_nano: u128,
-    /// A caller-chosen nonce. Stated honestly: this is domain separation
-    /// (a stake-intent signature can never be replayed as, or confused
-    /// with, a different signed message in this system), **not yet
-    /// full replay protection** (the server does not currently track
-    /// per-address staking nonces to reject a *repeated* stake request) —
-    /// a real, separate increment; a replayed stake request is a
-    /// lower-severity concern than a replayed payment, since it can only
-    /// move the same, already-owned funds it moved the first time, not
-    /// fabricate new ones.
-    pub nonce: u64,
-    pub signature: aevor_core::crypto::MultiSignature,
-}
-
-impl SignedStakeRequest {
-    /// The exact bytes a real `Signer` should sign to produce a valid
-    /// request — domain-separated by a fixed tag, the operation kind, the
-    /// amount, and the nonce.
-    #[must_use]
-    pub fn signing_bytes(operation: StakeOperationKind, amount_nano: u128, nonce: u64) -> Vec<u8> {
-        let mut b = Vec::with_capacity(32);
-        b.extend_from_slice(b"AEVOR_STAKE_V1");
-        b.push(match operation {
-            StakeOperationKind::Stake => 0,
-            StakeOperationKind::Unstake => 1,
-            StakeOperationKind::RegisterValidator => 2,
-        });
-        b.extend_from_slice(&amount_nano.to_le_bytes());
-        b.extend_from_slice(&nonce.to_le_bytes());
-        b
-    }
-
-    /// Build and sign a real stake request with any real `Signer` — the
-    /// same trait wallets already use to sign transactions.
-    #[must_use]
-    pub fn sign<S: aevor_crypto::agility::Signer>(
-        wallet: &S,
-        operation: StakeOperationKind,
-        amount_nano: u128,
-        nonce: u64,
-    ) -> Self {
-        let message = Self::signing_bytes(operation, amount_nano, nonce);
-        Self {
-            sender_public_key: wallet.public_key_multi(),
-            operation,
-            amount_nano,
-            nonce,
-            signature: wallet.sign_message(&message),
-        }
-    }
-
-    /// Verify this request's signature and derive the real, proven address
-    /// it applies to — `None` if the signature does not verify.
-    #[must_use]
-    pub fn verify_and_derive_address(&self) -> Option<aevor_core::primitives::Address> {
-        let message = Self::signing_bytes(self.operation, self.amount_nano, self.nonce);
-        if !aevor_crypto::agility::verify_multi(&message, &self.signature, &self.sender_public_key).is_valid() {
-            return None;
-        }
-        Some(aevor_crypto::agility::derive_address(&self.sender_public_key))
-    }
-}
-
 /// A validator's signed declaration that it provides a TEE service
-/// capability (`z12`, §17.200) — mirrors [`SignedStakeRequest`]'s pattern
-/// exactly: the provider identity in the resulting `ServiceCapability`
+/// capability (`z12`, §17.200). The provider identity in the resulting `ServiceCapability`
 /// must be cryptographically proven, the same "ownership-proof" principle
 /// every other mutation in this system already requires, not a claimed
 /// field a caller could put anyone's address into.
@@ -127,9 +32,8 @@ pub struct SignedTeeProviderRequest {
     pub max_memory_bytes: usize,
     pub max_concurrent: usize,
     pub price_per_request_nano: u64,
-    /// A caller-chosen nonce — domain separation, matching
-    /// [`SignedStakeRequest::nonce`]'s own honestly-stated scope (not yet
-    /// full replay protection).
+    /// A caller-chosen nonce. Nothing records it and no network is named, so this
+    /// request can be repeated; nodes refuse it. It becomes a transaction (P-18).
     pub nonce: u64,
     pub signature: aevor_core::crypto::MultiSignature,
 }
@@ -335,14 +239,12 @@ pub enum NodeRequest {
     /// own doc for why full multi-validator confirmation against the four
     /// security levels is a separate, currently-blocked question.
     TransactionStatus(aevor_core::primitives::Hash256),
+    /// Why the node dropped a transaction it had accepted, if it did.
+    WhyDropped(aevor_core::primitives::Hash256),
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
     /// `ea3`) — see `NodeEngine::events_for_transaction`'s own doc.
     TransactionEvents(aevor_core::primitives::Hash256),
-    /// A signed staking operation (§17.150) — stake, unstake, or register as
-    /// a validator. See [`SignedStakeRequest`]'s own doc for why this must
-    /// be signed rather than a bare address.
-    Stake(SignedStakeRequest),
     /// A validator's signed declaration that it provides a TEE service
     /// capability (`z12`, §17.200). See [`SignedTeeProviderRequest`]'s own
     /// doc for why this must be signed rather than a claimed address.
@@ -376,10 +278,8 @@ pub enum NodeRequest {
     /// Real, verified slashing evidence submission (§17.156) — the wire
     /// protocol on top of `NodeEngine::submit_verified_slashing_evidence`
     /// (§17.155). Reuses `aevor_consensus::slashing::SlashingEvidence`
-    /// directly as the wire payload — no separate wrapper type needed
-    /// (unlike staking's `SignedStakeRequest`), since the evidence *itself*
-    /// carries the cryptographic proof the server verifies; there's no
-    /// caller-identity signature to add on top the way staking needed.
+    /// directly as the wire payload: the evidence carries its own proof, so whoever
+    /// sends it need not sign.
     SlashReport(aevor_consensus::slashing::SlashingEvidence),
 }
 
@@ -395,11 +295,11 @@ pub enum NodeResponse {
     Balance(aevor_core::primitives::Amount),
     /// What became of a transaction, or `None` if no round has processed it.
     TransactionStatus(Option<aevor_core::transaction::TransactionOutcome>),
+    /// `None`: this node did not drop it.
+    WhyDropped(Option<String>),
     /// A transaction's real emitted events, or `None` if this node has
     /// none on record for it (§17.214/WU-26 `ea3`).
     TransactionEvents(Option<Vec<(u64, u64)>>),
-    /// Result of a staking operation — `true` on success.
-    Stake(bool),
     /// Result of a TEE provider registration — `true` on success (the
     /// signature verified and the capability was registered).
     RegisterTeeProvider(bool),
@@ -741,6 +641,14 @@ impl NodeConnection for TcpNodeConnection {
         }
     }
 
+    fn why_dropped(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<String>> {
+        match self.round_trip(&NodeRequest::WhyDropped(hash))? {
+            NodeResponse::WhyDropped(reason) => Ok(reason),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to why dropped") }),
+        }
+    }
+
     fn events_for_transaction(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {
         match self.round_trip(&NodeRequest::TransactionEvents(hash))? {
             NodeResponse::TransactionEvents(events) => Ok(events),
@@ -773,28 +681,6 @@ impl NodeConnection for TcpNodeConnection {
 }
 
 impl TcpNodeConnection {
-    /// Submit a signed staking operation (§17.150) — stake, unstake, or
-    /// register as a validator. Not a [`NodeConnection`] trait method:
-    /// staking is a validator-management capability, not part of the core
-    /// read/write interface every connection type (including test fakes
-    /// unrelated to staking) would need to implement.
-    ///
-    /// # Errors
-    /// Returns a client error if the underlying transport fails, or if the
-    /// node reports the operation failed (e.g. the signature didn't verify,
-    /// or the resulting stake would be insufficient or over-drawn — see
-    /// `NodeEngine::stake`/`register_validator`/`unstake`'s own docs for
-    /// exactly which conditions fail).
-    pub fn submit_stake(&self, request: &SignedStakeRequest) -> ClientResult<bool> {
-        match self.round_trip(&NodeRequest::Stake(request.clone()))? {
-            NodeResponse::Stake(ok) => Ok(ok),
-            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
-            other => Err(ClientError::InvalidResponse {
-                reason: format!("unexpected {other:?} response to stake"),
-            }),
-        }
-    }
-
     /// Look up a validator's current real state.
     ///
     /// # Errors
@@ -872,123 +758,7 @@ impl TcpNodeConnection {
 
 #[cfg(test)]
 mod tests {
-    // §17.150's own types, tested directly here — previously covered only
-    // indirectly via node::server::tests' real TCP round-trips and
-    // aevor-cli::validator::tests' signing tests, never within this crate's
-    // own module. A real completeness gap, found and closed, not left
-    // implicit.
     use super::*;
-    use aevor_crypto::agility::Signer;
-    use aevor_crypto::signatures::Ed25519KeyPair;
-
-    // --- signing_bytes: domain separation ---
-
-    #[test]
-    fn signing_bytes_differs_by_operation_kind() {
-        let a = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 100, 1);
-        let b = SignedStakeRequest::signing_bytes(StakeOperationKind::Unstake, 100, 1);
-        let c = SignedStakeRequest::signing_bytes(StakeOperationKind::RegisterValidator, 100, 1);
-        assert_ne!(a, b);
-        assert_ne!(a, c);
-        assert_ne!(b, c);
-    }
-
-    #[test]
-    fn signing_bytes_differs_by_amount() {
-        let a = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 100, 1);
-        let b = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 200, 1);
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn signing_bytes_differs_by_nonce() {
-        let a = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 100, 1);
-        let b = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 100, 2);
-        assert_ne!(a, b);
-    }
-
-    // --- CAPABILITY: sign + verify round trip ---
-
-    #[test]
-    fn a_genuinely_signed_request_verifies_and_derives_the_real_signer_address() {
-        let wallet = Ed25519KeyPair::from_seed([50u8; 32]);
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 1_000, 1);
-        let derived = req.verify_and_derive_address().expect("a genuinely signed request must verify");
-        assert_eq!(derived, aevor_crypto::agility::derive_address(&wallet.public_key_multi()));
-    }
-
-    #[test]
-    fn every_field_round_trips_exactly_as_signed() {
-        let wallet = Ed25519KeyPair::from_seed([51u8; 32]);
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::RegisterValidator, 4_242, 7);
-        assert_eq!(req.operation, StakeOperationKind::RegisterValidator);
-        assert_eq!(req.amount_nano, 4_242);
-        assert_eq!(req.nonce, 7);
-    }
-
-    // --- SECURITY / NEGATIVE ---
-
-    #[test]
-    fn a_signature_from_a_different_key_does_not_verify() {
-        let signer = Ed25519KeyPair::from_seed([52u8; 32]);
-        let impostor = Ed25519KeyPair::from_seed([53u8; 32]);
-        let message = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 500, 1);
-        let req = SignedStakeRequest {
-            sender_public_key: signer.public_key_multi(),
-            operation: StakeOperationKind::Stake,
-            amount_nano: 500,
-            nonce: 1,
-            signature: impostor.sign_message(&message), // signed by the WRONG key
-        };
-        assert!(req.verify_and_derive_address().is_none());
-    }
-
-    #[test]
-    fn tampering_with_the_amount_after_signing_invalidates_it() {
-        let wallet = Ed25519KeyPair::from_seed([54u8; 32]);
-        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        req.amount_nano = 999; // tampered after signing
-        assert!(req.verify_and_derive_address().is_none());
-    }
-
-    #[test]
-    fn tampering_with_the_nonce_after_signing_invalidates_it() {
-        let wallet = Ed25519KeyPair::from_seed([55u8; 32]);
-        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        req.nonce = 2; // tampered after signing
-        assert!(req.verify_and_derive_address().is_none());
-    }
-
-    #[test]
-    fn tampering_with_the_operation_after_signing_invalidates_it() {
-        let wallet = Ed25519KeyPair::from_seed([56u8; 32]);
-        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        req.operation = StakeOperationKind::RegisterValidator; // tampered after signing
-        assert!(req.verify_and_derive_address().is_none());
-    }
-
-    #[test]
-    fn two_different_signers_derive_two_different_addresses() {
-        let a = Ed25519KeyPair::from_seed([57u8; 32]);
-        let b = Ed25519KeyPair::from_seed([58u8; 32]);
-        let req_a = SignedStakeRequest::sign(&a, StakeOperationKind::Stake, 100, 1);
-        let req_b = SignedStakeRequest::sign(&b, StakeOperationKind::Stake, 100, 1);
-        assert_ne!(
-            req_a.verify_and_derive_address().unwrap(),
-            req_b.verify_and_derive_address().unwrap()
-        );
-    }
-
-    #[test]
-    fn a_post_quantum_signer_also_signs_and_verifies_correctly() {
-        // Confirms the scheme-agile design genuinely works beyond Ed25519 —
-        // matching this build's established taxonomy (classical/PQ/hybrid),
-        // not assumed from the Ed25519 cases alone.
-        let wallet = aevor_crypto::post_quantum::ml_dsa::MlDsa65KeyPair::generate().unwrap();
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        let derived = req.verify_and_derive_address().expect("a real ML-DSA-65 signature must verify");
-        assert_eq!(derived, aevor_crypto::agility::derive_address(&wallet.public_key_multi()));
-    }
 
     #[test]
     fn https_is_encrypted_or_refused() {

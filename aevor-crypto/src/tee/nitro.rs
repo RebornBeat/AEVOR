@@ -201,15 +201,26 @@ fn sig_structure(protected: &[u8], payload: &[u8]) -> Result<Vec<u8>, NitroError
     Ok(out)
 }
 
-/// Verify a certificate's signature against its issuer's public key.
-fn verify_cert_signed_by(child_der: &[u8], issuer_der: &[u8]) -> Result<(), NitroError> {
-    let (_, issuer) =
-        X509Certificate::from_der(issuer_der).map_err(|e| NitroError::CertChain(format!("issuer parse: {e}")))?;
-    let (_, child) =
-        X509Certificate::from_der(child_der).map_err(|e| NitroError::CertChain(format!("child parse: {e}")))?;
-    child
-        .verify_signature(Some(issuer.public_key()))
-        .map_err(|e| NitroError::CertChain(format!("chain link: {e}")))
+/// Check that `issuer` is allowed to issue certificates, issued this one, and that
+/// both were valid at `at_ms`. That is the time the document itself states, so
+/// everyone who checks it gets the same answer whenever they do.
+///
+/// # Errors
+/// [`NitroError::CertChain`] with the reason.
+pub fn check_issued_by(child_der: &[u8], issuer_der: &[u8], at_ms: u64) -> Result<(), NitroError> {
+    let refused = |why: String| NitroError::CertChain(why);
+    let (_, issuer) = X509Certificate::from_der(issuer_der).map_err(|e| refused(format!("issuer parse: {e}")))?;
+    let (_, child) = X509Certificate::from_der(child_der).map_err(|e| refused(format!("child parse: {e}")))?;
+    let may_sign = issuer.key_usage().ok().flatten().is_none_or(|usage| usage.value.key_cert_sign());
+    if !issuer.is_ca() || !may_sign {
+        return Err(refused("the issuer is not a certificate authority".into()));
+    }
+    let at = i64::try_from(at_ms / 1000).ok().and_then(|s| ASN1Time::from_timestamp(s).ok());
+    let at = at.ok_or_else(|| refused("the document has no valid time".into()))?;
+    if !issuer.validity().is_valid_at(at) || !child.validity().is_valid_at(at) {
+        return Err(refused("a certificate was not valid when the document was made".into()));
+    }
+    child.verify_signature(Some(issuer.public_key())).map_err(|e| refused(format!("chain link: {e}")))
 }
 
 /// Verify the full chain: root → cabundle[0] → … → cabundle[n-1] → leaf, and that
@@ -219,12 +230,12 @@ fn verify_chain(doc: &AttestationDocument, pinned_root_der: &[u8]) -> Result<(),
     // root is the trust anchor; the document must chain to it.
     let mut prev = pinned_root_der;
     for ca in &doc.cabundle {
-        verify_cert_signed_by(ca, prev)?;
+        check_issued_by(ca, prev, doc.timestamp)?;
         prev = ca;
     }
     // Finally the leaf certificate is signed by the last CA in the bundle (or the
     // root itself if the bundle is empty).
-    verify_cert_signed_by(&doc.certificate, prev)?;
+    check_issued_by(&doc.certificate, prev, doc.timestamp)?;
     Ok(())
 }
 
@@ -347,5 +358,39 @@ mod tests {
         assert_eq!(a, b);
         // Starts with a 4-element array header (0x84).
         assert_eq!(a[0], 0x84);
+    }
+
+    fn certificate(ca: bool, from: i32, to: i32, issuer: Option<&(rcgen::Certificate, rcgen::KeyPair)>) -> (rcgen::Certificate, rcgen::KeyPair) {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.not_before = rcgen::date_time_ymd(from, 1, 1);
+        params.not_after = rcgen::date_time_ymd(to, 1, 1);
+        if ca {
+            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        }
+        let made = match issuer {
+            Some((cert, issuer_key)) => params.signed_by(&key, cert, issuer_key),
+            None => params.self_signed(&key),
+        };
+        (made.unwrap(), key)
+    }
+
+    #[test]
+    fn only_authorities_issue_and_only_while_valid() {
+        let root = certificate(true, 2020, 2050, None);
+        let middle = certificate(true, 2024, 2030, Some(&root));
+        let leaf = certificate(false, 2025, 2027, Some(&middle));
+        let forged = certificate(false, 2025, 2027, Some(&leaf));
+        let in_year = |year: u64| (year - 1970) * 31_557_600_000 + 86_400_000 * 40;
+        let check = |child: &(rcgen::Certificate, _), issuer: &(rcgen::Certificate, _), year| {
+            check_issued_by(child.0.der(), issuer.0.der(), in_year(year))
+        };
+        check(&middle, &root, 2026).unwrap();
+        check(&leaf, &middle, 2026).unwrap();
+        assert!(check(&forged, &leaf, 2026).is_err(), "an ordinary certificate cannot issue others");
+        assert!(check(&leaf, &root, 2026).is_err(), "issued by another");
+        assert!(check(&leaf, &middle, 2024).is_err(), "not yet valid");
+        assert!(check(&leaf, &middle, 2028).is_err(), "expired");
+        assert!(check_issued_by(leaf.0.der(), middle.0.der(), u64::MAX).is_err());
     }
 }

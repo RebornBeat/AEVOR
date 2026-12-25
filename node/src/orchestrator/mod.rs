@@ -782,6 +782,66 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_the_state_leaves_keys_and_other_files_in_place() {
+        let dir = unique_config("devnet", "aside").data_dir;
+        let consensus = dir.join(CONSENSUS_DIR);
+        std::fs::create_dir_all(&consensus).unwrap();
+        std::fs::write(consensus.join(crate::network::RESYNC_MARKER), "why").unwrap();
+        let stay = ["tls-key.der", "tls-cert.der", "operator.key", "node.toml"];
+        for name in stay.iter().chain(&["state.log", "state.log.1"]) {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        set_aside_excluded_state(&dir).unwrap();
+        for name in stay {
+            assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), name);
+        }
+        assert!(!dir.join("state.log").exists() && !dir.join("state.log.1").exists());
+        // Moved, not deleted; and done once.
+        let aside = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        let aside: Vec<_> = aside.filter(|p| p.join("state.log.1").exists()).collect();
+        assert_eq!(aside.len(), 1);
+        assert!(!consensus.join(crate::network::RESYNC_MARKER).exists());
+    }
+
+    #[test]
+    fn a_node_whose_lists_differ_from_the_known_genesis_does_not_start() {
+        let start = |tag: &str, amount: u64, known: Option<String>| {
+            let mut cfg = unique_config("devnet", tag);
+            cfg.genesis_allocations = vec![aevor_config::network::GenesisAllocation {
+                address: hex::encode([5; 32]),
+                amount_nano: amount,
+            }];
+            cfg.genesis_hash = known;
+            NodeOrchestrator::new(cfg).unwrap().start()
+        };
+        let genesis = |handle: &NodeHandle| hex::encode(handle.engine().unwrap().read().unwrap().genesis_hash().0);
+        let first = start("genesis-1", 1_000, None).unwrap();
+        let known = genesis(&first);
+        let same = start("genesis-2", 1_000, Some(known.to_uppercase())).unwrap();
+        assert_eq!(genesis(&same), known);
+        let error = start("genesis-3", 1_001, Some(known)).err().map(|e| e.to_string());
+        assert!(error.is_some_and(|e| e.contains("another network")));
+    }
+
+    #[test]
+    fn a_permitted_platform_needs_enough_validators_to_check_each_other() {
+        let key = |seed: u8| {
+            let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed([seed; 32]);
+            hex::encode(key.public_key_bytes())
+        };
+        let start = |tag: &str, platforms: [&str; 3]| {
+            let mut cfg = unique_config("devnet", tag);
+            cfg.genesis_validators = platforms.iter().zip(70..).map(|(p, seed)| format!("{}@{p}", key(seed))).collect();
+            cfg.tee.permitted_platforms = vec!["simulation".into(), "amd-sev".into()];
+            NodeOrchestrator::new(cfg).unwrap().start()
+        };
+        let error = start("alone", ["simulation", "simulation", "amd-sev"]).err().map(|e| e.to_string());
+        assert!(error.is_some_and(|e| e.contains("check each other")));
+        // One that nobody has yet is no obstacle.
+        start("none", ["simulation"; 3]).unwrap();
+    }
+
+    #[test]
     fn start_produces_a_handle_with_a_real_usable_engine() {
         let handle = NodeOrchestrator::new(unique_config("devnet", "engine")).unwrap().start().unwrap();
         let engine_arc = handle.engine().expect("a genuine start() must report a real engine");

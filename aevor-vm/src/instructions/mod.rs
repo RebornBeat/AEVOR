@@ -43,10 +43,8 @@ pub enum Instruction {
     Or,
     /// Bitwise XOR of the top two stack values.
     Xor,
-    /// Shift (TOS-1) left by TOS bits (masked to 0..63 — a shift amount
-    /// of 64+ is defined as producing 0, matching Rust's own
-    /// `wrapping_shl` semantics, not a panic or platform-dependent
-    /// result).
+    /// Shift (TOS-1) left by TOS bits. Only the lowest 6 bits of the amount count:
+    /// 64 shifts by nothing, 65 by one.
     Shl,
     /// Shift (TOS-1) right by TOS bits (unsigned/logical shift — zeros
     /// fill from the top, no sign extension, since every value on this

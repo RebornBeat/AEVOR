@@ -1,8 +1,7 @@
-//! # AEVOR Faucet: Decentralized Resource Distribution
+//! # AEVOR Faucet
 //!
-//! `aevor-faucet` provides decentralized testnet and devnet token distribution
-//! through validator-coordinated rate limiting, without identity verification
-//! systems that would compromise privacy or create centralized dependencies.
+//! Hands out test tokens on testnet and devnet from an account of its own, without
+//! asking anyone who they are.
 //!
 //! ## How a request works
 //!
@@ -15,8 +14,8 @@
 //! ## Limits
 //!
 //! One grant per recipient and [`http::GRANTS_PER_CLIENT`] per client address
-//! in each cooldown period. They are held in memory by this faucet process:
-//! restarting it resets them, and separate faucets do not share them.
+//! in each cooldown period. They are kept in a file, so restarting lifts none.
+//! Separate faucets do not share them.
 //!
 //! ## No Identity Verification
 //!

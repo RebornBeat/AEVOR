@@ -144,7 +144,55 @@ pub struct BlsKeyPair {
     public_bytes: Vec<u8>,
 }
 
+/// What a proof of ownership is signed under, so that no other signature can
+/// serve as one.
+const BLS_OWNERSHIP_DST: &[u8] = b"BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_";
+
+/// A BLS public key whose holder has shown to know the secret one. Only such keys
+/// may be added together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedBlsKey(BlsPublicKey);
+
+impl OwnedBlsKey {
+    /// Accept `key` with the proof its holder made ([`BlsKeyPair::prove_ownership`]).
+    ///
+    /// # Errors
+    /// The key is malformed, or the proof was not made with its secret key.
+    pub fn check(key: BlsPublicKey, proof: &BlsSignature) -> crate::CryptoResult<Self> {
+        let refused = || crate::CryptoError::BlsAggregationError("no proof that the holder owns the key".into());
+        let point = blst::min_sig::PublicKey::key_validate(&key.0).map_err(|_| refused())?;
+        let proof = blst::min_sig::Signature::sig_validate(&proof.0, true).map_err(|_| refused())?;
+        match proof.verify(true, &key.0, BLS_OWNERSHIP_DST, &[], &point, false) {
+            blst::BLST_ERROR::BLST_SUCCESS => Ok(Self(key)),
+            _ => Err(refused()),
+        }
+    }
+
+    /// The key itself.
+    #[must_use]
+    pub fn key(&self) -> &BlsPublicKey {
+        &self.0
+    }
+}
+
 impl BlsKeyPair {
+    /// Proof that the holder of the public key knows the secret one; given with the
+    /// key when it is registered.
+    ///
+    /// # Panics
+    /// Never: the secret key was made by this type.
+    #[must_use]
+    pub fn prove_ownership(&self) -> BlsSignature {
+        let secret = blst::min_sig::SecretKey::from_bytes(&self.secret_bytes).expect("made by this type");
+        BlsSignature(secret.sign(&self.public_bytes, BLS_OWNERSHIP_DST, &[]).compress().to_vec())
+    }
+
+    /// This pair's own public key, which needs no proof here.
+    #[must_use]
+    pub fn owned_key(&self) -> OwnedBlsKey {
+        OwnedBlsKey(self.public_key())
+    }
+
     /// Generate a new random BLS key pair.
     ///
     /// # Errors

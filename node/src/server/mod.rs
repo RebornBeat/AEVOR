@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use aevor_client::exec::SubmitResponse;
 use aevor_client::transport::{
-    read_frame_up_to, write_frame, NodeRequest, NodeResponse, StakeOperationKind, ValidatorStatusReply,
+    read_frame_up_to, write_frame, NodeRequest, NodeResponse, ValidatorStatusReply,
 };
 
 use crate::engine::NodeEngine;
@@ -389,9 +389,10 @@ impl NodeServer {
                 Some(NodeResponse::ListValidators(list))
             }
             NodeRequest::Balance(addr) => Some(NodeResponse::Balance(engine.balance_of(*addr))),
+            NodeRequest::WhyDropped(hash) => Some(NodeResponse::WhyDropped(engine.why_dropped(hash).map(str::to_string))),
             NodeRequest::TransactionStatus(hash) => Some(NodeResponse::TransactionStatus(engine.transaction_outcome(*hash))),
             NodeRequest::TransactionEvents(hash) => Some(NodeResponse::TransactionEvents(engine.events_for_transaction(*hash))),
-            NodeRequest::Submit(_) | NodeRequest::Stake(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
+            NodeRequest::Submit(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
         }
     }
 
@@ -413,7 +414,7 @@ impl NodeServer {
     /// Carry out a request that changes something.
     fn process_write(engine: &mut NodeEngine, request: NodeRequest) -> NodeResponse {
         // These change only this node's state, which nobody votes on.
-        if (engine.is_networked() || engine.is_in_rounds()) && matches!(request, NodeRequest::Stake(_) | NodeRequest::SlashReport(_)) {
+        if (engine.is_networked() || engine.is_in_rounds()) && matches!(request, NodeRequest::SlashReport(_)) {
             return NodeResponse::Error(
                 "send this as a transaction, so that the whole network does it".to_string(),
             );
@@ -426,7 +427,6 @@ impl NodeServer {
                     tx_hash: tx.hash(),
                 })
             }
-            NodeRequest::Stake(req) => Self::process_stake(engine, &req),
             // Nothing would run, be paid or be known to other nodes (CHECKLIST P-18).
             NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => {
                 NodeResponse::Error("TEE services are not available yet".to_string())
@@ -437,30 +437,6 @@ impl NodeServer {
             },
             other => Self::process_read(engine, &other)
                 .unwrap_or_else(|| NodeResponse::Error("the node cannot answer this".to_string())),
-        }
-    }
-
-    /// Verify a signed staking request (§17.150) and, only if it verifies,
-    /// apply the real, correctly-typed operation against the *proven*
-    /// address — never the caller's own claim of which address it is.
-    fn process_stake(engine: &mut NodeEngine, req: &aevor_client::transport::SignedStakeRequest) -> NodeResponse {
-        let Some(addr) = req.verify_and_derive_address() else {
-            return NodeResponse::Error("stake request signature did not verify".to_string());
-        };
-        if !engine.check_and_record_stake_nonce(addr, req.nonce) {
-            return NodeResponse::Error(
-                "stake request nonce was already used or is not greater than the last accepted one for this address (possible replay)".to_string(),
-            );
-        }
-        let amount = aevor_core::primitives::Amount::from_nano(req.amount_nano);
-        let result = match req.operation {
-            StakeOperationKind::Stake => engine.stake(addr, amount),
-            StakeOperationKind::RegisterValidator => engine.register_validator(addr, amount),
-            StakeOperationKind::Unstake => engine.unstake(addr, amount, engine.unbonding_period_blocks()),
-        };
-        match result {
-            Ok(()) => NodeResponse::Stake(true),
-            Err(e) => NodeResponse::Error(e.to_string()),
         }
     }
 
@@ -509,7 +485,8 @@ mod tests {
     // serialization, TCP, deserialization, signature verification,
     // dispatch to the real NodeEngine.
     use super::*;
-    use aevor_client::transport::{SignedStakeRequest, StakeOperationKind};
+    use aevor_client::exec::NodeConnection;
+    use aevor_core::transaction::{SignedTransaction, Transaction, TransactionType};
     use aevor_core::consensus::SecurityLevel;
     use aevor_core::primitives::{Address, Amount, Hash256};
     use aevor_core::privacy::PrivacyLevel;
@@ -552,16 +529,60 @@ mod tests {
         assert!(RemoteSlot::take(&remotes, far).is_some());
     }
 
+    /// Run what waits, as a node does.
+    fn produce(engine: &RwLock<NodeEngine>) {
+        let mut engine = engine.write().unwrap();
+        let waiting = engine.drain_mempool();
+        engine.produce_attested_batch(waiting).unwrap();
+    }
+
+    /// Money for all the gas of a [`staking`].
+    const GAS_MONEY: u128 = 1_000_000_000;
+
+    fn staking(wallet: &Ed25519KeyPair, kind: TransactionType, amount: u128, nonce: u64) -> SignedTransaction {
+        let nonce = aevor_core::primitives::Nonce(nonce);
+        let mut tx = Transaction::new_simple(wallet.public_key_multi(), nonce, &[], &[], Vec::new());
+        tx.tx_type = kind;
+        tx.value = Amount::from_nano(amount);
+        tx.gas_limit = aevor_core::primitives::GasAmount(100_000);
+        aevor_crypto::agility::sign_transaction(tx, wallet)
+    }
+
+    /// Staking goes through the same signed transaction as everything else: bound to
+    /// its network, used once, and nobody can alter it on the way.
     #[test]
-    fn a_properly_signed_stake_request_succeeds_over_a_real_tcp_connection() {
+    fn a_stake_is_changed_only_by_its_owner_on_this_network_and_once() {
         let (addr, engine) = start_server("stake-real");
-        let (wallet, staker_addr) = funded_wallet(&engine, 100, Amount::from_nano(1_000));
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 600, 1);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let result = conn.submit_stake(&req).unwrap();
-        assert!(result, "a genuinely, correctly signed stake request must succeed");
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(600));
-        assert_eq!(engine.write().unwrap().balance_of(staker_addr), Amount::from_nano(400));
+        let (wallet, account) = funded_wallet(&engine, 100, Amount::from_nano(GAS_MONEY));
+        let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+        let mut send = |tx: &SignedTransaction| conn.submit_transaction(tx).unwrap().admitted;
+        let good = staking(&wallet, TransactionType::Stake, 600, 1);
+
+        let mut altered = good.clone();
+        altered.transaction.value = Amount::from_nano(9_999);
+        let mut other_kind = good.clone();
+        other_kind.transaction.tx_type = TransactionType::Unstake;
+        let mut as_another = good.clone();
+        as_another.transaction.sender = Address::from_bytes([9; 32]);
+        let mut elsewhere = good.transaction.clone();
+        elsewhere.chain_id = aevor_core::primitives::ChainId(elsewhere.chain_id.0 + 1);
+        let elsewhere = aevor_crypto::agility::sign_transaction(elsewhere, &wallet);
+        for refused in [altered, other_kind, as_another, elsewhere] {
+            assert!(!send(&refused));
+        }
+        assert!(send(&good));
+        produce(&engine);
+        assert_eq!(engine.read().unwrap().stake_of(account), Amount::from_nano(600));
+        assert!(!send(&good), "a second time");
+
+        // Its sender hears about one that will never run.
+        let first = staking(&wallet, TransactionType::Stake, 1, 2);
+        let mut better = first.transaction.clone();
+        better.max_gas_price = aevor_core::primitives::GasPrice(engine.read().unwrap().current_base_fee() + 1);
+        let better = aevor_crypto::agility::sign_transaction(better, &wallet);
+        assert!(send(&first) && send(&better));
+        assert!(conn.why_dropped(first.hash()).unwrap().is_some_and(|why| why.contains("replaced")));
+        assert_eq!(conn.why_dropped(better.hash()).unwrap(), None);
     }
 
     #[test]
@@ -571,7 +592,6 @@ mod tests {
         // itself named as the missing piece -- the engine-side balance_of
         // already existed; this proves it's genuinely reachable over the
         // real wire protocol, not just in-process.
-        use aevor_client::exec::NodeConnection;
         let (addr, engine) = start_server("balance-real");
         let (_wallet, funded_addr) = funded_wallet(&engine, 110, Amount::from_nano(7_777));
         let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
@@ -590,7 +610,6 @@ mod tests {
     /// well it is signed.
     #[test]
     fn tee_services_are_refused_until_they_exist() {
-        use aevor_client::exec::NodeConnection;
         let (addr, _engine) = start_server("tee-refused");
         let register = aevor_client::transport::SignedTeeProviderRequest::sign(
             &Ed25519KeyPair::from_seed([201u8; 32]),
@@ -613,55 +632,6 @@ mod tests {
         for error in [conn.register_tee_provider(&register).unwrap_err(), conn.allocate_tee_service(&allocate).unwrap_err()] {
             assert!(error.to_string().contains("not available yet"), "{error}");
         }
-    }
-
-    #[test]
-    fn register_validator_over_rpc_promotes_a_matching_self_identity() {
-        let (addr, engine) = start_server("register-real");
-        let self_addr = Address::from_bytes(engine.write().unwrap().validator_id().0);
-        engine.write().unwrap().fund(self_addr, Amount::from_nano(1_000));
-        // The wallet whose derived address IS this node's own identity —
-        // seed [1u8;32] matches the owner address the server was opened
-        // with (from_bytes([1u8;32])) is NOT the same as a real Ed25519
-        // derivation, so construct a wallet and set the engine's identity
-        // to match it, mirroring how a real deployment would configure
-        // validator_id from its real signing key. D-9: "match it" means
-        // holding the SAME key, not deriving from the wallet's address —
-        // `Ed25519KeyPair::from_seed(wallet_addr.0)` would produce a
-        // genuinely different keypair whose own derived address is not
-        // `wallet_addr`, which is exactly the `derive_address`-is-not-an-
-        // identity-function lesson this fix depends on getting right.
-        let wallet = Ed25519KeyPair::from_seed([101u8; 32]);
-        let wallet_addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-        {
-            let mut e = engine.write().unwrap();
-            e.set_attestation_key(Ed25519KeyPair::from_seed([101u8; 32]));
-            e.fund(wallet_addr, Amount::from_nano(1_000));
-        }
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::RegisterValidator, 500, 1);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        assert!(conn.submit_stake(&req).unwrap());
-        let e = engine.write().unwrap();
-        assert_eq!(e.validator_info().role, aevor_core::validator::ValidatorRole::Full);
-        assert_eq!(e.validator_info().status, aevor_core::validator::ValidatorStatus::Active);
-        let _ = self_addr; // acknowledged unused beyond documenting the contrast above
-    }
-
-    #[test]
-    fn unstake_over_rpc_uses_the_servers_configured_unbonding_period_not_the_clients() {
-        let (addr, engine) = start_server("unstake-real");
-        engine.write().unwrap().set_unbonding_period_blocks(50);
-        let (wallet, staker_addr) = funded_wallet(&engine, 102, Amount::from_nano(1_000));
-        {
-            let mut e = engine.write().unwrap();
-            e.stake(staker_addr, Amount::from_nano(600)).unwrap();
-        }
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Unstake, 600, 1);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        assert!(conn.submit_stake(&req).unwrap());
-        // Immediately after: not yet released (real unbonding period applies).
-        assert_eq!(engine.write().unwrap().balance_of(staker_addr), Amount::from_nano(400));
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::ZERO);
     }
 
     #[test]
@@ -700,84 +670,6 @@ mod tests {
     }
 
     // --- SECURITY / NEGATIVE: the property this whole design exists for ---
-
-    #[test]
-    fn a_signature_from_a_different_key_than_the_claimed_public_key_is_rejected() {
-        // Construct a request where the SIGNATURE and the PUBLIC KEY don't
-        // actually match each other — the most direct forgery attempt.
-        let (addr, engine) = start_server("mismatched-sig");
-        let (attacker, attacker_addr) = funded_wallet(&engine, 106, Amount::from_nano(1_000));
-        let victim = Ed25519KeyPair::from_seed([107u8; 32]);
-        let mut req = SignedStakeRequest::sign(&attacker, StakeOperationKind::Stake, 500, 1);
-        // Swap in a signature produced by a DIFFERENT key over the SAME message.
-        let message = SignedStakeRequest::signing_bytes(StakeOperationKind::Stake, 500, 1);
-        req.signature = victim.sign_message(&message);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let result = conn.submit_stake(&req);
-        assert!(result.is_err(), "a request whose signature doesn't match its claimed public key must be rejected");
-        assert_eq!(engine.write().unwrap().stake_of(attacker_addr), Amount::ZERO, "no funds may move on a rejected request");
-    }
-
-    #[test]
-    fn tampering_with_the_amount_after_signing_invalidates_the_request() {
-        let (addr, engine) = start_server("tampered-amount");
-        let (wallet, staker_addr) = funded_wallet(&engine, 108, Amount::from_nano(10_000));
-        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
-        req.amount_nano = 9_999; // tampered after signing — the signature covered 500
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        assert!(conn.submit_stake(&req).is_err(), "a tampered amount must invalidate the signature");
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::ZERO);
-    }
-
-    #[test]
-    fn tampering_with_the_operation_kind_after_signing_invalidates_the_request() {
-        // An attacker who intercepts a real Stake request cannot relabel it
-        // as RegisterValidator (or anything else) to get a different effect.
-        let (addr, engine) = start_server("tampered-op");
-        let (wallet, _self_addr) = funded_wallet(&engine, 109, Amount::from_nano(1_000));
-        engine.write().unwrap().set_attestation_key(Ed25519KeyPair::from_seed([109u8; 32]));
-        let mut req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
-        req.operation = StakeOperationKind::RegisterValidator; // tampered after signing
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        assert!(conn.submit_stake(&req).is_err());
-        assert_eq!(
-            engine.write().unwrap().validator_info().role,
-            aevor_core::validator::ValidatorRole::Candidate,
-            "the tampered relabel to RegisterValidator must not have taken effect"
-        );
-    }
-
-    #[test]
-    fn an_attacker_cannot_construct_a_valid_request_that_moves_a_victims_funds() {
-        // THE property this design exists for. An attacker has their OWN
-        // real keypair and tries every way they might attempt to target a
-        // victim's already-funded address — there is structurally no field
-        // to put a "target address" in at all, since the address is always
-        // derived from whichever key actually signed.
-        let (addr, engine) = start_server("griefing-attempt");
-        let (_victim_wallet, victim_addr) = funded_wallet(&engine, 110, Amount::from_nano(1_000));
-        let attacker = Ed25519KeyPair::from_seed([111u8; 32]); // no funds of their own
-        let req = SignedStakeRequest::sign(&attacker, StakeOperationKind::Stake, 500, 1);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        // The request is validly signed (by the attacker, over their OWN
-        // claim) — it must still fail, because it resolves to the
-        // attacker's OWN (unfunded) address, never the victim's.
-        assert!(conn.submit_stake(&req).is_err(), "an unfunded attacker cannot stake, regardless of a signature being present");
-        assert_eq!(engine.write().unwrap().stake_of(victim_addr), Amount::ZERO, "the victim's funds must be completely untouched");
-        assert_eq!(engine.write().unwrap().balance_of(victim_addr), Amount::from_nano(1_000), "the victim's balance must be completely unaffected");
-    }
-
-    #[test]
-    fn two_different_signers_always_resolve_to_their_own_distinct_addresses() {
-        let a = Ed25519KeyPair::from_seed([120u8; 32]);
-        let b = Ed25519KeyPair::from_seed([121u8; 32]);
-        let req_a = SignedStakeRequest::sign(&a, StakeOperationKind::Stake, 100, 1);
-        let req_b = SignedStakeRequest::sign(&b, StakeOperationKind::Stake, 100, 1);
-        let addr_a = req_a.verify_and_derive_address().unwrap();
-        let addr_b = req_b.verify_and_derive_address().unwrap();
-        assert_ne!(addr_a, addr_b);
-        assert_eq!(addr_a, aevor_crypto::agility::derive_address(&a.public_key_multi()));
-    }
 
     // ===== §17.156 — real slash-report RPC, over real TCP =====
 
@@ -945,72 +837,19 @@ mod tests {
         let (addr, engine) = start_server("many-concurrent");
         let handles: Vec<_> = (0..16u8)
             .map(|i| {
-                let (wallet, staker_addr) = funded_wallet(&engine, 100 + i, Amount::from_nano(10_000));
+                let (wallet, staker_addr) = funded_wallet(&engine, 100 + i, Amount::from_nano(GAS_MONEY));
                 std::thread::spawn(move || {
-                    let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
-                    let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-                    (conn.submit_stake(&req), staker_addr)
+                    let mut conn = aevor_client::transport::TcpNodeConnection::connect(addr);
+                    (conn.submit_transaction(&staking(&wallet, TransactionType::Stake, 500, 1)), staker_addr)
                 })
             })
             .collect();
-        for handle in handles {
-            let (result, staker_addr) = handle.join().unwrap();
-            assert!(result.is_ok(), "every concurrent request must succeed: {result:?}");
-            assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(500));
+        let sent: Vec<_> = handles.into_iter().map(|handle| handle.join().unwrap()).collect();
+        produce(&engine);
+        for (result, staker_addr) in sent {
+            assert!(result.unwrap().admitted);
+            assert_eq!(engine.read().unwrap().stake_of(staker_addr), Amount::from_nano(500));
         }
-    }
-
-    // ===== real, server-tracked replay protection (§17.160) =====
-
-    #[test]
-    fn a_genuinely_replayed_request_is_rejected_the_second_time() {
-        let (addr, engine) = start_server("replay-basic");
-        let (wallet, staker_addr) = funded_wallet(&engine, 130, Amount::from_nano(10_000));
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        assert!(conn.submit_stake(&req).unwrap(), "the first, genuine submission must succeed");
-        let replay_result = conn.submit_stake(&req);
-        assert!(replay_result.is_err(), "resubmitting the exact same request must be rejected as a replay");
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(100), "the stake must reflect only the first, genuine application");
-    }
-
-    #[test]
-    fn a_new_request_with_a_higher_nonce_still_succeeds_after_a_prior_one() {
-        let (addr, engine) = start_server("replay-higher-nonce");
-        let (wallet, staker_addr) = funded_wallet(&engine, 131, Amount::from_nano(10_000));
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let first = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 1);
-        assert!(conn.submit_stake(&first).unwrap());
-        let second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 200, 2);
-        assert!(conn.submit_stake(&second).unwrap(), "a new request with a genuinely higher nonce must still succeed");
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(300));
-    }
-
-    #[test]
-    fn a_lower_nonce_than_previously_used_is_rejected_even_if_never_seen_verbatim_before() {
-        let (addr, engine) = start_server("replay-lower-nonce");
-        let (wallet, staker_addr) = funded_wallet(&engine, 132, Amount::from_nano(10_000));
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let higher_first = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 10);
-        assert!(conn.submit_stake(&higher_first).unwrap());
-        let lower_second = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 100, 5);
-        let result = conn.submit_stake(&lower_second);
-        assert!(result.is_err(), "a nonce lower than the last accepted one must be rejected, not just exact duplicates");
-        assert_eq!(engine.write().unwrap().stake_of(staker_addr), Amount::from_nano(100));
-    }
-
-    #[test]
-    fn nonce_tracking_is_genuinely_per_address_not_global() {
-        let (addr, engine) = start_server("replay-per-address");
-        let (wallet_a, addr_a) = funded_wallet(&engine, 133, Amount::from_nano(10_000));
-        let (wallet_b, addr_b) = funded_wallet(&engine, 134, Amount::from_nano(10_000));
-        let conn = aevor_client::transport::TcpNodeConnection::connect(addr);
-        let req_a = SignedStakeRequest::sign(&wallet_a, StakeOperationKind::Stake, 100, 1);
-        assert!(conn.submit_stake(&req_a).unwrap());
-        let req_b = SignedStakeRequest::sign(&wallet_b, StakeOperationKind::Stake, 100, 1);
-        assert!(conn.submit_stake(&req_b).unwrap(), "the same nonce VALUE from a genuinely different address must succeed");
-        assert_eq!(engine.write().unwrap().stake_of(addr_a), Amount::from_nano(100));
-        assert_eq!(engine.write().unwrap().stake_of(addr_b), Amount::from_nano(100));
     }
 
     // ===== §17.163 — real, opt-in TLS =====
@@ -1091,10 +930,11 @@ mod tests {
         .unwrap();
         let tls_addr = tls_server.addr();
 
-        let (wallet, staker_addr) = funded_wallet(&engine, 140, Amount::from_nano(10_000));
-        let plaintext_conn = aevor_client::transport::TcpNodeConnection::connect(plaintext_addr);
-        let req = SignedStakeRequest::sign(&wallet, StakeOperationKind::Stake, 500, 1);
-        assert!(plaintext_conn.submit_stake(&req).unwrap());
+        let (wallet, staker_addr) = funded_wallet(&engine, 140, Amount::from_nano(GAS_MONEY));
+        let mut plaintext_conn = aevor_client::transport::TcpNodeConnection::connect(plaintext_addr);
+        let sent = plaintext_conn.submit_transaction(&staking(&wallet, TransactionType::Stake, 500, 1));
+        assert!(sent.unwrap().admitted);
+        produce(&engine);
 
         let tls_config = aevor_client::tls::pinned_client_config(identity.fingerprint).unwrap();
         let tls_conn = aevor_client::transport::TcpNodeConnection::connect_tls(tls_addr, tls_config);

@@ -385,7 +385,6 @@ chain_state! {
     validator_reward: Amount = Amount::ZERO,
     min_validator_stake: Amount = Amount::ZERO,
     unbonding_period_blocks: u64 = 0,
-    stake_request_nonces: HashMap<Address, u64> = HashMap::new(),
     permitted_platforms: HashSet<aevor_core::tee::TeePlatform> = HashSet::new(),
     validator_registry: HashSet<Address> = HashSet::new(),
     /// The validators; covered by the state root.

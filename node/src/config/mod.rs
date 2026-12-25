@@ -145,9 +145,8 @@ pub struct NodeConfig {
     /// pinned, rather than a new one every time.
     #[serde(default)]
     pub tls: bool,
-    /// Genesis validator public keys, in the same
-    /// `"ed25519:<64 hex>"`/`"mldsa65:<3904 hex>"`/`"hybrid:<3968 hex>"`/bare-hex
-    /// forms `NodeEngine::parse_genesis_validator_key` already accepts.
+    /// Genesis validator public keys: 64 hex characters, with or without
+    /// `ed25519:` in front. Other kinds of key cannot vote and are refused.
     /// Overrides (rather than merges with) whatever `{network}_defaults()`
     /// would otherwise supply for `GenesisConfig::genesis_validators` when
     /// non-empty — every network preset's own default is genuinely empty

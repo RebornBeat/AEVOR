@@ -171,11 +171,10 @@ mod tests {
     use super::*;
     use aevor_client::exec::{NodeConnection, SubmitResponse};
     use aevor_client::ClientResult;
-    use aevor_core::consensus::SecurityLevel;
     use aevor_core::crypto::{MultiPublicKey, MultiSignature, SignatureSchemeId};
     use aevor_core::primitives::{Address, Amount, ChainId, GasAmount, GasPrice, Nonce, ObjectId as ObjectIdT};
     use aevor_core::privacy::PrivacyLevel;
-    use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue};
+    use aevor_core::storage::MerkleProof;
     use aevor_core::transaction::{Transaction, TransactionType};
 
     fn signed_tx_json() -> String {
