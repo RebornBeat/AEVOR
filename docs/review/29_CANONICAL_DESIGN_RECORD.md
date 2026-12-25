@@ -220,6 +220,8 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 - **Chosen by the model and not confirmed by the owner:** lane certificates count by stake until the draw of §1.7 exists (step 4); networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
 - **Still a limit:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
+**Owner, 2026-12-25: stake never blocks.** It is there to punish whoever is proven wrong. A checkpoint collects confirmations as they come in and stops nothing; who drops out is recorded, and the network goes on with those who are there. ☐ This overrules the two paragraphs on two thirds of the stake below ("How it is agreed", "If a third of the stake is away"). The new rule is with the owner (`CHECKLIST` Part G).
+
 **How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
 proven, and it is harmless here: **no transaction ever waits for it.** Starting value: the next one begins when the last is decided, at least 1 second apart (it said about every 10 seconds). Waiting times below that count checkpoints were chosen for 10 seconds and are to be restated in seconds. By stake, because votes per validator could be bought by splitting into many small
 ones; delegated stake counts once, for the validator it backs (R-57).
