@@ -245,6 +245,8 @@ pub struct NodeEngine {
     /// Lanes since the newest checkpoint, and what they sent.
     lane_state: lanes::LaneState,
     ahead: Option<lanes::Ahead>,
+    /// A validator has lost its seat with the checkpoint being applied.
+    somebody_barred: bool,
     /// The validators producing lanes in the current round; empty outside rounds.
     round_validators: Vec<Address>,
     /// Which of them is home to which accounts.
@@ -1725,6 +1727,7 @@ impl NodeEngine {
             making: None,
             lane_state: lanes::LaneState::default(),
             ahead: None,
+            somebody_barred: false,
             running_lane_of: None,
             _folder_lock: folder_lock,
             round_validators: Vec::new(),

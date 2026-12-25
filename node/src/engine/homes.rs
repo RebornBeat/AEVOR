@@ -80,6 +80,12 @@ impl NodeEngine {
         self.homes.of(sender).is_none_or(|home| *home == self.attestation_address())
     }
 
+    /// The validator that is home to `account`; `None` where there is no list.
+    #[must_use]
+    pub fn home_of(&self, account: &Address) -> Option<Address> {
+        self.homes.of(account).copied()
+    }
+
     /// Refuse a lane that changes an account whose home is another validator. Every node checks
     /// this for every lane, so that even a broken TEE reaches only the accounts at home with it.
     /// Payments to others are additions and allowed everywhere. A validator's own account may

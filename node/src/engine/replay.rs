@@ -271,19 +271,19 @@ impl NodeEngine {
             self.publish_block_finalized();
         }
         lanes.sort_by_key(|v| v.lane.lane_id);
-        self.finish_height(lanes, &mut outcome);
+        self.finish_height(lanes, &mut outcome, None);
         Ok(outcome)
     }
 
     /// What every height does after its lanes, given in the order in which they applied:
     /// fees, joining, rules, punishments, validators, the block and the records.
-    pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome) {
+    pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome, certified: Option<bool>) {
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
         self.advance_by_fees(fees);
         let me = self.attestation_key.public_key_bytes();
-        let mut punished = false;
+        let mut punished = std::mem::take(&mut self.somebody_barred);
         for VerifiedLane { lane, effects, .. } in &mut ordered {
             if lane.producer.0 == me {
                 self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
@@ -306,7 +306,7 @@ impl NodeEngine {
             }
         }
         self.punished_now.clear();
-        self.close_height(punished);
+        self.close_height(punished, certified);
         outcome.state_root = self.root_now();
         self.certified_lanes.clear();
         self.position = None;

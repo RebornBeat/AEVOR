@@ -417,7 +417,9 @@ impl NodeEngine {
         if self.accepted_lane_key(&producer).is_some_and(|key| key != head.lane_key) {
             return Err(wrong(lane, "comes from an enclave the network does not know").into());
         }
-        if head.base > self.chain.height || head.base + 1 < self.chain.height {
+        // Its own time. One that was made while the network was split may be some checkpoints
+        // old; what it did still holds as long as nothing it touched has moved.
+        if head.base > self.chain.height || head.base.saturating_add(self.chain.blocks_per_epoch) < self.chain.height {
             return Err(LaneTrouble::Old);
         }
         for (other, n, _) in &head.names {
@@ -516,7 +518,7 @@ impl NodeEngine {
 
     /// Carry out what a checkpoint covers: its lanes, all that they sent, and what they asked
     /// the network for. The engine must be at the checkpoint before.
-    pub(super) fn cover(&mut self, lanes: &[Arc<ChainLane>], new_keys: &[(Hash, Hash)]) -> NodeResult<super::LaneRoundOutcome> {
+    pub(super) fn cover(&mut self, lanes: &[Arc<ChainLane>], new_keys: &[(Hash, Hash)], certified: bool) -> NodeResult<super::LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| NodeError::SubsystemCrash {
             subsystem: "lanes".to_string(),
             reason: "the checkpoint leaves out a lane that another needs".to_string(),
@@ -563,7 +565,7 @@ impl NodeEngine {
             lanes_applied: ordered.len(),
             objects_applied,
         };
-        self.finish_height(verified, &mut outcome);
+        self.finish_height(verified, &mut outcome, Some(certified));
         Ok(outcome)
     }
 
@@ -621,7 +623,12 @@ impl NodeEngine {
             evidence_b: None,
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: self.chain.height, sequence: 0, block_height: self.chain.height },
         };
+        let recorded = self.chain.slashings;
         let taken = self.apply_slashing_evidence(&[evidence]).iter().fold(0u128, |sum, p| sum.saturating_add(p.slash_amount.0));
+        for record in self.slashings_from(recorded) {
+            self.bar(&record);
+        }
+        self.somebody_barred = true;
         let reward = taken / REPORTER_SHARE;
         self.ledger.credit(reporter, Amount::from_nano(reward));
         self.ledger.credit(BURN_ADDRESS, Amount::from_nano(taken - reward));
@@ -834,7 +841,7 @@ mod tests {
         round.sort_unstable();
         let root = SignedRoot {
             height: node.height(),
-            round: 0,
+            round: 1,
             state_root: node.state_root().0,
             block_hash: node.newest_block(),
             lanes: Hash256(round_lanes_hash(&round)),

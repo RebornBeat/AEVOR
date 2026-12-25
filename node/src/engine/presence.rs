@@ -198,7 +198,7 @@ mod tests {
         for _ in 0..heights {
             node.chain.height += 1;
             node.attendance = Some(there.iter().map(|n| key(*n)).collect());
-            node.close_height(false);
+            node.close_height(false, None);
         }
     }
 

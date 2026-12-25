@@ -43,6 +43,8 @@ impl std::fmt::Debug for Open {
 /// The newest state the validators have signed. The engine itself is already one
 /// height further.
 pub(super) struct SignedState {
+    /// Whether clients can rely on it.
+    holds: bool,
     tree: StateTree,
     /// What has been different there.
     replaced: HashMap<StateItem, Option<Vec<u8>>>,
@@ -57,12 +59,14 @@ struct Applied {
     fresh: FreshLane,
     changed: Vec<aevor_storage::objects::ObjectRecord>,
     txs: super::LaneTxs,
+    /// Whether its attestation names only the objects it changed.
+    alone: bool,
     /// The objects after this lane alone, worked out when first asked for.
     after: std::sync::OnceLock<StateTree>,
 }
 
 impl Applied {
-    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes) -> Self {
+    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes, alone: bool) -> Self {
         Self {
             fresh: FreshLane {
                 lane_id: lane.lane_id,
@@ -72,6 +76,7 @@ impl Applied {
             },
             changed: lane.delta.objects.iter().chain(&lane.delta.contract_code).cloned().collect(),
             txs: txs.clone(),
+            alone,
             after: std::sync::OnceLock::new(),
         }
     }
@@ -85,7 +90,7 @@ impl Applied {
     ) -> Option<NodeResult<(FreshLane, aevor_core::storage::MerkleProof)>> {
         let record = self.changed.iter().rev().find(|record| record.metadata.id == *id)?;
         let after = self.after.get_or_init(|| {
-            let mut tree = before.clone();
+            let mut tree = if self.alone { StateTree::new() } else { before.clone() };
             self.changed.iter().for_each(|record| NodeEngine::object_into(&mut tree, record));
             tree.settle();
             tree
@@ -437,7 +442,31 @@ impl NodeEngine {
     }
 
     /// Let new validators begin, and choose the next where that is due.
-    fn turn_seats(&mut self, punished: bool) {
+    ///
+    /// Homes move with the list, and that may happen only once. So where checkpoints can still
+    /// be undone, the change waits for one from which it is certain that the change itself is
+    /// final: `certified` says whether the checkpoint names enough confirmations of the one before.
+    fn turn_seats(&mut self, punished: bool, certified: Option<bool>) {
+        let epoch = self.chain.height.is_multiple_of(self.chain.blocks_per_epoch);
+        if let Some(certified) = certified {
+            let height = self.chain.height - 1;
+            let turns = self.turns_now(height, certified);
+            self.chain.certified_run = if certified { self.chain.certified_run + 1 } else { 0 };
+            if certified && height > self.chain.replaced_at + 1 {
+                self.chain.seats_before.clear();
+            }
+            if self.chain.seats.next.is_some() && !turns {
+                self.chain.choose_again.0 |= punished;
+                self.chain.choose_again.1 |= epoch;
+                return;
+            }
+            if turns {
+                self.chain.seats_before = self.chain.seats.now.clone();
+                self.chain.replaced_at = height;
+            }
+        }
+        let (again_punished, again_epoch) = std::mem::take(&mut self.chain.choose_again);
+        let (punished, epoch) = (punished || again_punished, epoch || again_epoch);
         if let Some(next) = self.chain.seats.next.take() {
             for seat in &next {
                 let account = PublicKey(seat.key).to_address();
@@ -454,8 +483,9 @@ impl NodeEngine {
         let height = self.chain.height;
         // Named by the state of the height before last, so that they vote from their first
         // height on.
-        let listed = self.chain.rules.coming_validators().find(|(from, _)| *from == height + 2).map(|(_, list)| list.to_vec());
-        let planned = listed.map(|list| {
+        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + 2 && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
+        let planned = listed.map(|(from, list)| {
+            self.chain.listed_from = from;
             for validator in &list {
                 // They name it knowing that it was away.
                 self.chain.vanished.remove(&validator.key);
@@ -472,7 +502,7 @@ impl NodeEngine {
         });
         let next = if planned.as_ref().is_some_and(|seats| !seats.is_empty()) {
             planned
-        } else if self.is_open() && height.is_multiple_of(self.chain.blocks_per_epoch) {
+        } else if self.is_open() && epoch {
             let left: Vec<Address> =
                 self.chain.offers.keys().filter(|a| self.ledger.own_stake(a) == Amount::ZERO).copied().collect();
             for account in &left {
@@ -487,6 +517,35 @@ impl NodeEngine {
         let next = next.unwrap_or_else(|| self.chain.seats.now.clone());
         let next = self.those_present(next);
         self.chain.seats.next = (next != self.chain.seats.now).then_some(next);
+        if self.chain.seats.next.is_some() {
+            self.chain.next_since = self.chain.height;
+        }
+    }
+
+    /// Whether the checkpoint of `height` makes the next list the present one. It names
+    /// confirmations of the one before, that one of the one before it: so the one two before
+    /// is final, and the change stood in the state after it.
+    fn turns_now(&self, height: u64, certified: bool) -> bool {
+        self.chain.seats.next.is_some()
+            && certified
+            && self.chain.certified_run >= 1
+            && self.chain.next_since < height
+            && (self.chain.seats_before.is_empty() || height > self.chain.replaced_at + 1)
+    }
+
+    /// Whether the next checkpoint moves accounts to other homes, if it is `certified`; and the
+    /// height from which lanes have known that.
+    #[must_use]
+    pub fn moves_with(&self, certified: bool) -> Option<u64> {
+        self.turns_now(self.chain.height, certified).then_some(self.chain.next_since)
+    }
+
+    /// The lists of which each has to agree on the next checkpoint: the present one, and
+    /// the one before right after a change.
+    #[must_use]
+    pub fn lists(&self) -> Vec<Vec<Seat>> {
+        let before = Some(self.chain.seats_before.clone()).filter(|before| !before.is_empty());
+        std::iter::once(self.chain.seats.now.clone()).chain(before).collect()
     }
 
     /// Everyone who has a vote or has registered for one, in the order of accounts.
@@ -518,7 +577,7 @@ impl NodeEngine {
 
     /// The end of every decided round: the block before goes into the list, and
     /// validators change. Before the state root is worked out.
-    pub(super) fn close_height(&mut self, punished: bool) {
+    pub(super) fn close_height(&mut self, punished: bool, certified: Option<bool>) {
         let before = self.chain.height.saturating_sub(1);
         if let Some(block) = self.block_hash_at_height(before) {
             for (level, place, hash) in self.chain.blocks.add(before, block) {
@@ -528,7 +587,7 @@ impl NodeEngine {
         if let Some(there) = self.attendance.take() {
             self.note_who_is_there(&there);
         }
-        self.turn_seats(punished);
+        self.turn_seats(punished, certified);
         self.turn_rules();
     }
 
@@ -571,8 +630,8 @@ impl NodeEngine {
     /// # Errors
     /// The round does not apply, or the signed state is not this node's.
     pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, decision: &[u8], root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
-        let applied = lanes.iter().map(|v| Applied::new(&v.lane, &v.txs, round)).collect();
-        self.commit_signed(applied, round, decision, root, |engine| engine.commit_round_within(lanes))
+        let applied = lanes.iter().map(|v| Applied::new(&v.lane, &v.txs, round, false)).collect();
+        self.commit_signed(applied, round, decision, root, None, |engine| engine.commit_round_within(lanes))
     }
 
     /// Commit a checkpoint: `lanes` in any order, `round` with every lane it covers and
@@ -590,8 +649,9 @@ impl NodeEngine {
         root: SignedRoot,
     ) -> NodeResult<LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
-        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round)).collect();
-        let outcome = self.commit_signed(applied, round, decision, root, |engine| engine.cover(&ordered, new_keys))?;
+        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round, true)).collect();
+        let certified = root.round == 1;
+        let outcome = self.commit_signed(applied, round, decision, root, Some(certified), |engine| engine.cover(&ordered, new_keys, certified))?;
         self.know_the_list();
         Ok(outcome)
     }
@@ -639,25 +699,22 @@ impl NodeEngine {
         self.open.len()
     }
 
-    /// Whether the checkpoint that comes next begins with other validators. Homes move then,
-    /// so more than half of those now on the list have to agree on it.
-    #[must_use]
-    pub fn list_changes(&self) -> bool {
-        self.chain.seats.next.is_some()
-    }
-
     fn commit_signed(
         &mut self,
         applied: Vec<Applied>,
         round: &aevor_client::trust::RoundLanes,
         decision: &[u8],
         root: SignedRoot,
+        certified: Option<bool>,
         work: impl FnOnce(&mut Self) -> NodeResult<LaneRoundOutcome>,
     ) -> NodeResult<LaneRoundOutcome> {
         self.state.settle();
         if root.height != self.chain.height || root.state_root != self.state.root().0 || root.block_hash != self.newest_block() {
             return Err(failed("the validators have signed another state"));
         }
+        // A root counts for clients when enough have signed it on top of a state that enough had
+        // confirmed: then that state is final.
+        let holds = certified.is_none_or(|c| c && self.lists().iter().all(|list| root.is_signed_by(list)));
         let (tree, blocks) = (self.state.clone(), self.chain.blocks.clone());
         let mut replaced = HashMap::from([
             (StateItem::Validators, (!self.chain.seats.now.is_empty()).then(|| self.chain.seats.to_state())),
@@ -666,7 +723,7 @@ impl NodeEngine {
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
         let outcome = self.as_one(|engine| {
-            if engine.chain.seats.next.is_some() {
+            if certified.map_or(engine.chain.seats.next.is_some(), |c| engine.turns_now(root.height, c)) {
                 let (area, key) = StateItem::Validators.key();
                 let proof = tree.prove(area, &key, Some(&engine.chain.seats.to_state())).map_err(failed)?;
                 let handover = Handover { answer: ProvenAnswer { proof, root: root.clone(), newer: None } };
@@ -685,8 +742,20 @@ impl NodeEngine {
             }));
             outcome
         })?;
-        self.signed = Some(SignedState { tree, replaced, root, blocks, lanes: applied });
+        self.signed = Some(SignedState { holds, tree, replaced, root, blocks, lanes: applied });
         Ok(outcome)
+    }
+
+    /// The states of the checkpoints in memory, oldest first.
+    fn signed_states(&self) -> impl DoubleEndedIterator<Item = &SignedState> {
+        let all: Vec<&SignedState> = self.open.iter().map(|open| &open.before).chain([&self.signed]).flatten().collect();
+        all.into_iter()
+    }
+
+    /// The newest state that clients can rely on, and its place among them.
+    fn final_state(&self) -> Option<(usize, &SignedState)> {
+        let all: Vec<&SignedState> = self.signed_states().collect();
+        all.into_iter().enumerate().rev().find(|(_, state)| state.holds)
     }
 
     /// Something in the newest signed state, with its proof. `None` until the first
@@ -695,14 +764,15 @@ impl NodeEngine {
     /// # Errors
     /// The store cannot be read or does not match the state.
     pub fn proven(&self, item: &StateItem) -> NodeResult<Option<ProvenAnswer>> {
-        let Some(signed) = &self.signed else { return Ok(None) };
-        // What lanes since the checkpoint have changed is not in it.
+        // What came after the newest that clients can rely on, checkpoints and lanes, is not in it.
+        let Some((at, signed)) = self.final_state() else { return Ok(None) };
+        let states: Vec<&SignedState> = self.signed_states().skip(at).collect();
         let since = self.ahead.as_ref();
         let account_then = |account: &Address| {
             let before = since.map(|ahead| self.ledger.before(ahead.start.mark)).unwrap_or_default();
             before.get(account).cloned().unwrap_or_else(|| self.ledger.record(account))
         };
-        let value = match (signed.replaced.get(item), item) {
+        let value = match (states.iter().find_map(|state| state.replaced.get(item)), item) {
             (Some(replaced), _) => replaced.clone(),
             (None, StateItem::Object(id)) if since.is_some_and(|ahead| ahead.replaced.contains_key(id)) => {
                 since.and_then(|ahead| ahead.replaced.get(id).cloned()).flatten()
@@ -724,7 +794,7 @@ impl NodeEngine {
     /// the evidence of its lane.
     #[must_use]
     pub fn fresh_outcome(&self, hash: Hash256) -> Option<FreshOutcome> {
-        let signed = self.signed.as_ref()?;
+        let (_, signed) = self.final_state()?;
         let of = |lane: &&Applied| lane.txs.included.contains(&hash) || lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
         let lane = signed.lanes.iter().find(of)?;
         let transaction = lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
@@ -743,7 +813,7 @@ impl NodeEngine {
     /// # Errors
     /// As [`Self::proven`], or a part of the list is missing.
     pub fn proven_block(&self, height: u64) -> NodeResult<Option<ProvenBlock>> {
-        let Some(signed) = &self.signed else { return Ok(None) };
+        let Some((_, signed)) = self.final_state() else { return Ok(None) };
         let Some(block) = self.block(height) else { return Ok(None) };
         let root = signed.root.clone();
         if height == root.height {
@@ -782,7 +852,7 @@ impl NodeEngine {
     /// The height of the newest state clients can check answers against.
     #[must_use]
     pub fn signed_height(&self) -> Option<u64> {
-        self.signed.as_ref().map(|signed| signed.root.height)
+        self.final_state().map(|(_, signed)| signed.root.height)
     }
 }
 
@@ -943,7 +1013,7 @@ mod tests {
         node.begin_with(node.seats_for((1..3).map(key))).unwrap();
         assert_eq!(node.standing(&account(2)), Standing::Member);
         node.chain.seats.next = Some(node.seats_for([key(1)]));
-        node.turn_seats(false);
+        node.turn_seats(false, None);
         assert_eq!(node.standing(&account(1)), Standing::Member);
         assert_eq!(node.standing(&account(2)), Standing::Former);
         assert_eq!(node.standing(&account(3)), Standing::Stranger);
@@ -960,7 +1030,7 @@ mod tests {
         punish(&mut node, 2, ViolationSeverity::Serious);
         assert_eq!(chosen(&node), [3, 4]);
         node.begin_with(node.seats_for((1..5).map(key))).unwrap();
-        node.close_height(true);
+        node.close_height(true, None);
         let next = node.seats().next.clone().unwrap();
         assert_eq!(next.len(), 2, "at once, not with the next epoch");
         node.chain.height = 14 * 100 - 1;

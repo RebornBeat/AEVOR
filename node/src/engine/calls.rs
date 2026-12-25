@@ -228,6 +228,11 @@ impl NodeEngine {
     }
 
     #[cfg(test)]
+    pub(crate) fn dropped_reasons(&self) -> Vec<&'static str> {
+        self.dropped.all()
+    }
+
+    #[cfg(test)]
     pub(crate) fn waiting_calls(&self) -> Vec<(Address, WaitingCall)> {
         self.ledger.waiting.iter().flat_map(|(at, calls)| calls.iter().map(|call| (*at, call.clone()))).collect()
     }

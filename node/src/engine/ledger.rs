@@ -455,6 +455,18 @@ chain_state! {
     validator_registry: HashSet<Address> = HashSet::new(),
     /// The validators; covered by the state root.
     seats: aevor_client::trust::Seats = aevor_client::trust::Seats::default(),
+    /// How many checkpoints in a row, up to the newest, name enough confirmations of the one before.
+    certified_run: u64 = 0,
+    /// The height from which `seats.next` stands in the state.
+    next_since: u64 = 0,
+    /// The list before the present one, as long as both have to agree, and the height of the
+    /// checkpoint that replaced it.
+    seats_before: Vec<aevor_client::trust::Seat> = Vec::new(),
+    replaced_at: u64 = 0,
+    /// Somebody was punished, or an epoch began, while another change was still under way.
+    choose_again: (bool, bool) = (false, false),
+    /// The first height of the last list that the rules named and that was taken.
+    listed_from: u64 = 0,
     /// Stands for the state and the rules the network began with.
     genesis: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
     /// The rules it began with; see `NodeEngine::seal_genesis`.

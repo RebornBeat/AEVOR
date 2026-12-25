@@ -35,6 +35,11 @@ impl Dropped {
         }
     }
 
+    #[cfg(test)]
+    pub fn all(&self) -> Vec<&'static str> {
+        self.reasons.values().copied().collect()
+    }
+
     pub fn reason(&self, hash: &Hash256) -> Option<&'static str> {
         self.reasons.get(hash).copied()
     }
