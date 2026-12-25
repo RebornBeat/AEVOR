@@ -479,6 +479,8 @@ pub enum FailureReason {
     /// The network did not carry out what it asks for: too little stake or money, an
     /// unknown validator, an unproven report, code that cannot be stored.
     NotCarriedOut,
+    /// Another call held an object it needs for too long.
+    WaitedTooLong,
 }
 
 impl std::fmt::Display for FailureReason {
@@ -494,6 +496,7 @@ impl std::fmt::Display for FailureReason {
             Self::TooLarge => f.write_str("more data than an object holds"),
             Self::BadProgram => f.write_str("the program did something impossible"),
             Self::NotCarriedOut => f.write_str("the network could not carry it out"),
+            Self::WaitedTooLong => f.write_str("another call held an object it needs for too long"),
         }
     }
 }

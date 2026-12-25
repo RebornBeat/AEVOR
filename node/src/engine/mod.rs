@@ -24,6 +24,11 @@ use aevor_consensus::slashing::{
 use aevor_core::block::BlockAttestation;
 use aevor_core::consensus::{ConsensusTimestamp, SecurityLevel};
 use aevor_core::economics::FeePolicy;
+pub use calls::CallChanges;
+#[cfg(test)]
+pub(crate) use calls::deployed_address;
+use calls::Routed;
+use aevor_core::storage::WaitingCall;
 use aevor_core::primitives::{
     Address, Amount, BlockHash, GasAmount, GasPrice, Hash256, ObjectId, Signature, ValidatorWeight,
 };
@@ -47,6 +52,7 @@ use crate::{NodeError, NodeResult};
 pub use aevor_client::lane::{software_measurement, transactions_commitment, ExecutionAttestation, PROTOCOL_RULES_VERSION};
 
 mod ledger;
+mod calls;
 mod homes;
 mod presence;
 mod replay;
@@ -421,6 +427,9 @@ pub struct StateDelta {
     /// `(address, amount, release_height)`.
     #[serde(default)]
     pub unbonding_cuts: Vec<(Address, u128, u64)>,
+    /// Calls on their way to the home of what they change. Bound together with the balances,
+    /// because money travels with them.
+    pub calls: CallChanges,
 }
 
 impl StateDelta {
@@ -428,7 +437,7 @@ impl StateDelta {
     /// is what the attestation binds, and what a re-executing validator recomputes
     /// to catch a producer that settled balances incorrectly.
     #[must_use]
-    pub fn balance_commitment(balances: &[(Address, i128)], credits: &[(Address, u128)]) -> [u8; 32] {
+    pub fn balance_commitment(balances: &[(Address, i128)], credits: &[(Address, u128)], calls: &CallChanges) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         h.update(&(balances.len() as u64).to_le_bytes());
         for (addr, change) in balances {
@@ -439,6 +448,7 @@ impl StateDelta {
             h.update(&addr.0);
             h.update(&amt.to_le_bytes());
         }
+        h.update(&bincode::serialize(calls).unwrap_or_default());
         h.finalize().0 .0
     }
 
@@ -555,7 +565,11 @@ impl StateDelta {
         let (escrowed, cut) = (sum(&self.unbondings), sum(&self.unbonding_cuts));
         let unbonding_delta = i128::try_from(escrowed).unwrap_or(i128::MAX) - i128::try_from(cut).unwrap_or(i128::MAX);
         // Fees need no term of their own: the lane credits them to its producer.
-        let total = balance_delta + stake_delta + unbonding_delta - i128::try_from(issuance).unwrap_or(i128::MAX);
+        let (set_aside, released) = self.calls.set_aside();
+        let signed = |amount: u128| i128::try_from(amount).unwrap_or(i128::MAX);
+        let calls_delta = signed(set_aside) - signed(released);
+        account(set_aside, released, &mut acc);
+        let total = balance_delta + stake_delta + unbonding_delta + calls_delta - i128::try_from(issuance).unwrap_or(i128::MAX);
         // Exact sides: increases are inflows; decreases and
         // issuance are outflows. The unbonding entries are newly-escrowed
         // value (outflow from stake, already counted above) — inflow here.
@@ -3355,10 +3369,17 @@ impl NodeEngine {
         basic: &std::collections::HashMap<Hash256, (Address, u64, u64)>,
         applied: &BatchApplied,
         stored: &[(Hash256, u64)],
+        routed: &Routed,
+        credits: &mut Vec<(Address, u128)>,
     ) -> (u64, Amount) {
         for (sender, amount) in set_aside {
             let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
             self.ledger.balances.insert(*sender, whole);
+        }
+        // What is set aside for a call goes with it.
+        for (sender, amount) in &routed.set_aside {
+            let left = self.balance_of(*sender).saturating_sub(Amount::from_nano(*amount));
+            self.ledger.balances.insert(*sender, left);
         }
         let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas).chain(stored);
         let used = programs.filter_map(|(hash, gas)| basic.get(hash).map(|(sender, _, price)| (*sender, *gas, *price)));
@@ -3373,6 +3394,27 @@ impl NodeEngine {
                 fees = fees.saturating_add(fee);
             }
         }
+        // Calls from elsewhere pay from what came with them; the rest goes back.
+        let mut came: std::collections::BTreeMap<Hash256, u64> = routed.came.keys().map(|hash| (*hash, 0)).collect();
+        for (hash, used) in applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas).chain(stored) {
+            if let Some(sum) = came.get_mut(hash) {
+                *sum = sum.saturating_add(*used);
+            }
+        }
+        let mut give_back = |call: &WaitingCall, fee: u128| {
+            let rest = call.set_aside.0.saturating_sub(fee);
+            if rest > 0 {
+                credits.push((call.tx.sender(), rest));
+            }
+        };
+        for (hash, used) in came {
+            let call = &routed.came[&hash];
+            let fee = u128::from(used).saturating_mul(u128::from(call.price)).min(call.set_aside.0);
+            gas = gas.saturating_add(used);
+            fees = fees.saturating_add(Amount::from_nano(fee));
+            give_back(call, fee);
+        }
+        routed.given_up.iter().for_each(|call| give_back(call, 0));
         if fees > Amount::ZERO {
             self.chain.validator_reward = self.chain.validator_reward.saturating_add(fees);
             self.keep();
@@ -3954,12 +3996,12 @@ impl NodeEngine {
         let notes = Self::notes_on(&txs);
         let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas(), self.price_for(tx)))).collect();
 
-        let applied = self.verify_execute_commit(txs)?;
+        let applied = self.verify_execute_commit(txs, &std::collections::BTreeMap::new())?;
         let accepted = applied.accepted;
         let rejected = applied.rejected;
         // This path executes locally and ships nothing, so the validator is
         // paid here.
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &[]);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &[], &Routed::default(), &mut Vec::new());
         self.apply_credits(&[(self.attestation_address(), block_fee.0)]);
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
@@ -4223,11 +4265,7 @@ impl NodeEngine {
                 deploy_results.push((hash, DeployTxResult::Rejected));
                 continue;
             }
-            let mut hasher = Blake3Hasher::new();
-            hasher.update(b"aevor-deploy-v1");
-            hasher.update(&sender.0);
-            hasher.update(&tx.transaction.nonce.0.to_be_bytes());
-            let address = Address(hasher.finalize().0 .0);
+            let address = calls::deployed_address(&tx.transaction);
             let written = self.executor.deploy_contract_code(address, &tx.transaction.payload, sender);
             if written.is_ok() {
                 direct.accepted.push((hash, sender));
@@ -4303,7 +4341,11 @@ impl NodeEngine {
     /// commit written objects into the state tree. Used by both the full path
     /// (`process_block`) and the producing side of the attested path
     /// (`produce_attested_batch`) so there is a single execution codepath.
-    fn verify_execute_commit(&mut self, txs: Vec<SignedTransaction>) -> NodeResult<BatchApplied> {
+    fn verify_execute_commit(
+        &mut self,
+        txs: Vec<SignedTransaction>,
+        came: &std::collections::BTreeMap<Hash256, WaitingCall>,
+    ) -> NodeResult<BatchApplied> {
         // What the sender signed, less the part its size uses.
         let gas_limits: Vec<GasAmount> = txs
             .iter()
@@ -4317,7 +4359,8 @@ impl NodeEngine {
         let valid: Vec<Program> = txs
             .into_iter()
             .map(|tx| {
-                let balance = self.balance_of(tx.transaction.sender);
+                // One from elsewhere brings along what its sender had there.
+                let balance = came.get(&tx.hash()).map_or_else(|| self.balance_of(tx.transaction.sender), |call| call.balance);
                 Program::of(tx.transaction, balance)
             })
             .collect();
@@ -4463,9 +4506,12 @@ impl NodeEngine {
         let admitted = self.admit(txs, true);
         let Admitted { txs, set_aside, nonces, insufficient_funds } = admitted;
         let nonces: Vec<(Address, u64)> = nonces.into_iter().collect();
-        let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).collect();
-        let notes = Self::notes_on(&txs);
         let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas(), self.price_for(tx)))).collect();
+        // What has another home goes there; what came here for that reason runs here.
+        let mut routed = self.route(txs);
+        let txs = std::mem::take(&mut routed.here);
+        let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).chain(routed.given_up.iter().map(|call| call.tx.hash())).collect();
+        let notes = Self::notes_on(txs.iter().chain(routed.given_up.iter().map(|call| &call.tx)));
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must
@@ -4495,7 +4541,7 @@ impl NodeEngine {
         // (a cross-lane combination might be rejected that was actually
         // safe) rather than unsafe (never under-declares).
         let reads: Vec<ObjectId> = txs.iter().flat_map(|tx| tx.transaction.declared_read_set()).collect();
-        let applied = self.verify_execute_commit(txs)?;
+        let applied = self.verify_execute_commit(txs, &routed.came)?;
         // metadata needed to genuinely reconstruct it elsewhere) for
         // shipment.
         let mut objects: Vec<ObjectRecord> = Vec::with_capacity(applied.written_object_ids.len());
@@ -4554,7 +4600,8 @@ impl NodeEngine {
             }
         }
 
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored, &routed, &mut direct.credits);
+        self.apply_calls(&routed.changes);
         // Every account whose balance changed, whatever changed it.
         let mut balances_by_addr: std::collections::HashMap<Address, u128> =
             set_aside.keys().map(|a| (*a, self.balance_of(*a).0)).collect();
@@ -4575,7 +4622,9 @@ impl NodeEngine {
                 subsystem: "economics".to_string(),
                 reason: "a balance changed by more than there can be".to_string(),
             })?;
-            balances.push((account, if after >= before { size } else { -size }));
+            if size != 0 {
+                balances.push((account, if after >= before { size } else { -size }));
+            }
         }
         balances.sort_unstable_by_key(|(a, _)| a.0);
         let mut credits = direct.credits;
@@ -4622,7 +4671,11 @@ impl NodeEngine {
         let failed: Vec<(Hash256, FailureReason)> = attempted
             .into_iter()
             .filter(|h| !done.contains(h))
-            .map(|h| (h, reasons.get(&h).copied().unwrap_or(FailureReason::NotCarriedOut)))
+            .map(|h| {
+                let late = routed.given_up.iter().any(|call| call.tx.hash() == h);
+                let other = if late { FailureReason::WaitedTooLong } else { FailureReason::NotCarriedOut };
+                (h, reasons.get(&h).copied().unwrap_or(other))
+            })
             .collect();
         self.record_outcomes(included.iter().map(|h| (*h, None)), &notes);
         self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))), &notes);
@@ -4630,7 +4683,7 @@ impl NodeEngine {
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;
         self.last_failed = failed;
-        let balance_commitment = StateDelta::balance_commitment(&balances, &credits);
+        let balance_commitment = StateDelta::balance_commitment(&balances, &credits, &routed.changes);
 
         // §17.159: real staking dispatch — every address whose stake
         // genuinely changed, mapped to its new absolute value (accepted
@@ -4688,6 +4741,7 @@ impl NodeEngine {
                 reads: Vec::new(),
                 unbondings: unbondings.clone(),
                 unbonding_cuts: unbonding_cuts.clone(),
+                calls: routed.changes.clone(),
             }
             .conservation_report(
                 |addr| before(&old_balances, &self.ledger.balances, addr),
@@ -4775,7 +4829,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts }))
+        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts, calls: routed.changes }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -4879,7 +4933,7 @@ impl NodeEngine {
         // balance. (A producer that settled balances *incorrectly but
         // self-consistently* is caught separately by a re-executing validator that
         // recomputes this commitment; see `detect_lane_corruption`.)
-        if StateDelta::balance_commitment(&delta.balances, &delta.credits) != attestation.balance_commitment {
+        if StateDelta::balance_commitment(&delta.balances, &delta.credits, &delta.calls) != attestation.balance_commitment {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "balance delta does not match attested balance commitment".to_string(),
@@ -4988,6 +5042,7 @@ impl NodeEngine {
             self.ledger.tx_nonces.insert(*account, *new_nonce);
         }
         self.apply_unbondings(&delta.unbondings, &delta.unbonding_cuts);
+        self.apply_calls(&delta.calls);
         self.advance_by_fees(attestation.settled_fees);
         self.apply_credits(&delta.credits);
         Ok(())
@@ -5122,6 +5177,10 @@ impl NodeEngine {
             });
         }
         let round_base = self.object_root();
+        // Before anything is applied: the queues and loans are those all lanes began with.
+        for lane in &lanes {
+            self.check_homes(lane)?;
+        }
 
         let evidence_checked = self.evidence_verifies(lanes.iter());
 
@@ -5306,7 +5365,7 @@ impl NodeEngine {
         // incrementally-built set rather than a precomputed one.
         let mut writes_seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
         for lane in ordering {
-            if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits)
+            if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls)
                 != lane.attestation.balance_commitment
             {
                 return Err(NodeError::SubsystemCrash {
@@ -5420,6 +5479,7 @@ impl NodeEngine {
             writes_seen.extend(lane.delta.objects.iter().map(|r| r.metadata.id));
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code)?;
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
+            self.apply_calls(&lane.delta.calls);
             ordered_lanes.push(lane.lane_id);
         }
         for lane in &lanes {
@@ -5510,7 +5570,7 @@ impl NodeEngine {
                 reason: "two lanes claim the same transaction set".to_string(),
             });
         }
-        if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits)
+        if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls)
             != lane.attestation.balance_commitment
         {
             return Err(NodeError::SubsystemCrash {
@@ -5979,6 +6039,7 @@ impl NodeEngine {
             self.check_foreign_lane(lane, round_base, evidence_checked, &mut sets)?;
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code)?;
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
+            self.apply_calls(&lane.delta.calls);
         }
         // The round is complete: every absolute balance is in, so the
         // additions of this node's lane and the others can be made.

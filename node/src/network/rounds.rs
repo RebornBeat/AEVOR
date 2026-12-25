@@ -1385,7 +1385,8 @@ impl<T: MessageTransport> RoundDriver<T> {
             let since = self.last_decision.elapsed();
             let wanted = since >= self.timing.idle_interval
                 || !self.lanes.is_empty()
-                || read_lock(engine).pending_count() > 0;
+                || read_lock(engine).pending_count() > 0
+                || read_lock(engine).calls_wait_here();
             if since < self.timing.min_interval || !wanted {
                 return Ok(RoundProgress::Waiting(self.validators.len()));
             }
@@ -1553,8 +1554,262 @@ mod tests {
         }
     }
 
+    /// All nodes have the same blocks up to `height`, and so the same state after each: its
+    /// root is part of the block. Some may be further by now.
+    fn same_blocks(nodes: &[Node], height: u64) {
+        for h in 1..=height {
+            let blocks: Vec<_> = nodes.iter().map(|n| read_lock(&n.engine).block_hash_at_height(h)).collect();
+            assert!(blocks[0].is_some() && blocks.iter().all(|b| *b == blocks[0]), "block {h}: {blocks:?}");
+        }
+    }
+
     fn ledgers(nodes: &[Node]) -> BTreeSet<(u64, Hash)> {
         nodes.iter().map(|n| (read_lock(&n.engine).height(), read_lock(&n.engine).ledger_digest())).collect()
+    }
+
+    /// Contracts that each count how often they are called, deployed by the funded account at
+    /// `engines` that have never made a block, and what else a test of calls needs.
+    mod calls {
+        use super::*;
+        use aevor_core::primitives::{GasAmount, Hash256, ObjectId};
+        use aevor_core::transaction::{FailureReason, SignedTransaction, Transaction, TransactionType};
+        use aevor_crypto::agility::Signer;
+        use aevor_vm::cross_contract::{contract_code_object_id, slot_object_id};
+        use aevor_vm::instructions::Instruction as I;
+
+        const KEY: [u8; 32] = [1; 32];
+
+        fn words(bytes: [u8; 32]) -> Vec<I> {
+            bytes.chunks(8).map(|word| I::Ld(u64::from_be_bytes(word.try_into().unwrap()))).collect()
+        }
+
+        fn signed(nonce: u64, reads: &[ObjectId], writes: &[ObjectId], program: &[I], kind: Option<TransactionType>) -> SignedTransaction {
+            let key = funded().0;
+            let payload = aevor_vm::bytecode::BytecodeCodec::encode(program);
+            let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), reads, writes, payload);
+            tx.gas_limit = GasAmount(100_000);
+            tx.tx_type = kind.unwrap_or(tx.tx_type);
+            aevor_crypto::agility::sign_transaction(tx, &key)
+        }
+
+        /// A transaction that calls each of these contracts once.
+        fn call(nonce: u64, contracts: &[Address]) -> SignedTransaction {
+            let mut program = Vec::new();
+            for contract in contracts {
+                program.extend(words(contract.0));
+                program.push(I::CallContract);
+            }
+            let reads: Vec<_> = contracts.iter().map(contract_code_object_id).collect();
+            let writes: Vec<_> = contracts.iter().map(|c| slot_object_id(c, &KEY)).collect();
+            signed(nonce, &reads, &writes, &program, None)
+        }
+
+        pub struct Network {
+            engines: Vec<RwLock<NodeEngine>>,
+            money: u128,
+        }
+
+        impl Network {
+            fn new(tag: &str) -> Self {
+                let engines: Vec<_> = (0..4).map(|i| validator(tag, i, 4)).collect();
+                for engine in &engines {
+                    // Enough for the gas of all calls that are on their way together.
+                    write_lock(engine).fund(funded().1, Amount::from_nano(1_000_000_000_000));
+                    write_lock(engine).set_in_rounds();
+                }
+                let money = read_lock(&engines[0]).all_money();
+                Self { engines, money }
+            }
+
+            fn home_of(&self, account: &Address) -> usize {
+                self.engines.iter().position(|e| read_lock(e).sender_is_assigned_to_self(account)).unwrap()
+            }
+
+            /// The lanes for one height, `txs` at the home of their sender.
+            fn lanes(&self, txs: &[SignedTransaction]) -> Vec<crate::engine::VerifiedLane> {
+                let at = self.home_of(&funded().1);
+                let build = |i: usize| write_lock(&self.engines[i]).build_lane(u32::try_from(i).unwrap(), if i == at { txs.to_vec() } else { Vec::new() });
+                (0..4).map(|i| build(i).unwrap()).collect()
+            }
+
+            /// One height: every validator makes its lane, everybody checks and applies all.
+            /// None runs what another ran, and all end with the same state and as much money.
+            fn height(&self, txs: &[SignedTransaction]) {
+                let lanes = self.lanes(txs);
+                let plain: Vec<_> = lanes.iter().map(|l| l.lane.clone()).collect();
+                let mut roots = BTreeSet::new();
+                for engine in &self.engines {
+                    let mut e = write_lock(engine);
+                    e.check_round(&plain).unwrap();
+                    let verified = lanes.iter().map(|l| e.verify_lane(&l.lane, l.txs.clone()).unwrap()).collect();
+                    e.commit_round(verified).unwrap();
+                    assert_eq!(e.all_money(), self.money, "money was made or lost");
+                    roots.insert((e.height(), e.state_root().0 .0));
+                }
+                assert_eq!(roots.len(), 1, "the nodes disagree");
+            }
+
+            fn count(&self, contract: &Address) -> u64 {
+                let record = read_lock(&self.engines[0]).object(&slot_object_id(contract, &KEY));
+                record.map_or(0, |r| u64::from_be_bytes(r.data[..8].try_into().unwrap()))
+            }
+
+            fn outcome(&self, hash: Hash256) -> Option<Result<(), FailureReason>> {
+                let of = |e: &RwLock<NodeEngine>| read_lock(e).transaction_outcome(hash).map(|o| o.failure.map_or(Ok(()), Err));
+                let first = of(&self.engines[0]);
+                assert!(self.engines.iter().all(|e| of(e) == first));
+                first
+            }
+
+            /// `n` counting contracts, each deployed by its own transaction.
+            fn deploy(&self, n: u64) -> Vec<Address> {
+                let mut code: Vec<I> = words(KEY);
+                code.extend([I::SlotRead, I::Ld(1), I::Add]);
+                code.extend(words(KEY));
+                code.push(I::SlotWrite);
+                let txs: Vec<_> = (1..=n).map(|nonce| signed(nonce, &[], &[], &code, Some(TransactionType::Deploy))).collect();
+                self.height(&txs);
+                self.height(&[]);
+                txs.iter().map(|tx| {
+                    assert_eq!(self.outcome(tx.hash()), Some(Ok(())));
+                    crate::engine::deployed_address(&tx.transaction)
+                }).collect()
+            }
+
+            fn quiet(&self) -> bool {
+                read_lock(&self.engines[0]).no_calls_under_way()
+            }
+        }
+
+        /// A contract comes into being at its own home, and is called there. Its caller's
+        /// home only sends the call.
+        #[test]
+        fn a_call_runs_at_the_home_of_its_contract() {
+            let net = Network::new("calls-home");
+            let contracts = net.deploy(8);
+            let homes: BTreeSet<usize> = contracts.iter().map(|c| net.home_of(c)).collect();
+            assert!(homes.len() > 1, "one developer's contracts are spread: {homes:?}");
+            let (sender, start) = (funded().1, read_lock(&net.engines[0]).balance_of(funded().1));
+            let away = contracts.iter().find(|c| net.home_of(c) != net.home_of(&sender)).unwrap();
+            let tx = call(9, &[*away]);
+            net.height(&[tx.clone()]);
+            assert_eq!((net.count(away), net.outcome(tx.hash())), (0, None), "it is on its way");
+            assert!(!net.quiet());
+            net.height(&[]);
+            assert_eq!((net.count(away), net.outcome(tx.hash())), (1, Some(Ok(()))));
+            assert!(net.quiet());
+            // It paid for what it used, not for the whole of its limit.
+            let paid = start.0 - read_lock(&net.engines[0]).balance_of(sender).0;
+            let price = read_lock(&net.engines[0]).current_base_fee();
+            assert!(paid > 0 && paid < 100_000 * u128::from(price), "{paid} at {price}");
+        }
+
+        /// Forty calls, most of which need several homes, in every order. All get through,
+        /// none is lost or counted twice, and nothing stays lent.
+        #[test]
+        fn calls_that_cross_each_other_all_get_through() {
+            let net = Network::new("calls-cross");
+            let contracts = net.deploy(6);
+            let mut expected = vec![0u64; 6];
+            let calls: Vec<_> = (0..40u64)
+                .map(|n| {
+                    // Every choice of the six, from one contract to all of them.
+                    let chosen: Vec<usize> = (0..6).filter(|c| (n * 7 % 63 + 1) >> c & 1 == 1).collect();
+                    chosen.iter().for_each(|c| expected[*c] += 1);
+                    call(7 + n, &chosen.iter().map(|c| contracts[*c]).collect::<Vec<_>>())
+                })
+                .collect();
+            for some in calls.chunks(10) {
+                net.height(some);
+            }
+            let mut more = 0;
+            while !net.quiet() {
+                net.height(&[]);
+                more += 1;
+                assert!(more < 400, "calls wait for each other");
+            }
+            for tx in &calls {
+                assert_eq!(net.outcome(tx.hash()), Some(Ok(())), "{:?}", tx.transaction.nonce);
+            }
+            assert_eq!(contracts.iter().map(|c| net.count(c)).collect::<Vec<_>>(), expected);
+        }
+
+        /// The TEE of the producer is broken: what it signs is genuine, but not allowed.
+        #[test]
+        fn a_lane_cannot_touch_calls_or_objects_of_another_home() {
+            let net = Network::new("calls-forged");
+            let contracts = net.deploy(8);
+            let at = net.home_of(&funded().1);
+            let away = *contracts.iter().find(|c| net.home_of(c) != at).unwrap();
+            let home = net.home_of(&away);
+            let tx = call(9, &[away]);
+            net.height(&[tx.clone()]);
+            let lanes = net.lanes(&[]);
+            let checks = |lane: &LaneBlock| read_lock(&net.engines[3]).check_homes(lane).map_err(|e| e.to_string());
+            assert!(lanes.iter().all(|l| checks(&l.lane).is_ok()));
+            let good = lanes[home].lane.clone();
+            assert_eq!(good.delta.calls.taken.len(), 1);
+
+            // Somebody else runs it.
+            let mut lane = lanes[at].lane.clone();
+            lane.delta.calls = good.delta.calls.clone();
+            assert!(checks(&lane).unwrap_err().contains("does not wait there"));
+            // Somebody else changes the contract's storage.
+            let mut lane = lanes[at].lane.clone();
+            lane.delta.objects = good.delta.objects.clone();
+            assert!(checks(&lane).unwrap_err().contains("another home"));
+            // Its home helps itself to the money that came along.
+            let mut lane = good.clone();
+            lane.delta.calls.taken[0].2 += 1;
+            assert!(checks(&lane).is_err());
+            let mut lane = good.clone();
+            let twice = lane.delta.calls.taken[0];
+            lane.delta.calls.taken.push(twice);
+            assert!(checks(&lane).unwrap_err().contains("twice"));
+            // A call that nobody sent, from an account at home elsewhere.
+            let mut lane = good.clone();
+            let waiting = read_lock(&net.engines[0]).waiting_calls();
+            let (place, mut invented) = waiting[0].clone();
+            invented.since = read_lock(&net.engines[0]).height();
+            lane.delta.calls.taken.clear();
+            lane.delta.objects.clear();
+            lane.delta.calls.passed.push((place, invented));
+            assert!(checks(&lane).unwrap_err().contains("not its to send"));
+            // An object lent to nobody, and one given back that was never lent.
+            let object = (slot_object_id(&away, &KEY), tx.hash());
+            let mut lane = good.clone();
+            lane.delta.calls.lent.push(object);
+            assert!(checks(&lane).unwrap_err().contains("lend"));
+            let mut lane = good.clone();
+            lane.delta.calls.returned.push(object);
+            assert!(checks(&lane).unwrap_err().contains("gives back"));
+        }
+
+        /// The object it needs is never given back. It fails, and gets back all that was set
+        /// aside for running it.
+        #[test]
+        fn a_call_that_waits_too_long_fails_and_is_paid_back() {
+            let net = Network::new("calls-late");
+            let contract = net.deploy(1)[0];
+            let lost = crate::engine::CallChanges {
+                lent: vec![(contract_code_object_id(&contract), Hash256([9; 32]))],
+                ..Default::default()
+            };
+            net.engines.iter().for_each(|e| write_lock(e).lend_for_test(&lost));
+            let tx = call(2, &[contract]);
+            net.height(&[tx.clone()]);
+            let left = read_lock(&net.engines[0]).balance_of(funded().1);
+            let start = read_lock(&net.engines[0]).height();
+            while net.outcome(tx.hash()).is_none() {
+                net.height(&[]);
+                assert!(read_lock(&net.engines[0]).height() < start + 30, "it waits for ever");
+            }
+            assert!(read_lock(&net.engines[0]).height() >= start + 19, "too early");
+            assert_eq!(net.outcome(tx.hash()), Some(Err(FailureReason::WaitedTooLong)));
+            assert_eq!(net.count(&contract), 0);
+            assert!(read_lock(&net.engines[0]).balance_of(funded().1) > left);
+            assert!(read_lock(&net.engines[0]).waiting_calls().is_empty());
+        }
     }
 
     #[test]
@@ -1583,9 +1838,7 @@ mod tests {
         // By then it may be off the list and has to ask the others.
         tick_all_until(&mut nodes, 12);
         assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([6; 32])), Amount::from_nano(5));
-        let digests: BTreeSet<Hash> =
-            nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
-        assert_eq!(digests.len(), 1);
+        same_blocks(&nodes, 12);
     }
 
     /// Say something about the rules, at whichever node takes the sender's transactions.
@@ -2430,8 +2683,7 @@ mod tests {
                 assert!(engine.balance_of(funded().1) < before, "every transaction pays, failed ones too");
             }
         }
-        let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
-        assert_eq!(digests.len(), 1);
+        same_blocks(&nodes, height);
     }
 
     #[test]
@@ -2900,7 +3152,7 @@ mod tests {
             a.prior_root,
             a.new_root,
             a.tx_commitment,
-            crate::engine::StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits),
+            crate::engine::StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls),
             a.stake_commitment,
             a.delegation_commitment,
             a.nonce_commitment,

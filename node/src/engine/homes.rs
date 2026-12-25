@@ -85,7 +85,7 @@ impl NodeEngine {
     /// Payments to others are additions and allowed everywhere. A validator's own account may
     /// speak in its own lane: it reports misbehaviour and says what it thinks about the rules.
     /// Stake taken as a punishment is elsewhere too; such lanes every node runs itself.
-    pub(super) fn check_homes(&self, lane: &LaneBlock) -> NodeResult<()> {
+    pub(crate) fn check_homes(&self, lane: &LaneBlock) -> NodeResult<()> {
         let producer = aevor_core::primitives::PublicKey(lane.attestation.producer.0).to_address();
         let delta = &lane.delta;
         let changed = delta.balances.iter().map(|(account, _)| account);
@@ -100,7 +100,7 @@ impl NodeEngine {
                 });
             }
         }
-        Ok(())
+        self.check_calls(lane, producer)
     }
 }
 

@@ -79,7 +79,7 @@ to one validator, whose lane is its **home**. Only the home lane may change what
 storage are always together. **A new contract is created at its own home** (2026-12-25): the deployment is passed on like a call (§1.5), so the contracts of one developer spread over many validators; an upgrade goes the same way. The table of assignments is part of each checkpoint.
 
 **Every node checks this for every lane** (§1.7). **Built 2026-12-25 for accounts** (balances, nonces, delegations; `node/src/engine/homes.rs`). Since the same day the ids of a contract's code and storage begin with
-its partition. **Nobody checks the home of objects yet:** a call still runs in its sender's lane, and must first be handed to the contract's home (§1.5). A validator's own account may also act in its own lane, to report double signing and to decide on rules.
+its partition. **Checked for objects, contract code and storage as well** since calls run at the contract's home (§1.5). A validator's own account may also act in its own lane, to report double signing and to decide on rules.
 
 **Not the design, to be replaced:** in the code of 2026-12-25 the home follows from the validator list by a hash (the highest number wins), because there are no checkpoints yet to carry a table. When a validator leaves,
 only its partitions move. **Known weakness:** whoever tries enough keys before joining can become home to an account of their choice; the table in the checkpoint must not allow that. A transaction waiting at a validator that is no longer the sender's home is dropped with that reason and has to be sent again.
@@ -115,12 +115,15 @@ an operator could feed its enclave old data from its own disk. For things at hom
 the balance they saw, they differed in 343 networks; with the old rule of refusing stale reads, in 1,158. Moved partitions and checkpoints are not covered.
 
 **A call to a contract.** The sender's lane checks the signature, uses the nonce and sets aside the fee limit and any payment. The contract's home lane runs the call, and returns what is left over.
-If both are the same lane it is one step, otherwise two. If the call needs contracts with different homes, it runs at the home with the lowest id, after the others hand their objects over
-in order of id, so two such calls cannot block each other. The objects go back when it is done.
+If both are the same lane it is one step, otherwise two. If the call needs objects with different homes, it goes from the **highest partition down to the lowest**: each lends its objects, and the lowest runs the call at once. The objects go back when it is done.
+**Corrected 2026-12-25:** this said the others hand over in order of id and the lowest comes last. Then one call holds 2 and waits for 3 while another holds 3 and waits for 2. Simulated (`models/lending_order.py`): 2,978 of 3,000 networks stood still for ever; from the highest down, none.
+**Built 2026-12-25** (`node/src/engine/calls.rs`), for calls, deployments and upgrades, in today's rounds, where every step to another home takes a height. Waiting calls and loans are part of the partition's state. Each home earns the gas it used; what is left of the money set aside goes back to the sender. A program sees the balance its sender had when the call set out.
+Every node refuses a lane that takes, sends or lends what is not its own, or changes an object that is neither at home with it nor lent to a call it runs. If one call holds an object for more than 20 heights (later: two checkpoints), those who wait for it fail and are paid back. **A long queue that moves on fails nobody:** counting each call's own waiting time, as first written, made busy contracts refuse honest users (found by a test).
+**The price of calls with several homes:** while an object is lent, nobody else can use it, and each home on the way is one step. In the test one contract used by 24 such calls served about one every four heights. So contracts that call each other often belong in one home (§2.6), and steps must not take a whole height (step 5).
 
 **Lending in detail (O-3).** The lane that needs an object asks for it; the object's home lends it in its own lane and may not touch it until it comes back; the borrower names that lane, runs the call, and gives it back in its own.
 **What comes from another lane, an object as much as a payment, counts for a home only once its own chain has named that lane**, on every node. (`models/object_loans.py`: no differences in 3,000 networks; when nodes let a home
-use an object as soon as they had seen it handed over, 106.) A loan not made within two checkpoints fails the call and refunds it. If the borrower disappears, the checkpoint that moves its partitions cancels its open loans at its last recorded position.
+use an object as soon as they had seen it handed over, 106.) If one call keeps an object for more than two checkpoints, those waiting for it fail and are refunded. If the borrower disappears, the checkpoint that moves its partitions cancels its open loans at its last recorded position.
 
 **Calls wait in the partition, not at the validator.** When a home lane names another lane, the calls in it that are addressed to its partitions join a queue that is part of those partitions' state. So a new home finds the queue as the old one left it.
 

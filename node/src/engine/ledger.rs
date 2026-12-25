@@ -86,6 +86,9 @@ pub(crate) struct Ledger {
     pub unbonding: Table<Vec<Withdrawal>>,
     /// The version of a subnet's rules an account has committed to, and until when.
     pub commitments: Table<(u64, u64)>,
+    /// The calls that wait at a partition, and its objects that are lent. See [`super::calls`].
+    pub waiting: Table<Vec<aevor_core::storage::WaitingCall>>,
+    pub lent: Table<Vec<aevor_core::storage::Loan>>,
     /// Accounts with a withdrawal that may be free at a height. Only a hint:
     /// `unbonding` decides.
     due: BTreeMap<u64, BTreeSet<Address>>,
@@ -95,7 +98,7 @@ pub(crate) struct Ledger {
 
 /// How far each table's notes went at some moment.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Mark([usize; 6]);
+pub(crate) struct Mark([usize; 8]);
 
 impl Mark {
     pub fn balances(self) -> usize {
@@ -121,6 +124,8 @@ impl Ledger {
             self.tx_nonces.undo.len(),
             self.unbonding.undo.len(),
             self.commitments.undo.len(),
+            self.waiting.undo.len(),
+            self.lent.undo.len(),
         ])
     }
 
@@ -137,6 +142,8 @@ impl Ledger {
         self.tx_nonces.take_back(mark.0[3]);
         self.unbonding.take_back(mark.0[4]);
         self.commitments.take_back(mark.0[5]);
+        self.waiting.take_back(mark.0[6]);
+        self.lent.take_back(mark.0[7]);
         for account in &backers {
             self.count_backing(account, true);
         }
@@ -158,6 +165,8 @@ impl Ledger {
             .chain(of(&self.tx_nonces))
             .chain(of(&self.unbonding))
             .chain(of(&self.commitments))
+            .chain(of(&self.waiting))
+            .chain(of(&self.lent))
             .collect()
     }
 
@@ -166,6 +175,7 @@ impl Ledger {
         let (balances, stakes) = (self.balances.before(mark.0[0]), self.stakes.before(mark.0[1]));
         let (delegations, nonces) = (self.delegations.before(mark.0[2]), self.tx_nonces.before(mark.0[3]));
         let (unbonding, commitments) = (self.unbonding.before(mark.0[4]), self.commitments.before(mark.0[5]));
+        let (waiting, lent) = (self.waiting.before(mark.0[6]), self.lent.before(mark.0[7]));
         let changed: HashSet<Address> = balances
             .keys()
             .chain(stakes.keys())
@@ -173,6 +183,8 @@ impl Ledger {
             .chain(nonces.keys())
             .chain(unbonding.keys())
             .chain(commitments.keys())
+            .chain(waiting.keys())
+            .chain(lent.keys())
             .copied()
             .collect();
         let of = |account: Address| {
@@ -195,6 +207,12 @@ impl Ledger {
             if let Some(before) = commitments.get(&account) {
                 record.commitment = *before;
             }
+            if let Some(before) = waiting.get(&account) {
+                record.waiting = before.clone().unwrap_or_default();
+            }
+            if let Some(before) = lent.get(&account) {
+                record.lent = before.clone().unwrap_or_default();
+            }
             (account, record)
         };
         changed.into_iter().map(of).collect()
@@ -207,6 +225,8 @@ impl Ledger {
         self.tx_nonces.undo.clear();
         self.unbonding.undo.clear();
         self.commitments.undo.clear();
+        self.waiting.undo.clear();
+        self.lent.undo.clear();
     }
 
     /// Everything about one account.
@@ -218,6 +238,8 @@ impl Ledger {
             nonce: self.tx_nonces.get(account).copied(),
             unbonding: self.unbonding.get(account).cloned().unwrap_or_default(),
             commitment: self.commitments.get(account).copied(),
+            waiting: self.waiting.get(account).cloned().unwrap_or_default(),
+            lent: self.lent.get(account).cloned().unwrap_or_default(),
         }
     }
 
@@ -233,6 +255,12 @@ impl Ledger {
         }
         self.tx_nonces.rows.extend(record.nonce.map(|nonce| (account, nonce)));
         self.commitments.rows.extend(record.commitment.map(|commitment| (account, commitment)));
+        if !record.waiting.is_empty() {
+            self.waiting.rows.insert(account, record.waiting);
+        }
+        if !record.lent.is_empty() {
+            self.lent.rows.insert(account, record.lent);
+        }
         self.count_backing(&account, true);
         for (_, height) in &record.unbonding {
             self.due.entry(*height).or_default().insert(account);
@@ -244,6 +272,28 @@ impl Ledger {
 
     pub fn balance(&self, account: &Address) -> Amount {
         self.balances.get(account).copied().unwrap_or(Amount::ZERO)
+    }
+
+    /// Change the queue of a partition.
+    pub fn change_waiting(&mut self, at: &Address, change: impl FnOnce(&mut Vec<aevor_core::storage::WaitingCall>)) {
+        let mut calls = self.waiting.get(at).cloned().unwrap_or_default();
+        change(&mut calls);
+        if calls.is_empty() {
+            self.waiting.remove(at);
+        } else {
+            self.waiting.insert(*at, calls);
+        }
+    }
+
+    /// Change what a partition has lent.
+    pub fn change_lent(&mut self, at: &Address, change: impl FnOnce(&mut Vec<aevor_core::storage::Loan>)) {
+        let mut loans = self.lent.get(at).cloned().unwrap_or_default();
+        change(&mut loans);
+        if loans.is_empty() {
+            self.lent.remove(at);
+        } else {
+            self.lent.insert(*at, loans);
+        }
     }
 
     /// Add to a balance.
@@ -462,7 +512,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-7";
+const LAYOUT: &[u8] = b"accounts-8";
 
 /// What a unit of work starts from.
 pub(super) struct Start {

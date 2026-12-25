@@ -27,6 +27,8 @@ pub struct LaneEffects {
     governed: Vec<(Address, aevor_client::rules::Action)>,
     /// Fees the producing validator earns.
     reward: u128,
+    /// Calls from elsewhere that it ran. They are not among its transactions.
+    called: Vec<SignedTransaction>,
 }
 
 /// The transactions behind a lane, and which of them it accepted, in the order
@@ -78,6 +80,8 @@ impl NodeEngine {
         let rewarded = self.chain.validator_reward.0;
         let kept = txs.clone();
         let position = self.lane_position();
+        let waiting: std::collections::HashMap<Hash256, SignedTransaction> =
+            self.ledger.waiting.values().flatten().map(|call| (call.tx.hash(), call.tx.clone())).collect();
         self.on_trial(|engine| {
             engine.building_at = position;
             engine.governed.clear();
@@ -85,10 +89,13 @@ impl NodeEngine {
             let produced = engine.produce_attested_batch(txs);
             engine.building_at = [0; 32];
             let (_, attestation, delta) = produced?;
+            let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
             let took_effect: std::collections::HashSet<&Hash256> = engine.last_included.iter().collect();
+            let called: Vec<_> = lane.delta.calls.taken.iter().filter_map(|(_, hash, _)| waiting.get(hash).cloned()).collect();
             let effects = LaneEffects {
                 included: kept
                     .iter()
+                    .chain(&called)
                     .filter(|tx| took_effect.contains(&tx.transaction.hash))
                     .map(|tx| (tx.transaction.hash, tx.sender()))
                     .collect(),
@@ -104,8 +111,8 @@ impl NodeEngine {
                 reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
                 punished: std::mem::take(&mut engine.punished_now),
                 governed: std::mem::take(&mut engine.governed),
+                called,
             };
-            let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
             let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), failed: std::mem::take(&mut engine.last_failed), events: std::mem::take(&mut engine.last_events) };
             Ok(VerifiedLane { lane, txs, effects })
         })
@@ -205,9 +212,11 @@ impl NodeEngine {
             return Err(mismatch("the lane's fees do not go to its producer"));
         }
         let committed = super::transactions_commitment(&txs.included, &txs.failed, &txs.events);
+        let called = self.calls_taken_by(lane);
         let senders: std::collections::HashMap<Hash256, Address> = txs
             .all
             .iter()
+            .chain(&called)
             .filter(|tx| {
                 let mut h = aevor_crypto::hash::Blake3Hasher::new();
                 h.update(&tx.transaction.signing_bytes());
@@ -219,7 +228,7 @@ impl NodeEngine {
         let (Some(included), true) = (included, committed == a.tx_commitment && txs.failed.iter().all(|(h, _)| senders.contains_key(h))) else {
             return Err(mismatch("the lane's transactions are not the ones it attests"));
         };
-        let effects = LaneEffects { included, reward: a.settled_fees, ..LaneEffects::default() };
+        let effects = LaneEffects { included, reward: a.settled_fees, called, ..LaneEffects::default() };
         Ok(VerifiedLane { lane: lane.clone(), txs, effects })
     }
 
@@ -278,8 +287,8 @@ impl NodeEngine {
         self.position = None;
         let mut transactions = Vec::new();
         for lane in &ordered {
-            let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().map(|tx| (tx.transaction.hash, tx.sender())).collect();
-            let notes = Self::notes_on(&lane.txs.all);
+            let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().chain(&lane.effects.called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
+            let notes = Self::notes_on(lane.txs.all.iter().chain(&lane.effects.called));
             let mut events = std::collections::HashMap::<Hash256, Vec<(u64, u64)>>::new();
             for (tx, topic, data) in &lane.txs.events {
                 events.entry(*tx).or_default().push((*topic, *data));

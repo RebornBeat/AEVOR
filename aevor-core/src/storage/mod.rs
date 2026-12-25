@@ -459,6 +459,35 @@ pub struct AccountRecord {
     /// The version of a subnet's rules it has committed to, and the last height that
     /// holds for.
     pub commitment: Option<(u64, u64)>,
+    /// Calls that wait at this partition. Only in the record that stands for a partition,
+    /// whose address is its two bytes and then zeros; so is the next.
+    pub waiting: Vec<WaitingCall>,
+    /// Objects of this partition lent to calls that run elsewhere.
+    pub lent: Vec<Loan>,
+}
+
+/// An object lent to a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loan {
+    pub object: crate::primitives::ObjectId,
+    /// The hash of the transaction.
+    pub to: crate::primitives::Hash256,
+    /// The height at which it was lent.
+    pub since: u64,
+}
+
+/// A call on its way to the home of what it changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingCall {
+    pub tx: crate::transaction::SignedTransaction,
+    /// What it pays for each unit of gas, fixed by its sender's home.
+    pub price: u64,
+    /// The money taken from its sender for the gas it may still use.
+    pub set_aside: crate::primitives::Amount,
+    /// What its sender had when it set out. That is what the program sees.
+    pub balance: crate::primitives::Amount,
+    /// The height at which it came to where it waits now.
+    pub since: u64,
 }
 
 #[cfg(test)]
