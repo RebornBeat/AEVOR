@@ -26,7 +26,7 @@ pub(crate) struct Vanished {
     pub seat: Option<Seat>,
     /// It has said that it is back.
     pub back: bool,
-    /// Its present absence has been punished, or excused.
+    /// Its present absence has been punished.
     pub settled: bool,
 }
 
@@ -101,28 +101,22 @@ impl NodeEngine {
     }
 
     /// Whoever vanishes for the third time or stays away for more than an epoch loses 1% of
-    /// its own stake, once for each absence. Not if a third or more went missing within an
-    /// epoch: that is an outage or a split, and no validator's fault.
+    /// its own stake, once for each absence. How many others are gone makes no difference.
     fn punish_the_vanished(&mut self) {
         let (height, epoch) = (self.chain.height, self.chain.blocks_per_epoch);
         let last = |v: &Vanished| v.at.last().copied().unwrap_or_default();
-        let weight = |seats: &mut dyn Iterator<Item = &Seat>| seats.fold(0u128, |sum, s| sum.saturating_add(s.weight));
-        let due: Vec<([u8; 32], u64)> = self
+        let due: Vec<[u8; 32]> = self
             .chain
             .vanished
             .iter()
             .filter(|(_, v)| v.seat.is_some() && !v.settled)
             .filter(|(_, v)| v.at.len() >= TOO_OFTEN || height > last(v).saturating_add(epoch))
-            .map(|(key, v)| (*key, last(v)))
+            .map(|(key, _)| *key)
             .collect();
-        for (key, since) in due {
-            let near = self.chain.vanished.values().filter(|v| last(v).abs_diff(since) <= epoch);
-            let gone = weight(&mut near.filter_map(|v| v.seat.as_ref()));
-            let there = weight(&mut self.chain.seats.now.iter().filter(|seat| !self.is_away(&seat.key)));
-            let outage = gone >= gone.saturating_add(there).div_ceil(3);
+        for key in due {
             let account = PublicKey(key).to_address();
             let cut = Amount(self.ledger.own_stake(&account).0 / VANISHED_COSTS_ONE_IN);
-            if !outage && cut > Amount::ZERO {
+            if cut > Amount::ZERO {
                 let left = self.stake_of(account).saturating_sub(cut);
                 self.ledger.set_stake(account, left);
                 self.chain.slashing_history.record(SlashingRecord {
@@ -171,7 +165,6 @@ impl NodeEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::tee::TeePlatform;
 
     fn key(n: u8) -> [u8; 32] {
         aevor_crypto::signatures::Ed25519KeyPair::from_seed([n; 32]).public_key_bytes()
@@ -276,11 +269,11 @@ mod tests {
     }
 
     #[test]
-    fn an_outage_of_many_costs_nobody_stake() {
-        let mut node = node("outage", 6);
-        pass(&mut node, 300, &[1, 2, 3, 4]);
-        assert_eq!(list(&node), [1, 2, 3, 4]);
-        assert!((1..=6).all(|n| node.stake_of(account(n)) == Amount(1_000)));
-        assert_eq!(node.declared_platform(&key(5)).unwrap_or(TeePlatform::Simulation), TeePlatform::Simulation);
+    fn everyone_who_stays_away_pays_however_many_they_are() {
+        let mut node = node("many", 6);
+        pass(&mut node, 300, &[1, 2]);
+        assert_eq!(list(&node), [1, 2]);
+        let stakes: Vec<u128> = (1..=6).map(|n| node.stake_of(account(n)).0).collect();
+        assert_eq!(stakes, [1_000, 1_000, 990, 990, 990, 990]);
     }
 }

@@ -44,8 +44,7 @@ runs again and has caught up, it asks for its seat.
 
 | | |
 |---|---|
-| Vanishing for the third time within 14 days, or staying away for more than a day | Costs a validator 1% of its own stake, never that of others |
-| A third or more missing within a day | Costs nobody anything: that is an outage |
+| Vanishing for the third time within 14 days, or staying away for more than a day | Costs a validator 1% of its own stake, never that of others. How many others are gone makes no difference |
 | To leave for good | Unstake |
 
 **One limit for now:** more than half of the validators vanishing **at the same moment** stops the others until enough are

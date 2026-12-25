@@ -235,7 +235,7 @@ Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven c
 
 **Built in today's rounds (2026-12-25)**, so that no test network stands still because a third is missing: rules 4 and 5. Not rule 6: as long as every height is agreed on, more than half vanishing at the same moment still stops the others. That is the old voting, not the design; it ends with step 7. Votes are signed by the operator's key, outside the TEE, so until step 4 a cheating operator could help both sides of a split; signed by the enclave it cannot.
 
-**Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 days, or when it stays away for more than a day without having unstaked. Those who delegated to it lose nothing. If a third of the stake or more goes missing within one day, nobody loses stake for it: that is an outage or a split, not a validator's fault.
+**Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 days, or when it stays away for more than a day without having unstaked. Those who delegated to it lose nothing. How many others are gone makes no difference (owner, 2026-12-25: no exception for outages).
 
 **Moves take two checkpoints** (lane keys, partitions). The first closes the old: checkers who know it approve that producer's lanes only if they name it, and each says in its own lane which position it approved last. The second needs such statements from
 more than half of the group, so it cannot miss a certified lane; it records the last position and opens the new home from there.
