@@ -57,7 +57,9 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 |---|---|---|
 | Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | Lane key (step 4); a run with real nodes |
 | 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Naming payments; reads elsewhere; declaring a whole contract |
-| 4, 5, 6, 7, 10 | Nothing | All |
+| 4, 5, 6 | Built for the software TEE, tested beside the voting: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
+| 7 | | Switch over, delete the voting |
+| 10 | Nothing | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | Tool built | Runs after step 7 |
 
@@ -204,7 +206,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   4. **Nothing runs twice.** Joining, rules and reports of cheating travel as attested requests and take effect at the checkpoint, reports after everybody has checked the proof. Then no lane touches anybody else's stake.
   5. **Enclave.** Holds the lane key; signs each position once, approves one lane per producer and position, proves checkpoints. The operator's key signs confirmations.
   6. **Checkpoints.** Anybody publishes; a drawn order says which is confirmed if several come. Everybody goes on at once with the one it holds. More than half of the list confirming makes it final and written to disk; if another becomes final, the node takes its own back. Clients keep checking the signatures they check today.
-  ☐ 1 ☐ 2 ☐ 3 ☐ 4 ☐ 5 ☐ 6 ☐ tests of `rounds.rs` carried over ☐ switched over ☐ `rounds.rs` deleted ☐ four real nodes
+  ☑ 1 ☑ 2 ☑ 3 ☑ 4 ☑ 5 ☑ 6 (2026-12-25) ☑ tests of `rounds.rs` carried over: all pass four times at once on a loaded machine ☐ switched over ☐ `rounds.rs` deleted ☐ four real nodes
 - ☐ **P-3 Remove the Tendermint voting. NEXT.** Design in `29` §1.5, order in §0.0. No code yet.
   - ☐ **P-3a** Lanes state additions and subtractions, never totals, and name the payments they rely on; every node judges by the named ones. Versions of home objects are recorded and compared. Reads elsewhere are a separate instruction.
     ☑ Balances as additions and subtractions (2026-12-25, rules version 25). ☑ Stake (2026-12-25, rules version 28); withdrawals were changes already; what an account backs others with only its home writes. ☐ Naming payments and judging by them. ☐ Versions. ☐ Reads elsewhere.
@@ -1559,6 +1561,9 @@ running two enclaves, or a split network. That is why the lockstep design passed
 | 63 | Wrote into `29` (§1.5, O-3) that calls lend in order of id with the lowest last, "so two such calls cannot block each other", and had a model for lending that never tried two calls crossing | A claim that something cannot happen needs a model that tries to make it happen | ☑ Found before building; `lending_order.py` shows both orders |
 | 64 | Two tests compared the states of nodes that may be at different heights. They failed 30 times in 40 on a busy machine, which looked like nodes that disagree | Compare the same block on all nodes | ☑ `same_blocks` compares every block; 40 of 40 pass |
 | 65 | The check of homes (59) also hit punishments: if the cheat backed other validators, the reporter's lane listed that and every node refused it, so the cheat went free | For each new check go through everything that writes the same field | ☑ Everybody works that part out from the stake; the test's offender now backs another validator |
+| 66 | Wrote into `29` that more than half confirming makes a checkpoint final, while nodes may change to another one. Two different ones could have become final: money spent twice | A rule about what is final needs a model with lost messages and nodes that change their mind | ☑ Found by a test with a cheat, shown by `finality.py`, corrected before anything ran on it |
+| 67 | Kept things that decide about the future (who is missing, which list comes) outside the state root | Whatever a later decision reads belongs in the root | ☑ In the root; in all tests every node's result for a checkpoint is now compared field by field |
+| 68 | A correction made at noon (a vanished validator is not punished twice) stopped the network an hour later, because it counted those who had left the list long ago | Run all tests after each correction, not only the one it was for | ☑ Found by the next full run |
 | `aevor-core/src/protocol/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/state/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/storage/mod.rs` | 7 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |

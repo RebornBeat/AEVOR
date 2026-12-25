@@ -87,7 +87,7 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 ---
 
 ### 1.5 Lanes are independent; agreement is only for checkpoints
-**Canonical. Not built yet.**
+**Canonical. Built 2026-12-25** (`node/src/engine/lanes.rs`, `node/src/network/lanes.rs`), tested beside the old voting. What others send to a home counts there only once its chain has named it; so the table of balances is the named view.
 
 | Question | Rule |
 |---|---|
@@ -152,7 +152,7 @@ different objects in parallel (R-46).
 | The whole network | What **one** node can receive and apply, since every node keeps all state | Send others only the changes (P-17): at 1 Gbit/s about 900,000 transfers a second instead of about 330,000 (calculated, 136 and 380 bytes each). Beyond that, §2.2 |
 
 ### 1.6 One lane per position: the enclave's lane key
-**Canonical (2026-12-23). Not built yet.** This is what makes the consensus hardware-based.
+**Canonical (2026-12-23). Built 2026-12-25 for the software TEE** (`aevor-tee/src/enclave.rs`); on hardware the same code runs where the whole node runs inside, the split for SGX, TrustZone and Keystone does not exist. This is what makes the consensus hardware-based.
 
 **The problem.** TEE evidence proves the accepted code did the work. It does not prove the producer did it only once. Today a lane is
 signed with the operator's key file, which lives outside the TEE. An operator can start the accepted code twice and get two
@@ -258,12 +258,16 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 
 **Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
 1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true; a drawn order only says whose is confirmed first, to save work.
-2. **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
+2. **Final is two in a row** (corrected 2026-12-25). A checkpoint names the confirmations of the one before, if its proposer has more than half of the list. It is final once the next one names them and has more than half itself. This said that more than half once is enough. But nodes may change to another checkpoint, and some may know of the half while others do not: simulated (`models/finality.py`), 79 of 2,000 networks made two different checkpoints final for one height, with two in a row none.
+   For the same reason nobody confirms on another branch than the one it last saw confirmed, unless that branch has been confirmed since. It costs no message and holds up nobody; only being final comes one checkpoint later.
+   **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
 3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, lane or checker holds up another.
 4. **Each checkpoint lists who is there.** Whoever is missing leaves the list, so work and checks are given only to those present. It comes back by saying so.
+   *A new list counts from the first checkpoint from which it is certain that the change itself is final. For the next one both lists have to agree, the old and the new.* (2026-12-25)
 5. **Only what may happen once in the whole network needs agreement:** a new list, and moving a partition to another home. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two halves of a split network can never both do it.
 6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 days of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only moves go on waiting. Clients show such a step ("continued with 41% of the list"). A split that lasts longer than that can end as two networks.
-7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile.
+7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile. The home does so with a new enclave key, because its enclave never signs a number twice.
+8. **Everything that later decisions go by is in the state root** (2026-12-25): who was missing for how long, whether checkpoints were confirmed, which list is on its way. When it was not, two nodes could have the same root and decide differently later.
 
 Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
 
