@@ -1027,10 +1027,9 @@ fn feeless_subnet_charges_no_fee_fee_subnet_charges_gas() {
         (0..4u8).map(|i| signed_tx(&wallet, i, &[], &[i], prog.to_vec())).collect()
     };
 
-    // Feeless subnet. (The permissioned flag is irrelevant here — process_block
-    // does not gate on admission; only submit() does — so a feeless permissioned
-    // policy exercises the zero-fee path cleanly.)
-    let feeless = SubnetPolicy::feeless_permissioned(vec![], PrivacyLevel::Public);
+    // Feeless subnet, with the sender as its member.
+    let member = aevor_crypto::agility::derive_address(&Ed25519KeyPair::from_seed([7; 32]).public_key_multi());
+    let feeless = SubnetPolicy::feeless_permissioned(vec![member], PrivacyLevel::Public);
     let mut fnode = NodeEngine::open_on_subnet(
         temp_dir("feeless-subnet"),
         Address::from_bytes([1u8; 32]),
@@ -1293,7 +1292,10 @@ fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
     let mut free = NodeEngine::open_on_subnet(
         temp_dir("settle-free"),
         owner,
-        SubnetPolicy::feeless_permissioned(vec![], PrivacyLevel::Public),
+        SubnetPolicy::feeless_permissioned(
+            vec![aevor_crypto::agility::derive_address(&ed.public_key_multi())],
+            PrivacyLevel::Public,
+        ),
         PrivacyLevel::Public,
         SecurityLevel::Minimal,
     )

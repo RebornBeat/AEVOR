@@ -211,6 +211,7 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 **How often:** today every height becomes a checkpoint with the vote on the next, so one comes every 1 to 5 seconds. Once lanes are independent, the next begins when the last is decided, at least 1 second apart. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
 - **Who votes** is part of the state: each validator's key, address and stake. Votes count by stake. Validators change with the epoch, which is a day (86,400 heights; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
+- **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Until validators vote on them (P-20), operators plan a change for one height. Clients prove them like anything else.
 - **Joining** is a transaction with stake, TEE platform and address; leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, two weeks, so nobody has a vote and nothing to lose.
 - **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its lane (§1.13).
 - **A client** starts from the network's fingerprint, which stands for the first validators, and follows every change. One that was away for longer than stake stays bound has to compare the fingerprint again or ask several nodes.
@@ -637,6 +638,8 @@ Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can m
 ## 7. What the chain itself contains
 **Canonical (final review, F-11).** The rule of guide 09.xx applies: not being called is never a reason to delete. What is unique is moved over first, and each removal is logged.
 
+**Built 2026-12-25 (R-72): a subnet that runs on its own,** with members, validators and optional fees. Its chain id comes from its genesis. Anchored and secured ones: step 13.
+
 **Subnets (O-7).** A subnet is a network of its own with the same software: its own genesis, validators, fees and checkpoints. Mainnet knows it by its validator set and follows its checkpoints, and the other way round, so both can check proofs from each other. Money sent to a subnet is locked on mainnet, and never more comes back than was locked, so a
 broken subnet can harm only itself. Three ways to run one: on its own; anchored, where it pays to have its checkpoints recorded on mainnet so that they cannot be rewritten; or secured, where it pays mainnet validators to run it (the launch guide's rule).
 
@@ -651,7 +654,7 @@ broken subnet can harm only itself. Three ways to run one: on its own; anchored,
 No vote can create coins, touch someone's balance or open private objects; these are not settings but code.
 
 **One mechanism for everything outside a lane.** A contract cannot wait for a service in the middle of a call. It leaves a request; the answer comes back as a transaction to the contract, signed inside the provider's
-enclave. Checkers check that evidence and do not repeat the work, so an answer need not be repeatable. TEE services, the oracle and access for other chains are all this one mechanism (P-18).
+enclave. Checkers check that evidence and do not repeat the work, so an answer need not be repeatable. TEE services, the oracle and access for other chains are all this one mechanism (P-18), to be built right after step 8 (owner, 2026-12-25). The customer's check of such evidence is built (`aevor-client::service`).
 
 | Part | Decision |
 |---|---|

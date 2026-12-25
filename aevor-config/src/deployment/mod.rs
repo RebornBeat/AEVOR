@@ -81,22 +81,30 @@ impl DeploymentMode {
     }
 }
 
-/// Configuration for subnet deployments.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A subnet of one's own, `[subnet]` in a node's config file. Every node of the subnet
+/// must be given the same: it is part of what the subnet is known by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SubnetDeploymentConfig {
     /// Subnet identifier (hex hash or name).
     pub subnet_id: String,
     /// Human-readable name.
     pub name: String,
-    /// Whether this subnet is permissioned.
+    /// Whether only its validators and the permitted participants may send
+    /// transactions.
+    #[serde(default)]
     pub permissioned: bool,
     /// Permitted participant addresses.
+    #[serde(default)]
     pub permitted_participants: Vec<String>,
-    /// Whether fees are enabled on this subnet.
+    /// Whether transactions cost fees on this subnet.
+    #[serde(default)]
     pub fees_enabled: bool,
     /// Custom fee policy for this subnet.
+    #[serde(default)]
     pub fee_policy: Option<String>,
     /// Privacy level enforced on this subnet.
+    #[serde(default)]
     pub enforced_privacy_level: Option<String>,
 }
 

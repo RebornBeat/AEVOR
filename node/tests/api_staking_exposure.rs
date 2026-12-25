@@ -400,7 +400,7 @@ async fn a_subscriber_hears_what_became_of_transactions() {
 
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let config = WsConfig { listen_addr: port, max_subscriptions_per_connection: 2, tls_cert: None, tls_key: None };
-    let server = WsServer::new(config, aevor_api::middleware::MiddlewareStack::default(), aevor_api::network_routing::MultiNetworkApi::default());
+    let server = WsServer::new(config, aevor_api::middleware::MiddlewareStack::default(), &aevor_api::network_routing::MultiNetworkApi::default());
     let bus = Arc::downgrade(&server.event_bus());
     tokio::spawn(async move { server.serve().await });
     std::thread::spawn(move || follow_node(&TcpNodeConnection::connect(node_addr), &bus, Reading::Fast));

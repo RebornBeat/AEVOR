@@ -33,7 +33,7 @@ No step is finished. Each step removes something the next one relies on. No benc
 | Step | Work | Item | Design |
 |---|---|---|---|
 | 0a | Defects that lose money, data or secrets now (R-116 to R-119 have no section in `29`: the item itself is the reference) | R-48, R-49, R-59, R-91, R-92, R-97, R-98 (refuse the levels), R-99 (refuse a value in a call), R-100, R-101, R-105 to R-107, R-109, R-110, R-114 to R-119 | `29` §5, §6 |
-| 0b ◐ | Smaller defects a tester would meet (left: parts of R-66, R-72, R-73, R-79, R-122; R-65 with P-18) | R-51, R-53, R-55, R-56, R-61 to R-66, R-68 to R-70, R-72, R-73, R-79, R-96, R-102, R-113, R-122, R-123, R-129 | |
+| 0b ☑ | Smaller defects a tester would meet (left: the unused faucet modules of R-122, for the owner; R-65 with P-18) | R-51, R-53, R-55, R-56, R-61 to R-66, R-68 to R-70, R-72, R-73, R-79, R-96, R-102, R-113, R-122, R-123, R-129 | |
 | 0c | Remove what only imitates protection, then what is only a name | first R-85, R-74, `aevor-security` (R-120); then R-54, R-71, R-77, R-78, R-88, R-94, R-95, R-103, R-108, R-120, R-121 | `29` §7 |
 | 1 | Tests the new design must pass, written first | T-5 | `29` §1.5–1.8 |
 | 2 | Storage: one record per account, one write per lane, one root per checkpoint | R-44, R-58, R-60, R-90, R-93, R-111 | `29` §4 |
@@ -43,12 +43,13 @@ No step is finished. Each step removes something the next one relies on. No benc
 | 6 | Checkpoints; validators join and leave through them | P-3d, P-22, P-23, P-25, P-29, R-10, R-75, R-86 | `29` §1.8 |
 | 7 | Delete the voting per round and its tests | P-3e, R-23, T-1, T-2 | `29` §1.8 |
 | 8 | Fees, payments to validators, assets, trial run, changing keys | R-50, R-104, R-112, P-16, P-21 | `29` §5 |
+| 8a | TEE services, the oracle and access for other chains: requests and signed answers, with payment (moved here from step 13 by the owner, 2026-12-25) | P-18, R-65, R-119 | `29` §7 |
 | 8b | Privacy: Private, Protected, hybrid contracts, Confidential contents | P-19, R-127, R-98 | `29` §6 |
 | 9 | Frontier audit, slashing for bad evidence | P-9 | `29` §1.9 D5 |
 | 10 | Next lane before the last is certified; more work for faster hardware; confirmations shown to dapps; send only changes | P-6, P-10, P-2, P-17, P-26, T-3, R-12, R-87, R-128 | `29` §2.5–2.6 |
 | 11 | Repair the benchmarks, then measure; test the starting values of `29` §9 | R-41 | `BENCHMARK_LEDGER.md` |
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
-| 13 | Disguised use and secret-shared objects, services, names, bridge, governance | P-15, P-18, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
+| 13 | Disguised use and secret-shared objects, names, bridge, governance | P-15, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
 
 **Existing tests come last** (R-67, R-76, R-89, R-126): after each part is built, its old tests are checked against `29` and corrected or removed. A test is never the reason to keep a behaviour.
 
@@ -284,11 +285,12 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **R-65 The TEE service registry is local, free and unlimited.** Registering costs nothing and has no limit, allocation needs no signature, holds nothing and never expires
   (`max_concurrent` is ignored), it reports made-up quality figures, and each node has its own list. Anyone can make a node save a growing list on every request.
   Belongs with the service work (z12); until then limit or switch off both requests on a networked node.
-- ◐ **R-66 Smaller things found in `engine`, `orchestrator` and `server`.** The genesis check that each permitted platform has two validators
+- ☑ **R-66 Smaller things found in `engine`, `orchestrator` and `server`.** The genesis check that each permitted platform has two validators
   never sees one, because the platforms are set afterwards; `genesis_hash` is never compared; `ListValidators` lists every staker, delegators included;
   write errors are ignored with `let _ =` when another lane's objects are applied; a proven double signer stays in the validator set (only its own
   node marks it); comments sit on the wrong functions (`check_foreign_lane`, `check_and_apply_nonces`, `apply_owned_delta`); several test comments say hardware evidence is always absent.
   **2026-12-24:** `check_permitted_platforms` runs after the settings; `genesis_hash` in the node's file is compared and `status node` shows it (`genesis`); `ListValidators` lists validators; a failed write of another lane's object stops the lane. A double signer lost its vote with R-86. The comments go with the parts they sit on (steps 3 to 7).
+  **2026-12-25, batch 1:** the misplaced comments are where they belong. A failed write cannot be provoked in a test, because writes of a height are gathered before they reach the disk; that a failing height is taken back whole is tested.
 - ☐ **R-67 What the engine tests do not prove** (`engine/mod.rs`, each read). All "converges", "is rejected" and nonce, delegation and conflict tests
   go through `apply_attested_batch` or `apply_foreign_lanes`, not the path a running node uses (R-47). The staking tests stake from accounts holding a few nano
   and pay nothing, so they enforce R-55. `total_backing` tests cover no delegator with its own weight (R-57).
@@ -307,12 +309,14 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **R-71 Parts of `node` that only look finished.** `ShutdownSequence::execute` has an empty loop and returns "state saved, checkpoint created"; `RoundPipeline` returns
   "finality certificates" that nobody signed; `NodeInitializer::run_all` runs nothing; `LightNode`, `FullNode`, `ValidatorNode`, `ArchiveNode`, `HealthChecker`, `NodeMetrics`, `node::transport`
   and `NodeTeeContext` have no user but tests. Delete them, or build the item each belongs to (light client L-items, G-14, health and metrics).
-- ◐ **R-72 Settings that do nothing.** `log_level` in the config file is ignored (only the flag counts). `SubnetDeploymentConfig` is read by tests only, so nobody can start a subnet; `fee_policy` in it is
+- ☑ **R-72 Settings that do nothing.** `log_level` in the config file is ignored (only the flag counts). `SubnetDeploymentConfig` is read by tests only, so nobody can start a subnet; `fee_policy` in it is
   ignored and a mistyped participant address is dropped without a message. `ComputeProfile` is used only by `FullNode`, and its GPU/TPU/NPU backends run on the CPU: nothing on the live path can use an accelerator.
   **2026-12-24:** the file's `log_level` counts unless the flag is given; a file named with `--config` must exist; a mistyped participant or a fee policy a subnet cannot have is refused. ☐ Starting a subnet from the file: with O-7 (step 13), because a subnet needs an id of its own, or a transaction of one subnet would be valid on another. ☐ Accelerators on the live path: R-103.
-- ◐ **R-73 Nodes with different `[tee]` settings split without a warning.** The settings must be the same on every node, but nothing compares them when nodes connect.
+  **2026-12-25, batch 1:** a standalone subnet starts from `[subnet]`; anchored and secured ones: P-28. `enterprise` with it no longer charges mainnet's fees.
+- ☑ **R-73 Nodes with different `[tee]` settings split without a warning.** The settings must be the same on every node, but nothing compares them when nodes connect.
   Put them, with the genesis state, into the network's identity and refuse a peer whose identity differs (with `genesis_hash`, R-66).
   **2026-12-24:** the network's identity is its genesis state and rules (`genesis_hash`): nodes that differ do not connect. Different `[tee]` settings are reported when connecting, not refused: they are changed one node at a time.
+  **2026-12-25, batch 1:** the settings stand in the state (`StateItem::Accepted`) and in the genesis; `[[tee_changes]]` changes them at a height. The warning now concerns planned changes.
 - ☐ **R-74 `aevor-consensus` is the wrong design, and almost none of it runs** (whole crate read). Only `slashing` is used by a running node. `engine`, `pou`, `finality`, `frontier`, `checkpoint` and
   `attestation` decide by security level: "final" at 2% of the weight. That contradicts the owner's rule and `29` §1.5. They are also unsafe as written: `PouAttestationGate` never checks the
   validator's signature and accepts one report for any number of validators; `CheckpointVerifier` accepts an empty proof; `FinalityGadget` trusts the level written in the proof;
@@ -345,9 +349,10 @@ A second pass found three faults in the new text itself, also corrected: checker
   `ExecutionLaneManager`; `LaneAssignment` only from the old sharded path. Do not wire them as they are: `FrontierCorruptionDetector::check` only tests that a list is not empty; `requires_sequential` says no for a read after a write, and a test
   enforces it; `OrderingCommitment` and `dag_hash` combine by XOR and can be forged; fork choice by lowest hash can be steered; zero lanes panics. Build P-3b from `29` §1.5 and delete the rest.
   The crate comments claim conflicts are rejected (they run one after the other), corruption is impossible, and TPS figures nobody measured.
-- ☐ **R-79 The flow commitment is weaker than its comment says.** Adding hashes modulo 2^256 is not "as hard as breaking BLAKE3": known methods find a clash far more cheaply. The transactions are committed separately, which limits the harm.
+- ☑ **R-79 The flow commitment is weaker than its comment says.** Adding hashes modulo 2^256 is not "as hard as breaking BLAKE3": known methods find a clash far more cheaply. The transactions are committed separately, which limits the harm.
   ☐ **Owner decides.** This item said "hash the sorted list instead" and so overruled a measured decision without naming it (2026-08-05, `567db51`: about 25% faster than sorting, can be updated and merged). Same construction with a much larger sum would keep both properties; not measured. The comment also promises sorting and counts the code does not have.
   **2026-12-24:** the comments now say what holds. Still for the owner (G.1): a sum of 2,048 bytes keeps merging and is safe, but costs one long hash per entry; sort-then-hash is safe and about 25% slower than now, without merging. My advice: the second, because nothing in a lane needs merging before it is complete.
+  **2026-12-25, batch 1:** hashed once, in the order of the lane.
 - ☐ **R-80 TrustZone and Keystone evidence can never be produced** (`aevor-tee/src/evidence`). `trustzone_token` and `keystone_report` read and write the device file; those drivers accept only control calls, and Keystone evidence
   has to be asked for from inside the enclave. Write them with P-15.
 - ☐ **R-81 On some platforms the evidence does not prove which AEVOR code ran.** A TrustZone (PSA) token measures the device's firmware, not a program in the normal world. On SEV-SNP the measurement covers only what is measured at start, and any administrator
@@ -466,6 +471,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   `AevorConfig::from_file` **ignores the file's contents** and returns the mainnet preset (`merge_static`); environment variables and overrides are ignored too, and the tests check only that something came back. Remove what nothing obeys, or obey it. Guide 10.21 gives 4 validators for devnet; the code has 16.
 - ◐ **R-122 The faucet forgets.** Limits live in memory, so a restart lifts them, and the tables grow without end. It trusts the `--network` name rather than asking the node which chain it is on. Its text promises agreement between validators that does not exist; `rate_limiting`, `pow`, `records`, `validator_coordination`, `metrics` have no use (whole crate read). The live part (`http`, `faucet`, `cooldown`) is sound.
   **2026-12-24:** limits are kept in a file, written before the tokens are sent; what has run out is dropped; the faucet asks the node which chain it is on. ☐ The unused modules: step 0c (R-120, R-121).
+  **2026-12-25, batch 1:** history in `records` and `GET /history`. ☐ The owner decides on `pow`, `rate_limiting`, `validator_coordination`, `metrics` and `RecordVerification`.
 - ☑ **R-123 A signed staking request or TEE registration is not tied to a network** (`SignedStakeRequest`, `SignedTeeProviderRequest`), so it can be replayed on another one. Networked nodes already refuse the direct request. Remove it in favour of ordinary transactions. Other names without function in `aevor-client`: `auth`, `signing`, `light_client`, `SubnetRouter`.
   **2026-12-24:** the direct staking request is gone; staking is a transaction. TEE registrations are refused by every node and become transactions with P-18.
 - ☐ **R-124 Documents that promise what the code does not do** (each document read in full; code findings in brackets). Fix after the final review, so that they are rewritten once.
@@ -501,7 +507,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   **Belongs to step 3 only.** Tried early on 2026-12-23 and taken out again: homes change with the validator set today, so waiting transactions, and a validator's own reports of double signing, end up in the wrong lane and everyone refuses it. Step 3 must settle where both go.
 - ☐ **P-16 Balances per owner and asset** (`29` §5.2). Contracts hold and send money, create assets, and plain payments in any asset run in the sender's lane. Closes R-50 and R-99.
 - ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
-- ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26. ☑ The node refuses both requests until then; all code stays (2026-12-24). ☐ To be reviewed with the owner: build it right after step 8 instead of in step 13 (it needs enclave keys, step 4, and payments, step 8).
+- ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26. ☑ The node refuses both requests until then; all code stays (2026-12-24). ☑ Owner, 2026-12-25: right after step 8 (step 8a); it needs enclave keys, step 4, and payments, step 8. ☑ The customer's check of an answer is built (`aevor-client::service`).
 - ☐ **P-19 Privacy** (`29` §6). Refused today, except Public.
   - ☑ (2026-12-25: left to the model, all taken; private balances after O-13) **Before anything here: the owner confirms or changes the parts of `29` §6 marked +, and how keys are kept**
   - ☐ Step 8b: Private, Protected (per part), hybrid contracts; Confidential with its contents protected
@@ -2016,7 +2022,7 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 8 | Took "public and private pathways" from the June 2025 whitepaper for the owner's original design, told the owner so, and wrote them into the design record, whitepaper, README, privacy guide and checklist | Privacy belongs to the object. No pathways, no private lanes | ☑ Removed everywhere. Found by the owner. Old text is no proof of whose idea it is |
 | 9 | R-116: gave findings of which two were outdated by my own fee fix, listed a missing feature (backup phrase) as a defect, pointed to design sections that do not mention it, and added a library for it unasked | Check each finding and its reference before starting; add nothing unasked | ☑ Library removed before any commit; item corrected |
 | 10 | Built and committed R-114 and started R-116 without stopping to review them with the owner. Then wrote here "R-114 reviewed afterwards" before it had been | Stop before each item; write down only what is done | ☑ Rule added to §0.0. ☑ R-114 now reviewed; of three choices nobody had agreed to, one was wrong and is changed |
-| 11 | R-79: told the project to replace the flow commitment's hash and did not say that this overrules a measured decision of 5 August 2026 | Additive hash, chosen for speed and merging (`567db51`) | ☐ Owner decides. Nothing was changed |
+| 11 | R-79: told the project to replace the flow commitment's hash and did not say that this overrules a measured decision of 5 August 2026 | Additive hash, chosen for speed and merging (`567db51`) | ☐ Owner decides. ☑ Batch 1, 4 |
 | 12 | Sui comparison: used the dates projects were created instead of when an idea was first stated, gave verdicts nobody had asked for, went off to other chains, and missed the owner's earlier projects Sui Aether and SuiStack0X | Dates, quotes and sources, about what the owner asked | ☑ Rewritten. Found by the owner |
 | 13 | R-106: proposed to remove all five fields in one go, without looking at each, and said "no running code acts on them". That was false: `outputs` adds to the objects a transaction may write | Review each field by itself: what it was for, who uses it, what the finished form is | ☑ Nothing had been removed. Found by the owner |
 | 14 | R-106, second try: still wanted to remove `content_hash` ("the version already says it") and `outputs` ("`inputs` already does that") | Both are needed: a fingerprint pins the exact object or contract code; `outputs` is the only place where a sender gives a new object data, owner and privacy | ☑ Withdrawn. Found by the owner |
@@ -2045,10 +2051,10 @@ Kept at the owner's request. Every time the model working here (Claude Opus 5.6)
 | 37 | Step 0c: deleted the only check of the Nitro signer (PCR8). The live evidence passes on PCR0 to 2 only, and documents 25, 27 and 30 promise PCR8 | Move it to the shared registry first | ☑ Restored. ☐ The gap on the live path was there before: with R-82 |
 | 38 | Step 0c: Part D marks the tests of most of these modules "keep", `29` §7 says remove. Did not name the contradiction | Name what decided otherwise | ☐ Owner decides per module |
 | 39 | Marked step 0b done and wrote that every fix but one has a test. Neither was true | Tick only what is finished and tested | ☑ Ticks and text corrected |
-| 40 | R-73 says to refuse a node with other `[tee]` settings. Built a warning instead. R-68 offered two ways; chose refusing quantum-safe validator keys. Neither was put to the owner | Ask, or say clearly that it differs | ☐ Owner decides |
-| 41 | Numbers of my own: 100 waiting transactions per sender, 20,000 in all, and TEE programs at the same time raised from 4 to one per processor thread | Say so when choosing them | ☐ Owner to review |
-| 42 | `554219d`: the node refuses TEE service registration and allocation, which it accepted before; `207d901`: the client's `AttestationVerifier` went with `verification`. Clients check lanes now, but nothing checks the evidence of a service for its customer | Keep what works until its replacement is there | ☐ Both come back with P-18, or sooner if the owner wants |
-| 43 | Removed `RejectionLog` (`d03616c`) and the direct staking request (`3e3c78e`) without entering them in the log of guide 09.xx; the same for `light_client`, `verification`, `light_node` (`207d901`) | Every removal is logged | ☐ To be entered |
+| 40 | R-73 says to refuse a node with other `[tee]` settings. Built a warning instead. R-68 offered two ways; chose refusing quantum-safe validator keys. Neither was put to the owner | Ask, or say clearly that it differs | ☑ Decided by the owner 2026-12-25 (batch 1) |
+| 41 | Numbers of my own: 100 waiting transactions per sender, 20,000 in all, and TEE programs at the same time raised from 4 to one per processor thread | Say so when choosing them | ☑ Decided by the owner 2026-12-25 (batch 1) |
+| 42 | `554219d`: the node refuses TEE service registration and allocation, which it accepted before; `207d901`: the client's `AttestationVerifier` went with `verification`. Clients check lanes now, but nothing checks the evidence of a service for its customer | Keep what works until its replacement is there | ☑ The check is built (batch 1). ☐ The services come with P-18, step 8a |
+| 43 | Removed `RejectionLog` (`d03616c`) and the direct staking request (`3e3c78e`) without entering them in the log of guide 09.xx; the same for `light_client`, `verification`, `light_node` (`207d901`) | Every removal is logged | ☑ Entered 2026-12-25 |
 
 **Checked, and not a drift: lanes.** The whitepaper of June 2025 (`17eb21e`) already has several validators producing at the same time without voting on each block (Macro-DAG). "Lane" is a later word for one validator's own chain of work (July 2026).
 What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were never in the design, and since privacy belongs to each object, none are needed.
@@ -2088,14 +2094,27 @@ Asked for on 2026-12-24: after the remaining items, go back over everything that
 **Reviewed with the owner before the work:** R-114 (afterwards), R-116, R-117, R-118 with R-69.
 
 ### G.1 Design decisions
+**Accepted by the owner on 2026-12-25 (batch 1), all as recommended:**
+1. R-73: accepted code, platforms, vendor keys and lowest versions are part of the chain state, set at genesis. A node with others cannot join; clients can check them. Until voting exists (P-20) operators schedule a change for one height.
+2. R-82, part: PCR8 reaches the live check; a listed signer is required; all-zero measurements (debug) are refused.
+3. R-119, part: the client can check the evidence of a TEE service now. The services themselves (P-18) move from step 13 to right after step 8.
+4. R-79: the flow is hashed once, in its fixed order.
+5. No limit on TEE programs running at once; one per platform in step 4 if hardware needs it.
+6. R-68: a validator keeps its Ed25519 key and adds a quantum-safe one; both sign checkpoints about once a minute (step 6). One with only a quantum-safe key is refused.
+7. R-72: a standalone subnet can be started now, with members, validators, id and optional fees of its own. Anchored and secured ones stay in step 13 (P-28).
+8. R-122: the faucet gets the history that `records` describes; its unused modules are compared and shown to the owner before anything is removed.
+9. Starting values: 100 waiting transactions per sender, 20,000 in all; objects up to 16 KB; 12 DNS changes a year included; each node chooses its history.
+
+**Way of working (owner, 2026-12-25):** every batch is presented with design paths and accepted before work starts. Nothing outside the accepted batch is built; whatever needs further review is brought up.
+
 - ☐ F-1 to F-14, the final review (`29` §9)
 - ☐ O-1 to O-13 (`29` §9.1)
 - ☐ `29` §6: everything marked **+**, and how the keys of private objects are kept
 - ☐ `29` §9.2: the four settled comparisons (own log, state tree, `aevor-security`, `aevor-consensus`)
-- ☐ R-79: hash of the flow commitment (drift 11)
+- ☑ R-79: hash of the flow commitment (drift 11): batch 1, 4
 - ☐ Starting values nobody has agreed to: gas for memory (1 per 8 bytes) and for called code (1 per 4 bytes)
-- ☐ Decided by the assistant after the owner said "you decide" (2026-12-25): objects up to 16 KB; 12 DNS changes a year included; each node chooses its history; quantum-safe signatures about once a minute; the four privacy additions
-- ☐ Decided by the assistant without asking (2026-12-24/25): R-68 quantum-safe validator keys refused; R-73 a warning instead of a refusal; `[tee]` settings outside the network's identity; R-62 100 per sender, 20,000 in all, and a sender's money must cover all it has waiting; R-96 TEE programs at a time from 4 to one per thread; R-113 hash commitments changed along with Pedersen; an epoch is a day
+- ☑ (accepted 2026-12-25) Decided by the assistant after the owner said "you decide" (2026-12-25): objects up to 16 KB; 12 DNS changes a year included; each node chooses its history; quantum-safe signatures about once a minute; the four privacy additions
+- ☑ (decided 2026-12-25, batch 1) Decided by the assistant without asking (2026-12-24/25): R-68 quantum-safe validator keys refused; R-73 a warning instead of a refusal; `[tee]` settings outside the network's identity; R-62 100 per sender, 20,000 in all, and a sender's money must cover all it has waiting; R-96 TEE programs at a time from 4 to one per thread; R-113 hash commitments changed along with Pedersen; an epoch is a day
 - ☐ Step 0c, per module: keep, build up, or remove. `29` §7 and Part D contradict each other (drift 38)
 
 ### G.2 Changes to the code
@@ -2166,3 +2185,4 @@ Asked for on 2026-12-24: after the remaining items, go back over everything that
 | the rest of R-60 (`29` §4.2) | The log file is rewritten in a thread of its own once more than half of it is outdated; writing goes on, and the next save changes over | `backend` | Added one: 4,000 saves with rewrites in between and a stop in the middle of one, compared with a model |
 | R-10, R-86, R-115 without P-29, R-130, R-131, R-133, R-134 (`29` §1.8, §4.0; reviewed with the owner on 2026-12-24) | Validators in the state, joining and leaving by transaction, votes by stake, peers that follow the state, answers with proofs and a fast mode; an epoch is a day; punishment ends the vote; delegation to several; one price for storing; staking and reports only as transactions. Rules version 19 | `rounds`, `secure`, `trust`, the staking tests of `engine`, `ledger`, `rest`, `validator` (CLI), `end_to_end` | Removed with the parts they tested: `light_client`, `verification`, `light_node`, the two trees, the single-node staking commands. Added: stake against heads, joining and leaving over two epochs with a client that follows, what was signed proven as it was, a node with another state, blocks in the list, forged answers of every kind, jail and exclusion, platforms, parts of a delegation, prices. The test for forged TEE registrations is back |
 | Step 0b: R-51, R-53, R-61 to R-64, R-66, R-68, R-70, R-72, R-73, R-96, R-102, R-113, R-122, R-123, R-129 (no section in `29`: the item is the reference) | See each item | `rounds`, `waiting`, `orchestrator`, `config`, `server`, `secure`, `trust`, `composed`, `interpreter`, `bls`, `commitment`, `nitro`, `wallet`, `http` (faucet) | Removed: 22 tests of the direct staking request and 5 of `RejectionLog`, with what they tested; 3 that demanded validators which can never vote. `object_writes_and_staking…` sent a transaction that was silently dropped and did not notice; it now checks the outcome. `list_validators…` demanded that every staker is listed. Without a test of their own: R-53, R-61 (checking before the lock), the warning of R-73, the failed write of R-66, the log level of the file in R-72 |
+| Batch 1: R-66, R-72, R-73, R-79, the history of R-122, parts of R-82 and R-119, R-68 as decided (`29` §1.8, §7; design paths accepted by the owner before the work, 2026-12-25) | Accepted TEE code in the state; Nitro signer; the customer's check of a service; one hash over the flow; no limit on TEE programs; standalone subnets; faucet history. Rules version 20, data folders `accounts-3` | `execution_dag`, `evidence`, `trust`, `lane`, `rounds`, `orchestrator`, `config`, `server`, `end_to_end` (subnets), `records` | Tests that demanded the sum of hashes (order did not matter, empty is zero) now demand the opposite. Two subnet tests relied on members being checked at submission only; their senders are members now. The four tests of `records` built structs and read them back; replaced by two that use the file. Tried with real programs: a subnet with and without membership, nodes with equal and different `[tee]`, the history |

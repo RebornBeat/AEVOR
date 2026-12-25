@@ -25,7 +25,7 @@ pub struct VerifiedEnclave {
     pub platform: TeePlatform,
     /// Ordered, platform-defined code measurements. The order is fixed per
     /// platform so registry comparison is unambiguous:
-    /// - Nitro: `[PCR0, PCR1, PCR2]` (+ `PCR8` when enforced)
+    /// - Nitro: `[PCR0, PCR1, PCR2, PCR8]`; PCR8 is the signer of the image
     /// - SGX: `[MRENCLAVE, MRSIGNER]`
     /// - SEV-SNP: `[MEASUREMENT]`
     /// - `TrustZone` (PSA): one entry per software component measurement
@@ -73,7 +73,7 @@ impl CodeIdentity {
 /// every supported TEE platform. Updating it is a governance action (a protocol
 /// upgrade): the measurement uniquely pins the exact code, including its economic
 /// rules, so this subsumes a coarse protocol-version pin.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeRegistry {
     accepted: Vec<CodeIdentity>,
     /// Lowest accepted security version by platform.
@@ -111,6 +111,11 @@ impl CodeRegistry {
     #[must_use]
     pub fn lists(&self, platform: TeePlatform) -> bool {
         self.accepted.iter().any(|id| id.platform == platform)
+    }
+
+    /// The builds permitted on `platform`.
+    pub fn builds(&self, platform: TeePlatform) -> impl Iterator<Item = &CodeIdentity> {
+        self.accepted.iter().filter(move |id| id.platform == platform)
     }
 
     /// Number of accepted identities.

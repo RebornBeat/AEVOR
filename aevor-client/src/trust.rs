@@ -109,7 +109,7 @@ impl BlockList {
     pub fn way(&self, height: u64) -> Option<Vec<(u32, u64)>> {
         let place = height.checked_sub(self.first).filter(|place| *place < self.count)?;
         // The highest bit in which place and count differ is the size of its tree.
-        let levels = 63 - (place ^ self.count).leading_zeros();
+        let levels = (place ^ self.count).ilog2();
         Some((0..levels).map(|level| (level, (place >> level) ^ 1)).collect())
     }
 
@@ -171,11 +171,32 @@ pub struct FreshOutcome {
     pub events: Vec<(Hash256, u64, u64)>,
 }
 
-/// Which code each TEE may run, and the vendors' keys to check that.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Which code each TEE may run, on which platforms, and the vendors' keys to check
+/// that. The state holds it under the setting [`ACCEPTED`], so every node goes by the
+/// same and a client need not take a node's word for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedCode {
     pub code: aevor_tee::registry::CodeRegistry,
     pub roots: aevor_tee::evidence::TeeTrustRoots,
+    /// The platforms that may make lanes, by name; empty: all.
+    pub platforms: Vec<aevor_core::tee::TeePlatform>,
+}
+
+/// The name of the setting that holds the [`AcceptedCode`].
+pub const ACCEPTED: &str = "tee";
+
+impl AcceptedCode {
+    /// The value the state holds.
+    #[must_use]
+    pub fn to_state(&self) -> Vec<u8> {
+        bincode::serialize(self).unwrap_or_default()
+    }
+
+    /// Whether lanes may be made on `platform`.
+    #[must_use]
+    pub fn permits(&self, platform: aevor_core::tee::TeePlatform) -> bool {
+        self.platforms.is_empty() || self.platforms.contains(&platform)
+    }
 }
 
 /// A block with everything needed to check it.
@@ -268,6 +289,8 @@ pub enum StateItem {
     Validators,
     /// The blocks; the value is a [`BlockList`].
     Blocks,
+    /// The code the network accepts; the value is an [`AcceptedCode`].
+    Accepted,
 }
 
 impl StateItem {
@@ -279,6 +302,7 @@ impl StateItem {
             Self::Account(address) => (StateArea::Accounts, account_state_key(address)),
             Self::Validators => (StateArea::Accounts, setting_state_key(SEATS)),
             Self::Blocks => (StateArea::Accounts, setting_state_key(BLOCKS)),
+            Self::Accepted => (StateArea::Accounts, setting_state_key(ACCEPTED)),
         }
     }
 }
@@ -309,7 +333,7 @@ pub struct Trust {
     height: u64,
     /// The height up to which it has asked for changes.
     looked: u64,
-    /// The code the network accepts, as last heard.
+    /// The code the network accepts, as last proven.
     accepted: Option<AcceptedCode>,
 }
 
@@ -553,7 +577,7 @@ impl Trust {
         }
         let a = &lane.attestation;
         // Its age is not judged: it names the state it starts from.
-        if a.verify(&accepted.roots) && a.check_measurement(&accepted.code, &accepted.roots, 0, u64::MAX) {
+        if accepted.permits(a.platform()) && a.verify(&accepted.roots) && a.check_measurement(&accepted.code, &accepted.roots, 0, u64::MAX) {
             Ok(())
         } else {
             Err(refused("the lane's TEE evidence does not hold, or its code is not accepted"))
@@ -609,13 +633,20 @@ impl Trust {
         Ok(())
     }
 
-    /// The code this network accepts, asked for once. A node that lies about it
-    /// gains nothing: the lane must also be one the validators have voted for.
-    fn accepted(&mut self, node: &impl NodeConnection) -> ClientResult<AcceptedCode> {
+    /// The code this network accepts, as its state says. Asked for once, and again
+    /// when a lane does not fit it.
+    ///
+    /// # Errors
+    /// As [`Self::ask`].
+    pub fn accepted(&mut self, node: &impl NodeConnection) -> ClientResult<AcceptedCode> {
         if let Some(accepted) = &self.accepted {
             return Ok(accepted.clone());
         }
-        let accepted = node.accepted_code()?;
+        let accepted: AcceptedCode = self
+            .ask(node, &StateItem::Accepted)?
+            .value
+            .and_then(|bytes| bincode::deserialize(&bytes).ok())
+            .ok_or_else(|| refused("the state does not say which code the network accepts"))?;
         self.accepted = Some(accepted.clone());
         Ok(accepted)
     }
@@ -667,7 +698,11 @@ impl Trust {
         let Some(fresh) = node.fresh_outcome(hash)? else { return Ok(None) };
         self.catch_up(node, &fresh.root)?;
         let accepted = self.accepted(node)?;
-        self.check_lane(&fresh.lane, &fresh.root, &accepted)?;
+        self.check_lane(&fresh.lane, &fresh.root, &accepted).or_else(|error| {
+            self.accepted = None;
+            let now = self.accepted(node)?;
+            self.check_lane(&fresh.lane, &fresh.root, &now).map_err(|_| error)
+        })?;
         let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
         hasher.update(&fresh.transaction.signing_bytes());
         let committed = transactions_commitment(&fresh.included, &fresh.failed, &fresh.events);
@@ -771,6 +806,8 @@ mod tests {
     #[derive(Default)]
     struct Node {
         accepted: AcceptedCode,
+        /// Who signed the state that holds it; without: validators 1 and 2.
+        accepted_by: Option<&'static [u8]>,
         fresh: Option<FreshOutcome>,
         blocks: Vec<ProvenBlock>,
         outcome: Option<(aevor_core::transaction::TransactionOutcome, Vec<(u64, u64)>)>,
@@ -815,13 +852,19 @@ mod tests {
         fn fresh_outcome(&self, _: Hash256) -> ClientResult<Option<FreshOutcome>> {
             Ok(self.fresh.clone())
         }
-        fn accepted_code(&self) -> ClientResult<AcceptedCode> {
-            Ok(self.accepted.clone())
-        }
         fn first_validators(&self) -> ClientResult<Vec<Seat>> {
             Ok(seats(&[(1, 5), (2, 5)]))
         }
         fn proven(&self, item: &StateItem) -> ClientResult<Option<ProvenAnswer>> {
+            if *item == StateItem::Accepted {
+                let mut tree = StateTree::new();
+                let ((area, key), value) = (item.key(), self.accepted.to_state());
+                tree.set(area, &key, Some(&value)).unwrap();
+                tree.settle();
+                let proof = tree.prove(area, &key, Some(&value)).unwrap();
+                let root = sign(199, tree.root().0, self.accepted_by.unwrap_or(&[1, 2]));
+                return Ok(Some(ProvenAnswer { proof, root, newer: None }));
+            }
             Ok(self.proven.iter().find(|(i, _)| i == item).map(|(_, a)| a.clone()))
         }
         fn handover_after(&self, height: u64) -> ClientResult<Option<Handover>> {
@@ -1048,6 +1091,15 @@ mod tests {
         // name; votes that are too few; evidence that was changed.
         assert!(ask(answer(good.clone(), &[1, 2], b"mine"), code()).is_err());
         assert!(ask(answer(good.clone(), &[1, 2], b"new"), vec![1; 32]).is_err());
+        // Which code is accepted is not the node's to say, nor on which platforms.
+        let with = |accepted: AcceptedCode, accepted_by: &'static [u8]| {
+            let proven = vec![(object.clone(), answer(good.clone(), &[1, 2], b"new"))];
+            let node = Node { proven, accepted, accepted_by: Some(accepted_by), ..Node::default() };
+            Trust::from_genesis(set.clone()).ask(&node, &object).is_ok()
+        };
+        assert!(with(accepted(code()), &[1, 2]));
+        assert!(!with(accepted(code()), &[1]) && !with(accepted(code()), &[9]));
+        assert!(!with(AcceptedCode { platforms: vec![TeePlatform::AmdSev], ..accepted(code()) }, &[1, 2]));
         assert!(ask(answer(make(1, [5; 32], half(&after)), &[1, 2], b"new"), code()).is_err());
         let mut unnamed = answer(good.clone(), &[1, 2], b"new");
         unnamed.newer.as_mut().unwrap().0 = make(2, half(&before), half(&after));

@@ -269,8 +269,6 @@ pub enum NodeRequest {
     ProvenBlock(u64),
     /// A transaction of the newest height, with the evidence of its lane.
     FreshOutcome(aevor_core::primitives::Hash256),
-    /// The code the network accepts.
-    AcceptedCode,
     /// The first change of validators after a height.
     HandoverAfter(u64),
     /// The validators the network began with.
@@ -321,7 +319,6 @@ pub enum NodeResponse {
     ProvenBlock(Option<crate::trust::ProvenBlock>),
     /// `None`: it is not in the newest height.
     FreshOutcome(Option<Box<crate::trust::FreshOutcome>>),
-    AcceptedCode(crate::trust::AcceptedCode),
     /// `None`: there is none.
     HandoverAfter(Option<crate::trust::Handover>),
     FirstValidators(Vec<crate::trust::Seat>),
@@ -628,14 +625,6 @@ impl NodeConnection for TcpNodeConnection {
     fn fresh_outcome(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<crate::trust::FreshOutcome>> {
         match self.round_trip(&NodeRequest::FreshOutcome(hash))? {
             NodeResponse::FreshOutcome(answer) => Ok(answer.map(|fresh| *fresh)),
-            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
-            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
-        }
-    }
-
-    fn accepted_code(&self) -> ClientResult<crate::trust::AcceptedCode> {
-        match self.round_trip(&NodeRequest::AcceptedCode)? {
-            NodeResponse::AcceptedCode(answer) => Ok(answer),
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response") }),
         }

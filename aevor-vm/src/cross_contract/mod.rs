@@ -271,9 +271,8 @@ impl CrossContractTracer {
 
     /// The flow commitment over everything recorded.
     ///
-    /// Because the underlying commitment is an additive multiset hash, tracers
-    /// from transactions executed in parallel lanes can be merged without
-    /// re-processing — see [`ExecutionDag::merge`](aevor_dag::execution_dag::ExecutionDag::merge).
+    /// Tracers of programs that ran at the same time are merged first, in the order
+    /// of the lane.
     #[must_use]
     pub fn commitment(&self) -> Hash256 {
         self.dag.commitment()

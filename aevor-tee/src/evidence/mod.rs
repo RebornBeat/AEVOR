@@ -78,6 +78,24 @@ pub enum AttestationEvidence {
     },
 }
 
+/// PCR0 to 2, which are the code, and PCR8, the certificate the image was signed
+/// with. All are there or the list would shift. An enclave in debug mode reports
+/// zeros for its code; an image nobody signed reports zeros for PCR8, which is allowed
+/// unless the network asks for a signer.
+fn nitro_measurements(pcrs: &std::collections::BTreeMap<u32, Vec<u8>>) -> TeeResult<Vec<Vec<u8>>> {
+    let refused = |reason: String| TeeError::AttestationFailed { reason };
+    [0u32, 1, 2, 8]
+        .into_iter()
+        .map(|index| {
+            let value = pcrs.get(&index).ok_or_else(|| refused(format!("the Nitro document has no PCR{index}")))?;
+            if index != 8 && value.iter().all(|byte| *byte == 0) {
+                return Err(refused(format!("PCR{index} is all zeros: a debug enclave")));
+            }
+            Ok(value.clone())
+        })
+        .collect()
+}
+
 impl AttestationEvidence {
     /// Which platform produced this evidence.
     #[must_use]
@@ -108,10 +126,7 @@ impl AttestationEvidence {
                 let v = crate::nitro::verify::verify_document(document)?;
                 Ok(VerifiedEnclave {
                     platform: TeePlatform::AwsNitro,
-                    measurements: [0u32, 1, 2]
-                        .iter()
-                        .filter_map(|i| v.pcrs.get(i).cloned())
-                        .collect(),
+                    measurements: nitro_measurements(&v.pcrs)?,
                     user_data: v.user_data,
                     nonce: v.nonce,
                     timestamp_ms: Some(v.timestamp_ms),
@@ -366,6 +381,28 @@ fn trustzone_token(user_data: &[u8]) -> TeeResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nitro_signer_is_checked_when_the_network_names_one() {
+        use crate::registry::{CodeIdentity, CodeRegistry};
+        let pcrs = |signer: u8| -> std::collections::BTreeMap<u32, Vec<u8>> {
+            [(0, 1), (1, 2), (2, 3), (3, 9), (8, signer)].map(|(i, v)| (i, vec![v; 48])).into()
+        };
+        let accepts = |listed: &[u8], signer: u8| {
+            let mut registry = CodeRegistry::new();
+            registry.allow(CodeIdentity::new(TeePlatform::AwsNitro, listed.iter().map(|v| vec![*v; 48]).collect()));
+            registry.accepts(TeePlatform::AwsNitro, &nitro_measurements(&pcrs(signer)).unwrap())
+        };
+        assert!(accepts(&[1, 2, 3, 7], 7) && !accepts(&[1, 2, 3, 7], 8) && !accepts(&[1, 2, 3, 7], 0));
+        assert!(accepts(&[1, 2, 3], 7) && accepts(&[1, 2, 3], 0), "no signer asked for");
+        // Debug mode, or something left out.
+        for (index, value) in [(0, Some(vec![0; 48])), (2, Some(vec![0; 48])), (1, None), (8, None)] {
+            let mut changed = pcrs(7);
+            changed.remove(&index);
+            changed.extend(value.map(|v| (index, v)));
+            assert!(nitro_measurements(&changed).is_err(), "PCR{index}");
+        }
+    }
 
     #[test]
     fn detect_platform_returns_none_off_hardware() {

@@ -41,6 +41,10 @@ pub struct OrchestratorConfig {
     pub genesis_validators: Vec<String>,
     /// Genesis balances — see `NodeConfig::genesis_allocations`.
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
+    /// See `NodeConfig::subnet`.
+    pub subnet: Option<aevor_config::deployment::SubnetDeploymentConfig>,
+    /// See `NodeConfig::tee_changes`.
+    pub tee_changes: Vec<crate::config::TeeChange>,
     /// See `NodeConfig::validator_changes`.
     pub validator_changes: Vec<crate::config::ValidatorChange>,
     /// See `NodeConfig::followers`.
@@ -84,6 +88,8 @@ impl OrchestratorConfig {
             tls: cfg.tls,
             genesis_validators: cfg.genesis_validators,
             genesis_allocations: cfg.genesis_allocations,
+            subnet: cfg.subnet,
+            tee_changes: cfg.tee_changes,
             validator_changes: cfg.validator_changes,
             followers: cfg.followers,
             genesis_hash: cfg.genesis_hash,
@@ -281,10 +287,33 @@ impl NodeOrchestrator {
         // can sign anything.
         engine.set_attestation_key(signing_key.clone());
         let mut tee = self.config.tee.clone();
-        if production_tee && self.config.gossip_addr.is_some() {
+        if production_tee {
             tee.require_hardware(&self.config.network)?;
         }
-        tee.apply(&mut engine)?;
+        if let Some(subnet) = &self.config.subnet {
+            let invalid = |reason: String| NodeError::InvalidConfiguration { node_type: "[subnet]".to_string(), reason };
+            if self.config.network != "enterprise" {
+                return Err(invalid(format!("a subnet needs network = \"enterprise\", not \"{}\"", self.config.network)));
+            }
+            let policy = crate::subnet::SubnetPolicy::from_deployment_config(subnet).map_err(invalid)?;
+            if policy.min_privacy_level != aevor_core::privacy::PrivacyLevel::Public {
+                return Err(invalid("objects cannot be kept private yet, so no level above public can be demanded".to_string()));
+            }
+            if !engine.begin_subnet((subnet.subnet_id.clone(), subnet.name.clone()), policy) {
+                tracing::warn!("[subnet] differs from what this subnet began with and is not used");
+            }
+        }
+        engine.set_execute_again(tee.execute_again);
+        if !engine.begin_accepting(tee.accepted()?) {
+            tracing::warn!("[tee] differs from what this network began with and is not used; plan changes with [[tee_changes]]");
+        }
+        for change in &self.config.tee_changes {
+            let mut tee = change.tee.clone();
+            if production_tee {
+                tee.require_hardware(&self.config.network)?;
+            }
+            engine.plan_accepted(change.from_height, tee.accepted()?);
+        }
         engine.check_permitted_platforms()?;
         let known = genesis.genesis_hash.as_deref().map(str::to_lowercase);
         if known.as_ref().is_some_and(|known| *known != hex::encode(engine.genesis_hash().0)) {
@@ -374,12 +403,17 @@ impl NodeOrchestrator {
             trusted.extend(parse(&self.config.followers)?);
         }
         // Only transactions signed for this network are admitted.
-        engine.set_chain_id(aevor_core::primitives::ChainId::for_network(&self.config.network).ok_or_else(|| {
-            NodeError::InvalidConfiguration {
-                node_type: "network".to_string(),
-                reason: format!("no chain ID for network '{}'", self.config.network),
-            }
-        })?);
+        if self.config.subnet.is_some() {
+            engine.set_chain_id(engine.subnet_chain_id());
+            tracing::info!(chain_id = engine.subnet_chain_id().0, "clients reach this subnet with --network <chain id>");
+        } else {
+            engine.set_chain_id(aevor_core::primitives::ChainId::for_network(&self.config.network).ok_or_else(|| {
+                NodeError::InvalidConfiguration {
+                    node_type: "network".to_string(),
+                    reason: format!("no chain ID for network '{}'", self.config.network),
+                }
+            })?);
+        }
         let me = signing_key.public_key_bytes();
         let votes = engine.seats().now.is_empty() || engine.seats().now.iter().any(|seat| seat.key == me);
         if votes
@@ -392,6 +426,15 @@ impl NodeOrchestrator {
                 reason: format!(
                     "validators on '{}' need a hardware TEE listed in [tee] accepted_code; without one, use devnet or testnet",
                     self.config.network
+                ),
+            });
+        }
+        if votes && self.config.gossip_addr.is_some() && !engine.attests_with_hardware() && !engine.accepts_this_release() {
+            return Err(NodeError::InvalidConfiguration {
+                node_type: format!("{}", self.config.mode),
+                reason: format!(
+                    "this network does not accept lanes of this release yet; it needs a [[tee_changes]] that lists 'simulation:{}'",
+                    hex::encode(aevor_client::lane::software_measurement())
                 ),
             });
         }
@@ -457,6 +500,7 @@ impl NodeOrchestrator {
         // for solo use) to opt this node into producing rounds at all,
         // which remains a deliberate, sensible bar: a pure query/light
         // node should not spontaneously start producing blocks.
+        #[allow(clippy::single_match_else)] // both cases are long
         let sync = match &self.config.gossip_addr {
             Some(gossip_addr) => {
                 let bind_addr: std::net::SocketAddr =
@@ -480,7 +524,7 @@ impl NodeOrchestrator {
                     let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
                     hasher.update(self.config.network.as_bytes());
                     hasher.update(&engine.genesis_hash().0);
-                    (hasher.finalize().0 .0, engine.tee_settings_hash())
+                    (hasher.finalize().0 .0, engine.planned_changes())
                 };
                 let network = crate::network::ValidatorNetwork::bind_secure(
                     bind_addr,
@@ -680,7 +724,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -714,7 +758,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -760,7 +804,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -827,6 +871,86 @@ mod tests {
         assert_eq!(genesis(&same), known);
         let error = start("genesis-3", 1_001, Some(known)).err().map(|e| e.to_string());
         assert!(error.is_some_and(|e| e.contains("another network")));
+    }
+
+    #[test]
+    fn nodes_with_other_tee_settings_are_of_another_network() {
+        let start = |tag: &str, code: &[&str]| {
+            let mut cfg = unique_config("devnet", tag);
+            cfg.tee.accepted_code = code.iter().map(ToString::to_string).collect();
+            // Without these the operator, another one each time, holds all money.
+            cfg.genesis_allocations =
+                vec![aevor_config::network::GenesisAllocation { address: hex::encode([5; 32]), amount_nano: 1_000 }];
+            NodeOrchestrator::new(cfg).unwrap().start().unwrap()
+        };
+        let genesis = |handle: &NodeHandle| handle.engine().unwrap().read().unwrap().genesis_hash();
+        let one = genesis(&start("tee-1", &["amd-sev:0a"]));
+        assert_eq!(one, genesis(&start("tee-2", &["amd-sev:0a"])));
+        assert_ne!(one, genesis(&start("tee-3", &["amd-sev:0b"])));
+        assert_ne!(one, genesis(&start("tee-4", &[])));
+    }
+
+    #[test]
+    fn a_subnet_has_members_fees_and_a_chain_of_its_own() {
+        use aevor_core::primitives::{ChainId, Nonce};
+        use aevor_core::transaction::{Transaction, TransactionType};
+        use aevor_crypto::agility::Signer;
+        let key = |seed: u8| aevor_crypto::signatures::Ed25519KeyPair::from_seed([seed; 32]);
+        let address = |seed: u8| aevor_crypto::agility::derive_address(&key(seed).public_key_multi());
+        let subnet = |fees: bool, members: &[u8]| aevor_config::deployment::SubnetDeploymentConfig {
+            subnet_id: "clinic".into(),
+            name: "Clinic".into(),
+            permissioned: true,
+            permitted_participants: members.iter().map(|m| hex::encode(address(*m).0)).collect(),
+            fees_enabled: fees,
+            fee_policy: None,
+            enforced_privacy_level: None,
+        };
+        let config = |tag: &str, network: &str, subnet| {
+            let mut cfg = unique_config(network, tag);
+            cfg.genesis_allocations = [1, 2]
+                .map(|n| aevor_config::network::GenesisAllocation { address: hex::encode(address(n).0), amount_nano: 1_000 })
+                .to_vec();
+            cfg.genesis_validators = vec![hex::encode(key(9).public_key_bytes()) + "@simulation"];
+            cfg.subnet = Some(subnet);
+            NodeOrchestrator::new(cfg).unwrap().start()
+        };
+        let node = config("subnet-1", "enterprise", subnet(false, &[1])).unwrap();
+        let engine = node.engine().unwrap();
+        let mut engine = engine.write().unwrap();
+        let chain = engine.subnet_chain_id();
+        let pay = |from: u8, chain: ChainId| {
+            let mut tx = Transaction::new_simple(key(from).public_key_multi(), Nonce(1), &[], &[], vec![7; 32]);
+            (tx.tx_type, tx.value, tx.chain_id) = (TransactionType::Transfer, Amount::from_nano(1_000), chain);
+            aevor_crypto::agility::sign_transaction(tx, &key(from))
+        };
+        assert!(!engine.submit(pay(2, chain)), "it has money but is no member");
+        assert!(!engine.submit(pay(1, ChainId(4))), "signed for another network");
+        // Without fees, all of the money can be sent.
+        assert!(engine.submit(pay(1, chain)));
+        let waiting = engine.drain_mempool();
+        engine.produce_attested_batch(waiting).unwrap();
+        assert_eq!(engine.balance_of(address(1)).0, 0);
+        // Nor does a lane take what the waiting list would refuse.
+        engine.produce_attested_batch(vec![pay(2, chain)]).unwrap();
+        assert_eq!(engine.balance_of(address(2)).0, 1_000);
+
+        // Other members, other fees: another subnet, with another chain.
+        let id = |tag: &str, subnet| {
+            let node = config(tag, "enterprise", subnet).unwrap();
+            let id = node.engine().unwrap().read().unwrap().subnet_chain_id();
+            id
+        };
+        assert_eq!(id("subnet-2", subnet(false, &[1])), chain);
+        assert_ne!(id("subnet-3", subnet(false, &[1, 2])), chain);
+        assert_ne!(id("subnet-4", subnet(true, &[1])), chain);
+        // Refused rather than ignored.
+        assert!(config("subnet-5", "devnet", subnet(false, &[1])).is_err());
+        let private = aevor_config::deployment::SubnetDeploymentConfig {
+            enforced_privacy_level: Some("private".into()),
+            ..subnet(false, &[1])
+        };
+        assert!(config("subnet-6", "enterprise", private).is_err());
     }
 
     #[test]
@@ -977,7 +1101,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

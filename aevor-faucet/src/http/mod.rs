@@ -1,4 +1,5 @@
-//! Faucet HTTP server: `GET /challenge`, `POST /request`, `GET /status`.
+//! Faucet HTTP server: `GET /challenge`, `POST /request`, `GET /status`,
+//! `GET /history?recipient=<address>&limit=<number>`.
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -11,6 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aevor_core::primitives::Address;
 
 use crate::faucet::{Faucet, FaucetAccount};
+use crate::records::{DistributionHistory, DistributionRecord, RecordLine, RecordQuery};
 use crate::{FaucetError, FaucetResult, POW_CHALLENGE_EXPIRY_SECONDS};
 
 /// Grants one client address may collect per cooldown period.
@@ -184,16 +186,17 @@ impl RequestHandler {
         self.grants.recipients.insert(hex::encode(recipient.0), now);
         self.grants.clients.entry(client).or_insert((now, 0)).1 += 1;
         self.grants.served += 1;
-        let sent = self.save().and_then(|()| send());
-        if sent.is_err() {
+        let outcome = self.save().and_then(|()| send());
+        if outcome.is_err() {
             self.grants = before;
             self.save()?;
         }
-        sent
+        outcome
     }
 }
 
 struct Shared {
+    history: DistributionHistory,
     handler: RequestHandler,
     account: FaucetAccount,
 }
@@ -225,19 +228,27 @@ impl FaucetServer {
             (Some(file), _) => file.clone(),
             (None, key) => key.clone().unwrap_or_else(|| "faucet".into()).with_extension("grants.json"),
         };
+        let history = DistributionHistory::open(&file.with_extension("history.jsonl"))?;
         let handler = RequestHandler::open(config.pow_difficulty, config.cooldown_seconds, file)?;
         let listener = TcpListener::bind(self.config.listen_addr).map_err(|e| FaucetError::Configuration {
             reason: format!("cannot listen on {}: {e}", self.config.listen_addr),
         })?;
         tracing::info!(address = %hex::encode(account.address().0), "faucet account");
-        self.serve(&listener, account, handler);
+        self.serve(&listener, account, handler, history);
         Ok(())
     }
 
     /// Serve connections from an already-bound listener.
-    pub fn serve(&self, listener: &TcpListener, account: FaucetAccount, handler: RequestHandler) {
+    pub fn serve(
+        &self,
+        listener: &TcpListener,
+        account: FaucetAccount,
+        handler: RequestHandler,
+        history: DistributionHistory,
+    ) {
         let config = self.faucet.config().clone();
         let shared = Arc::new(Mutex::new(Shared {
+            history,
             handler,
             account,
         }));
@@ -291,6 +302,19 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
     }
 }
 
+/// The query of `/history?recipient=...&limit=...`; `None` if something else is asked.
+fn parse_query(path: &str) -> Option<RecordQuery> {
+    let mut query = RecordQuery { address: None, limit: 20 };
+    for part in path.split_once('?').map_or("", |(_, q)| q).split('&').filter(|part| !part.is_empty()) {
+        match part.split_once('=')? {
+            ("recipient", address) => query.address = Some(Address(hex32(address)?)),
+            ("limit", limit) => query.limit = limit.parse().ok()?,
+            _ => return None,
+        }
+    }
+    Some(query)
+}
+
 fn hex32(text: &str) -> Option<[u8; 32]> {
     hex::decode(text).ok()?.try_into().ok()
 }
@@ -322,10 +346,23 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                     "distribution_amount_nano": config.distribution_amount,
                     "cooldown_seconds": config.cooldown_seconds,
                     "requests_served": s.handler.grants.served,
+                    "total_distributed_nano": s.history.total_distributed.as_nano().to_string(),
                 })),
                 Err(e) => (502, serde_json::json!({ "error": e.to_string() })),
             }
         }
+        ("GET", history) if history.split('?').next() == Some("/history") => match parse_query(history) {
+            None => (400, serde_json::json!({ "error": "expected recipient (64 hex characters) and limit, both optional" })),
+            Some(query) => {
+                let s = lock();
+                let of = query.address.and_then(|address| s.history.of(&address).cloned());
+                (200, serde_json::json!({
+                    "grants": s.history.find(&query).into_iter().map(RecordLine::from).collect::<Vec<_>>(),
+                    "total_received_nano": of.as_ref().map(|of| of.total_received.as_nano().to_string()),
+                    "request_count": of.map(|of| of.request_count),
+                }))
+            }
+        },
         ("POST", "/request") => {
             let parsed = serde_json::from_slice::<FaucetRequest>(&body)
                 .ok()
@@ -334,12 +371,19 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                 None => Err((400, "expected recipient, challenge (64 hex characters each) and pow_nonce".to_string())),
                 Some((recipient, challenge, nonce)) => {
                     // Held across the send, so limits and nonces stay in order.
-                    let Shared { handler, account } = &mut *lock();
+                    let Shared { history, handler, account } = &mut *lock();
                     let now = now_unix();
                     handler.admit(client, recipient, challenge, nonce, now).map_err(|e| (429, e.to_string())).and_then(|()| {
                         handler
                             .grant(client, recipient, now, || account.send(recipient, config.distribution_amount))
-                            .map(|hash| hex::encode(hash.0))
+                            .map(|tx_hash| {
+                                let amount = aevor_core::primitives::Amount::from_nano(u128::from(config.distribution_amount));
+                                // The tokens are on their way; that this is not noted is for the operator.
+                                if let Err(error) = history.add(DistributionRecord { tx_hash, recipient, amount, at_unix: now }) {
+                                    tracing::error!(%error, "a grant is missing from the history");
+                                }
+                                hex::encode(tx_hash.0)
+                            })
                             .map_err(|e| (502, e.to_string()))
                     })
                 }
@@ -441,6 +485,16 @@ mod tests {
         let nonce = solve(&challenge, &recipient.0, 8);
         h.admit(ip, recipient, challenge, nonce, now)?;
         h.grant(ip, recipient, now, || Ok(()))
+    }
+
+    #[test]
+    fn a_history_query_is_read_or_refused() {
+        let read = |path: &str| parse_query(path).map(|q| (q.address.map(|a| a.0[0]), q.limit));
+        assert_eq!(read("/history"), Some((None, 20)));
+        assert_eq!(read(&format!("/history?recipient={}&limit=5", "07".repeat(32))), Some((Some(7), 5)));
+        for bad in ["/history?recipient=07", "/history?limit=-1", "/history?limit", "/history?name=x"] {
+            assert_eq!(read(bad), None, "{bad}");
+        }
     }
 
     #[test]

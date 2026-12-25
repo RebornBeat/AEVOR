@@ -259,6 +259,8 @@ pub struct NodeEngine {
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
     /// See [`Self::plan_seats`].
     planned_seats: std::collections::BTreeMap<u64, Vec<[u8; 32]>>,
+    /// See [`Self::plan_accepted`].
+    planned_accepted: std::collections::BTreeMap<u64, aevor_client::trust::AcceptedCode>,
     /// Transactions of the last batch that failed.
     last_failed: Vec<(Hash256, FailureReason)>,
     /// Contract events of the lane last built: transaction, topic, data.
@@ -847,20 +849,13 @@ mod execution_attestation_tests {
         assert_eq!(att.flow_commitment, [99u8; 32]);
     }
 
+    /// Most lanes call no contract from another. They all commit to the same empty flow,
+    /// which is a value of its own and not zero.
     #[test]
-    fn the_empty_dag_commitment_is_exactly_zero_by_design_not_a_bug() {
-        // Investigated rather than assumed: the additive-multiset scheme
-        // (m65) starts its accumulator at [0u8;32] and only ADDS into it —
-        // with zero nodes and zero edges, nothing is ever added, so it stays
-        // at exactly zero. This means: EVERY attestation the real node
-        // currently produces has flow_commitment == [0u8;32], since real
-        // cross-contract calling doesn't exist yet to populate anything else
-        // (§17.109). This is the correct, honest value — not a placeholder
-        // bug, and not something to "fix" by inventing a fake non-zero seed.
-        let empty = aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
-        assert_eq!(empty, [0u8; 32], "the empty-DAG commitment is exactly zero by the additive scheme's design");
-        let att = seal(empty);
-        assert!(att.verify(&aevor_tee::evidence::TeeTrustRoots::default()), "sealing and verifying the real empty-DAG value must still work correctly");
+    fn an_empty_flow_has_a_fixed_commitment_other_than_zero() {
+        let empty = || aevor_dag::execution_dag::ExecutionDag::new().commitment().0;
+        assert_eq!(empty(), empty());
+        assert_ne!(empty(), [0u8; 32]);
     }
 
     // --- SECURITY / NEGATIVE: the property this fix exists for ---
@@ -1018,6 +1013,29 @@ mod tee_runtime_wiring_tests {
 }
 
 #[cfg(test)]
+mod contract_code_commitment_tests {
+    use super::*;
+
+    /// R-53: what is hashed says where one contract ends and the next begins.
+    #[test]
+    fn the_commitment_covers_each_contract_and_their_order() {
+        let code = |n: u8, bytes: &[u8]| ObjectRecord::new(ObjectId(Hash256([n; 32])), Address([1; 32]), bytes.to_vec());
+        let of = |list: &[ObjectRecord]| StateDelta::contract_code_commitment(list);
+        let (a, b) = (code(1, b"ab"), code(2, b"c"));
+        let both = of(&[a.clone(), b.clone()]);
+        assert_eq!(both, of(&[a.clone(), b.clone()]));
+        for other in [vec![b.clone(), a.clone()], vec![a.clone()], vec![code(1, b"a"), code(2, b"bc")], vec![a, b.clone(), b]] {
+            assert_ne!(both, of(&other));
+        }
+        let mut plain = Blake3Hasher::new();
+        [code(1, b"ab"), code(2, b"c")].iter().for_each(|record| {
+            plain.update(&record.to_state());
+        });
+        assert_ne!(both, plain.finalize().0 .0, "the lengths are part of it");
+    }
+}
+
+#[cfg(test)]
 mod code_registry_wiring_tests {
     // §17.138: `apply_attested_batch` now calls `check_measurement`, closing
     // the gap where a validator's own hardware attestation could be
@@ -1027,18 +1045,11 @@ mod code_registry_wiring_tests {
     // own `TeeRuntime` is now genuinely detected, not a single value
     // hardcoded for every deployment regardless of its real hardware.
     //
-    // HONEST LIMITATION: this sandboxed build/test environment has no real
-    // TEE hardware (confirmed by `detect_platform_returns_none_off_hardware`
-    // in `aevor-tee`), so `tee_evidence` is always `None` here, and
-    // `check_measurement` is a documented no-op in that case. These tests
-    // can prove the OFF-HARDWARE path is safe and the API is wired
-    // correctly; they cannot exercise "a genuinely-attested but unapproved
-    // build gets rejected," since producing genuine hardware evidence isn't
-    // possible in this environment. That specific property remains
-    // validated only by `aevor-tee`'s own `check_policy`/`accepts` unit
-    // tests (which construct `VerifiedEnclave` values directly, without
-    // needing real hardware) — real end-to-end validation of this path
-    // would need actual TEE hardware.
+    // Test machines have no TEE hardware, so lanes here carry the evidence of the
+    // software TEE, which is checked against the accepted code in the same way. That a
+    // genuine hardware report of unapproved code is refused can only be
+    // tried on such hardware; the check itself (`check_policy`) is tested in `aevor-tee`.
+
     use super::*;
     use aevor_client::lane::{report_data, signed_message};
     use aevor_crypto::agility::Signer;
@@ -1581,13 +1592,15 @@ impl NodeEngine {
         let fresh = !chain.started;
         state.settle();
         let own = [software_measurement()];
-        if !chain.code_registry.accepts(aevor_core::tee::TeePlatform::Simulation, &own) {
+        // Later the network decides; see `Self::plan_accepted`.
+        if fresh && !chain.code_registry.accepts(aevor_core::tee::TeePlatform::Simulation, &own) {
             chain.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
                 aevor_core::tee::TeePlatform::Simulation,
                 own.to_vec(),
             ));
         }
 
+        let subnet = chain.subnet.clone().unwrap_or_default();
         Ok(Self {
             executor,
             state,
@@ -1602,7 +1615,7 @@ impl NodeEngine {
             gas_limit_per_tx: GasAmount(1_000_000),
             mempool: waiting::WaitingList::new(MAX_MEMPOOL_TRANSACTIONS),
             dropped: waiting::Dropped::default(),
-            subnet: crate::subnet::SubnetPolicy::public_mainnet(),
+            subnet,
             privacy,
             // Not persisted (see the field's own doc) — a fresh open always
             // starts solo/monolithic-safe (index 0 of 1) until
@@ -1659,6 +1672,7 @@ impl NodeEngine {
             signed: None,
             replaced_objects: None,
             planned_seats: std::collections::BTreeMap::new(),
+            planned_accepted: std::collections::BTreeMap::new(),
             last_failed: Vec::new(),
             last_events: Vec::new(),
             validator_info: aevor_core::validator::ValidatorInfo {
@@ -1842,19 +1856,6 @@ impl NodeEngine {
         self.execute_again = on;
     }
 
-    /// Replace the accepted code with this release's software TEE and `extra`.
-    pub fn set_accepted_code(&mut self, extra: Vec<aevor_tee::registry::CodeIdentity>) {
-        self.chain.code_registry = aevor_tee::registry::CodeRegistry::new();
-        self.chain.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
-            aevor_core::tee::TeePlatform::Simulation,
-            vec![software_measurement()],
-        ));
-        for identity in extra {
-            self.chain.code_registry.allow(identity);
-        }
-        self.keep();
-    }
-
     /// Refuse enclaves of `platform` below a security version (guide 06.09).
     pub fn require_enclave_version(&mut self, platform: aevor_core::tee::TeePlatform, minimum: u64) {
         self.chain.code_registry.require_version(platform, minimum);
@@ -1940,17 +1941,6 @@ impl NodeEngine {
     #[must_use]
     pub fn genesis_hash(&self) -> Hash256 {
         self.chain.genesis
-    }
-
-    /// Stands for the `[tee]` settings, which every node of a network must share.
-    #[must_use]
-    pub fn tee_settings_hash(&self) -> [u8; 32] {
-        let mut permitted: Vec<&str> = self.chain.permitted_platforms.iter().map(|p| p.name()).collect();
-        permitted.sort_unstable();
-        let mut hasher = Blake3Hasher::new();
-        let settings = (permitted, &self.chain.code_registry, &self.chain.trust_roots);
-        hasher.update(&bincode::serialize(&settings).unwrap_or_default());
-        hasher.finalize().0 .0
     }
 
     /// Whether every platform the network permits by name has enough validators to
@@ -2935,14 +2925,6 @@ impl NodeEngine {
         (mine, foreign)
     }
 
-    /// Apply a lane's object writes and balance changes, storing only the state
-    /// this validator owns — all of it when [`Monolithic`], the owned shard when
-    /// [`Sharded`]. Returns the number of objects stored. Conflict/double-spend
-    /// checks run over the whole round elsewhere; this is only the (partitioned)
-    /// storage step.
-    ///
-    /// [`Monolithic`]: crate::sharding::ShardingMode::Monolithic
-    /// [`Sharded`]: crate::sharding::ShardingMode::Sharded
     /// Verify that every entry in `nonces` is genuinely strictly greater
     /// than this validator's own current record for that sender (§17.172)
     /// — the actual security property, not just a hash check: a verifier
@@ -2951,8 +2933,8 @@ impl NodeEngine {
     /// would only catch a producer whose *hash* is wrong, not one who
     /// self-consistently claims a replayed nonce), it independently
     /// re-derives the strictly-increasing rule against its own prior
-    /// state — the same real check [`Self::check_and_apply_nonces`] runs
-    /// on the producing side, re-run here on the verifying side. Also
+    /// state — the same check [`Self::admit`] runs on the producing side, re-run
+    /// here on the verifying side. Also
     /// catches a duplicate entry for the same address appearing twice
     /// within one delta (a malicious producer's own internal conflict),
     /// the same way [`Self::check_and_apply_nonces`] cannot produce one
@@ -2991,6 +2973,14 @@ impl NodeEngine {
         })
     }
 
+    /// Apply a lane's object writes and balance changes, storing only the state
+    /// this validator owns — all of it when [`Monolithic`], the owned shard when
+    /// [`Sharded`]. Returns the number of objects stored. Conflict/double-spend
+    /// checks run over the whole round elsewhere; this is only the (partitioned)
+    /// storage step.
+    ///
+    /// [`Monolithic`]: crate::sharding::ShardingMode::Monolithic
+    /// [`Sharded`]: crate::sharding::ShardingMode::Sharded
     #[allow(clippy::too_many_arguments)]
     fn apply_owned_delta(
         &mut self,
@@ -3210,6 +3200,9 @@ impl NodeEngine {
         let body = &tx.transaction;
         if !tx.multi_signatures.is_empty() || tx.privacy_proof.is_some() {
             return Some("it carries data its sender did not sign");
+        }
+        if !self.admits(&tx.sender()) {
+            return Some("its sender is not a member of this subnet");
         }
         if matches!(body.tx_type, Type::Governance | Type::Bridge | Type::NameService | Type::Batch | Type::Move) {
             return Some("this type of transaction does not exist yet");
@@ -3465,6 +3458,7 @@ impl NodeEngine {
     /// - Every genesis validator receives the *same* stake
     ///   (`min_validator_stake` exactly) — real, differentiated genesis
     ///   allocations per validator are a further increment.
+    ///
     /// The caller compares [`Self::genesis_hash`] with the one the network is known
     /// by, if the operator has given it.
     ///
@@ -3567,11 +3561,8 @@ impl NodeEngine {
             consensus.min_validators_per_platform as u64,
             PROTOCOL_RULES_VERSION,
         ));
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(b"aevor-genesis");
-        hasher.update(&self.root_now().0 .0);
-        hasher.update(&rules.unwrap_or_default());
-        self.chain.genesis = hasher.finalize().0;
+        self.chain.genesis_rules = aevor_crypto::hash::Blake3Hash::hash(&rules.unwrap_or_default()).0;
+        self.seal_genesis();
         // The height marker itself must exist after genesis, even at
         // height 0 — otherwise the NEXT restart would see no height
         // object at all and incorrectly treat itself as fresh too,
@@ -3709,8 +3700,7 @@ impl NodeEngine {
         let sender = tx.sender();
         let nonce = tx.transaction.nonce.0;
         let cost = self.most_it_can_cost(&tx).0;
-        if !self.subnet.admits(sender)
-            || self.follower
+        if self.follower
             || !self.sender_is_assigned_to_self(&sender)
             || tx.transaction.chain_id != self.chain_id
             || self.refusal(&tx).is_some()
@@ -4399,6 +4389,7 @@ impl NodeEngine {
         self.as_one(|engine| engine.produce_attested_batch_within(txs))
     }
 
+    #[allow(clippy::too_many_lines)] // one sequence of steps; rebuilt with steps 3 to 7
     fn produce_attested_batch_within(
         &mut self,
         txs: Vec<SignedTransaction>,
@@ -4746,6 +4737,7 @@ impl NodeEngine {
         self.as_one(|engine| engine.apply_attested_batch_within(attestation, delta))
     }
 
+    #[allow(clippy::too_many_lines)] // one sequence of steps; rebuilt with steps 3 to 7
     fn apply_attested_batch_within(
         &mut self,
         attestation: &ExecutionAttestation,
@@ -5063,6 +5055,8 @@ impl NodeEngine {
         self.as_one(|engine| engine.apply_lane_round_within(lanes))
     }
 
+    #[allow(clippy::too_many_lines)] // one sequence of steps; rebuilt with steps 3 to 7
+    #[allow(clippy::needless_pass_by_value)] // goes with step 7
     fn apply_lane_round_within(&mut self, lanes: Vec<LaneBlock>) -> NodeResult<LaneRoundOutcome> {
         if lanes.is_empty() {
             return Ok(LaneRoundOutcome {
@@ -5389,21 +5383,6 @@ impl NodeEngine {
         })
     }
 
-    /// Apply only this validator's **assigned slice** of a multi-lane round
-    /// (sharded verification). Each lane is deterministically assigned a
-    /// verifying quorum ([`LaneAssignment`]); this validator processes only the
-    /// lanes it is in the quorum for, so its load is a bounded slice regardless
-    /// of the total lane count. Every honest validator computes the same
-    /// assignment, so across the set every lane is covered by a quorum and the
-    /// aggregate scales linearly with the validator count — the uncapped regime.
-    ///
-    /// This is the throughput-unlocking counterpart to [`apply_lane_round`]
-    /// (which is the full-verification path where every validator applies every
-    /// lane and the aggregate is capped at one verifier's rate).
-    ///
-    /// # Errors
-    /// Propagates the same lane-validation errors as [`apply_lane_round`] for
-    /// the assigned slice.
     /// The per-lane admission check sequence for a foreign lane — EVERY
     /// check a lane must pass before this validator applies or positively
     /// verdicts it, in the order they run. Returns `Err` naming the failed
@@ -6168,6 +6147,18 @@ impl NodeEngine {
         self.apply_lane_round(lanes)
     }
 
+    /// Apply only this validator's **assigned slice** of a multi-lane round
+    /// (sharded verification). Each lane is deterministically assigned a
+    /// verifying quorum ([`LaneAssignment`]); this validator processes only the
+    /// lanes it is in the quorum for, so its load is a bounded slice regardless
+    /// of the total lane count. Every honest validator computes the same
+    /// assignment, so across the set every lane is covered by a quorum and the
+    /// aggregate scales linearly with the validator count — the uncapped regime.
+    ///
+    /// This is the throughput-unlocking counterpart to [`apply_lane_round`]
+    /// (which is the full-verification path where every validator applies every
+    /// lane and the aggregate is capped at one verifier's rate).
+    ///
     /// Sharded verification: apply only this validator's assigned slice of the
     /// round's lanes (its quorum assignment), so per-validator verify load stays
     /// bounded as the lane count grows — the scaling path past the
@@ -6490,10 +6481,6 @@ impl NodeConnection for EngineConnection<'_> {
 
     fn fresh_outcome(&self, hash: Hash256) -> aevor_client::ClientResult<Option<aevor_client::trust::FreshOutcome>> {
         Ok(self.engine.fresh_outcome(hash))
-    }
-
-    fn accepted_code(&self) -> aevor_client::ClientResult<aevor_client::trust::AcceptedCode> {
-        Ok(self.engine.accepted_code())
     }
 
     fn first_validators(&self) -> aevor_client::ClientResult<Vec<aevor_client::trust::Seat>> {

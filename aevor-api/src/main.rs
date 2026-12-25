@@ -310,7 +310,7 @@ async fn async_run_api_server(cli: Cli) -> ApiResult<()> {
             tls_cert: cli.tls_cert.clone(),
             tls_key: cli.tls_key.clone(),
         };
-        let ws_server = WsServer::new(ws_config, middleware.clone(), network_router.clone());
+        let ws_server = WsServer::new(ws_config, middleware.clone(), &network_router);
         let node = match node_tls_fingerprint {
             Some(pinned) => {
                 let tls = aevor_client::tls::pinned_client_config(pinned).map_err(aevor_api::ApiError::InternalError)?;

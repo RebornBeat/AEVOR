@@ -69,6 +69,7 @@ impl Applied {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // for `map_err`
 fn failed(reason: impl ToString) -> NodeError {
     NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: reason.to_string() }
 }
@@ -160,6 +161,102 @@ impl NodeEngine {
         Ok(())
     }
 
+    /// Go by `accepted` from now on. Builds of the software TEE stay accepted unless it
+    /// lists others: every release has its own.
+    fn accept(&mut self, mut accepted: AcceptedCode) {
+        if accepted.code.builds(TeePlatform::Simulation).next().is_none() {
+            for own in self.chain.code_registry.builds(TeePlatform::Simulation) {
+                accepted.code.allow(own.clone());
+            }
+        }
+        self.chain.code_registry = accepted.code;
+        self.chain.trust_roots = accepted.roots;
+        self.chain.permitted_platforms = accepted.platforms.into_iter().collect();
+    }
+
+    /// The TEE code the network accepts from its first height on. Once it has made one,
+    /// the state says so and this changes nothing; the answer is then whether the
+    /// settings are still those it began with.
+    pub fn begin_accepting(&mut self, accepted: AcceptedCode) -> bool {
+        let settings = aevor_crypto::hash::Blake3Hash::hash(&accepted.to_state()).0;
+        if self.chain.height > 0 {
+            return self.chain.genesis_tee == settings;
+        }
+        self.chain.genesis_tee = settings;
+        self.accept(accepted);
+        self.seal_genesis();
+        self.keep();
+        true
+    }
+
+    /// Begin a network with fees and members of its own (`29` §7, O-7: one that runs by
+    /// itself). As with [`Self::begin_accepting`], only before its first height; later
+    /// the answer is whether these are the ones it began with.
+    pub fn begin_subnet(&mut self, name: (String, String), mut policy: crate::subnet::SubnetPolicy) -> bool {
+        policy.permitted.sort_unstable();
+        policy.permitted.dedup();
+        let (name, policy) = (Some(name), Some(policy));
+        if self.chain.height > 0 {
+            return (&self.chain.subnet_name, &self.chain.subnet) == (&name, &policy);
+        }
+        (self.chain.subnet_name, self.chain.subnet) = (name, policy);
+        self.subnet = self.chain.subnet.clone().unwrap_or_default();
+        self.seal_genesis();
+        self.keep();
+        true
+    }
+
+    /// The chain id of a subnet: taken from its genesis, so that a transaction signed for
+    /// one is worth nothing on another. The first bit keeps it clear of the public
+    /// networks.
+    #[must_use]
+    pub fn subnet_chain_id(&self) -> aevor_core::primitives::ChainId {
+        let mut first = [0u8; 8];
+        first.copy_from_slice(&self.chain.genesis.0[..8]);
+        aevor_core::primitives::ChainId(u64::from_be_bytes(first) | 1 << 63)
+    }
+
+    /// Whether `sender` may send transactions here. Validators always may: they report
+    /// each other's misbehaviour.
+    pub(super) fn admits(&self, sender: &Address) -> bool {
+        self.subnet.admits(*sender)
+            || self.chain.seats.now.iter().any(|seat| PublicKey(seat.key).to_address() == *sender)
+    }
+
+    /// Accept other TEE code from `height` on. Until validators can vote on it (P-20),
+    /// every operator plans the same; a node that does not is left behind there.
+    pub fn plan_accepted(&mut self, height: u64, accepted: AcceptedCode) {
+        self.planned_accepted.insert(height, accepted);
+    }
+
+    /// Stands for the changes this node has planned and not yet made. Nodes of one
+    /// network should have the same.
+    #[must_use]
+    pub fn planned_changes(&self) -> [u8; 32] {
+        let next = self.chain.height + 1;
+        let seats: Vec<_> = self.planned_seats.range(next..).collect();
+        let accepted: Vec<_> = self.planned_accepted.range(next..).collect();
+        aevor_crypto::hash::Blake3Hash::hash(&bincode::serialize(&(seats, accepted)).unwrap_or_default()).0 .0
+    }
+
+    /// Whether the network accepts lanes this release makes with the software TEE.
+    #[must_use]
+    pub fn accepts_this_release(&self) -> bool {
+        self.chain.code_registry.accepts(TeePlatform::Simulation, &[aevor_client::lane::software_measurement()])
+    }
+
+    /// Fix what the network is known by: its first state and the rules it began with.
+    pub(super) fn seal_genesis(&mut self) {
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-genesis");
+        hasher.update(&self.root_now().0 .0);
+        hasher.update(&self.chain.genesis_rules.0);
+        if self.chain.subnet.is_some() {
+            hasher.update(&bincode::serialize(&(&self.chain.subnet, &self.chain.subnet_name)).unwrap_or_default());
+        }
+        self.chain.genesis = hasher.finalize().0;
+    }
+
     /// Note that `account` wants to be a validator.
     pub(super) fn offer(&mut self, account: Address, offer: Offer) {
         self.chain.offers.insert(account, offer);
@@ -228,7 +325,9 @@ impl NodeEngine {
         chosen.truncate(self.chain.max_validators);
         if chosen.len() > 1 {
             let mut on = HashMap::<TeePlatform, usize>::new();
-            chosen.iter().for_each(|(_, offer)| *on.entry(offer.platform).or_default() += 1);
+            for (_, offer) in &chosen {
+                *on.entry(offer.platform).or_default() += 1;
+            }
             chosen.retain(|(_, offer)| on[&offer.platform] >= self.chain.min_per_platform);
         }
         let seats = self.seats_for(chosen.iter().map(|(_, offer)| offer.key));
@@ -265,7 +364,9 @@ impl NodeEngine {
         } else if self.is_open() && height.is_multiple_of(self.chain.blocks_per_epoch) {
             let left: Vec<Address> =
                 self.chain.offers.keys().filter(|a| self.ledger.own_stake(a) == Amount::ZERO).copied().collect();
-            left.iter().for_each(|account| drop(self.chain.offers.remove(account)));
+            for account in &left {
+                self.chain.offers.remove(account);
+            }
             self.choose_seats()
         } else if punished {
             self.seats_without_the_punished()
@@ -308,6 +409,9 @@ impl NodeEngine {
             }
         }
         self.turn_seats(punished);
+        if let Some(accepted) = self.planned_accepted.get(&(self.chain.height + 1)).cloned() {
+            self.accept(accepted);
+        }
     }
 
     /// Commit a decided round of verified lanes. `root` is what its votes signed:
@@ -324,6 +428,7 @@ impl NodeEngine {
         let mut replaced = HashMap::from([
             (StateItem::Validators, (!self.chain.seats.now.is_empty()).then(|| self.chain.seats.to_state())),
             (StateItem::Blocks, (blocks.count > 0).then(|| blocks.to_state())),
+            (StateItem::Accepted, Some(self.chain.accepted().to_state())),
         ]);
         let mut round: aevor_client::trust::RoundLanes =
             lanes.iter().map(|v| (v.lane.attestation.producer.0, v.lane.digest())).collect();
@@ -375,7 +480,7 @@ impl NodeEngine {
             (Some(replaced), _) => replaced.clone(),
             (None, StateItem::Object(id)) => self.executor.object(id).map_err(failed)?.map(|r| r.to_state()),
             (None, StateItem::Account(account)) => account_state(&self.ledger.record(account)),
-            (None, StateItem::Validators | StateItem::Blocks) => None,
+            (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted) => None,
         };
         let (area, key) = item.key();
         let proof = signed.tree.prove(area, &key, value.as_deref()).map_err(failed)?;
@@ -402,12 +507,6 @@ impl NodeEngine {
             failed: lane.txs.failed.clone(),
             events: lane.txs.events.clone(),
         })
-    }
-
-    /// The code this network accepts, and the vendors' keys to check it.
-    #[must_use]
-    pub fn accepted_code(&self) -> AcceptedCode {
-        AcceptedCode { code: self.chain.code_registry.clone(), roots: self.chain.trust_roots.clone() }
     }
 
     /// The block at `height` with its proof; `None` if no signed state covers it.

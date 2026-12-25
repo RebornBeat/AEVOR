@@ -82,7 +82,9 @@ On those networks there is nothing to configure: every node runs AEVOR's softwar
 release accept each other. **All nodes must run the same release.** The software TEE reports its own code
 version and cannot prove it, so use it among people you trust.
 
-A node uses its hardware TEE only if the network accepts code for it. Everyone adds the same section:
+A node uses its hardware TEE only if the network accepts code for it. Everyone adds the same section **before the
+network begins**. From then on it is part of the chain's state: a node with another section is of another network and
+gets no connection, and clients check which code is accepted instead of believing a node.
 
 ```toml
 [tee]
@@ -94,11 +96,49 @@ execute_again = false                                # true: also run every lane
 
 | Platform | Measurements, in order | Also needed in `[tee]` |
 |---|---|---|
-| `aws-nitro` | PCR0, PCR1, PCR2 (printed by `nitro-cli build-enclave`) | nothing |
+| `aws-nitro` | PCR0, PCR1, PCR2 (printed by `nitro-cli build-enclave`); as a fourth, PCR8 if images must be signed with your certificate | nothing |
 | `intel-sgx` | MRENCLAVE, MRSIGNER | `sgx_root_fingerprint`: SHA-256 of Intel's SGX root certificate (DER) |
 | `amd-sev` | launch measurement (48 bytes) | `amd_certificates = [...]`: AMD's ASK certificate (DER, hex) for each processor line |
 | `risc-v-keystone` | enclave hash, security monitor hash | `keystone_device_keys = [...]`: one public key per machine |
 | `arm-trustzone` | software component measurements | `trustzone_keys = [...]`: one attestation key per machine |
+
+### Changing the accepted code later
+
+Until validators can vote on it, everyone adds the same block and restarts one at a time, before that height:
+
+```toml
+[[tee_changes]]
+from_height = 5000                      # the first height it applies to
+[tee_changes.tee]                       # all settings from then on, not only the new ones
+accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>", "aws-nitro:<new PCR0>,<new PCR1>,<new PCR2>"]
+```
+
+List the old and the new build during an upgrade, and leave the old one out with a second change. The software TEE's
+accepted releases stay unless you list others (`simulation:<measurement>`; a node of a release that is not accepted says
+which). A node without the change is left behind at that height; nodes warn when a peer has planned something else.
+
+## A subnet of your own
+
+A company or a group can run its own network with its own members, with or without fees:
+
+```toml
+network = "enterprise"
+
+[subnet]
+subnet_id = "clinic"
+name = "Clinic"
+permissioned = true                                  # only validators and those listed may send transactions
+permitted_participants = ["<address>", "<address>"]
+fees_enabled = false                                 # transactions cost nothing
+
+[tee]
+permitted_platforms = ["simulation"]                 # only to try it out on machines without a TEE
+```
+
+Everyone uses the same section, `genesis_validators` and `genesis_allocations`; validators change with
+`validator_changes`. The subnet gets a chain id from all of this, so a transaction for one subnet is worth nothing on
+another. `aevor status node` shows it, and clients use it as the network: `aevor --network <chain id> ...`.
+Members and fees cannot change later yet. Everything on a subnet can be read by its nodes; private objects come later.
 
 Hardware TEEs have never been tried with this software. If you have one, your report is especially useful;
 include the output of `aevor tee attest`.

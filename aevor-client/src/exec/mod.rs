@@ -120,14 +120,6 @@ pub trait NodeConnection {
         Err(no_proofs())
     }
 
-    /// The code the network accepts.
-    ///
-    /// # Errors
-    /// Returns a client error if the underlying transport fails.
-    fn accepted_code(&self) -> ClientResult<crate::trust::AcceptedCode> {
-        Err(no_proofs())
-    }
-
     /// Real `(topic, data)` events a transaction genuinely emitted via
     /// `Instruction::Emit`, if this node has any on record (§17.214/WU-26
     /// `ea3`) — `None` if this transaction emitted nothing, or if this
@@ -319,6 +311,28 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
             sign_without_program(tx, &self.wallet)
         };
         self.connection.submit_transaction(&signed)
+    }
+
+    /// Check the answer of a TEE service: see [`crate::service::ServiceAnswer::check`].
+    /// The vendors' keys are read from the network's state, and proven.
+    ///
+    /// # Errors
+    /// It does not hold, the node cannot be reached, or this client is
+    /// [`Self::fast`] and checks nothing.
+    pub fn check_service(
+        &self,
+        answer: &crate::service::ServiceAnswer,
+        question: &[u8],
+        provider: &[u8; 32],
+        builds: &aevor_tee::registry::CodeRegistry,
+    ) -> ClientResult<()> {
+        let network = self.read(|reader, node| match reader {
+            crate::trust::Reader::Checked(trust) => trust.accepted(node),
+            crate::trust::Reader::Fast => Err(ClientError::VerificationFailed {
+                reason: "a client that takes the node's word cannot check a service".to_string(),
+            }),
+        })?;
+        answer.check(question, provider, builds, &network)
     }
 
     /// Wait until the network has processed a transaction, and unless the client is

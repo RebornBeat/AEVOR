@@ -25,7 +25,7 @@ use aevor_core::primitives::{Address, Amount, GasPrice};
 use aevor_core::privacy::PrivacyLevel;
 
 /// The policy a subnet enforces on every transaction and object it processes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SubnetPolicy {
     /// The canonical fee model — the **same** `FeeConfig` mainnet uses. Feeless
     /// subnets use [`FeeConfig::feeless`]. Sharing this struct means a subnet

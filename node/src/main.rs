@@ -152,8 +152,7 @@ fn main() {
 
     // The file may say how much to log, so it is read first.
     let config = load_config(&cli);
-    let level = cli.log_level.as_deref().or(config.as_ref().ok().map(|c| c.log_level.as_str())).unwrap_or("info");
-    if let Err(e) = init_logging(level, cli.json_logs) {
+    if let Err(e) = init_logging(log_level(&cli, config.as_ref().ok()), cli.json_logs) {
         eprintln!("Failed to initialize logging: {e}");
         process::exit(1);
     }
@@ -315,6 +314,11 @@ async fn wait_for_shutdown(mut signal_rx: SignalReceiver) {
 // LOGGING INITIALIZATION
 // ============================================================
 
+/// The flag, else the configuration file, else `info`.
+fn log_level<'a>(cli: &'a Cli, config: Option<&'a NodeConfig>) -> &'a str {
+    cli.log_level.as_deref().or(config.map(|config| config.log_level.as_str())).unwrap_or("info")
+}
+
 fn init_logging(level: &str, json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(level));
@@ -394,8 +398,9 @@ mod tests {
 
     #[test]
     fn the_flag_decides_the_log_level_before_the_file() {
-        assert_eq!(Cli::parse_from(["aevor-node"]).log_level, None);
-        assert_eq!(Cli::parse_from(["aevor-node", "--log-level", "debug"]).log_level.as_deref(), Some("debug"));
+        let (plain, flag) = (Cli::parse_from(["aevor-node"]), Cli::parse_from(["aevor-node", "--log-level", "debug"]));
+        let file = NodeConfig { log_level: "warn".into(), ..NodeConfig::default() };
+        assert_eq!((log_level(&plain, Some(&file)), log_level(&flag, Some(&file)), log_level(&plain, None)), ("warn", "debug", "info"));
         // A file that was named must exist.
         assert!(load_config(&Cli::parse_from(["aevor-node", "--config", "/nowhere/node.toml"])).is_err());
     }

@@ -31,8 +31,9 @@ It listens on port 8740. Anyone who can reach it asks for tokens with:
 target/debug/aevor-faucet request --faucet <IP>:8740 --recipient <address>
 ```
 
-One grant per address and ten per client address each day, plus a small proof of work. The limits are
-forgotten when the faucet restarts. Build it with `cargo build -j 2 -p aevor-faucet`. With several
+One grant per address and ten per client address each day, plus a small proof of work. The limits and
+a history of all grants are kept in files beside the key, so a restart forgets neither. Anyone can look at the history:
+`http://<IP>:8740/history?recipient=<address>&limit=20`. Build it with `cargo build -j 2 -p aevor-faucet`. With several
 validators, point `-n` at the validator that accepts the faucet's transfers.
 
 ## Send tokens

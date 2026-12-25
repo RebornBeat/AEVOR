@@ -155,9 +155,6 @@ pub struct ComposedExecutor {
     /// by the existing sequential final pass, which already applies writes
     /// for other reasons.
     store: ObjectStore,
-    /// Programs that use the TEE at the same time: as many as this machine runs
-    /// programs at once.
-    tee_slots: crate::scheduler::TeeSlotLimiter,
 }
 
 impl ComposedExecutor {
@@ -166,7 +163,6 @@ impl ComposedExecutor {
     pub fn new() -> Self {
         Self {
             store: ObjectStore::new(Box::new(MemoryBackend::new())),
-            tee_slots: crate::scheduler::TeeSlotLimiter::new(rayon::current_num_threads()),
         }
     }
 
@@ -177,7 +173,6 @@ impl ComposedExecutor {
     pub fn with_backend(backend: Box<dyn aevor_storage::backend::StorageBackend>) -> Self {
         Self {
             store: ObjectStore::new(backend),
-            tee_slots: crate::scheduler::TeeSlotLimiter::new(rayon::current_num_threads()),
         }
     }
 
@@ -531,12 +526,6 @@ impl ComposedExecutor {
             return nothing(Some(FailureReason::BadProgram));
         };
         let vm_config = VmConfig::default();
-        // Held for the whole run: when a program leaves the TEE is not known
-        // from outside. Programs without TEE instructions never wait here.
-        let _tee_guard = program
-            .iter()
-            .any(aevor_vm::instructions::Instruction::requires_tee)
-            .then(|| self.tee_slots.acquire());
         let heap = PrivateHeap::new(vm_config.max_memory_bytes);
         let tx_context = TransactionContext {
             sender: tx.sender,

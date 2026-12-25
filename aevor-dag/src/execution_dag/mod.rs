@@ -36,32 +36,17 @@
 //! - **XOR is not collision-resistant** — forging a different node set with a
 //!   matching commitment is trivial.
 //!
-//! # The fix keeps XOR's one good property
+//! # What it is now
 //!
-//! XOR was **order-independent**, which meant a commitment could be updated
-//! incrementally and partial commitments from parallel or sharded execution
-//! could be combined without re-processing everything. That is a real scaling
-//! property, and replacing XOR with a sort-then-hash scheme would have thrown it
-//! away — sorting forces O(n log n) and a full re-hash on every update.
+//! Every part of a flow is recorded in a fixed order: calls as a program makes them,
+//! programs as the lane lists them, whatever ran at the same time. So the nodes and
+//! the edges are hashed once, in that order, with their numbers in front. Two flows
+//! with the same commitment would be a BLAKE3 collision. Parts recorded separately are
+//! put together with [`ExecutionDag::merge`], in the order of the lane, before hashing.
 //!
-//! [`ExecutionDag::commitment`] therefore uses an **additive multiset hash**:
-//! each node and each edge is hashed under its own domain tag, and the results
-//! are summed modulo 2^256. This keeps order-independence (so it is incremental
-//! and **shard-mergeable**, see [`ExecutionDag::merge`]) while fixing every XOR
-//! flaw:
-//!
-//! - **edges are included**, each under a distinct domain tag from nodes;
-//! - **addition does not cancel**, so a duplicate node changes the commitment
-//!   (XOR restored the previous value);
-//! - **elements are hashed before combining**, so a colliding set cannot simply be
-//!   solved for. It is still easier to find than a BLAKE3 collision: a 256-bit sum
-//!   falls to the generalized birthday attack. The transactions of a lane are
-//!   therefore committed to separately; this value alone must not be relied on
-//!   (R-79).
-//!
-//! Measured on this machine at 100k nodes + 100k edges, the additive scheme is
-//! roughly **25% faster than sort-then-hash** (≈23.6 ms vs ≈30.8 ms) in addition
-//! to being mergeable.
+//! From August to December 2026 it was a sum of hashes modulo 2^256, chosen because
+//! sums can be merged. Nothing ever merged sums, and a sum of that size falls to the
+//! generalized birthday attack (CHECKLIST R-79).
 
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +55,7 @@ use aevor_crypto::hash::Blake3Hasher;
 
 /// Domain-separation tag, so an Execution-DAG commitment can never collide with
 /// a hash computed elsewhere for another purpose.
-const EXECUTION_DAG_DOMAIN: &[u8] = b"aevor.dag.execution.v1";
+const EXECUTION_DAG_DOMAIN: &[u8] = b"aevor.dag.execution.v2";
 
 /// A causal dependency: `child` consumed output produced by `parent`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -154,66 +139,29 @@ impl ExecutionDag {
 
     /// Commit to the **entire execution flow** — nodes *and* causal structure.
     ///
-    /// A sum of hashes, so two that recorded the same execution in a different
-    /// order commit to the same value. Nodes and edges are hashed under different
-    /// tags, so neither can be taken for the other.
+    /// Covers which transactions and calls ran, what each depended on, and the order
+    /// in which they are recorded.
     #[must_use]
     pub fn commitment(&self) -> Hash256 {
-        let mut acc = [0u8; 32];
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(EXECUTION_DAG_DOMAIN);
+        hasher.update(&(self.nodes.len() as u64).to_le_bytes());
         for tx in &self.nodes {
-            Self::add_in(&mut acc, &Self::node_hash(tx));
+            hasher.update(&tx.0);
         }
-        for e in &self.edges {
-            Self::add_in(&mut acc, &Self::edge_hash(e));
+        hasher.update(&(self.edges.len() as u64).to_le_bytes());
+        for edge in &self.edges {
+            hasher.update(&edge.parent.0);
+            hasher.update(&edge.child.0);
         }
-        Hash256(acc)
+        hasher.finalize().0
     }
 
-    /// Combine another DAG's contents into this one.
-    ///
-    /// Because the commitment is an additive multiset hash, the commitment of a
-    /// merged DAG equals the sum of the parts — so shards (or parallel lanes)
-    /// can each build a partial Execution DAG and have the results combined
-    /// without re-processing anything. This is the property XOR had and a
-    /// sort-then-hash scheme would have lost.
+    /// Put another record behind this one. The order counts: whoever merges must do it
+    /// in the order everyone agrees on, which is the order of the lane.
     pub fn merge(&mut self, other: &Self) {
         self.nodes.extend_from_slice(&other.nodes);
         self.edges.extend_from_slice(&other.edges);
-    }
-
-    /// The per-node hash contribution, under its own domain tag.
-    fn node_hash(tx: &TransactionHash) -> [u8; 32] {
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(EXECUTION_DAG_DOMAIN);
-        hasher.update(b"node");
-        hasher.update(&tx.0);
-        hasher.finalize().0 .0
-    }
-
-    /// The per-edge hash contribution, under a tag distinct from nodes so an
-    /// edge can never be mistaken for a node.
-    fn edge_hash(e: &CausalEdge) -> [u8; 32] {
-        let mut hasher = Blake3Hasher::new();
-        hasher.update(EXECUTION_DAG_DOMAIN);
-        hasher.update(b"edge");
-        hasher.update(&e.parent.0);
-        hasher.update(&e.child.0);
-        hasher.finalize().0 .0
-    }
-
-    /// Add a 256-bit value into the accumulator, modulo 2^256.
-    ///
-    /// Addition rather than XOR is what makes duplicates visible: adding the
-    /// same element twice doubles its contribution instead of cancelling it.
-    fn add_in(acc: &mut [u8; 32], e: &[u8; 32]) {
-        let mut carry = 0u16;
-        for j in (0..32).rev() {
-            let sum = u16::from(acc[j]) + u16::from(e[j]) + carry;
-            // Truncation is the point: keep the low byte, propagate the carry.
-            // This is 256-bit addition, not a lossy cast.
-            acc[j] = u8::try_from(sum & 0xFF).expect("masked to one byte");
-            carry = sum >> 8;
-        }
     }
 }
 
@@ -286,20 +234,14 @@ mod tests {
     }
 
     #[test]
-    fn the_commitment_is_deterministic_across_arrival_order() {
-        // Two nodes that observed the same execution in different order must
-        // commit identically, or the Execution DAG could not be agreed on.
-        let mut a = ExecutionDag::new();
-        a.add_node(tx(1));
-        a.add_node(tx(2));
-        a.add_causal_edge(tx(1), tx(2));
-
-        let mut b = ExecutionDag::new();
-        b.add_node(tx(2));
-        b.add_node(tx(1));
-        b.add_causal_edge(tx(1), tx(2));
-
-        assert_eq!(a.commitment(), b.commitment());
+    fn the_commitment_covers_the_order() {
+        let of = |nodes: [u8; 2]| {
+            let mut dag = ExecutionDag::new();
+            nodes.into_iter().for_each(|n| dag.add_node(tx(n)));
+            dag.commitment()
+        };
+        assert_eq!(of([1, 2]), of([1, 2]));
+        assert_ne!(of([1, 2]), of([2, 1]));
     }
 
     // --- SECURITY / NEGATIVE: the commitment must actually commit to the flow ---
@@ -371,8 +313,7 @@ mod tests {
         assert_ne!(nodes_only.commitment(), edge_only.commitment());
     }
 
-    // --- SCALING: order-independence is preserved, so the commitment is
-    //     incremental and shard-mergeable (the property XOR had) ---
+    // --- parts recorded separately ---
 
     #[test]
     fn partial_dags_merge_to_the_same_commitment_as_the_whole() {
@@ -405,16 +346,20 @@ mod tests {
     }
 
     #[test]
-    fn merging_is_order_independent() {
-        let mut a1 = ExecutionDag::new();
-        a1.add_node(tx(1));
-        let mut b1 = ExecutionDag::new();
-        b1.add_node(tx(2));
-        let mut ab = a1.clone();
-        ab.merge(&b1);
-        let mut ba = b1;
-        ba.merge(&a1);
-        assert_eq!(ab.commitment(), ba.commitment());
+    fn parts_are_merged_in_an_agreed_order() {
+        let part = |n: u8| {
+            let mut dag = ExecutionDag::new();
+            dag.add_node(tx(n));
+            dag.add_causal_edge(tx(n), tx(n + 1));
+            dag
+        };
+        let merged = |first: u8, second: u8| {
+            let mut dag = part(first);
+            dag.merge(&part(second));
+            dag.commitment()
+        };
+        assert_eq!(merged(1, 5), merged(1, 5));
+        assert_ne!(merged(1, 5), merged(5, 1));
     }
 
     #[test]

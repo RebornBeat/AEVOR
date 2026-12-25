@@ -42,7 +42,7 @@ impl Default for EconomicsConfig {
 /// a per-block resource budget, not an architectural ceiling on network throughput.
 /// On a parallel-execution network, multiple blocks may be produced concurrently,
 /// so aggregate throughput is not bounded by this single value.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeeConfig {
     /// Whether fees are enabled (false = feeless, for permissioned subnets).
     pub enabled: bool,

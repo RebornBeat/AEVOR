@@ -13,13 +13,16 @@ pub struct ValidatorChange {
     pub validators: Vec<String>,
 }
 
-/// Which TEE evidence this network accepts, `[tee]` in the config file. Every
-/// node of a network must be given the same values. The defaults accept the
+/// Which TEE evidence this network accepts, `[tee]` in the config file. It counts when
+/// the network begins: from then on the state holds it, and [`TeeChange`] changes it.
+/// Nodes that begin with other values are of another network. The defaults accept the
 /// software TEE of the same release and no hardware.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TeePolicy {
-    /// Accepted enclave builds, `"<platform>:<measurement hex>[,<hex>]"`.
+    /// Accepted enclave builds, `"<platform>:<measurement hex>[,<hex>]"`. For
+    /// `aws-nitro`: PCR0, PCR1, PCR2 and, to demand that the image was signed with a
+    /// certain certificate, PCR8.
     pub accepted_code: Vec<String>,
     /// Lowest accepted enclave security version, `"intel-sgx:<number>"` or
     /// `"amd-sev:<number>"`. Other platforms report none: remove an outdated
@@ -35,8 +38,21 @@ pub struct TeePolicy {
     pub keystone_device_keys: Vec<String>,
     /// ARM initial attestation keys (SEC1 P-256), hex, one per machine.
     pub trustzone_keys: Vec<String>,
-    /// Execute every validator's lanes again as an extra check.
+    /// Execute every validator's lanes again as an extra check. This node's own
+    /// choice.
     pub execute_again: bool,
+}
+
+/// Other TEE settings from a height on, `[[tee_changes]]` with the new settings under
+/// `[tee_changes.tee]`. Every node must be given the same before that height. Builds of
+/// the software TEE stay accepted unless new ones are listed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TeeChange {
+    /// The first height they apply to.
+    pub from_height: u64,
+    /// All settings from then on, not only what is new.
+    pub tee: TeePolicy,
 }
 
 impl TeePolicy {
@@ -59,11 +75,11 @@ impl TeePolicy {
         Ok(())
     }
 
-    /// Apply this policy to an engine.
+    /// The settings as the state holds them.
     ///
     /// # Errors
     /// An unknown platform or a value that is not valid hex.
-    pub fn apply(&self, engine: &mut crate::engine::NodeEngine) -> crate::NodeResult<()> {
+    pub fn accepted(&self) -> crate::NodeResult<aevor_client::trust::AcceptedCode> {
         let invalid = |what: &str| crate::NodeError::InvalidConfiguration {
             node_type: "[tee]".to_string(),
             reason: what.to_string(),
@@ -75,7 +91,7 @@ impl TeePolicy {
         let key = |v: &String| -> crate::NodeResult<[u8; 32]> {
             bytes(v)?.try_into().map_err(|_| invalid(&format!("'{v}' is not 32 bytes")))
         };
-        let mut accepted = Vec::with_capacity(self.accepted_code.len());
+        let mut code = aevor_tee::registry::CodeRegistry::new();
         for entry in &self.accepted_code {
             let (name, listed) = entry
                 .split_once(':')
@@ -84,31 +100,29 @@ impl TeePolicy {
             if measurements.iter().any(Vec::is_empty) {
                 return Err(invalid(&format!("'{entry}' has an empty measurement")));
             }
-            accepted.push(aevor_tee::registry::CodeIdentity::new(platform(name)?, measurements));
+            code.allow(aevor_tee::registry::CodeIdentity::new(platform(name)?, measurements));
         }
-        engine.set_accepted_code(accepted);
         for entry in &self.minimum_versions {
             let bad = || invalid(&format!("'{entry}' must be 'intel-sgx:<number>' or 'amd-sev:<number>'"));
             let (name, version) = entry.split_once(':').ok_or_else(bad)?;
             let version = version.trim().parse().map_err(|_| bad())?;
             match platform(name)? {
                 p @ (aevor_core::tee::TeePlatform::IntelSgx | aevor_core::tee::TeePlatform::AmdSev) => {
-                    engine.require_enclave_version(p, version);
+                    code.require_version(p, version);
                 }
                 _ => return Err(bad()),
             }
         }
-        engine.set_permitted_platforms(
-            self.permitted_platforms.iter().map(|p| platform(p)).collect::<crate::NodeResult<_>>()?,
-        );
-        engine.set_trust_roots(aevor_tee::evidence::TeeTrustRoots {
+        let mut platforms = self.permitted_platforms.iter().map(|p| platform(p)).collect::<crate::NodeResult<Vec<_>>>()?;
+        platforms.sort_unstable_by_key(aevor_core::tee::TeePlatform::name);
+        platforms.dedup();
+        let roots = aevor_tee::evidence::TeeTrustRoots {
             sgx_root_fingerprint: self.sgx_root_fingerprint.as_ref().map(key).transpose()?,
             amd_issuers_der: self.amd_certificates.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
             keystone_device_keys: self.keystone_device_keys.iter().map(key).collect::<crate::NodeResult<_>>()?,
             trustzone_iaks: self.trustzone_keys.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
-        });
-        engine.set_execute_again(self.execute_again);
-        Ok(())
+        };
+        Ok(aevor_client::trust::AcceptedCode { code, roots, platforms })
     }
 }
 
@@ -161,6 +175,13 @@ pub struct NodeConfig {
     /// file. Must be identical on every node of a network.
     #[serde(default)]
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
+    /// Runs a subnet of its own, with `network = "enterprise"`. Clients reach it with
+    /// `--network <chain id>`, which `aevor status node` shows.
+    #[serde(default)]
+    pub subnet: Option<aevor_config::deployment::SubnetDeploymentConfig>,
+    /// See [`TeeChange`]; `[[tee_changes]]`.
+    #[serde(default)]
+    pub tee_changes: Vec<TeeChange>,
     /// See [`ValidatorChange`]; `[[validator_changes]]`.
     #[serde(default)]
     pub validator_changes: Vec<ValidatorChange>,
@@ -202,6 +223,8 @@ impl Default for NodeConfig {
             genesis_validators: Vec::new(),
             genesis_allocations: Vec::new(),
             validator_changes: Vec::new(),
+            subnet: None,
+            tee_changes: Vec::new(),
             followers: Vec::new(),
             genesis_hash: None,
             waiting_transactions: default_waiting_transactions(),
@@ -250,6 +273,7 @@ mod tests {
             "[[genesis_allocations]]\naddress = \"00\"\namount = 5",
             "[[validator_changes]]\nheight = 5\nvalidators = []",
             "[tee]\naccepted_cod = []",
+            "[[tee_changes]]\nfrom_height = 5\naccepted_code = []",
         ] {
             assert!(toml::from_str::<NodeConfig>(&format!("{good}{bad}\n")).is_err(), "{bad}");
         }
@@ -268,7 +292,8 @@ mod tests {
         )
         .unwrap();
         let mut engine = engine("applies");
-        policy.apply(&mut engine).unwrap();
+        assert!(engine.begin_accepting(policy.accepted().unwrap()));
+        assert!(engine.accepts_this_release(), "the software TEE of this release stays listed");
         assert!(engine.platform_is_permitted(TeePlatform::AmdSev));
         assert!(!engine.platform_is_permitted(TeePlatform::Simulation));
         assert_eq!(engine.trust_roots().sgx_root_fingerprint, Some([7; 32]));
@@ -276,18 +301,17 @@ mod tests {
 
     #[test]
     fn a_mistaken_tee_policy_is_refused() {
-        let mut engine = engine("mistakes");
         for (accepted, permitted) in [("abacus:00", "amd-sev"), ("amd-sev", "amd-sev"), ("amd-sev:zz", "amd-sev"), ("amd-sev:", "amd-sev"), ("amd-sev:00", "abacus")] {
             let policy = TeePolicy {
                 accepted_code: vec![accepted.to_string()],
                 permitted_platforms: vec![permitted.to_string()],
                 ..TeePolicy::default()
             };
-            assert!(policy.apply(&mut engine).is_err(), "{accepted} {permitted}");
+            assert!(policy.accepted().is_err(), "{accepted} {permitted}");
         }
         for minimum in ["aws-nitro:1", "amd-sev", "amd-sev:x", "abacus:1"] {
             let policy = TeePolicy { minimum_versions: vec![minimum.to_string()], ..TeePolicy::default() };
-            assert!(policy.apply(&mut engine).is_err(), "{minimum}");
+            assert!(policy.accepted().is_err(), "{minimum}");
         }
         assert!(toml::from_str::<TeePolicy>("accepted_cod = []").is_err(), "a misspelt setting must not pass silently");
     }

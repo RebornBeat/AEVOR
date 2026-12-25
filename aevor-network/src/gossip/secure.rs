@@ -34,7 +34,8 @@ struct Identity {
     trusted: Arc<RwLock<HashSet<[u8; 32]>>>,
     /// The network: only nodes with the same one are talked to.
     network: [u8; 32],
-    /// Settings the nodes of a network should share; a difference is reported.
+    /// Changes this node has planned, which all of a network should share; a
+    /// difference is reported.
     settings: [u8; 32],
 }
 
@@ -80,7 +81,7 @@ impl Identity {
             return Err(failed("bad identity signature"));
         }
         if settings != self.settings {
-            tracing::warn!(peer = %hex::encode(key), "a peer has other [tee] settings; it will refuse lanes this node accepts, or the reverse");
+            tracing::warn!(peer = %hex::encode(key), "a peer has planned other changes ([[tee_changes]], [[validator_changes]]); nodes that differ part at that height");
         }
         Ok(key)
     }

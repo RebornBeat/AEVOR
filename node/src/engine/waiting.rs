@@ -144,12 +144,12 @@ impl WaitingList {
     /// Take out what goes next: at most `most` bytes. A sender whose next one is
     /// `held` waits with all of its own, because a later nonce would cut it off.
     pub fn take(&mut self, most: u64, held: impl Fn(&SignedTransaction) -> bool) -> Vec<SignedTransaction> {
-        let head = |own: &BTreeMap<u64, Waiting>, sender: Address, after: Option<u64>| {
+        let next_of = |own: &BTreeMap<u64, Waiting>, sender: Address, after: Option<u64>| {
             let next = own.range(after.map_or(0, |n| n.saturating_add(1))..).next();
             next.filter(|(nonce, w)| after != Some(**nonce) && !held(&w.tx))
                 .map(|(nonce, w)| (w.price, Reverse(w.arrived), sender, *nonce))
         };
-        let mut heads: BinaryHeap<_> = self.senders.iter().filter_map(|(sender, own)| head(own, *sender, None)).collect();
+        let mut heads: BinaryHeap<_> = self.senders.iter().filter_map(|(sender, own)| next_of(own, *sender, None)).collect();
         let (mut chosen, mut bytes) = (Vec::new(), 0u64);
         while let Some((_, _, sender, nonce)) = heads.pop() {
             let Some(own) = self.senders.get(&sender) else { continue };
@@ -159,7 +159,7 @@ impl WaitingList {
                 break;
             }
             chosen.push((sender, nonce));
-            heads.extend(head(own, sender, Some(nonce)));
+            heads.extend(next_of(own, sender, Some(nonce)));
         }
         chosen.into_iter().filter_map(|(sender, nonce)| self.remove(&sender, nonce)).collect()
     }

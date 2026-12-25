@@ -125,13 +125,17 @@ impl Ledger {
         let withdrawals = self.unbonding.before(mark.unbonding());
         let mut backers: HashSet<Address> = self.stakes.before(mark.stakes()).into_keys().collect();
         backers.extend(self.delegations.before(mark.0[2]).into_keys());
-        backers.iter().for_each(|account| self.count_backing(account, false));
+        for account in &backers {
+            self.count_backing(account, false);
+        }
         self.balances.take_back(mark.0[0]);
         self.stakes.take_back(mark.0[1]);
         self.delegations.take_back(mark.0[2]);
         self.tx_nonces.take_back(mark.0[3]);
         self.unbonding.take_back(mark.0[4]);
-        backers.iter().for_each(|account| self.count_backing(account, true));
+        for account in &backers {
+            self.count_backing(account, true);
+        }
         for (account, list) in withdrawals {
             for (_, height) in list.into_iter().flatten() {
                 self.due.entry(height).or_default().insert(account);
@@ -391,6 +395,14 @@ chain_state! {
     seats: aevor_client::trust::Seats = aevor_client::trust::Seats::default(),
     /// Stands for the state and the rules the network began with.
     genesis: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
+    /// The rules it began with; see `NodeEngine::seal_genesis`.
+    genesis_rules: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
+    /// Fees and members of a subnet of its own; `None` on the public networks.
+    subnet: Option<crate::subnet::SubnetPolicy> = None,
+    /// What it is called: the id and the name its operators gave it.
+    subnet_name: Option<(String, String)> = None,
+    /// The `[tee]` settings it began with, as this node's file gave them.
+    genesis_tee: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
     /// Those the network began with.
     first_seats: Vec<aevor_client::trust::Seat> = Vec::new(),
     /// Who wants to be a validator.
@@ -418,6 +430,15 @@ chain_state! {
     tee_allocator: aevor_tee::service::TeeServiceAllocator = aevor_tee::service::TeeServiceAllocator::new(),
 }
 
+impl ChainState {
+    /// The accepted code as the state holds it, the same on every node.
+    pub(super) fn accepted(&self) -> aevor_client::trust::AcceptedCode {
+        let mut platforms: Vec<_> = self.permitted_platforms.iter().copied().collect();
+        platforms.sort_unstable_by_key(aevor_core::tee::TeePlatform::name);
+        aevor_client::trust::AcceptedCode { code: self.code_registry.clone(), roots: self.trust_roots.clone(), platforms }
+    }
+}
+
 fn damaged(what: &str) -> NodeError {
     NodeError::InitializationFailed {
         subsystem: "state".to_string(),
@@ -426,7 +447,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-2";
+const LAYOUT: &[u8] = b"accounts-3";
 
 /// What a unit of work starts from.
 pub(super) struct Start {
@@ -482,6 +503,8 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::SEATS), seats.as_deref());
         let blocks = (chain.blocks.count > 0).then(|| chain.blocks.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
+        let accepted = chain.accepted().to_state();
+        let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
     }
 
     /// Bring the state tree up to date with the accounts and settings.
@@ -590,6 +613,7 @@ impl NodeEngine {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)] // for `map_err`
 fn storage_failed(error: aevor_execution::ExecutionError) -> NodeError {
     NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: error.to_string() }
 }

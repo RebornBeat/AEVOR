@@ -17,6 +17,10 @@
 //! in each cooldown period. They are kept in a file, so restarting lifts none.
 //! Separate faucets do not share them.
 //!
+//! ## History
+//!
+//! `GET /history` lists the grants with their transactions, for all or one recipient.
+//!
 //! ## No Identity Verification
 //!
 //! This crate never requires phone numbers, email addresses, OAuth logins, or
@@ -41,7 +45,7 @@ pub mod rate_limiting;
 /// Proof of work: light computational challenges for bot resistance.
 pub mod pow;
 
-/// Distribution records: blockchain-anchored distribution history.
+/// What was given out, to whom and when.
 pub mod records;
 
 /// Cooldown management: per-address cooldown tracking.

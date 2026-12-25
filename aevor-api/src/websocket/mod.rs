@@ -141,7 +141,7 @@ pub struct WsServer {
 }
 
 impl WsServer {
-    pub fn new(config: WsConfig, middleware: crate::middleware::MiddlewareStack, router: crate::network_routing::MultiNetworkApi) -> Self {
+    pub fn new(config: WsConfig, middleware: crate::middleware::MiddlewareStack, router: &crate::network_routing::MultiNetworkApi) -> Self {
         let served = Arc::new(Served {
             max_filters: config.max_subscriptions_per_connection,
             network: crate::network_routing::MultiNetworkApi::id_for_name(&router.network),
@@ -328,13 +328,13 @@ mod tests {
 
     #[test]
     fn ws_server_listen_addr() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(ws_config(), MiddlewareStack::default(), &MultiNetworkApi::default());
         assert_eq!(server.listen_addr().port(), 9000);
     }
 
     #[test]
     fn ws_server_max_subscriptions_per_connection() {
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(ws_config(), MiddlewareStack::default(), &MultiNetworkApi::default());
         assert_eq!(server.max_subscriptions_per_connection(), 50);
     }
 
@@ -345,7 +345,7 @@ mod tests {
     async fn ws_serve_rejects_a_mismatched_tls_cert_key_pair_before_binding() {
         let mut config = ws_config();
         config.tls_cert = Some("/tmp/does-not-need-to-exist.pem".into());
-        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(config, MiddlewareStack::default(), &MultiNetworkApi::default());
         let result = server.serve().await;
         let err = result.expect_err("exactly one of tls_cert/tls_key set must be rejected");
         assert!(err.to_string().contains("both"), "the error should explain both are required together: {err}");
@@ -356,7 +356,7 @@ mod tests {
         let mut config = ws_config();
         config.tls_cert = Some("/tmp/aevor-test-genuinely-does-not-exist.pem".into());
         config.tls_key = Some("/tmp/aevor-test-genuinely-does-not-exist.key".into());
-        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(config, MiddlewareStack::default(), &MultiNetworkApi::default());
         let result = server.serve().await;
         assert!(result.is_err(), "a nonexistent certificate/key file must be a real, named error, not a panic or a silent plaintext fallback");
     }
@@ -365,7 +365,7 @@ mod tests {
     async fn ws_serve_still_works_normally_when_neither_tls_field_is_set() {
         let mut config = ws_config();
         config.listen_addr = "127.0.0.1:0".parse().unwrap();
-        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(config, MiddlewareStack::default(), &MultiNetworkApi::default());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!handle.is_finished(), "with neither TLS field set, serve() must actually be running, not returned already");
@@ -423,7 +423,7 @@ mod tests {
         config.listen_addr = addr;
         config.tls_cert = Some(cert_path);
         config.tls_key = Some(key_path);
-        let server = WsServer::new(config, MiddlewareStack::default(), MultiNetworkApi::default());
+        let server = WsServer::new(config, MiddlewareStack::default(), &MultiNetworkApi::default());
         let handle = tokio::spawn(async move { server.serve().await });
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
         assert!(!handle.is_finished(), "the TLS WebSocket server must genuinely be running");
@@ -568,7 +568,7 @@ mod tests {
         let mut registry = ApiKeyRegistry::new();
         registry.register("valid-test-key", vec![PermissionScope::Read]);
         let mw = crate::middleware::MiddlewareBuilder::new().with_auth_registry(registry).build();
-        let server = WsServer::new(ws_config(), mw, MultiNetworkApi::default());
+        let server = WsServer::new(ws_config(), mw, &MultiNetworkApi::default());
         let req = axum::http::Request::builder()
             .method("GET")
             .uri("/ws")
@@ -605,7 +605,7 @@ mod tests {
 
     async fn serve_for_real(network: &str) -> (SocketAddr, Arc<EventBus>) {
         let router = MultiNetworkApi::new(network, "127.0.0.1:1").unwrap();
-        let server = WsServer::new(ws_config(), MiddlewareStack::default(), router);
+        let server = WsServer::new(ws_config(), MiddlewareStack::default(), &router);
         let bus = server.event_bus();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();

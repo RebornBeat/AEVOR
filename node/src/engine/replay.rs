@@ -243,7 +243,9 @@ impl NodeEngine {
                 self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
             }
             self.chain.validator_registry.extend(std::mem::take(&mut effects.new_validators));
-            std::mem::take(&mut effects.offers).into_iter().for_each(|(account, offer)| self.offer(account, offer));
+            for (account, offer) in std::mem::take(&mut effects.offers) {
+                self.offer(account, offer);
+            }
             for record in std::mem::take(&mut effects.slashed) {
                 self.bar(&record);
                 punished = true;

@@ -1851,6 +1851,44 @@ mod tests {
         }
     }
 
+    /// The state says which TEE code counts, and a planned change begins on every node
+    /// with the same height.
+    #[test]
+    fn accepted_code_changes_for_everyone_at_one_height() {
+        use aevor_core::tee::TeePlatform;
+        use aevor_tee::registry::CodeIdentity;
+        let (_net, mut nodes) = network("accepted", 4, 4);
+        let other = CodeIdentity::new(TeePlatform::AwsNitro, vec![vec![5; 48]; 4]);
+        for node in &nodes {
+            let mut e = write_lock(&node.engine);
+            let mut accepted = aevor_client::trust::AcceptedCode::default();
+            accepted.code.allow(other.clone());
+            e.plan_accepted(4, accepted);
+            // From height 8 on nobody's code counts, so there is no lane any more.
+            let mut nothing = aevor_client::trust::AcceptedCode::default();
+            nothing.code.allow(CodeIdentity::new(TeePlatform::Simulation, vec![vec![1; 32]]));
+            e.plan_accepted(8, nothing);
+        }
+        let says = |node: &Node| {
+            let mut e = write_lock(&node.engine);
+            let mut trust = aevor_client::trust::Trust::from_genesis(e.first_validators().to_vec());
+            trust.accepted(&crate::engine::EngineConnection::new(&mut e)).unwrap()
+        };
+        run(&mut nodes, 3);
+        assert!(nodes.iter().all(|node| !says(node).code.lists(TeePlatform::AwsNitro)));
+        run(&mut nodes, 5);
+        for node in &nodes {
+            assert!(says(node).code.lists(TeePlatform::AwsNitro) && read_lock(&node.engine).accepts_this_release());
+        }
+        run(&mut nodes, 7);
+        assert!(nodes.iter().all(|node| !read_lock(&node.engine).accepts_this_release()));
+        let first = read_lock(&nodes[0].engine);
+        for node in &nodes[1..] {
+            let e = read_lock(&node.engine);
+            assert!(e.height() != first.height() || e.state_root() == first.state_root());
+        }
+    }
+
     #[test]
     fn a_decision_without_a_quorum_of_signatures_is_refused() {
         let (_net, mut nodes) = network("cert", 4, 4);

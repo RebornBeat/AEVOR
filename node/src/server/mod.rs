@@ -241,7 +241,7 @@ impl NodeServer {
             // ValidatorStatus/ListValidators requests (arriving on their
             // own threads, per-connection) no longer serialize behind each
             // other, only behind an actual mutation.
-            let response = Self::answer(&engine, request);
+            let response = Self::answer(engine, request);
             let Ok(response_bytes) = bincode::serialize(&response) else { return };
             if write_frame(&mut stream, &response_bytes).is_err() {
                 return;
@@ -350,7 +350,7 @@ impl NodeServer {
             let Ok(request) = bincode::deserialize::<NodeRequest>(&request_bytes) else {
                 return;
             };
-            let response = Self::answer(&engine, request);
+            let response = Self::answer(engine, request);
             let Ok(response_bytes) = bincode::serialize(&response) else { return };
             if write_frame(&mut tls_stream, &response_bytes).is_err() {
                 return;
@@ -376,7 +376,6 @@ impl NodeServer {
                 Some(engine.proven_block(*height).map_or_else(|e| NodeResponse::Error(e.to_string()), NodeResponse::ProvenBlock))
             }
             NodeRequest::FreshOutcome(hash) => Some(NodeResponse::FreshOutcome(engine.fresh_outcome(*hash).map(Box::new))),
-            NodeRequest::AcceptedCode => Some(NodeResponse::AcceptedCode(engine.accepted_code())),
             NodeRequest::HandoverAfter(height) => Some(NodeResponse::HandoverAfter(engine.handover_after(*height))),
             NodeRequest::FirstValidators => Some(NodeResponse::FirstValidators(engine.first_validators().to_vec())),
             NodeRequest::NodeStatus => Some(NodeResponse::NodeStatus(engine.status_reply())),
@@ -399,14 +398,14 @@ impl NodeServer {
     /// Answer a request. The engine is locked no longer than needed: shared for
     /// questions, and a signature is checked before it is locked at all.
     fn answer(engine: &RwLock<NodeEngine>, request: NodeRequest) -> NodeResponse {
-        if let Some(response) = Self::process_read(&engine.read().unwrap_or_else(PoisonError::into_inner), &request) {
-            return response;
-        }
         if let NodeRequest::Submit(tx) = request {
             let tx_hash = tx.hash();
             let genuine = aevor_crypto::agility::verify_transaction(&tx);
             let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).submit_checked(tx);
             return NodeResponse::Submit(SubmitResponse { admitted, tx_hash });
+        }
+        if let Some(response) = Self::process_read(&engine.read().unwrap_or_else(PoisonError::into_inner), &request) {
+            return response;
         }
         Self::process_write(&mut engine.write().unwrap_or_else(PoisonError::into_inner), request)
     }
@@ -441,11 +440,11 @@ impl NodeServer {
     }
 
     fn validator_status_reply(engine: &NodeEngine, addr: aevor_core::primitives::Address) -> Option<ValidatorStatusReply> {
+        use aevor_core::validator::{ValidatorRole, ValidatorStatus};
         let stake = engine.stake_of(addr);
         if stake == aevor_core::primitives::Amount::ZERO {
             return None;
         }
-        use aevor_core::validator::{ValidatorRole, ValidatorStatus};
         let seats = engine.seats();
         let of = |seats: &[aevor_client::trust::Seat]| {
             seats.iter().find(|s| aevor_core::primitives::PublicKey(s.key).to_address() == addr).map(|s| s.weight)
@@ -827,6 +826,22 @@ mod tests {
             "the legitimate request took {elapsed:?} — should be near-instant if connections are handled concurrently, not serially behind the still-stalled (5s timeout) one"
         );
         server.shutdown();
+    }
+
+    /// R-61: forged transactions are turned away while the engine is busy.
+    #[test]
+    fn a_signature_is_checked_without_waiting_for_the_engine() {
+        let (_addr, engine) = start_server("forged-while-busy");
+        let (wallet, _) = funded_wallet(&engine, 150, Amount::from_nano(GAS_MONEY));
+        let mut forged = staking(&wallet, TransactionType::Stake, 5, 1);
+        forged.transaction.value = Amount::from_nano(6);
+        let busy = engine.write().unwrap();
+        let (sender, answer) = std::sync::mpsc::channel();
+        let shared = Arc::clone(&engine);
+        std::thread::spawn(move || sender.send(NodeServer::answer(&shared, NodeRequest::Submit(forged))));
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(5)).expect("it waited for the engine");
+        assert!(matches!(answer, NodeResponse::Submit(SubmitResponse { admitted: false, .. })));
+        drop(busy);
     }
 
     #[test]

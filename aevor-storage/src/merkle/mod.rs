@@ -46,6 +46,7 @@ fn join(left: Link, right: Link) -> Link {
     Some(Arc::new(Node::Branch { left, right, hash }))
 }
 
+#[allow(clippy::unnecessary_wraps)] // a `Link` is what every caller needs
 fn leaf(key: Key, value: Hash256) -> Link {
     Some(Arc::new(Node::Leaf { key, value, hash: state_leaf_hash(&key, &value) }))
 }

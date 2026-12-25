@@ -34,6 +34,9 @@ pub mod signing;
 /// Lanes and the evidence of their TEE.
 pub mod lane;
 
+/// Checking the answers of TEE services.
+pub mod service;
+
 /// Checking a node's answers against what the validators have signed.
 pub mod trust;
 
