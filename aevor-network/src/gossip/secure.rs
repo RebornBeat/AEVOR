@@ -43,7 +43,7 @@ fn failed(what: impl std::fmt::Display) -> io::Error {
 impl Identity {
     fn statement(&self, initiator: bool, noise_key: &[u8]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        h.update(b"aevor-p2p-v4");
+        h.update(b"aevor-p2p-v5");
         h.update(&self.network);
         h.update(&[u8::from(initiator)]);
         h.update(noise_key);

@@ -68,13 +68,10 @@ pub enum AttestationEvidence {
         /// The 1352-byte Keystone report.
         report: Vec<u8>,
     },
-    /// AEVOR's software TEE, for machines without TEE hardware. It is verified
-    /// along the same path as hardware: evidence, code measurement against the
-    /// accepted list, binding to the transition. What it cannot give is proof
-    /// that the measurement is true, because the producer's own key signs it.
+    /// A report of AEVOR's software TEE, for machines without TEE hardware. It is made and
+    /// checked like the others; see [`crate::software`] for what it cannot give.
     Simulation {
-        /// The software identity the producer claims to run.
-        measurement: Vec<u8>,
+        report: crate::software::SoftwareReport,
     },
 }
 
@@ -173,25 +170,7 @@ impl AttestationEvidence {
             Self::Keystone { report } => any_root("Keystone device key", &roots.keystone_device_keys, |key| {
                 crate::keystone::verify::verify_report(report, key)
             }),
-            // Deliberately does not, and cannot, verify a signature itself
-            // (ep5.5) — this variant carries no payload, so there is
-            // nothing here to check against. `user_data` is left empty
-            // rather than made to equal the real body, because the actual
-            // security check — the producer's own signature over the body
-            // — can only be performed where the producer id and signature
-            // are both in scope together, which is `ExecutionAttestation::verify`
-            // (the caller), not here. That caller special-cases this
-            // platform *before* relying on this method's `user_data`
-            // comparison, precisely because this arm cannot make the real
-            // check on its own.
-            Self::Simulation { measurement } => Ok(VerifiedEnclave {
-                platform: TeePlatform::Simulation,
-                measurements: vec![measurement.clone()],
-                user_data: Vec::new(),
-                nonce: Vec::new(),
-                timestamp_ms: None,
-                security_version: None,
-            }),
+            Self::Simulation { report } => report.verify(),
         }
     }
 }

@@ -47,6 +47,7 @@ use crate::{NodeError, NodeResult};
 pub use aevor_client::lane::{software_measurement, transactions_commitment, ExecutionAttestation, PROTOCOL_RULES_VERSION};
 
 mod ledger;
+mod homes;
 mod presence;
 mod replay;
 mod signed;
@@ -232,6 +233,8 @@ pub struct NodeEngine {
     building_at: [u8; 32],
     /// The validators producing lanes in the current round; empty outside rounds.
     round_validators: Vec<Address>,
+    /// Which of them is home to which accounts.
+    homes: homes::Homes,
     /// The position of a height, once worked out.
     position: Option<(u64, [u8; 32])>,
     /// Whose lane is being run again; `None` when building this node's own.
@@ -1661,6 +1664,7 @@ impl NodeEngine {
             running_lane_of: None,
             _folder_lock: folder_lock,
             round_validators: Vec::new(),
+            homes: homes::Homes::default(),
             position: None,
             last_included: Vec::new(),
             signed: None,
@@ -2057,28 +2061,6 @@ impl NodeEngine {
         let outside = if self.round_validators.is_empty() { 0 } else { usize::MAX };
         let index = validators.iter().position(|a| *a == own_addr).unwrap_or(outside);
         self.set_validator_topology(index, count);
-    }
-
-    /// Whether `sender` is assigned to *this* validator under rc3's rule
-    /// (rc3) — `H(sender) mod validator_count == own_validator_index`.
-    /// `submit` rejects anything else, closing a real, zero-cost,
-    /// zero-privilege `DoS`: with no ownership check, the same signed
-    /// transaction sent to two validators produced two lanes both
-    /// carrying that sender's nonce, and the round rejected outright —
-    /// either from different commitments (nonce conflict) or, if the
-    /// mempools happened to match exactly, each validator discarding the
-    /// other's genuine lane as its own echo (before D-4's fix; D-4 alone
-    /// does not close this — a submitter choosing to target *multiple*
-    /// distinct validators with the same sender still produces the
-    /// nonce-conflict fork D-4 cannot help with, since the lanes
-    /// genuinely differ in content).
-    #[must_use]
-    pub fn sender_is_assigned_to_self(&self, sender: &Address) -> bool {
-        let mut h = Blake3Hasher::new();
-        h.update(&sender.0);
-        let digest = h.finalize().0 .0;
-        let seed = u64::from_le_bytes(digest[..8].try_into().unwrap_or([0; 8]));
-        seed % self.validator_count as u64 == self.own_validator_index as u64
     }
 
     /// pa2: whether this validator is in the verifying quorum for
@@ -3796,7 +3778,19 @@ impl NodeEngine {
     /// among them.
     pub fn set_round_validators(&mut self, keys: &[[u8; 32]]) {
         self.round_validators = keys.iter().map(|k| aevor_core::primitives::PublicKey(*k).to_address()).collect();
+        if !self.homes.are_for(&self.round_validators) {
+            self.homes = homes::Homes::new(self.round_validators.clone());
+        }
         self.refresh_validator_topology();
+    }
+
+    /// Take the list of validators from the state, so that this node knows from its start
+    /// which accounts it is home to. Without a list everything is.
+    pub fn know_the_list(&mut self) {
+        let keys: Vec<[u8; 32]> = self.chain.seats.now.iter().map(|seat| seat.key).collect();
+        if !keys.is_empty() {
+            self.set_round_validators(&keys);
+        }
     }
 
     /// Mark this engine as producing lanes of multi-validator rounds, so that
@@ -3877,8 +3871,16 @@ impl NodeEngine {
     /// above stay.
     fn take_waiting(&mut self, most: u64) -> Vec<SignedTransaction> {
         let mut waiting = std::mem::replace(&mut self.mempool, waiting::WaitingList::new(0));
-        let ready = waiting.take(most, |tx| self.costs_too_much(tx));
+        let mut ready = waiting.take(most, |tx| self.costs_too_much(tx));
         self.mempool = waiting;
+        let own = self.attestation_address();
+        ready.retain(|tx| {
+            let here = tx.sender() == own || self.sender_is_assigned_to_self(&tx.sender());
+            if !here {
+                self.dropped.note(tx.hash(), "its sender has another home by now; send it again");
+            }
+            here
+        });
         ready
     }
 
@@ -4943,30 +4945,24 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Whether every software TEE signature among `lanes` is valid, checked on
-    /// all cores. Each one gets the same strict check as when it comes alone.
-    /// If this fails, the lanes are checked one by one to name the bad one.
-    /// Hardware evidence is not covered: it is always checked per lane.
-    fn software_signatures_verify<'a>(&self, lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
+    /// Whether the evidence of all `lanes` that nobody certified is genuine, checked on all
+    /// cores, the same for every platform. If not, the lanes are checked one by one to name
+    /// the bad one.
+    fn evidence_verifies<'a>(&self, lanes: impl IntoIterator<Item = &'a LaneBlock>) -> bool {
         use rayon::prelude::*;
-        let lanes: Vec<&LaneBlock> = lanes.into_iter().collect();
-        lanes
-            .into_par_iter()
-            .filter(|lane| lane.attestation.platform() == aevor_core::tee::TeePlatform::Simulation)
-            .all(|lane| lane.attestation.verify(&self.chain.trust_roots))
+        let lanes: Vec<&LaneBlock> = lanes.into_iter().filter(|lane| !self.certified_lanes.contains(&lane.digest())).collect();
+        lanes.into_par_iter().all(|lane| lane.attestation.verify(&self.chain.trust_roots))
     }
 
     /// Refuse a lane whose evidence is not accepted: neither certified by the
     /// validators of its platform ([`Self::accept_certified`]) nor checked here.
-    /// `software_checked` says that every software TEE signature of the round was
-    /// already checked; hardware evidence never skips.
-    fn require_accepted_evidence(&self, lane: &LaneBlock, software_checked: bool, max_age_ms: u64) -> NodeResult<()> {
+    /// `evidence_checked` says that the evidence of the whole round was already checked.
+    fn require_accepted_evidence(&self, lane: &LaneBlock, evidence_checked: bool, max_age_ms: u64) -> NodeResult<()> {
         if !self.certified_lanes.is_empty() && self.certified_lanes.contains(&lane.digest()) {
             return Ok(());
         }
         let refused = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
-        let hardware = lane.attestation.platform() != aevor_core::tee::TeePlatform::Simulation;
-        if (hardware || !software_checked) && !lane.attestation.verify(&self.chain.trust_roots) {
+        if !evidence_checked && !lane.attestation.verify(&self.chain.trust_roots) {
             return Err(refused(format!("lane {} attestation failed verification", lane.lane_id)));
         }
         let now_ms = std::time::SystemTime::now()
@@ -5013,8 +5009,8 @@ impl NodeEngine {
         let base = self.object_root();
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let software_checked = self.software_signatures_verify(ordered.iter().copied());
-        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, software_checked, &mut sets))
+        let evidence_checked = self.evidence_verifies(ordered.iter().copied());
+        ordered.into_iter().try_for_each(|lane| self.check_foreign_lane(lane, base, evidence_checked, &mut sets))
     }
 
     /// Apply a round the network has already decided, when catching up. The
@@ -5079,7 +5075,7 @@ impl NodeEngine {
         }
         let round_base = self.object_root();
 
-        let software_checked = self.software_signatures_verify(lanes.iter());
+        let evidence_checked = self.evidence_verifies(lanes.iter());
 
         // 1. Verify every lane's PoU attestation and that each forked from the
         //    same round base (concurrent production from one prior state).
@@ -5106,7 +5102,7 @@ impl NodeEngine {
                     ),
                 });
             }
-            self.require_accepted_evidence(lane, software_checked, self.attestation_max_age_ms())?;
+            self.require_accepted_evidence(lane, evidence_checked, self.attestation_max_age_ms())?;
             // The lane's claimed producer must be the one bound into the signed
             // attestation. Otherwise producer is attacker-mutable metadata and a
             // forged lane could be attributed to a victim validator (who would
@@ -5415,7 +5411,7 @@ impl NodeEngine {
         &self,
         lane: &LaneBlock,
         round_base: [u8; 32],
-        software_checked: bool,
+        evidence_checked: bool,
         sets: &mut RoundConflictSets,
     ) -> NodeResult<()> {
         // Admission-time platform check (ep5.7) — runs BEFORE
@@ -5443,7 +5439,7 @@ impl NodeEngine {
                 ),
             });
         }
-        self.require_accepted_evidence(lane, software_checked, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
+        self.require_accepted_evidence(lane, evidence_checked, aevor_tee::ATTESTATION_FRESHNESS_SECONDS * 1000)?;
         if lane.producer != lane.attestation.producer {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
@@ -5453,6 +5449,7 @@ impl NodeEngine {
                 ),
             });
         }
+        self.check_homes(lane)?;
         if lane.attestation.prior_root != round_base {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "macro_dag".to_string(),
@@ -5635,7 +5632,7 @@ impl NodeEngine {
     pub fn verify_lane_verdicts(&self, lanes: &[LaneBlock], round_base: [u8; 32]) -> Vec<LaneVerdictReport> {
         let mut ordered: Vec<&LaneBlock> = lanes.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let software_checked = self.software_signatures_verify(ordered.iter().copied());
+        let evidence_checked = self.evidence_verifies(ordered.iter().copied());
 
         let mut reports = Vec::with_capacity(ordered.len());
         let mut sets = RoundConflictSets {
@@ -5660,7 +5657,7 @@ impl NodeEngine {
             // had this lane never been in the round.
             let mut lane_sets = sets.clone();
             let verdict = self
-                .check_foreign_lane(lane, round_base, software_checked, &mut lane_sets)
+                .check_foreign_lane(lane, round_base, evidence_checked, &mut lane_sets)
                 .is_ok();
             if verdict {
                 sets = lane_sets;
@@ -5874,9 +5871,9 @@ impl NodeEngine {
         };
         let mut ordered: Vec<&LaneBlock> = foreign.iter().collect();
         ordered.sort_by_key(|l| (l.attestation.tx_commitment, l.attestation.producer.0));
-        let software_checked = self.software_signatures_verify(ordered.iter().copied());
+        let evidence_checked = self.evidence_verifies(ordered.iter().copied());
         for lane in ordered {
-            self.check_foreign_lane(lane, round_base, software_checked, &mut sets)?;
+            self.check_foreign_lane(lane, round_base, evidence_checked, &mut sets)?;
         }
         Ok(())
     }
@@ -5927,11 +5924,11 @@ impl NodeEngine {
         // signature among the foreign lanes (own was already verified by its
         // producer path). On failure the per-lane `verify()` calls below
         // still run for every lane and name the offender.
-        let software_checked = self.software_signatures_verify(ordered.iter().copied());
+        let evidence_checked = self.evidence_verifies(ordered.iter().copied());
 
         let mut objects_applied = own.delta.objects.len();
         for lane in ordered {
-            self.check_foreign_lane(lane, round_base, software_checked, &mut sets)?;
+            self.check_foreign_lane(lane, round_base, evidence_checked, &mut sets)?;
             objects_applied += self.apply_owned_delta(&lane.delta.objects, &lane.delta.balances, &lane.delta.stakes, &lane.delta.delegations, &lane.delta.nonces, &lane.delta.contract_code)?;
             self.apply_unbondings(&lane.delta.unbondings, &lane.delta.unbonding_cuts);
         }
@@ -7192,18 +7189,18 @@ mod delegated_staking_tests {
     fn signatures_checked_together_and_alone_agree() {
         let (good, mut other) = sh5_two_disjoint_lanes("sh5-agree-a", "sh5-agree-b");
         let node = open("sh5-agree-checker");
-        assert!(node.software_signatures_verify([&good, &other]));
-        // Hardware evidence is never covered here, only checked per lane.
+        assert!(node.evidence_verifies([&good, &other]));
+        // The same for every platform: evidence of a chip that proves nothing is refused.
         let mut hardware = other.clone();
         hardware.attestation.tee_evidence =
             Some(aevor_tee::evidence::AttestationEvidence::Nitro { document: Vec::new() });
-        assert!(node.software_signatures_verify([&good, &hardware]));
-        assert!(node.require_accepted_evidence(&hardware, true, 60_000).is_err());
+        assert!(!node.evidence_verifies([&good, &hardware]));
+        assert!(node.require_accepted_evidence(&hardware, false, 60_000).is_err());
         other.attestation.signature.pop();
-        assert!(!node.software_signatures_verify([&good, &other]), "not 64 bytes");
+        assert!(!node.evidence_verifies([&good, &other]), "not 64 bytes");
         other = good.clone();
         other.attestation.signature[0] ^= 0xff;
-        assert!(!node.software_signatures_verify([&good, &other]));
+        assert!(!node.evidence_verifies([&good, &other]));
         assert!(node.require_accepted_evidence(&other, false, 60_000).is_err());
         assert!(node.require_accepted_evidence(&good, false, 60_000).is_ok());
     }

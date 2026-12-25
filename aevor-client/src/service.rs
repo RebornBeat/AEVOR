@@ -76,11 +76,7 @@ impl ServiceAnswer {
         if !signed {
             return Err(refused("the provider did not sign this answer to this question".into()));
         }
-        let mut enclave = self.evidence.verify(&network.roots).map_err(|e| refused(e.to_string()))?;
-        if platform == aevor_core::tee::TeePlatform::Simulation {
-            // As with lanes: the signature just checked covers the measurement.
-            enclave.user_data = data.to_vec();
-        }
+        let enclave = self.evidence.verify(&network.roots).map_err(|e| refused(e.to_string()))?;
         // Its age needs no limit: it is bound to the question.
         check_policy(&enclave, builds, &data, 0, u64::MAX).map_err(|e| refused(e.to_string()))
     }
@@ -101,7 +97,8 @@ mod tests {
             registry.allow(CodeIdentity::new(TeePlatform::Simulation, vec![vec![code; 32]]));
             registry
         };
-        let evidence = AttestationEvidence::Simulation { measurement: vec![7; 32] };
+        let report = |code: u8, data: &[u8]| AttestationEvidence::Simulation { report: aevor_tee::software::attest(&[code; 32], data).unwrap() };
+        let evidence = report(7, &answer_data(&provider, b"2+2, no. 1", b"4"));
         let message = signed_message(answer_data(&provider, b"2+2, no. 1", b"4").to_vec(), Some(&evidence));
         let signature = key.sign(&message).0 .0.to_vec();
         let good = ServiceAnswer { answer: b"4".to_vec(), provider, evidence, signature };
@@ -113,11 +110,9 @@ mod tests {
         assert!(good.check(b"2+2, no. 1", &[1; 32], &builds(7), &network).is_err(), "another provider");
         let hardware_only = AcceptedCode { platforms: vec![TeePlatform::AmdSev], ..AcceptedCode::default() };
         assert!(good.check(b"2+2, no. 1", &provider, &builds(7), &hardware_only).is_err());
-        let changes: [fn(&mut ServiceAnswer); 3] = [
-            |a| a.answer = b"5".to_vec(),
-            |a| a.signature[0] ^= 1,
-            |a| a.evidence = AttestationEvidence::Simulation { measurement: vec![8; 32] },
-        ];
+        let other = report(8, &answer_data(&provider, b"2+2, no. 1", b"4"));
+        let changes: [&dyn Fn(&mut ServiceAnswer); 3] =
+            [&|a| a.answer = b"5".to_vec(), &|a| a.signature[0] ^= 1, &|a| a.evidence = other.clone()];
         for change in changes {
             let mut forged = good.clone();
             change(&mut forged);

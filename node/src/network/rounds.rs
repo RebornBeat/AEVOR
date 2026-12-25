@@ -1488,6 +1488,14 @@ mod tests {
         engine
     }
 
+    /// The engine of validator `i`, which knows from its start whose home it is.
+    fn validator(tag: &str, i: u8, n: u8) -> RwLock<NodeEngine> {
+        let engine = seated(&format!("{tag}-{i}"), n);
+        write_lock(&engine).set_attestation_key(keys(i));
+        write_lock(&engine).know_the_list();
+        engine
+    }
+
     struct Node {
         driver: RoundDriver<LocalEndpoint>,
         engine: RwLock<NodeEngine>,
@@ -1496,9 +1504,14 @@ mod tests {
     fn network(tag: &str, n: u8, running: u8) -> (LocalNetwork, Vec<Node>) {
         let net = LocalNetwork::new();
         let nodes = (0..running)
-            .map(|i| Node { driver: driver(&net, i), engine: seated(&format!("{tag}-{i}"), n) })
+            .map(|i| Node { driver: driver(&net, i), engine: validator(tag, i, n) })
             .collect();
         (net, nodes)
+    }
+
+    /// The node that is home to the funded account.
+    fn home(nodes: &[Node]) -> usize {
+        nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&funded().1)).expect("its home is running")
     }
 
     /// Tick every node until all of them reach `height`.
@@ -1535,7 +1548,8 @@ mod tests {
     #[test]
     fn four_validators_agree_and_apply_each_others_transfers() {
         let (_net, mut nodes) = network("agree", 4, 4);
-        assert!(write_lock(&nodes[2].engine).submit(transfer(5, 77, 1)));
+        let at = home(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 77, 1)));
         run(&mut nodes, 4);
         for node in &nodes {
             assert_eq!(read_lock(&node.engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(77));
@@ -1547,7 +1561,8 @@ mod tests {
     #[test]
     fn one_of_four_offline_does_not_stop_the_chain_and_catches_up() {
         let (net, mut nodes) = network("offline", 4, 3);
-        assert!(write_lock(&nodes[0].engine).submit(transfer(6, 5, 1)));
+        let at = home(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(6, 5, 1)));
         // Heights 0..6 include ones the absent validator was due to propose.
         run(&mut nodes, 7);
         assert_eq!(ledgers(&nodes).len(), 1);
@@ -1613,7 +1628,8 @@ mod tests {
         for node in &nodes {
             write_lock(&node.engine).set_epoch(2);
         }
-        assert!(write_lock(&nodes[0].engine).submit(transfer(8, 9, 1)));
+        let at = home(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(8, 9, 1)));
         tick_until(&mut nodes, 2);
         decide(&nodes, 1, [0, 1, 2], &aevor_client::rules::Change { validators: Some(listed(5)), ..no_change(14) });
         tick_until(&mut nodes, 7);
@@ -1647,7 +1663,8 @@ mod tests {
     fn a_follower_replays_every_round_without_a_vote() {
         let (net, mut nodes) = network("follow", 4, 4);
         nodes.push(Node { driver: driver(&net, 7), engine: seated("follow-full", 4) });
-        assert!(write_lock(&nodes[1].engine).submit(transfer(9, 4, 1)));
+        let at = home(&nodes);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(9, 4, 1)));
         let deadline = Instant::now() + Duration::from_secs(60);
         while nodes.iter().any(|n| read_lock(&n.engine).height() < 6) {
             for node in &mut nodes {
@@ -1911,7 +1928,7 @@ mod tests {
         order.sort_by_key(|n| keys(*n).public_key_bytes());
         let net = LocalNetwork::new();
         let mut nodes: Vec<Node> =
-            order.iter().map(|i| Node { driver: driver(&net, *i), engine: seated(&format!("vanish-{i}"), 4) }).collect();
+            order.iter().map(|i| Node { driver: driver(&net, *i), engine: validator("vanish", *i, 4) }).collect();
         assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 1, 1))));
         tick_until(&mut nodes, 2);
         let listed = |nodes: &[Node]| read_lock(&nodes[0].engine).seats().now.len();
@@ -2179,7 +2196,8 @@ mod tests {
     #[test]
     fn a_validator_that_missed_rounds_applies_them_and_resends_its_transactions() {
         let (_net, mut nodes) = network("excluded", 4, 4);
-        let mut lonely = nodes.pop().unwrap();
+        let at = home(&nodes);
+        let mut lonely = nodes.remove(at);
         // Its lane carries a transfer, but nobody receives anything from it.
         assert!(write_lock(&lonely.engine).submit(transfer(7, 3, 1)));
         lonely.driver.tick(&lonely.engine).unwrap();
@@ -2440,15 +2458,6 @@ mod tests {
         assert!(producer.verify_lane(&built.lane, txs).is_err());
     }
 
-    /// Six validators on two platforms: `on(i)` names the platform of each.
-    fn mixed(tag: &str, on: impl Fn(u8) -> &'static str) -> (LocalNetwork, Vec<Node>) {
-        let (net, nodes) = network(tag, 6, 6);
-        for node in &nodes {
-            declare(&node.engine, &on);
-        }
-        (net, nodes)
-    }
-
     fn declare(engine: &RwLock<NodeEngine>, on: impl Fn(u8) -> &'static str) {
         let platforms = (0..6).map(|i| {
             (keys(i).public_key_bytes(), NodeEngine::platform_by_name(on(i)).unwrap())
@@ -2459,27 +2468,32 @@ mod tests {
     #[test]
     fn a_lane_is_judged_only_by_validators_of_its_own_platform() {
         use aevor_core::tee::TeePlatform::{IntelSgx, Simulation};
-        let (_net, mut nodes) = mixed("groups", |i| if i < 4 { "simulation" } else { "intel-sgx" });
-        assert!(write_lock(&nodes[1].engine).submit(transfer(5, 7, 1)));
-        // No SGX machine here, so validators 4 and 5 have no evidence to offer:
+        let (_net, mut nodes) = network("groups", 6, 6);
+        // The payer's home is one of the four with the software TEE.
+        let at = home(&nodes);
+        let others: Vec<u8> = (0..6).rev().filter(|i| usize::from(*i) != at).take(2).collect();
+        nodes.iter().for_each(|node| declare(&node.engine, |i| if others.contains(&i) { "intel-sgx" } else { "simulation" }));
+        let viewer = usize::from(others[0]);
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+        // No SGX machine here, so two validators have no evidence to offer:
         // their lanes are refused and the others go on without them.
         run(&mut nodes, 4);
         assert_eq!(ledgers(&nodes).len(), 1);
-        let decision = RoundDriver::<LocalEndpoint>::stored(&nodes[5].engine, 1).unwrap();
-        let engine = read_lock(&nodes[5].engine);
+        let decision = RoundDriver::<LocalEndpoint>::stored(&nodes[viewer].engine, 1).unwrap();
+        let engine = read_lock(&nodes[viewer].engine);
         assert_eq!(engine.balance_of(Address::from_bytes([5; 32])), Amount::from_nano(7));
         assert_eq!(decision.lanes.len(), 4);
         for (lane, _) in &decision.lanes {
             assert_eq!(lane.attestation.platform(), Simulation);
-            let verifiers = nodes[5].driver.verifiers(&engine, lane);
+            let verifiers = nodes[viewer].driver.verifiers(&engine, lane);
             assert_eq!(verifiers.group.len(), 3, "the other software TEE validators");
             assert!(!verifiers.group.contains_key(&lane.attestation.producer.0));
         }
-        let sgx: Vec<Hash> = (4..6).map(|i| keys(i).public_key_bytes()).collect();
+        let sgx: Vec<Hash> = others.iter().map(|i| keys(*i).public_key_bytes()).collect();
         assert!(sgx.iter().all(|k| engine.declared_platform(k) == Some(IntelSgx)));
         assert!(decision.verdicts.iter().all(|v| !sgx.contains(&v.verifier)));
         // Without its certificates the same decision is worthless.
-        let driver = &nodes[5].driver;
+        let driver = &nodes[viewer].driver;
         assert!(driver.lanes_certified(&engine, &decision));
         let mut bare = decision.clone();
         bare.verdicts.clear();
@@ -2488,7 +2502,7 @@ mod tests {
         let mut foreign = decision.clone();
         foreign.verdicts.clear();
         for (lane, _) in &decision.lanes {
-            for i in 4..6 {
+            for &i in &others {
                 let lane = lane.digest();
                 let signature = keys(i).sign(&verdict_bytes(1, &lane, true)).0 .0.to_vec();
                 let verifier = keys(i).public_key_bytes();
@@ -2764,10 +2778,24 @@ mod tests {
         checker.set_in_rounds();
         assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_ok());
 
-        // Changing the claimed code breaks the producer's signature.
-        let mut lane = built.lane.clone();
-        lane.attestation.tee_evidence = Some(AttestationEvidence::Simulation { measurement: vec![1; 32] });
-        assert!(!lane.attestation.verify(checker.trust_roots()));
+        // Its report binds the work by itself, as a chip's does.
+        let Some(AttestationEvidence::Simulation { report }) = &built.lane.attestation.tee_evidence else { panic!("no report") };
+        let read = report.verify().unwrap();
+        assert_eq!(read.user_data, aevor_client::lane::report_data(&built.lane.attestation.own_body()));
+        // Neither other code nor evidence for other work can be put in its place.
+        for (code, data) in [(vec![1; 32], &read.user_data[..]), (report.measurement.clone(), &[0; 64][..])] {
+            let mut lane = built.lane.clone();
+            let report = aevor_tee::software::attest(&code, data).unwrap();
+            lane.attestation.tee_evidence = Some(AttestationEvidence::Simulation { report });
+            assert!(!lane.attestation.verify(checker.trust_roots()));
+        }
+        // An outdated version is refused, as with SGX and SEV-SNP.
+        let next = aevor_tee::software::SECURITY_VERSION + 1;
+        let (mut accepted, roots) = (aevor_tee::registry::CodeRegistry::new(), checker.trust_roots().clone());
+        accepted.allow(aevor_tee::registry::CodeIdentity::new(aevor_core::tee::TeePlatform::Simulation, vec![report.measurement.clone()]));
+        assert!(built.lane.attestation.check_measurement(&accepted, &roots, 0, u64::MAX));
+        accepted.require_version(aevor_core::tee::TeePlatform::Simulation, next);
+        assert!(!built.lane.attestation.check_measurement(&accepted, &roots, 0, u64::MAX));
         // A validator honestly running code the network does not list is refused.
         checker.set_permitted_platforms([aevor_core::tee::TeePlatform::AmdSev].into());
         assert!(checker.verify_lane(&built.lane, built.txs.clone()).is_err());
@@ -2784,6 +2812,29 @@ mod tests {
         let mut lane = built.lane.clone();
         lane.attestation.tee_evidence = None;
         assert!(checker.verify_lane(&lane, built.txs.clone()).is_err());
+    }
+
+    /// The code of the forger's TEE is broken: it takes transactions of senders that have
+    /// another home. Every node refuses the lane, whatever its evidence says.
+    #[test]
+    fn a_lane_reaches_only_accounts_at_home_with_its_validator() {
+        let (validators, sender) = (set(4), funded().1);
+        let engines: Vec<_> = (0..4).map(|i| seated(&format!("homes-{i}"), 4)).collect();
+        for (i, engine) in engines.iter().enumerate() {
+            let mut engine = write_lock(engine);
+            engine.set_attestation_key(keys(u8::try_from(i).unwrap()));
+            engine.set_round_validators(&validators);
+            engine.set_in_rounds();
+        }
+        let home = engines.iter().position(|e| read_lock(e).sender_is_assigned_to_self(&sender)).unwrap();
+        for (i, engine) in engines.iter().enumerate() {
+            let lane = write_lock(engine).build_lane(0, vec![transfer(9, 4, 1)]).unwrap();
+            for checker in &engines {
+                let checked = read_lock(checker).check_round(std::slice::from_ref(&lane.lane));
+                assert_eq!(checked.is_ok(), i == home, "{checked:?}");
+                assert!(i == home || checked.unwrap_err().to_string().contains("another home"));
+            }
+        }
     }
 
     #[test]

@@ -432,6 +432,9 @@ impl NodeOrchestrator {
         if !self.config.peers.is_empty() {
             engine.set_networked();
         }
+        if self.config.gossip_addr.is_some() {
+            engine.know_the_list();
+        }
 
         let listen_addr: std::net::SocketAddr =
             self.config.listen_addr.parse().map_err(|e| NodeError::InvalidConfiguration {

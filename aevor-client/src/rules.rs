@@ -90,7 +90,7 @@ pub struct TeePolicy {
     /// certain certificate, PCR8.
     pub accepted_code: Vec<String>,
     /// Lowest accepted enclave security version, `"intel-sgx:<number>"` or
-    /// `"amd-sev:<number>"`. Other platforms report none: remove an outdated
+    /// `"amd-sev:<number>"`; the software TEE has one too. Other platforms report none: remove an outdated
     /// build from `accepted_code` instead.
     pub minimum_versions: Vec<String>,
     /// Platforms allowed to produce lanes; empty allows every one.
@@ -143,11 +143,11 @@ impl TeePolicy {
             code.allow(CodeIdentity::new(platform(name)?, measurements));
         }
         for entry in &self.minimum_versions {
-            let bad = || format!("'{entry}' must be 'intel-sgx:<number>' or 'amd-sev:<number>'");
+            let bad = || format!("'{entry}' must be '<platform>:<number>' for intel-sgx, amd-sev or simulation");
             let (name, version) = entry.split_once(':').ok_or_else(bad)?;
             let version = version.trim().parse().map_err(|_| bad())?;
             match platform(name)? {
-                p @ (TeePlatform::IntelSgx | TeePlatform::AmdSev) => code.require_version(p, version),
+                p @ (TeePlatform::IntelSgx | TeePlatform::AmdSev | TeePlatform::Simulation) => code.require_version(p, version),
                 _ => return Err(bad()),
             }
         }
