@@ -22,8 +22,10 @@ give it access to the repository.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
 > - Per-lane quorum verification with certificates; drop and continue, never halt.
 > - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
-> - A lane needs two thirds of the verifiers drawn from its own platform, never of all validators. Votes are only for checkpoints
->   (validator set, assignment, state root), never in front of a transaction.
+> - **Stake never blocks (owner, 2026-12-25).** It only punishes whoever is proven wrong. A lane or checkpoint is proven by its TEE evidence and waits for nobody;
+>   confirmations add up afterwards. Two thirds of a lane's own checkers settle it. More than half of the previous list agrees only on a new list and on moving a home (`29` §1.8).
+> - Nobody can end mainnet, governance included. Validators that vanish leave the list, are punished, and come back; the others go on.
+> - **A test is no proof of the design.** One demanded that the network stands still with two of four away. If a test and `29` differ, `29` is right.
 > - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because
 >   something it read elsewhere has changed since: nodes would disagree (`29` §1.5, `docs/review/models/lane_order.py`).
 > - Anything that comes from another lane, a payment or a lent object, counts for a home only once its own chain has named that lane.
@@ -33,7 +35,7 @@ give it access to the repository.
 > - Valid until proven corrupted: audit, attribute, slash.
 >
 > **The running node does not yet match this** (CHECKLIST Part A): its network path is Tendermint voting in
-> lockstep, added by an earlier model as a patch (`29` §1.8). It is to be removed, not extended. The design is `29` §1.5–1.7
+> lockstep, added by an earlier model as a patch (`29` §1.8). Since 2026-12-25 more than half of the list decides there and absent validators leave it, so it rarely stands still. It is to be removed, not extended. The design is `29` §1.5–1.7
 > and the order of work is CHECKLIST §0.0. Benchmarks are broken and must not be run or quoted before step 11 there. The full review and the final review of all decisions are done
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.

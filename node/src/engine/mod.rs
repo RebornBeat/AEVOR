@@ -47,6 +47,7 @@ use crate::{NodeError, NodeResult};
 pub use aevor_client::lane::{software_measurement, transactions_commitment, ExecutionAttestation, PROTOCOL_RULES_VERSION};
 
 mod ledger;
+mod presence;
 mod replay;
 mod signed;
 mod waiting;
@@ -245,6 +246,8 @@ pub struct NodeEngine {
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
     /// What accounts said about the rules in the lane being built.
     governed: Vec<(Address, aevor_client::rules::Action)>,
+    /// Who took part in the round being committed.
+    attendance: Option<Vec<[u8; 32]>>,
     /// Transactions of the last batch that failed.
     last_failed: Vec<(Hash256, FailureReason)>,
     /// Contract events of the lane last built: transaction, topic, data.
@@ -1654,6 +1657,7 @@ impl NodeEngine {
             signed: None,
             replaced_objects: None,
             governed: Vec::new(),
+            attendance: None,
             last_failed: Vec::new(),
             last_events: Vec::new(),
             validator_info: aevor_core::validator::ValidatorInfo {
@@ -3043,7 +3047,8 @@ impl NodeEngine {
     fn price_for(&self, tx: &SignedTransaction) -> u64 {
         let sender = tx.sender();
         let deciding = tx.transaction.tx_type == aevor_core::transaction::TransactionType::Governance
-            && self.chain.seats.now.iter().any(|seat| aevor_core::primitives::PublicKey(seat.key).to_address() == sender);
+            && (self.chain.seats.now.iter().any(|seat| aevor_core::primitives::PublicKey(seat.key).to_address() == sender)
+                || self.account_is_away(&sender));
         if deciding {
             return 0;
         }
@@ -3182,7 +3187,12 @@ impl NodeEngine {
         if !tx.multi_signatures.is_empty() || tx.privacy_proof.is_some() {
             return Some("it carries data its sender did not sign");
         }
+        let back = body.tx_type == Type::Governance && body.payload == aevor_client::rules::Action::Back.to_payload();
+        if back && !self.account_is_away(&tx.sender()) {
+            return Some("its sender is on the list of validators already, or never was");
+        }
         match self.standing(&tx.sender()) {
+            _ if back => {}
             aevor_client::rules::Standing::Member => {}
             aevor_client::rules::Standing::Former if moves_property_out(body) => {}
             aevor_client::rules::Standing::Former => {

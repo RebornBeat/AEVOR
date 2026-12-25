@@ -1,7 +1,7 @@
 //! What a client can know without trusting the node it asks (`29` §1.8).
 //!
 //! At every height the validators vote on what comes next, and that vote covers
-//! the root of the state they stand on. More than two thirds of the stake behind a root
+//! the root of the state they stand on. More than half of the stake behind a root
 //! make a [`SignedRoot`]. The state also names the validators, so whoever knows
 //! them once can follow every later change ([`Handover`]).
 //!
@@ -255,7 +255,7 @@ pub struct SignedRoot {
 }
 
 impl SignedRoot {
-    /// Whether more than two thirds of the weight of `seats` signed it.
+    /// Whether [`enough`] of `seats` signed it.
     #[must_use]
     pub fn is_signed_by(&self, seats: &[Seat]) -> bool {
         let id = round_id(self.height, &self.state_root.0, &self.block_hash.0, &self.lanes.0);
@@ -267,16 +267,26 @@ impl SignedRoot {
                         .is_ok_and(|s| aevor_crypto::signatures::Ed25519KeyPair::verify_raw(key, &message, &s))
             })
         };
-        let weight = |seats: &mut dyn Iterator<Item = &Seat>| seats.fold(0u128, |sum, s| sum.saturating_add(s.weight));
-        more_than_two_thirds(weight(&mut seats.iter().filter(signed)), weight(&mut seats.iter()))
+        enough(seats.iter().map(|seat| (seat.key, seat.weight)), |key| seats.iter().any(|seat| seat.key == *key && signed(&seat)))
     }
 }
 
-/// Whether `part` is more than two thirds of `whole`.
+/// Whether those who `agree` may decide what can happen only once in a network: more than
+/// half of the weight on the list, or exactly half with the first on it, by key (`29` §1.8).
+/// Two halves of a split network never both can. Everything else needs no agreement: it is
+/// proven by its evidence.
 #[must_use]
-pub fn more_than_two_thirds(part: u128, whole: u128) -> bool {
-    // Without multiplying what may be large.
-    part > whole / 3 * 2 + (whole % 3) * 2 / 3
+pub fn enough(list: impl IntoIterator<Item = ([u8; 32], u128)>, agree: impl Fn(&[u8; 32]) -> bool) -> bool {
+    let (mut with, mut without, mut first) = (0u128, 0u128, None);
+    for (key, weight) in list {
+        let agrees = agree(&key);
+        let side = if agrees { &mut with } else { &mut without };
+        *side = side.saturating_add(weight);
+        if first.is_none_or(|(least, _)| key < least) {
+            first = Some((key, agrees));
+        }
+    }
+    with > without || with > 0 && with == without && first.is_some_and(|(_, agrees)| agrees)
 }
 
 /// Something in the state that can be proven.
@@ -802,14 +812,13 @@ mod tests {
     }
 
     #[test]
-    fn a_root_needs_more_than_two_thirds_of_the_stake_not_of_the_heads() {
+    fn a_root_needs_more_than_half_of_the_stake_not_of_the_heads() {
         let set = seats(&[(1, 60), (2, 10), (3, 10), (4, 10)]);
         let by = |signers: &[u8]| sign(5, Hash256([1; 32]), signers).is_signed_by(&set);
-        assert!(by(&[1, 2]), "70 of 90");
-        assert!(!by(&[1]), "60 of 90 is exactly two thirds");
+        assert!(by(&[1]), "60 of 90");
         assert!(!by(&[2, 3, 4]), "three of four heads, 30 of 90");
-        assert!(!by(&[1, 1, 1]), "nobody counts twice");
-        assert!(!by(&[1, 9]), "a stranger does not count");
+        assert!(!by(&[2, 2, 2, 2, 2, 2]), "nobody counts twice");
+        assert!(!by(&[2, 9]), "a stranger does not count");
         assert!(!sign(5, Hash256([1; 32]), &[]).is_signed_by(&[]), "no validators, no root");
         // Whatever is altered, the signatures no longer fit.
         let good = sign(5, Hash256([1; 32]), &[1, 2]);
@@ -826,10 +835,21 @@ mod tests {
             change(&mut forged);
             assert!(!forged.is_signed_by(&set));
         }
-        for whole in [0u128, 1, 2, 3, 4, 100, u128::MAX] {
-            assert!(!more_than_two_thirds(whole / 3 * 2, whole));
-            assert_eq!(more_than_two_thirds(whole, whole), whole > 0);
+    }
+
+    #[test]
+    fn two_parts_of_a_network_never_both_decide() {
+        for weights in [vec![1, 1, 1, 1], vec![1, 1, 1], vec![3, 1, 1, 1], vec![5], vec![2, 2], vec![0, 0], vec![u128::MAX, 1, 7]] {
+            let list = || weights.iter().zip(1u8..).map(|(w, n)| ([n; 32], *w));
+            for part in 0u32..1 << weights.len() {
+                let side = |key: &[u8; 32]| part >> (key[0] - 1) & 1 == 1;
+                assert!(!(enough(list(), side) && enough(list(), |key| !side(key))), "{weights:?} {part:b}");
+                if weights.iter().any(|w| *w > 0) && !weights.contains(&u128::MAX) {
+                    assert!(enough(list(), side) || enough(list(), |key| !side(key)), "one of them goes on");
+                }
+            }
         }
+        assert!(!enough([], |_| true));
     }
 
     /// A node that answers from a list of states and may lie.
@@ -953,7 +973,7 @@ mod tests {
         }
         // A handover needs the signatures of those who go.
         node.proven[0].1 = proven(&now, &object, Some(b"house"), 200, &[3, 4]);
-        node.handovers = vec![(60, handover(&second, 60, &[2, 3]))];
+        node.handovers = vec![(60, handover(&second, 60, &[3, 4]))];
         assert!(fresh.clone().ask(&node, &object).is_err());
 
         // An honest signature under a dishonest answer.

@@ -244,7 +244,7 @@ impl ValidatorNetwork {
                     Ok(RoundProgress::Waiting(missing)) => {
                         if quiet_since.elapsed() > timing.idle_interval + std::time::Duration::from_secs(10) {
                             quiet_since = std::time::Instant::now();
-                            tracing::warn!(missing, "slow round: waiting for absent validators (more than two thirds must be online)");
+                            tracing::warn!(missing, "slow round: waiting for absent validators (at least half of those on the list must be online)");
                         }
                     }
                     Err(error) => tracing::error!(%error, "round failed"),
@@ -317,7 +317,7 @@ mod tests {
         // address approach doesn't work: the first listener's thread stays
         // alive and holds the port. Deriving from the process id keeps
         // concurrent test runs from colliding with each other.
-        let base_port = 40_000 + (std::process::id() % 10_000) as u16;
+        let base_port = 40_000 + (std::process::id() % 5_000) as u16 * 2;
         let addr_a = SocketAddr::new(lo, base_port);
         let addr_b = SocketAddr::new(lo, base_port + 1);
 
@@ -374,21 +374,19 @@ mod tests {
         let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, None);
         let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, None);
 
-        // Real wall-clock wait for real rounds to actually run and converge
-        // over real sockets — not a fixed single-shot call.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-
+        // Compared while both run: whoever is stopped last rightly goes on alone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let (a, b) = (engine_a.write().unwrap(), engine_b.write().unwrap());
+            if a.height() == b.height() && a.height() >= 5 {
+                assert_eq!(a.state_root(), b.state_root(), "at height {}", a.height());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "heights {} and {}", a.height(), b.height());
+        }
         handle_a.shutdown();
         handle_b.shutdown();
-
-        let root_a = engine_a.write().unwrap().state_root();
-        let root_b = engine_b.write().unwrap().state_root();
-        assert_eq!(root_a, root_b, "two validators driven purely by run_continuous over real TCP must converge to the same state root");
-        // The two loops are stopped one after the other, so one node can run a
-        // last round alone and keep its own lane (CHECKLIST R-03).
-        let height_a = engine_a.write().unwrap().height();
-        let height_b = engine_b.write().unwrap().height();
-        assert!(height_a.abs_diff(height_b) <= 1, "heights {height_a} and {height_b} diverged");
     }
 
     #[test]

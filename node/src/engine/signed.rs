@@ -203,6 +203,9 @@ impl NodeEngine {
     /// # Errors
     /// Why not; nothing has changed then.
     pub(super) fn govern(&mut self, account: Address, action: Action) -> Result<(), &'static str> {
+        if action == Action::Back {
+            return self.is_back(&account);
+        }
         let voices: BTreeMap<Address, u128> = self
             .chain
             .seats
@@ -331,7 +334,7 @@ impl NodeEngine {
     }
 
     /// Whether `account` is punished with having no vote at present.
-    fn is_barred(&self, account: &Address) -> bool {
+    pub(super) fn is_barred(&self, account: &Address) -> bool {
         self.chain.barred.get(account).is_some_and(|until| *until > self.chain.height)
     }
 
@@ -352,10 +355,11 @@ impl NodeEngine {
     }
 
     /// Those with an offer and enough stake.
-    fn candidates(&self) -> impl Iterator<Item = (&Address, &Offer)> {
-        self.chain.offers.iter().filter(|(account, _)| {
+    pub(super) fn candidates(&self) -> impl Iterator<Item = (&Address, &Offer)> {
+        self.chain.offers.iter().filter(|(account, offer)| {
             self.ledger.own_stake(account) > Amount::ZERO
                 && !self.is_barred(account)
+                && !self.is_away(&offer.key)
                 && self.total_backing(**account) >= self.chain.min_validator_stake
         })
     }
@@ -407,6 +411,8 @@ impl NodeEngine {
         let listed = self.chain.rules.coming_validators().find(|(from, _)| *from == height + 2).map(|(_, list)| list.to_vec());
         let planned = listed.map(|list| {
             for validator in &list {
+                // They name it knowing that it was away.
+                self.chain.vanished.remove(&validator.key);
                 self.chain.validator_platforms.insert(validator.account(), validator.platform);
             }
             let mut seats = self.seats_for(list.iter().map(|v| v.key));
@@ -432,7 +438,9 @@ impl NodeEngine {
         } else {
             None
         };
-        self.chain.seats.next = next.filter(|next| *next != self.chain.seats.now);
+        let next = next.unwrap_or_else(|| self.chain.seats.now.clone());
+        let next = self.those_present(next);
+        self.chain.seats.next = (next != self.chain.seats.now).then_some(next);
     }
 
     /// Everyone who has a vote or has registered for one, in the order of accounts.
@@ -451,6 +459,8 @@ impl NodeEngine {
         let seats = self.chain.seats.now.iter().chain(self.chain.seats.next.iter().flatten());
         let mut peers: BTreeMap<_, _> = seats.map(|seat| (seat.key, seat.endpoint.clone())).collect();
         peers.extend(self.candidates().map(|(_, offer)| (offer.key, offer.endpoint.clone())));
+        // Whoever vanished can find its way back.
+        peers.extend(self.away().map(|seat| (seat.key, seat.endpoint.clone())));
         for validator in self.chain.rules.coming_validators().flat_map(|(_, list)| list) {
             let endpoint = peers.entry(validator.key).or_default();
             if endpoint.is_empty() {
@@ -468,6 +478,9 @@ impl NodeEngine {
             for (level, place, hash) in self.chain.blocks.add(before, block) {
                 self.write_record(&block_list_record(level, place), &hash);
             }
+        }
+        if let Some(there) = self.attendance.take() {
+            self.note_who_is_there(&there);
         }
         self.turn_seats(punished);
         self.turn_rules();
@@ -505,11 +518,12 @@ impl NodeEngine {
     }
 
     /// Commit a decided round of verified lanes. `root` is what its votes signed:
-    /// the state as it is now, before the round. From then on it can be proven.
+    /// the state as it is now, before the round. From then on it can be proven. `round` names
+    /// everyone who took part, with their lane or, if it had to be left out, without.
     ///
     /// # Errors
     /// The round does not apply, or the signed state is not this node's.
-    pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
+    pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
         self.state.settle();
         if root.height != self.chain.height || root.state_root != self.state.root().0 || root.block_hash != self.newest_block() {
             return Err(failed("the validators have signed another state"));
@@ -521,9 +535,6 @@ impl NodeEngine {
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
-        let mut round: aevor_client::trust::RoundLanes =
-            lanes.iter().map(|v| (v.lane.attestation.producer.0, v.lane.digest())).collect();
-        round.sort_unstable();
         let applied = lanes
             .iter()
             .map(|v| Applied {
@@ -547,6 +558,7 @@ impl NodeEngine {
                 engine.chain.handovers.push(root.height);
             }
             let mark = engine.ledger.mark();
+            engine.attendance = Some(round.iter().map(|(producer, _)| *producer).collect());
             engine.replaced_objects = Some(HashMap::new());
             let outcome = engine.commit_round_within(lanes);
             let objects = engine.replaced_objects.take().unwrap_or_default();

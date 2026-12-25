@@ -233,7 +233,15 @@ impl NodeEngine {
     }
 
     pub(super) fn commit_round_within(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
+        let nobody = lanes.is_empty();
         let mut outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
+        if nobody {
+            // It only notes who is there, and is a height like any other.
+            self.chain.height += 1;
+            self.persist_height();
+            self.process_matured_unbonding();
+            self.publish_block_finalized();
+        }
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = lanes.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));

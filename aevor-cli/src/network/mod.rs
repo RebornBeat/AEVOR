@@ -165,7 +165,7 @@ fn send(ctx: &CliContext, output: &OutputWriter, key_file: Option<&std::path::Pa
     let change = match action {
         Action::Propose(change) => Some(hex::encode(change.id().0)),
         Action::Approve(id) => Some(hex::encode(id.0)),
-        Action::Commit { .. } => None,
+        Action::Commit { .. } | Action::Back => None,
     };
     output.print(&Sent { tx_hash_hex: hex::encode(response.tx_hash.0), change, note: remark });
     Ok(())

@@ -65,7 +65,7 @@ storage are always together. The table of assignments is part of each checkpoint
 | Is the work correct? | The TEE evidence says so. No re-execution, no vote. |
 | Could the producer sign two versions of a lane? | Not without breaking its TEE (§1.6). |
 | Who checks the evidence? | Validators on the same TEE platform (§1.7, §3.6). |
-| Is 2/3 of all validators needed for a lane? | **No.** Only for a checkpoint. |
+| Is 2/3 of all validators needed? | **No,** for nothing. Two thirds of a lane's checkers settle it (§1.7); more than half of the previous list agrees on a new list (§1.8). |
 | When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
 | What is voted on? | Checkpoints only (§1.8). |
 
@@ -152,7 +152,7 @@ makes it worse by also accepting two thirds of the whole group, which can share 
 groups are weak too: with three verifiers, one cheat is enough. §1.7 closes that.
 
 **If a vendor's TEE is broken,** two signed lanes for one position are proof. The lane is frozen, the validator slashed, and the next
-checkpoint settles which one counts: the one shown to have confirmations from more than two thirds of the stake, otherwise the one with the lower hash. Nodes that applied the other rebuild.
+checkpoint settles which one counts: the one that was settled (§1.7), otherwise the one with more confirmed stake, otherwise the lower hash. Nodes that applied the other rebuild.
 **Someone who must not trust any hardware waits for the checkpoint,** some seconds later. (Corrected: this said 67% confirmations were enough. They make a reversal very unlikely, but a
 checkpoint might not have seen them.)
 
@@ -189,6 +189,8 @@ machines are admitted only with encrypted memory. Still to be tried on real mach
 **Silence does not pay (O-2).** Someone with more than a third of a platform's stake could stop its lanes by not answering. Every lane lists the lanes its validator has accepted (§1.10), so silence is on record: whoever left out more than half of what it was drawn for between two checkpoints
 is not drawn again until it has answered a trial for one interval, and gets nothing. If a platform certifies nothing between two checkpoints, its partitions move to producers on other platforms. An attack lasts two checkpoints, about 20 seconds, and steals nothing.
 
+**A lane never waits for its checkers (accepted by the owner, 2026-12-25).** It is proven by its own evidence, and its home goes on. Two thirds of its checkers **settle** it: from then on it is never undone. If checkers vanish, others from the list take their place; until then the lane shows as proven, not settled. Only if its partition was moved meanwhile do unsettled transactions run again at the new home.
+
 **Verdicts are made and signed inside the checker's enclave.** Then a dishonest operator can only stay silent. A false certificate needs a broken TEE, not just a majority on a
 small platform. This closes the weakness of small groups, which stake alone cannot: someone could own most of a rarely used platform.
 
@@ -220,11 +222,20 @@ names, which never goes backwards within a lane. `CurrentHeight` means that numb
 - **Chosen by the model and not confirmed by the owner:** lane certificates count by stake until the draw of §1.7 exists (step 4); networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
 - **Still a limit:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
-**Owner, 2026-12-25: stake never blocks.** It is there to punish whoever is proven wrong. A checkpoint collects confirmations as they come in and stops nothing; who drops out is recorded, and the network goes on with those who are there. ☐ This overrules the two paragraphs on two thirds of the stake below ("How it is agreed", "If a third of the stake is away"). The new rule is with the owner (`CHECKLIST` Part G).
+**Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
+1. **Proven at once.** A checkpoint is worked out inside an enclave and carries its TEE evidence, like a lane. Whoever checks the evidence knows that it is right.
+2. **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
+3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, lane or checker holds up another.
+4. **Each checkpoint lists who is there.** Whoever is missing leaves the list, so work and checks are given only to those present. It comes back by saying so.
+5. **Only what may happen once in the whole network needs agreement:** a new list, and moving a partition to another home. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two halves of a split network can never both do it.
+6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 days of silence (the time stake stays bound) the silent no longer count. A split that lasts longer than that can end as two networks.
+7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile.
 
-**How it is agreed.** A proposer that changes each time, and two votes, by more than two thirds of the **stake**. This is the well-known kind of vote Tendermint also uses. It is chosen because it is
-proven, and it is harmless here: **no transaction ever waits for it.** Starting value: the next one begins when the last is decided, at least 1 second apart (it said about every 10 seconds). Waiting times below that count checkpoints were chosen for 10 seconds and are to be restated in seconds. By stake, because votes per validator could be bought by splitting into many small
-ones; delegated stake counts once, for the validator it backs (R-57).
+Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
+
+**Built in today's rounds (2026-12-25)**, so that no test network stands still because a third is missing: rules 4 and 5. Not rule 6: as long as every height is agreed on, more than half vanishing at the same moment still stops the others. That is the old voting, not the design; it ends with step 7. Votes are signed by the operator's key, outside the TEE, so until step 4 a cheating operator could help both sides of a split; signed by the enclave it cannot.
+
+**Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 days, or when it stays away for more than a day without having unstaked. Those who delegated to it lose nothing. If a third of the stake or more goes missing within one day, nobody loses stake for it: that is an outage or a split, not a validator's fault.
 
 **Moves take two checkpoints** (lane keys, partitions). The first closes the old: checkers who know it approve that producer's lanes only if they name it, and each says in its own lane which position it approved last. The second needs such statements from
 more than half of the group, so it cannot miss a certified lane; it records the last position and opens the new home from there.
@@ -235,9 +246,6 @@ Checkpoints are kept forever, their signatures only for the newest and wherever 
 
 **Quantum computers (O-11).** Checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). Settled 2026-12-25 (left to the model): only about once a minute; at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
 Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
-
-**If a third of the stake is away,** lanes go on, but nothing moves and nothing gets the checkpoint's stronger finality. There is no automatic removal of absent stake: in a network split both sides
-would remove each other and two chains would remain. Such a loss is repaired by people, with a new genesis from the last checkpoint. ☐ Under review: that would be a new network (`CHECKLIST` Part G).
 
 **Why the present voting goes.** A lane is accepted only on the exact state it was built on (`prior_root`), so all validators had to move together and one
 offline validator stopped the chain. Commit `4899a65` (2026-12-22, written by a model) answered with a vote on every
@@ -311,8 +319,9 @@ of running them in order (§1.5). Whether that is faster than today's way is a q
 | A call fails at the contract's home | The payment and the unused fee go back to the sender as an ordinary credit | No |
 | A producer goes on before its last lane is certified (§2.5) | If that lane is refused, the producer drops it and its own later lanes, and its transactions wait for a new lane | Only unpublished-as-final work in the producer's memory. No other node had applied it |
 | A node stops while saving | It finds the last complete height | No, once a height is saved as one unit (R-58) |
-| A lane is certified | It is final on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
-| A checkpoint is certified | Final without exception | Never |
+| A lane is proven, not yet settled | Its producer stands by it | Only if its partition was moved while the network was split: then it runs again at the new home (§1.8) |
+| A lane is settled | It is final on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
+| A checkpoint covers it, confirmed by more than half of the list | Final without exception | Never |
 
 **Why not refuse the second transaction?** It uses no less work in total, since the sender must send it again, and a popular contract would serve one call per
 lane while its other users see failures that are not their fault. The cost of ordering is that calls to one object do not run in parallel, which is true either way.
@@ -647,16 +656,27 @@ Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can m
 **Subnets (O-7).** A subnet is a network of its own with the same software: its own genesis, validators, fees and checkpoints. Mainnet knows it by its validator set and follows its checkpoints, and the other way round, so both can check proofs from each other. Money sent to a subnet is locked on mainnet, and never more comes back than was locked, so a
 broken subnet can harm only itself. Three ways to run one: on its own; anchored, where it pays to have its checkpoints recorded on mainnet so that they cannot be rewritten; or secured, where it pays mainnet validators to run it (the launch guide's rule).
 
-**Governance (O-10).** ☐ Written by a model on 2026-12-23, not confirmed by the owner; under review (`CHECKLIST` Part G). Settled by the owner on 2026-12-25: nobody can end mainnet, governance included; how a subnet decides is defined when it is deployed.
-Anyone with 0.1% of the stake may propose, with a deposit that is lost if fewer than a tenth agree. Voting lasts 7 days, by stake.
+**Governance of the public network (accepted by the owner, 2026-12-25; replaces the table a model wrote on 2026-12-23).** Built in step 13, except where noted.
+- **Nobody can end mainnet, governance included.** Nor can a vote rewrite history, touch balances or objects, create coins, open private data, or block a person. There is no list of banned users. Validators are excluded only by proof. No emergency power for the founder on mainnet; on test networks yes. Honest limit: new code could in theory do anything. Against that stand the high threshold, the waiting time, public source code, and that every operator chooses what to run.
+- **Who votes:** everyone with stake. Who delegated can vote themselves; otherwise their validator votes for them. To propose takes 0.1% of the stake and a deposit, lost if fewer than a tenth agree.
+- **"The stake" means the stake on the present list** (§1.8) and what is delegated to it, so absent stake cannot block a decision for good.
 
 | What | Needed | Takes effect |
 |---|---|---|
-| A setting, within limits fixed in the code | Two thirds of the votes, at least 40% of the stake voting | After 7 days |
-| New accepted code, a new platform | Two thirds of **all** stake | After 7 days, so that anyone who disagrees can leave |
-| Emergency: remove a platform or a code version | Two thirds of all stake | Next checkpoint. It can only remove, never add |
+| A setting, within limits fixed in the code | 7 days of voting; two thirds of the votes, at least 40% of the stake voting | After 7 days |
+| New accepted code, a new platform | Two thirds of the stake | After 14 days, the time it takes to get one's stake out |
+| Remove an unsafe platform or code version | Two thirds of the stake | At once. It can only remove, never the last that works, and ends after 14 days unless a normal vote confirms it |
+| A release with new rules | As new code | At the decided height, once more than half are ready. The others count as absent until they upgrade; their node says so |
+| Paying from the reserve for the treasury (15% in the launch guide) | As a setting | As a setting |
 
-No vote can create coins, touch someone's balance or open private objects; these are not settings but code.
+Votes are public until privacy is built (step 8b); then each vote is secret and the total is proven.
+
+**How a subnet decides is defined when it is deployed** (accepted by the owner, 2026-12-25).
+- **Who decides:** one operator's key; several owners, of whom a number is needed; the validators; or the members. Only they can hand it over. A contract of its own can be added later.
+- **What can never change** is named at the start, for example a highest fee, the notice, or that it cannot be closed. Everybody sees it before joining.
+- **Validators vanish:** as in §1.8. If more than half vanish at once, those who decide can name replacements by a signed order, even while no block is made. Same network, same id.
+- **The operator cannot go on:** hand it over, or close it with 30 days of notice. A last height, then a final signed state that everyone can keep and prove from. The closing says whether it waits for commitments or ends them. No software can make someone keep machines running.
+- **Fees for some users only, caps and credits** (launch guide): with fees, step 8. Commitments get one record per account in step 2.
 
 **One mechanism for everything outside a lane.** A contract cannot wait for a service in the middle of a call. It leaves a request; the answer comes back as a transaction to the contract, signed inside the provider's
 enclave. Checkers check that evidence and do not repeat the work, so an answer need not be repeatable. TEE services, the oracle and access for other chains are all this one mechanism (P-18), to be built right after step 8 (owner, 2026-12-25). The customer's check of such evidence is built (`aevor-client::service`).
@@ -721,7 +741,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-7 | Subnets | Own networks that follow each other's checkpoints (§7) |
 | O-8 | Copied enclaves | Stopped by the checkers as well (§1.7). ☐ Try on real machines |
 | O-9 | Keys of private objects | One per partition, split among 16 enclaves on two platforms (§6.3) |
-| O-10 | Governance | Table in §7 |
+| O-10 | Governance | §7, decided anew with the owner on 2026-12-25 |
 | O-11 | Quantum computers | Checkpoint votes signed twice (§1.8). Vendors' signatures stay outside our control |
 | O-12 | Keys of the log out of memory | ☐ Open, found later (§4.2) |
 | O-13 | Private balances that are safe against quantum computers | ☐ Open, found later (§6.3) |

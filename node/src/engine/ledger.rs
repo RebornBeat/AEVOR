@@ -417,6 +417,10 @@ chain_state! {
     max_delegations: usize = 16,
     /// Punished validators and the height until which they have no vote.
     barred: BTreeMap<Address, u64> = BTreeMap::new(),
+    /// For how many heights in a row nothing was heard of a validator.
+    missed: BTreeMap<[u8; 32], u64> = BTreeMap::new(),
+    /// Validators that vanished, by key.
+    vanished: BTreeMap<[u8; 32], super::presence::Vanished> = BTreeMap::new(),
     /// All blocks before the newest; covered by the state root.
     blocks: aevor_client::trust::BlockList = aevor_client::trust::BlockList::default(),
     /// The heights whose state names other validators.
@@ -447,7 +451,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-4";
+const LAYOUT: &[u8] = b"accounts-5";
 
 /// What a unit of work starts from.
 pub(super) struct Start {

@@ -38,9 +38,20 @@ amount_nano = 100000000000
 
 ## Validators going offline
 
-Rounds need validators with **more than two thirds** of the stake. With equal stake: with 4 you can lose 1, with 7
-you can lose 2, and with 2 or 3 all of them are needed. This comes from a temporary voting step that is to be removed
-(checklist P-3). A returning node catches up by itself.
+Nobody waits for those who are gone. The others go on after a short pause. After 10 heights without a sign of it, one
+to two minutes, a validator is taken off the list, and what it did is spread over the others. It comes back by itself: once it
+runs again and has caught up, it asks for its seat.
+
+| | |
+|---|---|
+| Vanishing for the third time within 14 days, or staying away for more than a day | Costs a validator 1% of its own stake, never that of others |
+| A third or more missing within a day | Costs nobody anything: that is an outage |
+| To leave for good | Unstake |
+
+**One limit for now:** more than half of the validators vanishing **at the same moment** stops the others until enough are
+back (exactly half may go on if the first on the list, by key, is among them). Otherwise two parts of a split network could
+both spend the same money. This is a fault of today's voting on every height, not the design: in the design the others go on
+with everything that is at home with them (`29` §1.8, steps 3 to 7 of the checklist).
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
 

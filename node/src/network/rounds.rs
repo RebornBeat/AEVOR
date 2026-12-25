@@ -3,8 +3,9 @@
 //! Every validator produces one lane per height. The set of lanes is then
 //! agreed with the Tendermint algorithm (propose, prevote, precommit, with
 //! locking and round changes). Votes count by the stake behind each validator, as
-//! the state before the round names them; a decision needs more than two thirds.
-//! So the network keeps running while less than a third of the stake is away.
+//! the state before the round names them; a decision needs more than half (`enough`).
+//! Whoever is away for long leaves the list, so the others go on (`29` §1.8). That every
+//! height is agreed on at all is not the design and goes with step 7.
 //!
 //! Every vote also covers the state and the block it builds on. The votes behind a
 //! decision are therefore what clients check answers against
@@ -28,7 +29,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::engine::LaneTxs;
-use aevor_client::trust::{more_than_two_thirds, round_id, vote_bytes as signed_vote_bytes, SignedRoot};
+use aevor_client::rules::Action;
+use aevor_client::trust::{enough, round_id, vote_bytes as signed_vote_bytes, SignedRoot};
 use aevor_core::primitives::Hash256;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
@@ -69,8 +71,12 @@ const VERIFIERS_PER_LANE: usize = 64;
 
 type Hash = [u8; 32];
 
-/// The lanes of a round, as `(producer, lane hash)` sorted by producer.
+/// Everyone who took part in a round, as `(producer, lane hash)` sorted by producer; the
+/// hash is [`WITHOUT_LANE`] for those whose lane had to be left out.
 pub type Value = Vec<(Hash, Hash)>;
+
+/// A validator was there, but its lane could not be certified or did not fit.
+const WITHOUT_LANE: Hash = [0; 32];
 
 /// Waiting times of the protocol.
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +196,8 @@ enum Message {
     WantDecision(u64),
     WantLane(u64, Hash),
     Decision(Box<Decision>),
+    /// A validator that had vanished says that it is back: [`Action::Back`], signed.
+    Back(Box<aevor_core::transaction::SignedTransaction>),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -271,6 +279,9 @@ pub struct RoundDriver<T: MessageTransport> {
     lane_id: u32,
     /// The validators of the current height, sorted.
     validators: Vec<Hash>,
+    /// Those of them who took part in the last height, as the state says. Nobody waits
+    /// for the others.
+    expected: Vec<Hash>,
     /// What each of their votes counts.
     weights: BTreeMap<Hash, u128>,
     /// The same for the next height.
@@ -306,6 +317,8 @@ pub struct RoundDriver<T: MessageTransport> {
     memory: BTreeMap<u64, Decision>,
     served: BTreeSet<u64>,
     behind: bool,
+    /// When this node last heard something about its own height or the next.
+    at_the_front: Option<Instant>,
     started: Instant,
     last_decision: Instant,
     prevote_timer: Option<Instant>,
@@ -348,7 +361,8 @@ fn weight_of<'a>(weights: &BTreeMap<Hash, u128>, voters: impl IntoIterator<Item 
 }
 
 fn is_quorum<'a>(weights: &BTreeMap<Hash, u128>, voters: impl IntoIterator<Item = &'a Hash>) -> bool {
-    more_than_two_thirds(weight_of(weights, voters), weight_of(weights, weights.keys()))
+    let voters: BTreeSet<&Hash> = voters.into_iter().collect();
+    enough(weights.iter().map(|(key, weight)| (*key, *weight)), |key| voters.contains(key))
 }
 
 fn proposal_bytes(round: u32, id: &Hash, valid_round: Option<u32>) -> Hash {
@@ -408,6 +422,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             keys,
             lane_id,
             validators: Vec::new(),
+            expected: Vec::new(),
             weights: BTreeMap::new(),
             next_weights: BTreeMap::new(),
             base: Base::default(),
@@ -429,6 +444,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             memory: BTreeMap::new(),
             served: BTreeSet::new(),
             behind: false,
+            at_the_front: None,
             started: Instant::now(),
             last_decision: Instant::now(),
             prevote_timer: None,
@@ -459,6 +475,7 @@ impl<T: MessageTransport> RoundDriver<T> {
         self.weights = weights(&seats.now);
         self.next_weights = weights(seats.next.as_ref().unwrap_or(&seats.now));
         self.validators = self.weights.keys().copied().collect();
+        self.expected = self.validators.iter().filter(|key| !engine.was_missing(key)).copied().collect();
         self.base = Base { state_root: engine.state_root().0 .0, block: engine.newest_block().0 };
         engine.set_round_validators(&self.validators);
         engine.set_follower(!self.is_member());
@@ -507,7 +524,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             .map_err(|e| network_error(format!("cannot save the round journal: {e}")))
     }
 
-    /// Whether `voters` hold more than two thirds of the stake.
+    /// Whether `voters` may decide, see [`enough`].
     fn quorum<'a>(&self, voters: impl IntoIterator<Item = &'a Hash>) -> bool {
         is_quorum(&self.weights, voters)
     }
@@ -518,10 +535,13 @@ impl<T: MessageTransport> RoundDriver<T> {
         weight_of(&self.weights, voters) > whole.saturating_sub(1) / 3
     }
 
+    /// Whose turn it is. First those who were there in the last height, then all.
     fn proposer(&self, height: u64, round: u32) -> Hash {
-        let n = self.validators.len() as u64;
+        let all = self.expected.is_empty() || round as usize >= self.expected.len();
+        let list = if all { &self.validators } else { &self.expected };
+        let n = list.len() as u64;
         let index = (height % n + u64::from(round) % n) % n;
-        self.validators[usize::try_from(index).unwrap_or(0)]
+        list[usize::try_from(index).unwrap_or(0)]
     }
 
     fn me(&self) -> Hash {
@@ -566,7 +586,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             .filter(|v| weights.contains_key(&v.voter) && signed_by(&v.voter, &message, &v.signature))
             .map(|v| &v.voter);
         let lanes: Value = sorted_value(decision.lanes.iter().map(|(l, _)| l));
-        is_quorum(weights, voters) && lanes == decision.value
+        is_quorum(weights, voters) && lanes.iter().eq(decision.value.iter().filter(|(_, hash)| *hash != WITHOUT_LANE))
     }
 
     /// The validators that may certify this producer's lane at the current
@@ -742,7 +762,16 @@ impl<T: MessageTransport> RoundDriver<T> {
                 }
                 return;
             }
+            Message::Back(tx) => {
+                if tx.transaction.payload == Action::Back.to_payload() {
+                    let _ = write_lock(engine).submit((**tx).clone());
+                }
+                return;
+            }
         };
+        if at <= height + 1 && at >= height {
+            self.at_the_front = Some(Instant::now());
+        }
         if at < height {
             // A peer is still on an older height: give it the decision.
             if self.served.insert(at) {
@@ -894,10 +923,12 @@ impl<T: MessageTransport> RoundDriver<T> {
     /// Whether a round may consist of these lanes. A proposer may leave out only
     /// what this node also sees without a certificate, or in conflict with the
     /// rest. So neither absent verifiers nor conflicting transactions stop the
-    /// chain, and nobody is left out quietly.
+    /// chain, and nobody is left out quietly. A round without any lane only notes who
+    /// is there: it takes somebody missing, and a second try unless that was so before.
     fn enough_lanes(&self, engine: &RwLock<NodeEngine>, lanes: &[LaneBlock]) -> bool {
         let mut accounted: BTreeSet<Hash> = lanes.iter().map(|l| l.attestation.producer.0).collect();
-        if accounted.is_empty() {
+        let known = self.expected.len() < self.validators.len();
+        if accounted.is_empty() && (self.journal.round == 0 && !known || self.producers().len() == self.validators.len()) {
             return false;
         }
         accounted.extend(self.refused.keys());
@@ -925,7 +956,14 @@ impl<T: MessageTransport> RoundDriver<T> {
             return false;
         }
         let mut lanes = Vec::with_capacity(value.len());
+        let there = self.producers();
         for (producer, hash) in value {
+            if *hash == WITHOUT_LANE {
+                if !there.contains(producer) {
+                    return false;
+                }
+                continue;
+            }
             let Some(held) = self.lanes.get(hash) else { return false };
             if held.verified.lane.attestation.producer.0 != *producer || held.ledger != *ledger {
                 return false;
@@ -963,7 +1001,13 @@ impl<T: MessageTransport> RoundDriver<T> {
                 chosen.pop();
             }
         }
-        self.enough_lanes(engine, &chosen).then(|| sorted_value(chosen.iter()))
+        self.enough_lanes(engine, &chosen).then(|| {
+            let mut value = sorted_value(chosen.iter());
+            let without = |producer: &Hash| chosen.iter().all(|lane| lane.attestation.producer.0 != *producer);
+            value.extend(self.producers().into_iter().filter(without).map(|producer| (producer, WITHOUT_LANE)));
+            value.sort_unstable();
+            value
+        })
     }
 
     fn propose(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
@@ -972,7 +1016,11 @@ impl<T: MessageTransport> RoundDriver<T> {
             return Ok(());
         }
         let (value, valid_round) = if let Some((r, v)) = &self.journal.valid { (v.clone(), Some(*r)) } else {
-            if self.settled_producers() < self.validators.len() && self.started.elapsed() < self.timing.collect {
+            if !self.has_all_it_can_get(engine) && self.started.elapsed() < self.timing.collect {
+                return Ok(());
+            }
+            // Whoever missed the last height may be back, and only slower.
+            if self.producers().len() < self.validators.len() && self.started.elapsed() < self.timing.collect / 10 {
                 return Ok(());
             }
             let Some(value) = self.compose(engine) else { return Ok(()) };
@@ -993,25 +1041,34 @@ impl<T: MessageTransport> RoundDriver<T> {
         self.lanes.values().map(|h| h.verified.lane.attestation.producer.0).collect()
     }
 
-    /// How many validators have a lane that is certified or refused.
-    fn settled_producers(&self) -> usize {
-        let settled = self.certified.keys().filter_map(|hash| self.lanes.get(hash));
-        let producers = settled.map(|h| h.verified.lane.attestation.producer.0);
-        producers.chain(self.refused.keys().copied()).collect::<BTreeSet<_>>().len()
+    /// Whether the lane of everyone expected is certified or refused, or cannot be
+    /// certified now because too many of its verifiers are missing.
+    fn has_all_it_can_get(&self, engine: &RwLock<NodeEngine>) -> bool {
+        let expected: BTreeSet<Hash> = self.expected.iter().copied().collect();
+        self.expected.iter().all(|producer| {
+            self.refused.contains_key(producer)
+                || self.lanes.iter().filter(|(_, held)| held.verified.lane.attestation.producer.0 == *producer).any(|(hash, held)| {
+                    self.certified.contains_key(hash) || !self.verifiers(&read_lock(engine), &held.verified.lane).are_enough(&expected)
+                })
+        })
     }
 
     /// Ask for any lane a proposal names that this node does not hold with its
     /// certificate.
     fn want_missing(&self, value: &Value) {
         for (_, hash) in value {
-            if !self.is_certified(hash) {
+            if *hash != WITHOUT_LANE && !self.is_certified(hash) {
                 self.send(&Message::WantLane(self.journal.height, *hash));
             }
         }
     }
 
     fn holds(&self, value: &Value) -> bool {
-        value.iter().all(|(_, hash)| self.lanes.contains_key(hash) && self.is_certified(hash))
+        let there = self.producers();
+        value.iter().all(|(producer, hash)| match *hash {
+            WITHOUT_LANE => there.contains(producer),
+            _ => self.lanes.contains_key(hash) && self.is_certified(hash),
+        })
     }
 
     /// The Tendermint rules that apply to the messages held now.
@@ -1164,7 +1221,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             lanes: Hash256(value_hash(&decision.value)),
             signatures: decision.precommits.iter().map(|v| (v.voter, v.signature.clone())).collect(),
         };
-        let committed = write_lock(engine).commit_signed_round(lanes, root);
+        let committed = write_lock(engine).commit_signed_round(lanes, &decision.value, root);
         let outcome = committed
             .map_err(|error| self.require_resync(&format!("a decided round does not apply here ({error})")))?;
         // Transactions in a lane the round left out wait for the next one.
@@ -1218,6 +1275,23 @@ impl<T: MessageTransport> RoundDriver<T> {
         self.lanes.insert(held.verified.lane.digest(), held);
         self.start_round(self.journal.round);
         Ok(())
+    }
+
+    /// Ask for this node's seat back, if it was taken off the list while it was away and
+    /// has caught up.
+    fn come_back(&self, engine: &RwLock<NodeEngine>) {
+        use aevor_crypto::agility::Signer;
+        let caught_up = self.at_the_front.is_some_and(|when| when.elapsed() < self.timing.idle_interval.max(self.timing.step) * 2);
+        if !caught_up || !self.ticks.is_multiple_of(REPEAT_TICKS) || !read_lock(engine).is_away(&self.me()) {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let nonce = aevor_core::primitives::Nonce(u64::try_from(now.as_millis()).unwrap_or(u64::MAX));
+        let mut tx =
+            aevor_core::transaction::Transaction::new_simple(self.keys.public_key_multi(), nonce, &[], &[], Action::Back.to_payload());
+        tx.tx_type = aevor_core::transaction::TransactionType::Governance;
+        tx.chain_id = read_lock(engine).chain_id();
+        self.send(&Message::Back(Box::new(aevor_crypto::agility::sign_without_program(tx, &self.keys))));
     }
 
     /// Repeat this node's messages, since peers may have been unreachable.
@@ -1305,6 +1379,7 @@ impl<T: MessageTransport> RoundDriver<T> {
             if !self.is_member() {
                 // Follow the chain by asking for each decision.
                 self.ask(self.timing.step / 4);
+                self.come_back(engine);
                 return Ok(RoundProgress::Waiting(0));
             }
             if self.behind {
@@ -1494,7 +1569,8 @@ mod tests {
         assert_eq!(ledgers(&nodes).len(), 1);
 
         nodes.push(Node { driver: driver(&net, 3), engine: seated("offline-late", 4) });
-        run(&mut nodes, 12);
+        // By then it may be off the list and has to ask the others.
+        tick_all_until(&mut nodes, 12);
         assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([6; 32])), Amount::from_nano(5));
         let digests: BTreeSet<Hash> =
             nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
@@ -1841,17 +1917,111 @@ mod tests {
         run(&mut nodes[..3], 5);
     }
 
+    /// `29` §1.8: nobody waits for those who are gone. This test once demanded that the
+    /// network stands still with two of four away; that was the voting's fault, never the
+    /// design.
     #[test]
-    fn two_of_four_offline_stops_the_chain_without_splitting_it() {
-        let (_net, mut nodes) = network("halt", 4, 2);
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            for node in &mut nodes {
-                node.driver.tick(&node.engine).unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(2));
+    fn a_network_goes_on_when_validators_vanish_down_to_the_last_and_takes_them_back() {
+        // The first on the list, by key, is among those who stay.
+        let mut order: Vec<u8> = (0..4).collect();
+        order.sort_by_key(|n| keys(*n).public_key_bytes());
+        let net = LocalNetwork::new();
+        let mut nodes: Vec<Node> =
+            order.iter().map(|i| Node { driver: driver(&net, *i), engine: seated(&format!("vanish-{i}"), 4) }).collect();
+        assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 1, 1))));
+        tick_until(&mut nodes, 2);
+        let listed = |nodes: &[Node]| read_lock(&nodes[0].engine).seats().now.len();
+        let mut gone = nodes.split_off(2);
+        // Two of four at the same moment.
+        while listed(&nodes) == 4 {
+            let next = read_lock(&nodes[0].engine).height() + 1;
+            tick_until(&mut nodes, next);
         }
-        assert!(nodes.iter().all(|n| n.driver.journal.height == 1 || n.driver.journal.height == 0));
+        assert_eq!(listed(&nodes), 2);
+        // The next tick reads the new list.
+        nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+        assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 2, 2))));
+        let next = read_lock(&nodes[0].engine).height() + 3;
+        tick_until(&mut nodes, next);
+        gone.extend(nodes.split_off(1));
+        while listed(&nodes) == 2 {
+            let next = read_lock(&nodes[0].engine).height() + 1;
+            tick_until(&mut nodes, next);
+        }
+        // The next tick reads the new list.
+        nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+        assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 3, 3))), "alone it takes everybody's");
+        let next = read_lock(&nodes[0].engine).height() + 3;
+        tick_until(&mut nodes, next);
+        assert_eq!(read_lock(&nodes[0].engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(6));
+
+        // They come back, catch up and get their seats without anybody's doing.
+        nodes.extend(gone);
+        // As a live network does; without any pause nobody could catch up.
+        nodes.iter_mut().for_each(|node| node.driver.timing.min_interval = Duration::from_millis(60));
+        let until = Instant::now() + Duration::from_secs(30);
+        while listed(&nodes) < 4 || nodes.iter().any(|n| !n.driver.is_member()) {
+            nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(
+                Instant::now() < until,
+                "{:?}",
+                nodes
+                    .iter()
+                    .map(|n| {
+                        let e = read_lock(&n.engine);
+                        (e.height(), n.driver.is_member(), e.is_away(&n.driver.me()), e.seats().now.len(), n.driver.at_the_front.map(|w| w.elapsed()))
+                    })
+                    .collect::<Vec<_>>()
+            );
+        }
+        let next = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 3;
+        run(&mut nodes, next);
+        assert_eq!(ledgers(&nodes).len(), 1);
+        assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(6));
+    }
+
+    /// A validator that was away for a few heights and is back in time keeps its seat.
+    #[test]
+    fn a_short_absence_is_forgotten() {
+        let (_net, mut nodes) = network("short", 4, 4);
+        tick_until(&mut nodes, 2);
+        let away = nodes.pop().unwrap();
+        tick_until(&mut nodes, 6);
+        assert!(nodes.iter().all(|n| read_lock(&n.engine).was_missing(&away.driver.me())));
+        let me = away.driver.me();
+        nodes.push(away);
+        nodes.iter_mut().for_each(|node| node.driver.timing.min_interval = Duration::from_millis(60));
+        let until = Instant::now() + Duration::from_secs(30);
+        while nodes.iter().any(|n| read_lock(&n.engine).was_missing(&me)) || read_lock(&nodes[3].engine).height() < 7 {
+            nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(Instant::now() < until, "still counted as missing");
+        }
+        let next = read_lock(&nodes[0].engine).height() + 12;
+        tick_until(&mut nodes, next);
+        assert!(nodes.iter().all(|n| read_lock(&n.engine).seats().now.len() == 4 && !read_lock(&n.engine).is_away(&me)));
+    }
+
+    /// The other half of a split network must not go on by itself: both would spend the
+    /// same money. Nor can one of four that lost all others at once. As long as every
+    /// height is voted on, that one stands still; with independent lanes (steps 3 to 7) it
+    /// goes on with what is at home, and only moves wait.
+    #[test]
+    fn at_most_one_part_of_a_split_network_goes_on() {
+        let mut order: Vec<u8> = (0..4).collect();
+        order.sort_by_key(|n| keys(*n).public_key_bytes());
+        for part in [&order[2..], &order[1..2]] {
+            let net = LocalNetwork::new();
+            let mut nodes: Vec<Node> =
+                part.iter().map(|i| Node { driver: driver(&net, *i), engine: seated(&format!("split-{}-{i}", part.len()), 4) }).collect();
+            let until = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < until {
+                nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(nodes.iter().all(|n| read_lock(&n.engine).height() == 0));
+        }
     }
 
     #[test]
@@ -2018,7 +2188,7 @@ mod tests {
         run(&mut nodes, 3);
         let mut decision = nodes[0].driver.stored(1).expect("height 1 was decided");
         assert!(nodes[1].driver.certified(&decision));
-        decision.precommits.truncate(2);
+        decision.precommits.truncate(1);
         assert!(!nodes[1].driver.certified(&decision));
     }
 
