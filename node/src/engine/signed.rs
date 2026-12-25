@@ -248,11 +248,10 @@ impl NodeEngine {
         let seats = self.chain.seats.now.iter();
         let mut platforms: Vec<TeePlatform> =
             seats.map(|seat| self.declared_platform(&seat.key).unwrap_or(TeePlatform::Simulation)).collect();
-        // A public network that began without the software TEE never takes it in: it is for
-        // testnet, and no vote of the validators can bring it to mainnet.
+        // A network that began without the software TEE never takes it in: it is for testnet
+        // only, and no vote of the validators can bring it anywhere else.
         let software = TeePlatform::Simulation;
-        if self.chain.rules.subnet().is_none()
-            && !self.platform_is_permitted(software)
+        if !self.platform_is_permitted(software)
             && changes.iter().filter_map(|change| change.tee.as_ref()).any(|tee| tee.permits(software))
         {
             return Some("this network does not take the software TEE");
@@ -782,7 +781,7 @@ mod tests {
         alone.validators.as_mut().unwrap().truncate(1);
         assert_eq!(node.stops(&[&alone]), None);
 
-        // Mainnet and devnet begin with the hardware platforms only, and stay so: neither
+        // All networks but testnet begin with the hardware platforms only, and stay so: neither
         // naming the software TEE nor leaving out the list brings it in.
         node.set_permitted_platforms([IntelSgx].into());
         for platforms in [vec![IntelSgx, TeePlatform::Simulation], Vec::new()] {

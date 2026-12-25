@@ -32,7 +32,7 @@ def start(name):
     others = [f"127.0.0.1:{GOSSIP[o]}" for o in NAMES if o != name]
     with open(f"{FOLDER}/{name}.toml", "w") as f:
         f.write(f'''data_dir = "{FOLDER}/{name}"
-network = "enterprise"
+network = "testnet"
 log_level = "info"
 listen_addr = "127.0.0.1:{RPC[name]}"
 gossip_addr = "127.0.0.1:{GOSSIP[name]}"
@@ -40,12 +40,7 @@ peers = {json.dumps(others)}
 genesis_validators = {json.dumps([KEYS[n]["public_key"] + "@simulation" for n in sorted(NAMES)])}
 [[genesis_allocations]]
 address = "{KEYS["payer"]["address"]}"
-amount_nano = 9000000000
-[subnet]
-subnet_id = "trial"
-name = "Trial"
-[tee]
-permitted_platforms = ["simulation"]
+amount_nano = 9000000000000
 ''')
     log = open(f"{FOLDER}/{name}.log", "a")
     command = [os.path.join(PROGRAMS, "aevor-node"), "-c", f"{FOLDER}/{name}.toml", "validator", "--key-file", f"{FOLDER}/{name}.json"]
@@ -78,7 +73,7 @@ def stop(names, how):
     for n in names:
         RUNNING[n].wait()
 
-CHAIN = "enterprise"
+CHAIN = "testnet"
 with ThreadPoolExecutor(4) as pool:
     KEYS = dict(zip(NAMES + ["payer"], pool.map(make_key, NAMES + ["payer"])))
 # The first on the list, by key, stays: then exactly half may go on (`29` §1.8).

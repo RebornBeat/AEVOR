@@ -77,7 +77,7 @@ refuses to start if a platform has only one. If a platform's validators are away
 the network carries on. The declaration alone decides which TEE is used, never what the machine has: without one it is the
 software TEE (`simulation`), and a validator declared on hardware its machine lacks does not start.
 
-**The software TEE works on `testnet` only.** Set `network = "testnet"`. On `mainnet` and `devnet` validators must be declared on a
+**The software TEE works on `testnet` only.** Set `network = "testnet"`. On `mainnet`, on `devnet` and in a subnet validators must be declared on a
 hardware TEE; others do not start, and the validators cannot vote the software TEE in.
 
 On testnet there is nothing to configure: every node runs AEVOR's software TEE. It measures the **source code** the node
@@ -92,7 +92,7 @@ gets no connection, and clients check which code is accepted instead of believin
 ```toml
 [tee]
 accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>"]   # "<platform>:<measurement>[,<measurement>]", hex
-permitted_platforms = ["aws-nitro", "simulation"]    # leave out to allow all
+permitted_platforms = ["aws-nitro", "simulation"]    # testnet; leave out to allow all. Elsewhere "simulation" is refused
 minimum_versions = ["intel-sgx:3", "amd-sev:2"]      # optional: refuse older enclave versions
 execute_again = false                                # true: also run every lane again as an extra check
 ```
@@ -122,7 +122,8 @@ fees_enabled = false                                 # transactions cost nothing
 commit_for_heights = 5000000                         # members may commit to these rules for up to so many heights
 
 [tee]
-permitted_platforms = ["simulation"]                 # only to try it out on machines without a TEE
+permitted_platforms = ["amd-sev"]                    # TEE hardware only; the software TEE is for testnet
+accepted_code = ["amd-sev:<launch measurement>"]
 ```
 
 Everyone uses the same section, `genesis_validators` and `genesis_allocations`. The subnet gets a chain id from all of this, so a transaction for one subnet is worth nothing on
@@ -152,7 +153,7 @@ commit_for_heights = 5000000     # without this line nobody can commit to the ne
 
 [[validators]]                   # optional: all validators from then on
 key = "ed25519:<public key>"
-platform = "simulation"
+platform = "amd-sev"
 address = "<IP>:<gossip port>"
 ```
 

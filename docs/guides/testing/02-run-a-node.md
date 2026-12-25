@@ -31,7 +31,7 @@ target/debug/aevor-node -c ~/aevor-test/node.toml validator --key-file ~/aevor-t
   2>&1 | tee -a ~/aevor-test/node.log
 ```
 
-**Always `testnet`:** the software TEE works there only. `mainnet` and `devnet` need TEE hardware.
+**Always `testnet`:** the software TEE works there only. `mainnet`, `devnet` and subnets need TEE hardware.
 
 Within a few seconds you should see `AEVOR node started successfully`, then a line with your `peer_id`,
 `network=testnet` and `tee_platforms=[...]`. Stop with `Ctrl-C`.

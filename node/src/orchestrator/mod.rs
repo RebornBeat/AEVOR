@@ -815,13 +815,24 @@ mod tests {
 
     #[test]
     fn only_testnet_takes_the_software_tee() {
+        let subnet = aevor_config::deployment::SubnetDeploymentConfig {
+            subnet_id: "own".into(),
+            name: "Own".into(),
+            permissioned: true,
+            permitted_participants: Vec::new(),
+            fees_enabled: false,
+            fee_policy: None,
+            commit_for_heights: 0,
+            enforced_privacy_level: None,
+        };
         let start = |network: &str, permitted: &[&str]| {
             let mut cfg = unique_config(network, &format!("tee-rule-{network}-{}", permitted.len()));
             cfg.gossip_addr = Some("127.0.0.1:0".to_string());
+            cfg.subnet = (network == "enterprise").then(|| subnet.clone());
             cfg.tee.permitted_platforms = permitted.iter().map(ToString::to_string).collect();
             NodeOrchestrator::new(cfg).unwrap().start()
         };
-        for network in ["mainnet", "devnet"] {
+        for network in ["mainnet", "devnet", "enterprise"] {
             let error = start(network, &[]).unwrap_err().to_string();
             assert!(error.contains("registered on a hardware TEE"), "{error}");
             assert!(start(network, &["simulation"]).unwrap_err().to_string().contains("for testnet"));
