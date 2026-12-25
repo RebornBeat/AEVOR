@@ -87,6 +87,26 @@ fn home(nodes: &[Node]) -> usize {
     nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&funded().1)).expect("its home is running")
 }
 
+/// Tick every node until all of them see so much money in the account.
+fn run_until_paid(nodes: &mut [Node], to: u8, amount: u128) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let there = |n: &Node| read_lock(&n.engine).balance_of(Address::from_bytes([to; 32])).0 >= amount;
+    while !nodes.iter().all(there) {
+        for node in nodes.iter_mut() {
+            let before = node.driver.newest_final.as_ref().map(|taken| taken.id);
+            node.driver.tick(&node.engine).unwrap();
+            // What has just become final can be proven to clients at once, however late the
+            // confirmations came.
+            let newest = node.driver.newest_final.as_ref();
+            if let Some(taken) = newest.filter(|taken| Some(taken.id) != before) {
+                assert!(read_lock(&node.engine).signed_height() > Some(taken.checkpoint.height));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(Instant::now() < deadline, "the payment does not arrive");
+    }
+}
+
 /// Tick every node until all of them reach `height` and can prove the state before it.
 fn run(nodes: &mut [Node], height: u64) {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -464,7 +484,8 @@ fn what_the_validators_signed_is_proven_as_it_was() {
     for n in 1..=6u64 {
         let tx = transfer(9, 10, n);
         assert_eq!(nodes.iter().filter(|node| write_lock(&node.engine).submit(tx.clone())).count(), 1);
-        run(&mut nodes, n + 1);
+        // Until every node has the payment, whatever height that is.
+        run_until_paid(&mut nodes, 9, 10 * u128::from(n));
         for node in &nodes {
             let e = read_lock(&node.engine);
             let answer = e.proven(&target).unwrap().unwrap();
@@ -697,7 +718,7 @@ fn the_producer_is_credited_the_fees_of_its_own_lane() {
         .position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender))
         .unwrap_or(0);
     assert!(write_lock(&nodes[at].engine).submit(transfer(9, 4, 1)));
-    run(&mut nodes, 3);
+    run_until_quiet(&mut nodes);
     let e = read_lock(&nodes[0].engine);
     let fee = 1_000_000_000 - 4 - e.balance_of(sender).as_nano();
     drop(e);
@@ -1214,14 +1235,17 @@ fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
     }
     assert!(net.done(far) <= start, "alone it makes nothing final");
     net.split(&[0; 4]);
-    let mut steps = 0;
-    while net.nodes[far].0.open.len() > 60 {
+    // Its look through the long stretch has just passed the place that matters. Going through
+    // all of it once more would take two steps for each open checkpoint.
+    net.nodes[far].0.ticks = 24;
+    let (long, mut steps) = (net.nodes[far].0.open.len(), 0);
+    while net.nodes[far].0.open.len() >= long {
         for (driver, engine) in &mut net.nodes {
             driver.tick(engine).unwrap();
         }
         std::thread::sleep(Duration::from_millis(5));
         steps += 1;
-        assert!(steps < 200, "{}", net.nodes[far].0.describe(&net.nodes[far].1));
+        assert!(steps < 60, "{}", net.nodes[far].0.describe(&net.nodes[far].1));
     }
     assert!(net.pay(52, 3, 1));
     net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, 52) == 3));

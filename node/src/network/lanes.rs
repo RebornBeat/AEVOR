@@ -1271,7 +1271,14 @@ impl<T: MessageTransport> LaneDriver<T> {
             let signatures = decision.confirmations.iter().map(|c| (c.voter, c.signature.clone())).collect();
             decisions.push((bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?, signatures));
         }
-        write_lock(engine).close_oldest(&decisions)?;
+        // The one after them is what makes them final, and what clients check the state by.
+        let next = self.open.get(n).and_then(|taken| Some((taken.checkpoint.height, self.decision(&taken.checkpoint)?)));
+        let mut e = write_lock(engine);
+        if let Some((height, decision)) = next {
+            e.confirmed_by(height, decision.confirmations.into_iter().map(|c| (c.voter, c.signature)).collect());
+        }
+        e.close_oldest(&decisions)?;
+        drop(e);
         self.newest_final = self.open.drain(..n).next_back();
         self.forget(engine);
         Ok(())

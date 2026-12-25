@@ -716,6 +716,17 @@ impl NodeEngine {
         self.write_oldest(decisions.len(), &more)
     }
 
+    /// Clients can rely on the state below the checkpoint of `height` from now on: with these
+    /// signatures enough have confirmed it. They often arrive after it was taken. The caller has
+    /// checked them against the list that counted for it.
+    pub fn confirmed_by(&mut self, height: u64, signatures: Vec<([u8; 32], Vec<u8>)>) {
+        let states = self.open.iter_mut().map(|open| &mut open.before).chain([&mut self.signed]).flatten();
+        if let Some(state) = states.into_iter().find(|state| state.root.height == height && state.root.round == 1) {
+            state.root.signatures = signatures;
+            state.holds = true;
+        }
+    }
+
     /// Undo the newest checkpoint that is not final. Lanes on top of it must have been taken
     /// back. `false` if there is none.
     pub fn undo_checkpoint(&mut self) -> bool {
