@@ -291,6 +291,9 @@ pub enum StateItem {
     Blocks,
     /// The code the network accepts; the value is an [`AcceptedCode`].
     Accepted,
+    /// All versions of the network's rules; the value is a [`crate::rules::RuleBook`], or
+    /// nothing where they never changed.
+    Rules,
 }
 
 impl StateItem {
@@ -303,6 +306,7 @@ impl StateItem {
             Self::Validators => (StateArea::Accounts, setting_state_key(SEATS)),
             Self::Blocks => (StateArea::Accounts, setting_state_key(BLOCKS)),
             Self::Accepted => (StateArea::Accounts, setting_state_key(ACCEPTED)),
+            Self::Rules => (StateArea::Accounts, setting_state_key(crate::rules::RULES)),
         }
     }
 }
@@ -452,6 +456,21 @@ pub enum Reader {
 }
 
 impl Reader {
+    /// The network's rules in all their versions, and what is under way.
+    ///
+    /// # Errors
+    /// As [`Self::object`].
+    pub fn rules(&mut self, node: &impl NodeConnection) -> ClientResult<crate::rules::RuleBook> {
+        match self {
+            Self::Checked(trust) => trust.rules(node),
+            Self::Fast => {
+                let answer = node.proven(&StateItem::Rules)?.filter(|answer| answer.proof.is_inclusion);
+                let book = answer.map(|answer| bincode::deserialize(&answer.proof.value.0));
+                book.transpose().map(Option::unwrap_or_default).map_err(|_| refused("the rules cannot be read"))
+            }
+        }
+    }
+
     /// The object `id`; `None` if there is none.
     ///
     /// # Errors
@@ -649,6 +668,17 @@ impl Trust {
             .ok_or_else(|| refused("the state does not say which code the network accepts"))?;
         self.accepted = Some(accepted.clone());
         Ok(accepted)
+    }
+
+    /// The network's rules in all their versions.
+    ///
+    /// # Errors
+    /// As [`Self::ask`].
+    pub fn rules(&mut self, node: &impl NodeConnection) -> ClientResult<crate::rules::RuleBook> {
+        match self.ask(node, &StateItem::Rules)?.value {
+            None => Ok(crate::rules::RuleBook::default()),
+            Some(bytes) => bincode::deserialize(&bytes).map_err(|_| refused("the rules in the state cannot be read")),
+        }
     }
 
     /// Ask `node` for `item` and check the answer, following changes of the

@@ -1501,39 +1501,86 @@ mod tests {
         assert_eq!(digests.len(), 1);
     }
 
-    #[test]
-    fn a_scheduled_change_adds_and_then_removes_a_validator() {
-        let net = LocalNetwork::new();
-        let changes = [(4u64, set(5)), (9u64, set(4))];
-        let mut nodes: Vec<Node> = (0..5)
-            .map(|i| Node {
-                driver: driver(&net, i),
-                engine: {
-                    let engine = seated(&format!("change-{i}"), 4);
-                    for (height, keys) in &changes {
-                        write_lock(&engine).plan_seats(*height, keys.clone()).unwrap();
-                    }
-                    engine
-                },
-            })
-            .collect();
-        assert!(write_lock(&nodes[0].engine).submit(transfer(8, 9, 1)));
-        // A validator that has been removed follows by asking the others, so
-        // everyone keeps ticking.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while nodes.iter().any(|n| read_lock(&n.engine).height() < 13) {
-            for node in &mut nodes {
+    /// Say something about the rules, at whichever node takes the sender's transactions.
+    fn govern(nodes: &[Node], who: &Ed25519KeyPair, nonce: u64, action: &aevor_client::rules::Action) {
+        use aevor_crypto::agility::Signer;
+        let nonce = Nonce(nonce);
+        let mut tx = aevor_core::transaction::Transaction::new_simple(who.public_key_multi(), nonce, &[], &[], action.to_payload());
+        tx.tx_type = aevor_core::transaction::TransactionType::Governance;
+        let tx = aevor_crypto::agility::sign_transaction(tx, who);
+        assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(tx.clone())), "nobody took it");
+    }
+
+    /// Validators 0, 1 and 2 of four decide `change`; the first proposes it.
+    fn decide(nodes: &[Node], nonce: u64, by: [u8; 3], change: &aevor_client::rules::Change) {
+        use aevor_client::rules::Action;
+        govern(nodes, &keys(by[0]), nonce, &Action::Propose(Box::new(change.clone())));
+        for who in &by[1..] {
+            govern(nodes, &keys(*who), nonce, &Action::Propose(Box::new(change.clone())));
+        }
+    }
+
+    fn no_change(from_height: u64) -> aevor_client::rules::Change {
+        let earlier = aevor_client::rules::Earlier::Keep;
+        aevor_client::rules::Change { from_height, subnet: None, tee: None, validators: None, earlier }
+    }
+
+    fn tick_until(nodes: &mut [Node], height: u64) {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while nodes.iter().any(|n| read_lock(&n.engine).height() < height) {
+            for node in nodes.iter_mut() {
                 node.driver.tick(&node.engine).unwrap();
             }
             std::thread::sleep(Duration::from_millis(2));
             assert!(Instant::now() < deadline, "stopped at {:?}", nodes.iter().map(|n| n.driver.journal.height).collect::<Vec<_>>());
         }
-        let digests: BTreeSet<Hash> = nodes.iter().map(|n| read_lock(&n.engine).ledger_digest()).collect();
-        assert_eq!(digests.len(), 1);
-        let producers = |height| nodes[0].driver.stored(height).map_or(0, |d| d.lanes.len());
-        assert_eq!(producers(2), 4);
-        assert!((5..9).any(|h| producers(h) == 5), "the new validator contributed lanes");
-        assert_eq!(producers(11), 4);
+    }
+
+    /// The validators themselves add one and remove it again, on the chain. A node that
+    /// comes long after and has been told nothing arrives at the same state.
+    #[test]
+    fn validators_decide_who_votes_and_newcomers_learn_it_from_the_chain() {
+        let listed = |n: u8| -> Vec<aevor_client::rules::ListedValidator> {
+            let validator = |key| aevor_client::rules::ListedValidator {
+                key,
+                platform: aevor_core::tee::TeePlatform::Simulation,
+                endpoint: String::new(),
+            };
+            set(n).into_iter().map(validator).collect()
+        };
+        let (net, mut nodes) = network("decide", 4, 4);
+        nodes.push(Node { driver: driver(&net, 4), engine: seated("decide-4", 4) });
+        for node in &nodes {
+            write_lock(&node.engine).set_epoch(2);
+        }
+        assert!(write_lock(&nodes[0].engine).submit(transfer(8, 9, 1)));
+        tick_until(&mut nodes, 2);
+        decide(&nodes, 1, [0, 1, 2], &aevor_client::rules::Change { validators: Some(listed(5)), ..no_change(14) });
+        tick_until(&mut nodes, 7);
+        decide(&nodes, 2, [1, 2, 3], &aevor_client::rules::Change { validators: Some(listed(4)), ..no_change(20) });
+        tick_until(&mut nodes, 24);
+
+        let late = seated("decide-late", 4);
+        write_lock(&late).set_epoch(2);
+        nodes.push(Node { driver: driver(&net, 9), engine: late });
+        tick_until(&mut nodes, 26);
+        let states: BTreeMap<u64, BTreeSet<Hash256>> = nodes.iter().fold(BTreeMap::new(), |mut all, n| {
+            let e = read_lock(&n.engine);
+            all.entry(e.height()).or_insert_with(BTreeSet::new).insert(e.state_root().0);
+            all
+        });
+        assert!(states.values().all(|roots| roots.len() == 1), "{states:?}");
+        let last = read_lock(&nodes[5].engine);
+        assert_eq!((last.rules().number(), last.seats().now.len()), (3, 4));
+        assert_eq!(last.rules().at(13).unwrap().0, 1);
+        assert_eq!(last.rules().at(14).unwrap().0, 2);
+        drop(last);
+        // A round has the number of the state it starts from, one below its block.
+        let lanes = |block: u64| nodes[0].driver.stored(block - 1).map_or(0, |d| d.lanes.len());
+        let made: Vec<usize> = (1..25).map(lanes).collect();
+        let (first, second, third) = (&made[..13], &made[13..19], &made[19..]);
+        assert!(first.iter().all(|n| *n <= 4) && third.iter().all(|n| *n <= 4), "{made:?}");
+        assert!(second.contains(&5), "the new validator made lanes from block 14 to 19: {made:?}");
     }
 
     #[test]
@@ -1851,41 +1898,117 @@ mod tests {
         }
     }
 
-    /// The state says which TEE code counts, and a planned change begins on every node
-    /// with the same height.
+    /// The state says which TEE code counts, and a change the validators decide begins on
+    /// every node with the same height.
     #[test]
     fn accepted_code_changes_for_everyone_at_one_height() {
+        use aevor_client::rules::{Action, Change};
+        use aevor_client::trust::AcceptedCode;
         use aevor_core::tee::TeePlatform;
         use aevor_tee::registry::CodeIdentity;
         let (_net, mut nodes) = network("accepted", 4, 4);
-        let other = CodeIdentity::new(TeePlatform::AwsNitro, vec![vec![5; 48]; 4]);
         for node in &nodes {
-            let mut e = write_lock(&node.engine);
-            let mut accepted = aevor_client::trust::AcceptedCode::default();
-            accepted.code.allow(other.clone());
-            e.plan_accepted(4, accepted);
-            // From height 8 on nobody's code counts, so there is no lane any more.
-            let mut nothing = aevor_client::trust::AcceptedCode::default();
-            nothing.code.allow(CodeIdentity::new(TeePlatform::Simulation, vec![vec![1; 32]]));
-            e.plan_accepted(8, nothing);
+            write_lock(&node.engine).set_epoch(2);
         }
+        let with = |identity: CodeIdentity, platforms: Vec<TeePlatform>, from_height| {
+            let mut accepted = AcceptedCode { platforms, ..AcceptedCode::default() };
+            accepted.code.allow(identity);
+            Change { tee: Some(accepted), ..no_change(from_height) }
+        };
+        let nitro = || CodeIdentity::new(TeePlatform::AwsNitro, vec![vec![5; 48]; 4]);
         let says = |node: &Node| {
             let mut e = write_lock(&node.engine);
             let mut trust = aevor_client::trust::Trust::from_genesis(e.first_validators().to_vec());
-            trust.accepted(&crate::engine::EngineConnection::new(&mut e)).unwrap()
+            let connection = crate::engine::EngineConnection::new(&mut e);
+            (trust.accepted(&connection).unwrap(), trust.rules(&connection).unwrap().number())
         };
-        run(&mut nodes, 3);
-        assert!(nodes.iter().all(|node| !says(node).code.lists(TeePlatform::AwsNitro)));
-        run(&mut nodes, 5);
+        run(&mut nodes, 2);
+        // One that leaves all validators without a platform they may use is not taken.
+        let harmful = with(nitro(), vec![TeePlatform::AwsNitro], 12);
+        govern(&nodes, &keys(3), 1, &Action::Propose(Box::new(harmful)));
+        decide(&nodes, 1, [0, 1, 2], &with(nitro(), Vec::new(), 12));
+        run(&mut nodes, 9);
+        assert!(nodes.iter().all(|node| read_lock(&node.engine).rules().proposals.is_empty()));
+        // From height 18 on another release counts, so this one makes no lanes any more.
+        let next_release = CodeIdentity::new(TeePlatform::Simulation, vec![vec![1; 32]]);
+        decide(&nodes, 2, [0, 1, 2], &with(next_release, Vec::new(), 18));
+        assert!(nodes.iter().all(|node| !says(node).0.code.lists(TeePlatform::AwsNitro)));
+        run(&mut nodes, 14);
         for node in &nodes {
-            assert!(says(node).code.lists(TeePlatform::AwsNitro) && read_lock(&node.engine).accepts_this_release());
+            let (accepted, version) = says(node);
+            assert!(accepted.code.lists(TeePlatform::AwsNitro) && version == 2);
+            assert!(read_lock(&node.engine).accepts_this_release());
         }
-        run(&mut nodes, 7);
+        run(&mut nodes, 17);
         assert!(nodes.iter().all(|node| !read_lock(&node.engine).accepts_this_release()));
-        let first = read_lock(&nodes[0].engine);
-        for node in &nodes[1..] {
-            let e = read_lock(&node.engine);
-            assert!(e.height() != first.height() || e.state_root() == first.state_root());
+    }
+
+    /// A free subnet begins to charge. What the members had agreed to holds or ends, as the
+    /// change says; nobody pays without having agreed; who left keeps what is theirs.
+    #[test]
+    fn a_subnet_changes_its_rules_and_treats_earlier_commitments_as_decided() {
+        use aevor_client::rules::{Action, Change, Earlier, SubnetRules};
+        use aevor_config::economics::FeeConfig;
+        use aevor_core::primitives::{GasAmount, GasPrice};
+        use aevor_core::transaction::TransactionType;
+        use aevor_crypto::agility::Signer;
+        let member = |n: u8| Ed25519KeyPair::from_seed([n; 32]);
+        let account = |n: u8| aevor_crypto::agility::derive_address(&member(n).public_key_multi());
+        let rules = |price: u64, members: &[u8]| {
+            let fee = match price {
+                0 => FeeConfig::feeless(),
+                _ => FeeConfig { base_fee_nano: price, min_gas_price_nano: price, fee_adjustment_bps: 0, ..FeeConfig::default() },
+            };
+            let mut members: Vec<Address> = members.iter().map(|n| account(*n)).collect();
+            members.sort_unstable();
+            SubnetRules { fee, permissioned: true, members, commit_for: 1_000 }
+        };
+        let pay = |from: u8, nonce: u64, highest: u64| {
+            let mut tx = aevor_core::transaction::Transaction::new_simple(member(from).public_key_multi(), Nonce(nonce), &[], &[], vec![99; 32]);
+            (tx.tx_type, tx.value) = (TransactionType::Transfer, Amount::from_nano(1));
+            (tx.gas_limit, tx.max_gas_price) = (GasAmount(10_000), GasPrice(highest));
+            aevor_crypto::agility::sign_transaction(tx, &member(from))
+        };
+        for (tag, earlier) in [("keep", Earlier::Keep), ("end", Earlier::End)] {
+            let (_net, mut nodes) = network(&format!("rules-{tag}"), 1, 1);
+            {
+                let mut e = write_lock(&nodes[0].engine);
+                (50..53).for_each(|n| assert!(e.fund(account(n), Amount::from_nano(1_000_000))));
+                assert!(e.begin_subnet(("s".into(), "S".into()), rules(0, &[50, 51, 52])));
+                e.set_epoch(2);
+            }
+            run(&mut nodes, 1);
+            govern(&nodes, &member(50), 1, &Action::Commit { version: 1, until: 900 });
+            let change = Change { subnet: Some(rules(3, &[50, 51])), earlier, ..no_change(8) };
+            govern(&nodes, &keys(0), 1, &Action::Propose(Box::new(change)));
+            run(&mut nodes, 7);
+            // Signed while nothing cost anything, and too late to run then.
+            let unaware = pay(51, 1, 0);
+            assert_eq!(read_lock(&nodes[0].engine).rules().number(), 2);
+            {
+                let mut e = write_lock(&nodes[0].engine);
+                assert!(!e.submit(unaware), "it never agreed to pay");
+                assert!(e.submit(pay(51, 2, 5)));
+                // 50 had committed to the free version.
+                assert_eq!(e.submit(pay(50, 2, 0)), earlier == Earlier::Keep);
+                assert_eq!(e.submit(pay(50, 3, 5)), true);
+                // 52 is no longer a member. It can take its money out, and nothing else.
+                assert!(e.submit(pay(52, 1, 5)));
+                let mut call = pay(52, 2, 5).transaction;
+                (call.tx_type, call.value) = (TransactionType::Call, Amount::ZERO);
+                assert!(!e.submit(aevor_crypto::agility::sign_transaction(call, &member(52))));
+            }
+            let height = read_lock(&nodes[0].engine).height();
+            run(&mut nodes, height + 3);
+            let e = read_lock(&nodes[0].engine);
+            let paid = |n: u8| 1_000_000 - e.balance_of(account(n)).0;
+            let (fee_of_51, fee_of_50) = (paid(51) - 1, paid(50) - if earlier == Earlier::Keep { 2 } else { 1 });
+            assert!(fee_of_51 > 0 && fee_of_51 % 3 == 0, "{fee_of_51}");
+            assert_eq!(fee_of_50 == 0, earlier == Earlier::Keep, "{tag}: {fee_of_50}");
+            assert!(paid(52) > 1);
+            // All that was paid is in the validator's account; nothing came or went.
+            let fees = fee_of_50 + fee_of_51 + paid(52) - 1;
+            assert_eq!(e.balance_of(e.attestation_address()).0, fees);
         }
     }
 

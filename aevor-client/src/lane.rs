@@ -94,7 +94,7 @@ pub fn signed_message(mut body: Vec<u8>, evidence: Option<&aevor_tee::evidence::
 
 /// Version of the protocol rules. Every lane signs it, so nodes of different
 /// versions refuse each other's. Raise it whenever economics or execution change.
-pub const PROTOCOL_RULES_VERSION: u32 = 20; // 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
+pub const PROTOCOL_RULES_VERSION: u32 = 21; // 21: the rules of a network stand in the state in versions, changed by its validators. 20: the state names the accepted TEE code, the flow is hashed once, PCR8. 19: validators join by transaction, the state names them and the blocks, blocks cover notes and events. 18: objects have a maker, a kind and a lock, are created, handed over and deleted; the state root covers them whole
 
 /// What a lane's validator signs: the change from one state to the next, and
 /// commitments to everything in it, with the evidence of its TEE.

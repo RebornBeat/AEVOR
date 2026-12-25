@@ -23,7 +23,7 @@
 //!
 //! ## Platform Architecture
 //!
-//! Each supported platform has a dedicated module implementing the `TeeBackend` trait,
+//! Each supported platform has a dedicated module for its evidence,
 //! which normalizes platform-specific APIs into a unified interface. The `coordinator`
 //! module orchestrates cross-platform operation and attestation verification.
 //!
@@ -41,9 +41,6 @@
 // ============================================================
 // MODULE DECLARATIONS
 // ============================================================
-
-/// Platform abstraction: the `TeeBackend` trait and platform selection logic.
-pub mod platform;
 
 /// Intel SGX integration: enclave management, sealing, local/remote attestation.
 pub mod sgx;
@@ -99,10 +96,6 @@ pub mod runtime;
 /// use aevor_tee::prelude::*;
 /// ```
 pub mod prelude {
-    pub use crate::platform::{
-        TeeBackend, TeePlatform, PlatformCapabilities, PlatformDetection,
-        TeeVersion, SupportedPlatforms,
-    };
     pub use crate::attestation::{
         AttestationReport, AttestationVerifier, CrossPlatformAttestation,
         AttestationEvidence, SecurityClaims,

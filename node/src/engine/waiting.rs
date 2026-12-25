@@ -131,6 +131,16 @@ impl WaitingList {
         self.senders.entry(sender).or_default().insert(nonce, Waiting { tx, price, arrived: self.arrivals, cost });
     }
 
+    /// Take out every transaction `why` gives a reason against.
+    pub fn drop_where(&mut self, why: impl Fn(&SignedTransaction) -> Option<&'static str>) -> Vec<(Hash256, &'static str)> {
+        let all = self.senders.iter().flat_map(|(sender, own)| own.iter().map(move |(nonce, w)| (*sender, *nonce, w)));
+        let gone: Vec<_> = all.filter_map(|(sender, nonce, w)| Some((sender, nonce, w.tx.transaction.hash, why(&w.tx)?))).collect();
+        for (sender, nonce, ..) in &gone {
+            self.remove(sender, *nonce);
+        }
+        gone.into_iter().map(|(_, _, hash, reason)| (hash, reason)).collect()
+    }
+
     fn remove(&mut self, sender: &Address, nonce: u64) -> Option<SignedTransaction> {
         let own = self.senders.get_mut(sender)?;
         let taken = own.remove(&nonce)?;
@@ -225,6 +235,18 @@ mod tests {
         list.put(tx(4, 1), 1, 1);
         assert_eq!(list.len(), 151);
         assert!(list.contains(&tx(4, 1).sender(), 1, &tx(4, 1).hash()));
+    }
+
+    #[test]
+    fn what_new_rules_forbid_is_taken_out_with_its_reason() {
+        let mut list = WaitingList::new(10);
+        for (who, nonce) in [(1, 1), (1, 2), (2, 1)] {
+            list.put(tx(who, nonce), 1, 1);
+        }
+        let out = tx(1, 1).sender();
+        let gone = list.drop_where(|t| (t.sender() == out).then_some("no member"));
+        assert_eq!((gone.len(), gone[0].1, list.len()), (2, "no member", 1));
+        assert!(list.contains(&tx(2, 1).sender(), 1, &tx(2, 1).hash()));
     }
 
     #[test]

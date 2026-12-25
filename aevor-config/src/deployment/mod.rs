@@ -100,9 +100,14 @@ pub struct SubnetDeploymentConfig {
     /// Whether transactions cost fees on this subnet.
     #[serde(default)]
     pub fees_enabled: bool,
-    /// Custom fee policy for this subnet.
+    /// With fees: `flat:<nano per gas>` for a fixed price. Without, the price follows
+    /// demand as on mainnet.
     #[serde(default)]
     pub fee_policy: Option<String>,
+    /// For how many heights an account may commit to these rules, and so keep its fees and
+    /// membership when they change. 0: not at all.
+    #[serde(default)]
+    pub commit_for_heights: u64,
     /// Privacy level enforced on this subnet.
     #[serde(default)]
     pub enforced_privacy_level: Option<String>,

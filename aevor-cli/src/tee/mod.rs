@@ -12,6 +12,19 @@ pub struct AttestArgs { #[arg(long)] pub platform: Option<String> }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TeeStatusDisplay { pub platform: String, pub available: bool, pub is_production: bool }
 
+/// The TEEs of this machine, and what its processor does in hardware.
+#[derive(Clone, Debug, Serialize)]
+struct TeeHardwareReport {
+    /// The TEE a node here would use.
+    uses: String,
+    platforms: Vec<String>,
+    aes_in_hardware: bool,
+    sha256_in_hardware: bool,
+    /// What this release reports with the software TEE; a network lists it as
+    /// `simulation:<this>`.
+    release_measurement: String,
+}
+
 #[derive(Debug, Args)]
 pub struct RegisterArgs {
     /// Service type: compute, storage, edge-delivery, analytics,
@@ -146,12 +159,15 @@ impl TeeCommand {
                 Ok(())
             }
             Self::Detect(_) | Self::Status => {
-                // The hardware of the machine running this command.
-                let platform = aevor_tee::evidence::detect_platform();
-                output.print(&TeeStatusDisplay {
-                    platform: platform.map_or_else(|| "none (simulation)".to_string(), |p| format!("{p:?}")),
-                    available: platform.is_some(),
-                    is_production: platform.is_some(),
+                // What the machine running this command says about itself.
+                let platforms = aevor_tee::evidence::detect_platforms();
+                let crypto = aevor_tee::evidence::detect_crypto_hardware();
+                output.print(&TeeHardwareReport {
+                    uses: platforms.first().map_or("none (the software TEE)", |p| p.name()).to_string(),
+                    platforms: platforms.iter().map(|p| p.name().to_string()).collect(),
+                    aes_in_hardware: crypto.aes,
+                    sha256_in_hardware: crypto.sha256,
+                    release_measurement: hex::encode(aevor_client::lane::software_measurement()),
                 });
                 Ok(())
             }

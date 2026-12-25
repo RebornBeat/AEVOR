@@ -25,7 +25,9 @@ pub struct FaucetConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DistributionRequest {
     pub recipient: Address,
-    pub pow_solution: crate::pow::PowSolution,
+    /// The challenge it solved, and the solution.
+    pub challenge: Hash256,
+    pub pow_nonce: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

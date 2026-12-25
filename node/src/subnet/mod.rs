@@ -218,8 +218,7 @@ impl SubnetPolicy {
     ///
     /// # Errors
     /// `enforced_privacy_level` is not a known level name (`public` / `protected` /
-    /// `private`), a participant is not an address, or `fee_policy` asks for fees of
-    /// its own, which a subnet cannot have yet.
+    /// `private`), a participant is not an address, or `fee_policy` is not understood.
     pub fn from_deployment_config(cfg: &SubnetDeploymentConfig) -> Result<Self, String> {
         let min_privacy_level = match cfg.enforced_privacy_level.as_deref() {
             None | Some("public" | "Public") => PrivacyLevel::Public,
@@ -227,19 +226,10 @@ impl SubnetPolicy {
             Some("private" | "Private") => PrivacyLevel::Private,
             Some(other) => return Err(format!("unknown enforced privacy level: {other}")),
         };
-        if let Some(policy) = &cfg.fee_policy {
-            return Err(format!("a subnet has the common fees or none; '{policy}' is not supported"));
-        }
-        let fee = if cfg.fees_enabled {
-            FeeConfig::default()
-        } else {
-            FeeConfig::feeless()
-        };
-        let permitted = cfg
-            .permitted_participants
-            .iter()
-            .map(|s| parse_hex_address(s).ok_or_else(|| format!("not an address among the permitted participants: '{s}'")))
-            .collect::<Result<_, _>>()?;
+        // Fees and members are read in one place, for files of nodes and for changes.
+        let public = SubnetDeploymentConfig { enforced_privacy_level: None, ..cfg.clone() };
+        let rules = aevor_client::rules::SubnetRules::from_config(&public)?;
+        let (fee, permitted) = (rules.fee, rules.members);
         Ok(Self {
             fee,
             min_privacy_level,
@@ -247,20 +237,6 @@ impl SubnetPolicy {
             permitted,
         })
     }
-}
-
-/// Parse a 32-byte address from a hex string (with or without a `0x` prefix).
-/// Returns `None` if the string is not exactly 64 hex characters.
-fn parse_hex_address(s: &str) -> Option<Address> {
-    let s = s.strip_prefix("0x").unwrap_or(s);
-    if s.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(Address(out))
 }
 
 #[cfg(test)]
@@ -356,6 +332,7 @@ mod tests {
             permitted_participants: vec![format!("0x{}", "11".repeat(32))],
             fees_enabled: false,
             fee_policy: None,
+            commit_for_heights: 0,
             enforced_privacy_level: Some("private".into()),
         };
         let policy = SubnetPolicy::from_deployment_config(&cfg).unwrap();
@@ -375,6 +352,7 @@ mod tests {
             permitted_participants: vec![],
             fees_enabled: true,
             fee_policy: None,
+            commit_for_heights: 0,
             enforced_privacy_level: None,
         };
         let policy = SubnetPolicy::from_deployment_config(&cfg).unwrap();
@@ -391,6 +369,7 @@ mod tests {
             permitted_participants: vec![],
             fees_enabled: true,
             fee_policy: None,
+            commit_for_heights: 0,
             enforced_privacy_level: Some("ultra".into()),
         };
         assert!(SubnetPolicy::from_deployment_config(&cfg).is_err());

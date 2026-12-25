@@ -1,130 +1,7 @@
 //! Node configuration.
 use serde::{Deserialize, Serialize};
 
-/// The validator set that applies from a height on, for networks whose validators
-/// need no stake (`enterprise`). Every node must be given the same changes before
-/// that height is reached. Elsewhere validators join and leave on the chain.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ValidatorChange {
-    /// The first height the set applies to.
-    pub from_height: u64,
-    /// The whole set from then on, `ed25519:<public key>`.
-    pub validators: Vec<String>,
-}
-
-/// Which TEE evidence this network accepts, `[tee]` in the config file. It counts when
-/// the network begins: from then on the state holds it, and [`TeeChange`] changes it.
-/// Nodes that begin with other values are of another network. The defaults accept the
-/// software TEE of the same release and no hardware.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct TeePolicy {
-    /// Accepted enclave builds, `"<platform>:<measurement hex>[,<hex>]"`. For
-    /// `aws-nitro`: PCR0, PCR1, PCR2 and, to demand that the image was signed with a
-    /// certain certificate, PCR8.
-    pub accepted_code: Vec<String>,
-    /// Lowest accepted enclave security version, `"intel-sgx:<number>"` or
-    /// `"amd-sev:<number>"`. Other platforms report none: remove an outdated
-    /// build from `accepted_code` instead.
-    pub minimum_versions: Vec<String>,
-    /// Platforms allowed to produce lanes; empty allows every one.
-    pub permitted_platforms: Vec<String>,
-    /// SHA-256 of the Intel SGX root certificate, hex.
-    pub sgx_root_fingerprint: Option<String>,
-    /// AMD's signing certificates (ASK), DER in hex, one per processor line.
-    pub amd_certificates: Vec<String>,
-    /// RISC-V Keystone device public keys, hex, one per machine.
-    pub keystone_device_keys: Vec<String>,
-    /// ARM initial attestation keys (SEC1 P-256), hex, one per machine.
-    pub trustzone_keys: Vec<String>,
-    /// Execute every validator's lanes again as an extra check. This node's own
-    /// choice.
-    pub execute_again: bool,
-}
-
-/// Other TEE settings from a height on, `[[tee_changes]]` with the new settings under
-/// `[tee_changes.tee]`. Every node must be given the same before that height. Builds of
-/// the software TEE stay accepted unless new ones are listed.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct TeeChange {
-    /// The first height they apply to.
-    pub from_height: u64,
-    /// All settings from then on, not only what is new.
-    pub tee: TeePolicy,
-}
-
-impl TeePolicy {
-    /// Leave out the software TEE, on a network that requires production
-    /// attestation. An operator may list it for their own network, but not
-    /// for mainnet.
-    ///
-    /// # Errors
-    /// `simulation` is listed for mainnet.
-    pub fn require_hardware(&mut self, network: &str) -> crate::NodeResult<()> {
-        if self.permitted_platforms.is_empty() {
-            self.permitted_platforms =
-                ["intel-sgx", "amd-sev", "arm-trustzone", "risc-v-keystone", "aws-nitro"].map(String::from).to_vec();
-        } else if network == "mainnet" && self.permitted_platforms.iter().any(|p| p == "simulation") {
-            return Err(crate::NodeError::InvalidConfiguration {
-                node_type: "[tee]".to_string(),
-                reason: "mainnet does not accept the software TEE".to_string(),
-            });
-        }
-        Ok(())
-    }
-
-    /// The settings as the state holds them.
-    ///
-    /// # Errors
-    /// An unknown platform or a value that is not valid hex.
-    pub fn accepted(&self) -> crate::NodeResult<aevor_client::trust::AcceptedCode> {
-        let invalid = |what: &str| crate::NodeError::InvalidConfiguration {
-            node_type: "[tee]".to_string(),
-            reason: what.to_string(),
-        };
-        let platform = |name: &str| {
-            crate::engine::NodeEngine::platform_by_name(name).ok_or_else(|| invalid(&format!("unknown platform '{name}'")))
-        };
-        let bytes = |v: &str| hex::decode(v.trim()).map_err(|_| invalid(&format!("'{v}' is not hex")));
-        let key = |v: &String| -> crate::NodeResult<[u8; 32]> {
-            bytes(v)?.try_into().map_err(|_| invalid(&format!("'{v}' is not 32 bytes")))
-        };
-        let mut code = aevor_tee::registry::CodeRegistry::new();
-        for entry in &self.accepted_code {
-            let (name, listed) = entry
-                .split_once(':')
-                .ok_or_else(|| invalid(&format!("'{entry}' must be '<platform>:<measurement hex>'")))?;
-            let measurements = listed.split(',').map(bytes).collect::<crate::NodeResult<Vec<_>>>()?;
-            if measurements.iter().any(Vec::is_empty) {
-                return Err(invalid(&format!("'{entry}' has an empty measurement")));
-            }
-            code.allow(aevor_tee::registry::CodeIdentity::new(platform(name)?, measurements));
-        }
-        for entry in &self.minimum_versions {
-            let bad = || invalid(&format!("'{entry}' must be 'intel-sgx:<number>' or 'amd-sev:<number>'"));
-            let (name, version) = entry.split_once(':').ok_or_else(bad)?;
-            let version = version.trim().parse().map_err(|_| bad())?;
-            match platform(name)? {
-                p @ (aevor_core::tee::TeePlatform::IntelSgx | aevor_core::tee::TeePlatform::AmdSev) => {
-                    code.require_version(p, version);
-                }
-                _ => return Err(bad()),
-            }
-        }
-        let mut platforms = self.permitted_platforms.iter().map(|p| platform(p)).collect::<crate::NodeResult<Vec<_>>>()?;
-        platforms.sort_unstable_by_key(aevor_core::tee::TeePlatform::name);
-        platforms.dedup();
-        let roots = aevor_tee::evidence::TeeTrustRoots {
-            sgx_root_fingerprint: self.sgx_root_fingerprint.as_ref().map(key).transpose()?,
-            amd_issuers_der: self.amd_certificates.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
-            keystone_device_keys: self.keystone_device_keys.iter().map(key).collect::<crate::NodeResult<_>>()?,
-            trustzone_iaks: self.trustzone_keys.iter().map(|v| bytes(v)).collect::<crate::NodeResult<_>>()?,
-        };
-        Ok(aevor_client::trust::AcceptedCode { code, roots, platforms })
-    }
-}
+pub use aevor_client::rules::TeePolicy;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,12 +56,6 @@ pub struct NodeConfig {
     /// `--network <chain id>`, which `aevor status node` shows.
     #[serde(default)]
     pub subnet: Option<aevor_config::deployment::SubnetDeploymentConfig>,
-    /// See [`TeeChange`]; `[[tee_changes]]`.
-    #[serde(default)]
-    pub tee_changes: Vec<TeeChange>,
-    /// See [`ValidatorChange`]; `[[validator_changes]]`.
-    #[serde(default)]
-    pub validator_changes: Vec<ValidatorChange>,
     /// Keys of full nodes this node serves, `ed25519:<public key>`. They receive and
     /// replay every round but have no vote. Validators, and those who have registered
     /// to be one, need not be listed.
@@ -222,9 +93,7 @@ impl Default for NodeConfig {
             tls: false,
             genesis_validators: Vec::new(),
             genesis_allocations: Vec::new(),
-            validator_changes: Vec::new(),
             subnet: None,
-            tee_changes: Vec::new(),
             followers: Vec::new(),
             genesis_hash: None,
             waiting_transactions: default_waiting_transactions(),
@@ -271,9 +140,9 @@ mod tests {
         for bad in [
             "genesis_accounts = []",
             "[[genesis_allocations]]\naddress = \"00\"\namount = 5",
-            "[[validator_changes]]\nheight = 5\nvalidators = []",
+            "[[validator_changes]]\nfrom_height = 5\nvalidators = []",
             "[tee]\naccepted_cod = []",
-            "[[tee_changes]]\nfrom_height = 5\naccepted_code = []",
+            "[[tee_changes]]\nfrom_height = 5",
         ] {
             assert!(toml::from_str::<NodeConfig>(&format!("{good}{bad}\n")).is_err(), "{bad}");
         }

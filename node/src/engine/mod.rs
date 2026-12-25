@@ -223,20 +223,6 @@ pub struct NodeEngine {
     /// lane's claimed producer and the key that actually signed for it can
     /// never disagree.
     attestation_key: aevor_crypto::signatures::Ed25519KeyPair,
-    /// Wraps real execution so it runs *through* the runtime, not merely
-    /// alongside it (§17.136/§17.137's still-open item, now closed) — the
-    /// same discipline `aevor-execution::enclave::EnclaveExecutor` already
-    /// had (m57), now also present in the path the real node actually uses.
-    /// The compliance gate this currently provides is confirmed vacuous
-    /// (`EnvironmentStandards::default()` — always met); the platform value
-    /// is a documented default (`AwsNitro`), not detected per-call, since it
-    /// does not yet affect any real decision. What this genuinely adds now:
-    /// a real deterministic seed, derived from the batch's own
-    /// `tx_commitment` — honestly, nothing in the current bytecode ISA
-    /// consumes it yet (no RNG instruction exists), the same "wire the
-    /// binding, state the absent consumer" pattern used for
-    /// `flow_commitment`.
-    runtime: aevor_tee::runtime::TeeRuntime,
     /// Execute every lane again as well as checking its attestation.
     execute_again: bool,
     /// Lanes of the current round whose evidence is already accepted.
@@ -257,10 +243,8 @@ pub struct NodeEngine {
     signed: Option<signed::SignedState>,
     /// While a round is committed: the objects it changes, as they were.
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
-    /// See [`Self::plan_seats`].
-    planned_seats: std::collections::BTreeMap<u64, Vec<[u8; 32]>>,
-    /// See [`Self::plan_accepted`].
-    planned_accepted: std::collections::BTreeMap<u64, aevor_client::trust::AcceptedCode>,
+    /// What accounts said about the rules in the lane being built.
+    governed: Vec<(Address, aevor_client::rules::Action)>,
     /// Transactions of the last batch that failed.
     last_failed: Vec<(Hash256, FailureReason)>,
     /// Contract events of the lane last built: transaction, topic, data.
@@ -1516,6 +1500,20 @@ enum StakingTxResult {
     Rejected,
 }
 
+/// Whether `tx` only takes its sender's money or objects somewhere else.
+fn moves_property_out(tx: &aevor_core::transaction::Transaction) -> bool {
+    use aevor_core::transaction::TransactionType as Type;
+    match tx.tx_type {
+        Type::Transfer => true,
+        Type::Call => {
+            tx.payload.is_empty()
+                && tx.acts_on_objects()
+                && tx.outputs.iter().all(|output| matches!(output, TransactionOutput::HandOver { .. }))
+        }
+        _ => false,
+    }
+}
+
 /// The transactions whose signature, sender and hash are genuine, in their
 /// order, and how many were not. Checking signatures is most of the work of
 /// building a lane, so it is done once, on every core.
@@ -1592,7 +1590,7 @@ impl NodeEngine {
         let fresh = !chain.started;
         state.settle();
         let own = [software_measurement()];
-        // Later the network decides; see `Self::plan_accepted`.
+        // Later the network decides; see `Self::govern`.
         if fresh && !chain.code_registry.accepts(aevor_core::tee::TeePlatform::Simulation, &own) {
             chain.code_registry.allow(aevor_tee::registry::CodeIdentity::new(
                 aevor_core::tee::TeePlatform::Simulation,
@@ -1600,7 +1598,6 @@ impl NodeEngine {
             ));
         }
 
-        let subnet = chain.subnet.clone().unwrap_or_default();
         Ok(Self {
             executor,
             state,
@@ -1615,7 +1612,7 @@ impl NodeEngine {
             gas_limit_per_tx: GasAmount(1_000_000),
             mempool: waiting::WaitingList::new(MAX_MEMPOOL_TRANSACTIONS),
             dropped: waiting::Dropped::default(),
-            subnet,
+            subnet: crate::subnet::SubnetPolicy::public_mainnet(),
             privacy,
             // Not persisted (see the field's own doc) — a fresh open always
             // starts solo/monolithic-safe (index 0 of 1) until
@@ -1646,21 +1643,6 @@ impl NodeEngine {
             validator_id: aevor_core::primitives::Hash256(
                 aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0).public_key_bytes(),
             ),
-            runtime: aevor_tee::runtime::TeeRuntime::new(
-                // The REAL detected platform, not a single value hardcoded
-                // for every validator regardless of its actual hardware —
-                // an SGX validator and a Nitro validator produce genuinely
-                // different attestation formats, verified by genuinely
-                // different algorithms (see `aevor_tee::evidence::
-                // AttestationEvidence::verify` and the `registry` module's
-                // per-platform measurement shapes). `AwsNitro` here is used
-                // ONLY as the documented off-hardware fallback (this kind of
-                // sandboxed dev/CI environment, where the value is moot
-                // since no real evidence will be produced either way) — not
-                // as a default that applies regardless of real hardware.
-                aevor_tee::evidence::detect_platform().unwrap_or(aevor_core::tee::TeePlatform::Simulation),
-                aevor_core::primitives::Hash256([0u8; 32]),
-            ),
             execute_again: false,
             certified_lanes: std::collections::HashSet::new(),
             building_at: [0; 32],
@@ -1671,8 +1653,7 @@ impl NodeEngine {
             last_included: Vec::new(),
             signed: None,
             replaced_objects: None,
-            planned_seats: std::collections::BTreeMap::new(),
-            planned_accepted: std::collections::BTreeMap::new(),
+            governed: Vec::new(),
             last_failed: Vec::new(),
             last_events: Vec::new(),
             validator_info: aevor_core::validator::ValidatorInfo {
@@ -1903,29 +1884,6 @@ impl NodeEngine {
     #[cfg(test)]
     pub(crate) fn forget_accepted_code(&mut self) {
         self.chain.code_registry = aevor_tee::registry::CodeRegistry::new();
-    }
-
-    /// Declare the platforms of validators named in `validator_changes`.
-    ///
-    /// # Errors
-    /// An unknown platform name.
-    pub fn declare_validator_platforms<'a>(&mut self, keys: impl IntoIterator<Item = &'a String>) -> NodeResult<()> {
-        if self.chain.validator_platforms.is_empty() {
-            return Ok(());
-        }
-        for key in keys {
-            let platform = Self::genesis_validator_platform(key);
-            let address = Self::parse_genesis_validator_key(key).map(|k| aevor_crypto::agility::derive_address(&k));
-            let (Some(platform), Some(address)) = (platform, address) else {
-                return Err(NodeError::InvalidConfiguration {
-                    node_type: "validator_changes".to_string(),
-                    reason: format!("'{key}' is not a validator key with a known TEE platform"),
-                });
-            };
-            self.chain.validator_platforms.entry(address).or_insert(platform);
-        }
-        self.keep();
-        Ok(())
     }
 
     /// Configure the minimum stake required to become or remain a validator
@@ -3075,10 +3033,33 @@ impl NodeEngine {
         })
     }
 
+    /// How fees work now.
+    fn fees(&self) -> &aevor_config::economics::FeeConfig {
+        self.chain.rules.subnet().map_or(&self.subnet.fee, |rules| &rules.fee)
+    }
+
+    /// What `tx` pays per gas: the present price, or less if its sender is committed to
+    /// earlier rules. Validators pay nothing for deciding about the rules.
+    fn price_for(&self, tx: &SignedTransaction) -> u64 {
+        let sender = tx.sender();
+        let deciding = tx.transaction.tx_type == aevor_core::transaction::TransactionType::Governance
+            && self.chain.seats.now.iter().any(|seat| aevor_core::primitives::PublicKey(seat.key).to_address() == sender);
+        if deciding {
+            return 0;
+        }
+        self.chain.rules.price(&sender, self.chain.height + 1, self.current_base_fee())
+    }
+
+    /// Whether `tx` was signed where nothing costs anything, and would now be charged.
+    /// Elsewhere a transaction that names no highest price accepts today's.
+    fn never_agreed_to_pay(&self, tx: &SignedTransaction) -> bool {
+        self.chain.rules.subnet().is_some() && tx.transaction.max_gas_price.0 == 0 && self.price_for(tx) > 0
+    }
+
     /// The block's target gas — the utilization the congestion controller steers
     /// toward (`block_gas_limit * target_utilization`).
     fn target_gas(&self) -> u64 {
-        let fee = &self.subnet.fee;
+        let fee = self.fees();
         u64::try_from(
             u128::from(fee.block_gas_limit) * u128::from(fee.target_utilization_bps) / 10_000,
         )
@@ -3094,7 +3075,7 @@ impl NodeEngine {
     /// Move the base fee after a block that used `gas`. Use beyond the block
     /// limit counts as a full block, which bounds each step.
     fn advance_fee_market(&mut self, gas: u64) {
-        let fee = &self.subnet.fee;
+        let fee = self.fees();
         let gas = gas.min(fee.block_gas_limit);
         let next = self.fee_market().after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
         self.chain.base_fee = match next {
@@ -3118,7 +3099,7 @@ impl NodeEngine {
     /// Whether the base fee is above what the sender agreed to pay.
     fn costs_too_much(&self, tx: &SignedTransaction) -> bool {
         let limit = tx.transaction.max_gas_price.0;
-        limit != 0 && self.current_base_fee() > limit
+        limit != 0 && self.price_for(tx) > limit
     }
 
     /// The current congestion-based base fee (nano/gas). Zero on a feeless subnet.
@@ -3134,7 +3115,7 @@ impl NodeEngine {
     /// The dynamic fee market policy this node is running.
     #[must_use]
     pub fn fee_market(&self) -> FeePolicy {
-        let fee = &self.subnet.fee;
+        let fee = self.fees();
         if !fee.enabled {
             return FeePolicy::Free;
         }
@@ -3201,10 +3182,21 @@ impl NodeEngine {
         if !tx.multi_signatures.is_empty() || tx.privacy_proof.is_some() {
             return Some("it carries data its sender did not sign");
         }
-        if !self.admits(&tx.sender()) {
-            return Some("its sender is not a member of this subnet");
+        match self.standing(&tx.sender()) {
+            aevor_client::rules::Standing::Member => {}
+            aevor_client::rules::Standing::Former if moves_property_out(body) => {}
+            aevor_client::rules::Standing::Former => {
+                return Some("its sender is no longer a member of this subnet and can only move its money and objects out");
+            }
+            aevor_client::rules::Standing::Stranger => return Some("its sender is not a member of this subnet"),
         }
-        if matches!(body.tx_type, Type::Governance | Type::Bridge | Type::NameService | Type::Batch | Type::Move) {
+        if self.never_agreed_to_pay(tx) {
+            return Some("this subnet charges fees by now, and it names no highest price");
+        }
+        if body.tx_type == Type::Governance && aevor_client::rules::Action::from_payload(&body.payload).is_none() {
+            return Some("it says nothing about the rules that can be understood");
+        }
+        if matches!(body.tx_type, Type::Bridge | Type::NameService | Type::Batch | Type::Move) {
             return Some("this type of transaction does not exist yet");
         }
         if body.privacy_level != PrivacyLevel::Public {
@@ -3238,7 +3230,7 @@ impl NodeEngine {
     /// The most a transaction can cost: the gas limit and highest price its
     /// sender signed (`29` §5.1). Without a highest price, today's applies.
     fn most_it_can_cost(&self, tx: &SignedTransaction) -> Amount {
-        let price = match (self.current_base_fee(), tx.transaction.max_gas_price.0) {
+        let price = match (self.price_for(tx), tx.transaction.max_gas_price.0) {
             (0, _) => 0,
             (now, 0) => now,
             (_, highest) => highest,
@@ -3326,33 +3318,33 @@ impl NodeEngine {
     fn settle_and_advance(
         &mut self,
         set_aside: &std::collections::BTreeMap<Address, u128>,
-        basic: &std::collections::HashMap<Hash256, (Address, u64)>,
+        basic: &std::collections::HashMap<Hash256, (Address, u64, u64)>,
         applied: &BatchApplied,
         stored: &[(Hash256, u64)],
     ) -> (u64, Amount) {
-        let price = u128::from(self.current_base_fee());
         for (sender, amount) in set_aside {
             let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
             self.ledger.balances.insert(*sender, whole);
         }
         let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas).chain(stored);
-        let used = programs.filter_map(|(hash, gas)| Some((basic.get(hash)?.0, *gas)));
-        let mut gas = 0u64;
-        for (sender, used) in basic.values().copied().chain(used) {
+        let used = programs.filter_map(|(hash, gas)| basic.get(hash).map(|(sender, _, price)| (*sender, *gas, *price)));
+        let (mut gas, mut fees) = (0u64, Amount::ZERO);
+        for (sender, used, price) in basic.values().copied().chain(used) {
             gas = gas.saturating_add(used);
             // Never above what was set aside: the limit covers both parts.
-            let fee = Amount::from_nano(u128::from(used).saturating_mul(price));
+            let fee = Amount::from_nano(u128::from(used).saturating_mul(u128::from(price)));
             if fee > Amount::ZERO {
                 let left = self.balance_of(sender).saturating_sub(fee);
                 self.ledger.balances.insert(sender, left);
+                fees = fees.saturating_add(fee);
             }
         }
-        let fees = Amount::from_nano(u128::from(gas).saturating_mul(price));
         if fees > Amount::ZERO {
             self.chain.validator_reward = self.chain.validator_reward.saturating_add(fees);
             self.keep();
         }
-        self.advance_fee_market(gas);
+        // As the other validators do it, who know only the fees.
+        self.advance_by_fees(fees.0);
         (gas, fees)
     }
 
@@ -3733,7 +3725,7 @@ impl NodeEngine {
     /// today's.
     fn offered_price(&self, tx: &SignedTransaction) -> u64 {
         match tx.transaction.max_gas_price.0 {
-            0 => self.current_base_fee(),
+            0 => self.price_for(tx),
             highest => highest,
         }
     }
@@ -3834,6 +3826,7 @@ impl NodeEngine {
             networked: self.networked,
             network: hex::encode(aevor_client::trust::network_fingerprint(&self.chain.first_seats).0),
             genesis: hex::encode(self.chain.genesis.0),
+            network_rules: self.chain.rules.number(),
             signed_height: self.signed_height(),
             validators: self.chain.seats.now.len() as u64,
             epoch: self.chain.height / self.chain.blocks_per_epoch,
@@ -3905,7 +3898,7 @@ impl NodeEngine {
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
         let Admitted { txs, set_aside, insufficient_funds, .. } = self.admit(txs, false);
         let notes = Self::notes_on(&txs);
-        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
+        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas(), self.price_for(tx)))).collect();
 
         let applied = self.verify_execute_commit(txs)?;
         let accepted = applied.accepted;
@@ -4072,6 +4065,22 @@ impl NodeEngine {
                         )),
                         Err(_) => staking_results.push((hash, StakingTxResult::Rejected)),
                     }
+                }
+                aevor_core::transaction::TransactionType::Governance => {
+                    let (hash, sender) = (tx.transaction.hash, tx.sender());
+                    let action = aevor_client::rules::Action::from_payload(&tx.transaction.payload);
+                    let done = action.is_some_and(|action| match self.govern(sender, action.clone()) {
+                        Ok(()) => {
+                            self.governed.push((sender, action));
+                            true
+                        }
+                        Err(reason) => {
+                            tracing::info!(transaction = %hash, reason, "refused what a transaction says about the network's rules");
+                            false
+                        }
+                    });
+                    let accepted = StakingTxResult::Accepted { addr: sender };
+                    staking_results.push((hash, if done { accepted } else { StakingTxResult::Rejected }));
                 }
                 aevor_core::transaction::TransactionType::Slash => {
                     let hash = tx.transaction.hash;
@@ -4294,28 +4303,10 @@ impl NodeEngine {
             seed_hasher.update(&tx.declared.transaction.0);
         }
         let seed = seed_hasher.finalize().0.0;
-        let determinism = self.runtime.determinism_for(seed);
-        let executor = &mut self.executor;
-        let valid_ref = &valid;
+        // Contracts get this seed as `Entropy`: every node running this batch has the same.
         let (outcome, tracer) = self
-            .runtime
-            .execute(&determinism, move |_ctx| {
-                // §17.214/WU-26 `ea9`: this exact seed was already real and
-                // deterministic (derived from the batch's own transaction
-                // hashes plus height, so every validator re-executing the
-                // identical batch derives the identical value) but had no
-                // consumer anywhere in the bytecode ISA -- "the binding is
-                // real, the consumer is not," per this function's own
-                // pre-existing comment above. `Instruction::Entropy` is that
-                // consumer now; threading the same seed through here is what
-                // makes it reach real contract execution instead of only
-                // the deterministic-execution-context machinery.
-                executor.process_with_limits(valid_ref, &gas_limits, &block_context, seed)
-            })
-            .map_err(|e| NodeError::SubsystemCrash {
-                subsystem: "tee_runtime".to_string(),
-                reason: e.to_string(),
-            })?
+            .executor
+            .process_with_limits(&valid, &gas_limits, &block_context, seed)
             .map_err(|e| NodeError::SubsystemCrash {
                 subsystem: "execution".to_string(),
                 reason: e.to_string(),
@@ -4420,7 +4411,7 @@ impl NodeEngine {
         let nonces: Vec<(Address, u64)> = nonces.into_iter().collect();
         let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).collect();
         let notes = Self::notes_on(&txs);
-        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas()))).collect();
+        let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas(), self.price_for(tx)))).collect();
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
         // protocol-level balance→stake move, not a VM operation, and must

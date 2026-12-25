@@ -140,7 +140,7 @@ pub struct CrossCallState<'a> {
     /// nested interpreter, so two genuinely separate calls to the *same*
     /// callee within one transaction still get distinct `call_hash` values
     /// (multiplicity preservation — see `CHECKLIST.md` §17.127 Finding 2;
-    /// this is exactly the property the additive-hash fix protects, and it
+    /// the flow commits to every call, and that
     /// only holds if callers like this one actually produce distinct hashes
     /// for distinct calls).
     pub next_call_index: &'a mut u64,

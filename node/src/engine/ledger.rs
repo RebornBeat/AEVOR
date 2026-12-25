@@ -397,8 +397,8 @@ chain_state! {
     genesis: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
     /// The rules it began with; see `NodeEngine::seal_genesis`.
     genesis_rules: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
-    /// Fees and members of a subnet of its own; `None` on the public networks.
-    subnet: Option<crate::subnet::SubnetPolicy> = None,
+    /// All versions of the network's rules; covered by the state root.
+    rules: aevor_client::rules::RuleBook = aevor_client::rules::RuleBook::default(),
     /// What it is called: the id and the name its operators gave it.
     subnet_name: Option<(String, String)> = None,
     /// The `[tee]` settings it began with, as this node's file gave them.
@@ -447,7 +447,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-3";
+const LAYOUT: &[u8] = b"accounts-4";
 
 /// What a unit of work starts from.
 pub(super) struct Start {
@@ -503,6 +503,8 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::SEATS), seats.as_deref());
         let blocks = (chain.blocks.count > 0).then(|| chain.blocks.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
+        let rules = (chain.rules != aevor_client::rules::RuleBook::default()).then(|| chain.rules.to_state());
+        let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
         let accepted = chain.accepted().to_state();
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
     }

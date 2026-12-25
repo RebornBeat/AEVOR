@@ -141,6 +141,9 @@ pub struct NodeStatusReply {
     pub network: String,
     /// Stands for the state and the rules the network began with, hex.
     pub genesis: String,
+    /// The version of the network's own rules: fees, members, accepted code. It rises
+    /// with every change the validators decide.
+    pub network_rules: u64,
     /// The height of the newest checkpoint: a state the validators have signed.
     /// Today every height becomes one with the vote on the next.
     pub signed_height: Option<u64>,

@@ -258,22 +258,42 @@ pub fn produce(user_data: &[u8]) -> TeeResult<Option<AttestationEvidence>> {
 /// that case, since no real platform is genuinely present to report.
 #[must_use]
 pub fn detect_platform() -> Option<TeePlatform> {
-    if crate::nitro::is_available() {
-        return Some(TeePlatform::AwsNitro);
-    }
-    if sgx_available() {
-        return Some(TeePlatform::IntelSgx);
-    }
-    if sev_available() {
-        return Some(TeePlatform::AmdSev);
-    }
-    if keystone_available() {
-        return Some(TeePlatform::RiscvKeystone);
-    }
-    if trustzone_available() {
-        return Some(TeePlatform::ArmTrustZone);
-    }
-    None
+    detect_platforms().first().copied()
+}
+
+/// Every TEE this machine offers, the one it would use first.
+#[must_use]
+pub fn detect_platforms() -> Vec<TeePlatform> {
+    [
+        (crate::nitro::is_available(), TeePlatform::AwsNitro),
+        (sgx_available(), TeePlatform::IntelSgx),
+        (sev_available(), TeePlatform::AmdSev),
+        (keystone_available(), TeePlatform::RiscvKeystone),
+        (trustzone_available(), TeePlatform::ArmTrustZone),
+    ]
+    .into_iter()
+    .filter_map(|(there, platform)| there.then_some(platform))
+    .collect()
+}
+
+/// Cryptography this processor does in hardware, as it reports itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CryptoHardware {
+    pub aes: bool,
+    pub sha256: bool,
+}
+
+/// Ask this processor.
+#[must_use]
+pub fn detect_crypto_hardware() -> CryptoHardware {
+    #[cfg(target_arch = "x86_64")]
+    let (aes, sha256) = (std::arch::is_x86_feature_detected!("aes"), std::arch::is_x86_feature_detected!("sha"));
+    #[cfg(target_arch = "aarch64")]
+    let (aes, sha256) =
+        (std::arch::is_aarch64_feature_detected!("aes"), std::arch::is_aarch64_feature_detected!("sha2"));
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let (aes, sha256) = (false, false);
+    CryptoHardware { aes, sha256 }
 }
 
 // ---------------------------------------------------------------------------
@@ -409,6 +429,13 @@ mod tests {
         // This sandboxed build/test environment has no real TEE device —
         // confirms the honest `None` path, not a silently-forced default.
         assert_eq!(detect_platform(), None, "no real TEE hardware is present in this environment");
+    }
+
+    #[test]
+    fn the_platform_used_is_the_first_of_those_there() {
+        assert_eq!(detect_platforms().first().copied(), detect_platform());
+        // What the processor says does not change from one question to the next.
+        assert_eq!(detect_crypto_hardware(), detect_crypto_hardware());
     }
 
     #[test]

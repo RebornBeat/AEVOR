@@ -43,10 +43,6 @@ pub struct OrchestratorConfig {
     pub genesis_allocations: Vec<aevor_config::network::GenesisAllocation>,
     /// See `NodeConfig::subnet`.
     pub subnet: Option<aevor_config::deployment::SubnetDeploymentConfig>,
-    /// See `NodeConfig::tee_changes`.
-    pub tee_changes: Vec<crate::config::TeeChange>,
-    /// See `NodeConfig::validator_changes`.
-    pub validator_changes: Vec<crate::config::ValidatorChange>,
     /// See `NodeConfig::followers`.
     pub followers: Vec<String>,
     /// See `NodeConfig::genesis_hash`.
@@ -89,8 +85,6 @@ impl OrchestratorConfig {
             genesis_validators: cfg.genesis_validators,
             genesis_allocations: cfg.genesis_allocations,
             subnet: cfg.subnet,
-            tee_changes: cfg.tee_changes,
-            validator_changes: cfg.validator_changes,
             followers: cfg.followers,
             genesis_hash: cfg.genesis_hash,
             waiting_transactions: cfg.waiting_transactions,
@@ -288,31 +282,32 @@ impl NodeOrchestrator {
         engine.set_attestation_key(signing_key.clone());
         let mut tee = self.config.tee.clone();
         if production_tee {
-            tee.require_hardware(&self.config.network)?;
+            tee.require_hardware(&self.config.network).map_err(|reason| NodeError::InvalidConfiguration {
+                node_type: "[tee]".to_string(),
+                reason,
+            })?;
         }
-        if let Some(subnet) = &self.config.subnet {
-            let invalid = |reason: String| NodeError::InvalidConfiguration { node_type: "[subnet]".to_string(), reason };
-            if self.config.network != "enterprise" {
-                return Err(invalid(format!("a subnet needs network = \"enterprise\", not \"{}\"", self.config.network)));
+        let invalid = |what: &str, reason: String| NodeError::InvalidConfiguration { node_type: what.to_string(), reason };
+        match (&self.config.subnet, self.config.network == "enterprise") {
+            (None, false) => {}
+            (Some(_), false) => {
+                let reason = format!("a subnet needs network = \"enterprise\", not \"{}\"", self.config.network);
+                return Err(invalid("[subnet]", reason));
             }
-            let policy = crate::subnet::SubnetPolicy::from_deployment_config(subnet).map_err(invalid)?;
-            if policy.min_privacy_level != aevor_core::privacy::PrivacyLevel::Public {
-                return Err(invalid("objects cannot be kept private yet, so no level above public can be demanded".to_string()));
+            (None, true) => {
+                let reason = "network = \"enterprise\" needs a [subnet] section with its name, members and fees".to_string();
+                return Err(invalid("[subnet]", reason));
             }
-            if !engine.begin_subnet((subnet.subnet_id.clone(), subnet.name.clone()), policy) {
-                tracing::warn!("[subnet] differs from what this subnet began with and is not used");
+            (Some(subnet), true) => {
+                let rules = aevor_client::rules::SubnetRules::from_config(subnet).map_err(|reason| invalid("[subnet]", reason))?;
+                if !engine.begin_subnet((subnet.subnet_id.clone(), subnet.name.clone()), rules) {
+                    tracing::warn!("[subnet] differs from what this subnet began with and is not used; its validators change it with `aevor network propose`");
+                }
             }
         }
         engine.set_execute_again(tee.execute_again);
-        if !engine.begin_accepting(tee.accepted()?) {
-            tracing::warn!("[tee] differs from what this network began with and is not used; plan changes with [[tee_changes]]");
-        }
-        for change in &self.config.tee_changes {
-            let mut tee = change.tee.clone();
-            if production_tee {
-                tee.require_hardware(&self.config.network)?;
-            }
-            engine.plan_accepted(change.from_height, tee.accepted()?);
+        if !engine.begin_accepting(tee.accepted().map_err(|reason| invalid("[tee]", reason))?) {
+            tracing::warn!("[tee] differs from what this network began with and is not used; its validators change it with `aevor network propose`");
         }
         engine.check_permitted_platforms()?;
         let known = genesis.genesis_hash.as_deref().map(str::to_lowercase);
@@ -357,17 +352,8 @@ impl NodeOrchestrator {
                 Ok(keys)
             };
             let first = parse(&genesis.genesis_validators)?;
-            let mut sets = vec![first.clone()];
-            for change in &self.config.validator_changes {
-                if first.is_empty() {
-                    return Err(invalid("validator_changes need genesis_validators".to_string()));
-                }
-                let set = parse(&change.validators)?;
-                engine.plan_seats(change.from_height, set.clone())?;
-                engine.declare_validator_platforms(&change.validators)?;
-                sets.push(set);
-            }
-            for set in &sets {
+            {
+                let set = &first;
                 let mut on_platform = std::collections::BTreeMap::<&str, usize>::new();
                 for platform in set.iter().filter_map(|key| engine.declared_platform(key)) {
                     *on_platform.entry(platform.name()).or_default() += 1;
@@ -433,7 +419,7 @@ impl NodeOrchestrator {
             return Err(NodeError::InvalidConfiguration {
                 node_type: format!("{}", self.config.mode),
                 reason: format!(
-                    "this network does not accept lanes of this release yet; it needs a [[tee_changes]] that lists 'simulation:{}'",
+                    "this network does not accept lanes of this release yet; its validators first have to approve a change of [tee] that lists 'simulation:{}'",
                     hex::encode(aevor_client::lane::software_measurement())
                 ),
             });
@@ -519,12 +505,12 @@ impl NodeOrchestrator {
                         })
                     })
                     .collect::<NodeResult<_>>()?;
-                let (identity, settings) = {
+                let identity = {
                     let engine = engine.read().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
                     hasher.update(self.config.network.as_bytes());
                     hasher.update(&engine.genesis_hash().0);
-                    (hasher.finalize().0 .0, engine.planned_changes())
+                    hasher.finalize().0 .0
                 };
                 let network = crate::network::ValidatorNetwork::bind_secure(
                     bind_addr,
@@ -532,7 +518,6 @@ impl NodeOrchestrator {
                     signing_key.clone(),
                     &trusted,
                     identity,
-                    settings,
                 )
                     .map_err(|e| NodeError::InitializationFailed {
                         subsystem: "gossip".to_string(),
@@ -724,7 +709,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -758,7 +743,7 @@ mod tests {
 
     #[test]
     fn orchestrator_config_from_node_config() {
-        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
+        let node_cfg = NodeConfig { data_dir: "/tmp".into(), network: "mainnet".into(), log_level: "info".into(), listen_addr: "127.0.0.1:0".into(), gossip_addr: None, peers: Vec::new(), tls: false, genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default() };
         let orch_cfg = OrchestratorConfig::from_node_config(node_cfg, NodeMode::Archive).unwrap();
         assert_eq!(orch_cfg.network, "mainnet");
         assert_eq!(orch_cfg.mode, NodeMode::Archive);
@@ -804,7 +789,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         }
     }
 
@@ -826,7 +811,7 @@ mod tests {
         };
         assert!(start("mainnet", &[]).is_err(), "no accepted hardware here");
         assert!(start("mainnet", &["simulation"]).is_err(), "mainnet never accepts the software TEE");
-        for (network, permitted) in [("devnet", vec![]), ("testnet", vec![]), ("enterprise", vec!["simulation"])] {
+        for (network, permitted) in [("devnet", vec![]), ("testnet", vec![])] {
             start(network, &permitted).unwrap().shutdown().unwrap();
         }
     }
@@ -904,6 +889,7 @@ mod tests {
             permitted_participants: members.iter().map(|m| hex::encode(address(*m).0)).collect(),
             fees_enabled: fees,
             fee_policy: None,
+            commit_for_heights: 0,
             enforced_privacy_level: None,
         };
         let config = |tag: &str, network: &str, subnet| {
@@ -951,6 +937,8 @@ mod tests {
             ..subnet(false, &[1])
         };
         assert!(config("subnet-6", "enterprise", private).is_err());
+        let without = NodeOrchestrator::new(unique_config("enterprise", "subnet-7")).unwrap().start();
+        assert!(without.err().is_some_and(|e| e.to_string().contains("[subnet]")));
     }
 
     #[test]
@@ -1101,7 +1089,7 @@ mod tests {
             gossip_addr: None,
             peers: Vec::new(),
             tls: false,
-            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, tee_changes: Vec::new(), validator_changes: Vec::new(), followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
+            genesis_validators: Vec::new(), genesis_allocations: Vec::new(), subnet: None, followers: Vec::new(), genesis_hash: None, waiting_transactions: 20_000, tee: crate::config::TeePolicy::default(),
         };
         let key_path = std::path::PathBuf::from("/some/real/path.json");
         let orch_cfg = OrchestratorConfig::from_node_config_with_key(

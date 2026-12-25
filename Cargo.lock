@@ -121,6 +121,7 @@ dependencies = [
 name = "aevor-client"
 version = "0.1.0"
 dependencies = [
+ "aevor-config",
  "aevor-consensus",
  "aevor-core",
  "aevor-crypto",
@@ -138,6 +139,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]

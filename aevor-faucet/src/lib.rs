@@ -39,26 +39,11 @@
 /// Faucet core: request processing and distribution coordination.
 pub mod faucet;
 
-/// Rate limiting: decentralized rate enforcement through validator consensus.
-pub mod rate_limiting;
-
-/// Proof of work: light computational challenges for bot resistance.
-pub mod pow;
-
 /// What was given out, to whom and when.
 pub mod records;
 
-/// Cooldown management: per-address cooldown tracking.
-pub mod cooldown;
-
-/// Validator coordination: multi-validator consensus for rate records.
-pub mod validator_coordination;
-
 /// HTTP interface: faucet web API without identity requirements.
 pub mod http;
-
-/// Faucet metrics: distribution rates, request volumes, fairness metrics.
-pub mod metrics;
 
 // ============================================================
 // PRELUDE
@@ -74,20 +59,9 @@ pub mod prelude {
         Faucet, FaucetConfig, DistributionRequest, DistributionResult,
         FaucetBalance, FaucetStatus,
     };
-    pub use crate::rate_limiting::{
-        RateLimitRecord, RateLimitCheck, RateLimitState, ValidatorRateConsensus,
-        RateLimitResult,
-    };
-    pub use crate::pow::{
-        PowChallenge, PowSolution, PowDifficulty, PowVerifier,
-        ChallengeGenerator,
-    };
     pub use crate::records::{
         DistributionRecord, DistributionHistory, AddressRecord,
         RecordQuery, RecordVerification,
-    };
-    pub use crate::cooldown::{
-        CooldownEntry, CooldownStatus, CooldownTracker, AddressCooldown,
     };
     pub use crate::http::{
         FaucetServer, RequestHandler, FaucetResponse, FaucetRequest,

@@ -53,16 +53,7 @@ may need sending again.
 Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
 [5.08](../part05-operations/5.08-stake-register-join-validator-set.md). On devnet it votes after at most 100 blocks.
 
-Only networks without a least stake (`enterprise`) set their validators in the config. Everyone adds the same block to
-the **end** of it and restarts one at a time, before that height:
-
-```toml
-[[validator_changes]]
-from_height = 5000                      # the first height the new set applies to
-validators = ["ed25519:<key 1>", "ed25519:<key 2>", "ed25519:<key 3>", "ed25519:<key 5>"]   # the whole set
-```
-
-Keep earlier blocks in the file and add new ones after them. A node without the change stops at that height.
+On a subnet the validators themselves decide who votes: [below](#changing-the-rules).
 
 ## Declaring TEE platforms
 
@@ -102,21 +93,6 @@ execute_again = false                                # true: also run every lane
 | `risc-v-keystone` | enclave hash, security monitor hash | `keystone_device_keys = [...]`: one public key per machine |
 | `arm-trustzone` | software component measurements | `trustzone_keys = [...]`: one attestation key per machine |
 
-### Changing the accepted code later
-
-Until validators can vote on it, everyone adds the same block and restarts one at a time, before that height:
-
-```toml
-[[tee_changes]]
-from_height = 5000                      # the first height it applies to
-[tee_changes.tee]                       # all settings from then on, not only the new ones
-accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>", "aws-nitro:<new PCR0>,<new PCR1>,<new PCR2>"]
-```
-
-List the old and the new build during an upgrade, and leave the old one out with a second change. The software TEE's
-accepted releases stay unless you list others (`simulation:<measurement>`; a node of a release that is not accepted says
-which). A node without the change is left behind at that height; nodes warn when a peer has planned something else.
-
 ## A subnet of your own
 
 A company or a group can run its own network with its own members, with or without fees:
@@ -130,15 +106,76 @@ name = "Clinic"
 permissioned = true                                  # only validators and those listed may send transactions
 permitted_participants = ["<address>", "<address>"]
 fees_enabled = false                                 # transactions cost nothing
+# fee_policy = "flat:2"                              # with fees: a fixed price, in nano per gas
+commit_for_heights = 5000000                         # members may commit to these rules for up to so many heights
 
 [tee]
 permitted_platforms = ["simulation"]                 # only to try it out on machines without a TEE
 ```
 
-Everyone uses the same section, `genesis_validators` and `genesis_allocations`; validators change with
-`validator_changes`. The subnet gets a chain id from all of this, so a transaction for one subnet is worth nothing on
+Everyone uses the same section, `genesis_validators` and `genesis_allocations`. The subnet gets a chain id from all of this, so a transaction for one subnet is worth nothing on
 another. `aevor status node` shows it, and clients use it as the network: `aevor --network <chain id> ...`.
-Members and fees cannot change later yet. Everything on a subnet can be read by its nodes; private objects come later.
+Everything on a subnet can be read by its nodes; private objects come later.
+
+## Changing the rules
+
+Fees, members and validators of a subnet, and the accepted TEE code of any network, change **on the chain**. Nobody edits
+files or restarts, and a node that joins years later learns every change from the chain. The past never changes: each
+height goes by the rules of its time.
+
+A validator writes the change and proposes it:
+
+```toml
+from_height = 90000              # the first height it applies to: at least a day ahead (7 days on public networks)
+earlier_commitments = "keep"     # or "end": members who had committed must commit again
+
+[subnet]                         # the whole section as it shall be from then on
+subnet_id = "clinic"
+name = "Clinic"
+permissioned = true
+permitted_participants = ["<address>"]
+fees_enabled = true
+fee_policy = "flat:2"
+commit_for_heights = 5000000     # without this line nobody can commit to the new rules
+
+[[validators]]                   # optional: all validators from then on
+key = "ed25519:<public key>"
+platform = "simulation"
+address = "<IP>:<gossip port>"
+```
+
+```bash
+aevor --network <chain id> network propose change.toml --key-file validator-1.json   # prints the id of the change
+aevor --network <chain id> network approve <id> --key-file validator-2.json          # the others approve
+aevor --network <chain id> network rules                                             # versions, and what is under way
+```
+
+It is decided once two thirds of the validators have approved it. On public networks it takes two thirds of all stake, and
+only `[tee]` can be changed this way. Approving costs validators nothing.
+Whether a proposal was refused is in `aevor status transaction <hash>`; the log of the nodes says why.
+
+| Who | What a change means |
+|---|---|
+| A member who committed (`aevor network commit --until <height>`) | With `keep`: keeps the old fees and the membership until that height, and never pays more than the others. With `end`: goes by the new rules at once and may commit to them |
+| Any other member | The new rules, from that height on |
+| Somebody whose transaction was signed while nothing cost anything | It is dropped, and its status says why. Nobody pays without having agreed |
+| Somebody who was a member or validator, or used the subnet while it was open to all | Can still send their money and hand over their objects, nothing else |
+| Contracts and objects | Stay as they are |
+
+What to change is up to you. The node refuses only what would stop the network: no validators, more than allowed, or
+validators left without accepted TEE code or without enough others on their platform.
+
+## Upgrading the nodes
+
+1. Ask the new release for its measurement: `aevor tee detect` shows `release_measurement`; hardware images have those in
+   the table above.
+2. Propose a change with `[tee]` that lists the old and the new one
+   (`accepted_code = ["simulation:<old>", "simulation:<new>"]`). List everything that shall count from then on.
+3. After its height, upgrade one node at a time.
+4. Leave the old one out with a second change.
+
+**This works between releases with the same rules version** (`rules_version` in `aevor status node`). Releases with
+different ones refuse each other's lanes whatever is listed; until that is built, such an upgrade means a new network.
 
 Hardware TEEs have never been tried with this software. If you have one, your report is especially useful;
 include the output of `aevor tee attest`.

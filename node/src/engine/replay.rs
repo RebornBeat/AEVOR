@@ -23,6 +23,8 @@ pub struct LaneEffects {
     offers: Vec<(Address, super::signed::Offer)>,
     slashed: Vec<SlashingRecord>,
     punished: Vec<([u8; 32], [u8; 32])>,
+    /// What accounts said about the rules, in the order of the lane.
+    governed: Vec<(Address, aevor_client::rules::Action)>,
     /// Fees the producing validator earns.
     reward: u128,
 }
@@ -79,6 +81,7 @@ impl NodeEngine {
         let position = self.lane_position();
         self.on_trial(|engine| {
             engine.building_at = position;
+            engine.governed.clear();
             let produced = engine.produce_attested_batch(txs);
             engine.building_at = [0; 32];
             let (_, attestation, delta) = produced?;
@@ -100,6 +103,7 @@ impl NodeEngine {
                 slashed: engine.chain.slashing_history.records().get(recorded..).unwrap_or_default().to_vec(),
                 reward: engine.chain.validator_reward.0.saturating_sub(rewarded),
                 punished: engine.chain.punished.difference(&punished).copied().collect(),
+                governed: std::mem::take(&mut engine.governed),
             };
             let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
             let txs = LaneTxs { all: kept, included: std::mem::take(&mut engine.last_included), failed: std::mem::take(&mut engine.last_failed), events: std::mem::take(&mut engine.last_events) };
@@ -252,6 +256,10 @@ impl NodeEngine {
                 self.chain.slashing_history.record(record);
             }
             self.chain.punished.extend(std::mem::take(&mut effects.punished));
+            for (account, action) in std::mem::take(&mut effects.governed) {
+                // Another lane of this height may have made it needless.
+                let _ = self.govern(account, action);
+            }
         }
         self.close_height(punished);
         outcome.state_root = self.root_now();

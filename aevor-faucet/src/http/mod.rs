@@ -70,6 +70,9 @@ struct Grants {
     /// Since when, and how many.
     clients: HashMap<IpAddr, (u64, u32)>,
     served: u64,
+    /// Requests turned away: too little work, an unknown challenge, or a cooldown.
+    #[serde(default)]
+    refused: u64,
 }
 
 /// Challenges and cooldowns.
@@ -346,6 +349,7 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                     "distribution_amount_nano": config.distribution_amount,
                     "cooldown_seconds": config.cooldown_seconds,
                     "requests_served": s.handler.grants.served,
+                    "requests_refused": s.handler.grants.refused,
                     "total_distributed_nano": s.history.total_distributed.as_nano().to_string(),
                 })),
                 Err(e) => (502, serde_json::json!({ "error": e.to_string() })),
@@ -373,7 +377,9 @@ fn handle(mut stream: TcpStream, shared: &Mutex<Shared>, config: &crate::faucet:
                     // Held across the send, so limits and nonces stay in order.
                     let Shared { history, handler, account } = &mut *lock();
                     let now = now_unix();
-                    handler.admit(client, recipient, challenge, nonce, now).map_err(|e| (429, e.to_string())).and_then(|()| {
+                    let admitted = handler.admit(client, recipient, challenge, nonce, now);
+                    handler.grants.refused += u64::from(admitted.is_err());
+                    admitted.map_err(|e| (429, e.to_string())).and_then(|()| {
                         handler
                             .grant(client, recipient, now, || account.send(recipient, config.distribution_amount))
                             .map(|tx_hash| {
@@ -516,6 +522,10 @@ mod tests {
         // What has run out is dropped.
         attempt(&mut h, client(3), 3, 500).unwrap();
         assert_eq!((h.grants.served, h.grants.recipients.len(), h.grants.clients.len()), (3, 1, 1));
+        // The count of refusals is kept with the next grant.
+        h.grants.refused = 7;
+        attempt(&mut h, client(4), 4, 501).unwrap();
+        assert_eq!(open().unwrap().grants.refused, 7);
         std::fs::write(&file, "damaged").unwrap();
         assert!(open().is_err(), "a damaged file is not taken for an empty one");
     }

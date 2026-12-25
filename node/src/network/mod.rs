@@ -182,10 +182,9 @@ impl ValidatorNetwork {
         keys: aevor_crypto::signatures::Ed25519KeyPair,
         trusted: &[[u8; 32]],
         network: [u8; 32],
-        settings: [u8; 32],
     ) -> NodeResult<Self> {
         let transport =
-            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, trusted.iter().copied(), network, settings)
+            aevor_network::gossip::SecureTransport::bind(bind_addr, peers, keys, trusted.iter().copied(), network)
                 .map_err(|e| NodeError::SubsystemCrash {
                     subsystem: "network".to_string(),
                     reason: format!("failed to bind transport: {e}"),

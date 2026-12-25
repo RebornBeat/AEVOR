@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use aevor_client::rules::{Action, Change, RuleBook, Standing, SubnetRules, Voters};
 use aevor_client::trust::{AcceptedCode, BlockList, FreshLane, FreshOutcome, Handover, ProvenAnswer, ProvenBlock, Seat, Seats, SignedRoot, StateItem};
 use aevor_core::primitives::{Address, Amount, Hash256, PublicKey};
 use aevor_core::storage::AccountRecord;
@@ -115,7 +116,7 @@ impl NodeEngine {
 
     /// Whether anyone with enough stake may become a validator. Where no stake is
     /// needed, the operators agree on the validators themselves
-    /// ([`Self::plan_seats`]); otherwise anyone could take over for nothing.
+    /// ([`Self::govern`]); otherwise anyone could take over for nothing.
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.chain.min_validator_stake > Amount::ZERO
@@ -139,26 +140,6 @@ impl NodeEngine {
         seats.sort_by_key(|seat| seat.key);
         seats.dedup_by_key(|seat| seat.key);
         seats
-    }
-
-    /// Have these validators vote from `height` on. Only where no stake is needed,
-    /// and every node must plan the same.
-    ///
-    /// # Errors
-    /// The network is open to anyone with stake, or the height is too early.
-    pub fn plan_seats(&mut self, height: u64, keys: Vec<[u8; 32]>) -> NodeResult<()> {
-        let invalid = |reason: &str| NodeError::InvalidConfiguration {
-            node_type: "validator_changes".to_string(),
-            reason: reason.to_string(),
-        };
-        if self.is_open() {
-            return Err(invalid("on this network validators join with `aevor validator register` and leave by unstaking"));
-        }
-        if height < 2 || keys.is_empty() {
-            return Err(invalid("needs validators and a height from 2 on"));
-        }
-        self.planned_seats.insert(height, keys);
-        Ok(())
     }
 
     /// Go by `accepted` from now on. Builds of the software TEE stay accepted unless it
@@ -192,18 +173,91 @@ impl NodeEngine {
     /// Begin a network with fees and members of its own (`29` §7, O-7: one that runs by
     /// itself). As with [`Self::begin_accepting`], only before its first height; later
     /// the answer is whether these are the ones it began with.
-    pub fn begin_subnet(&mut self, name: (String, String), mut policy: crate::subnet::SubnetPolicy) -> bool {
-        policy.permitted.sort_unstable();
-        policy.permitted.dedup();
-        let (name, policy) = (Some(name), Some(policy));
+    pub fn begin_subnet(&mut self, name: (String, String), rules: SubnetRules) -> bool {
+        let book = RuleBook::begin(rules);
         if self.chain.height > 0 {
-            return (&self.chain.subnet_name, &self.chain.subnet) == (&name, &policy);
+            return self.chain.subnet_name.as_ref() == Some(&name) && self.chain.rules.versions.first() == book.versions.first();
         }
-        (self.chain.subnet_name, self.chain.subnet) = (name, policy);
-        self.subnet = self.chain.subnet.clone().unwrap_or_default();
+        self.chain.subnet_name = Some(name);
+        self.chain.rules = book;
         self.seal_genesis();
         self.keep();
         true
+    }
+
+    /// The network's rules in all their versions.
+    #[must_use]
+    pub fn rules(&self) -> &RuleBook {
+        &self.chain.rules
+    }
+
+    /// Heights between a decision about the rules and its beginning: a day where the
+    /// operators name the validators, seven on a public network (`29` §7).
+    #[must_use]
+    pub fn notice(&self) -> u64 {
+        self.chain.blocks_per_epoch * if self.is_open() { 7 } else { 1 }
+    }
+
+    /// Carry out what an account says about the rules.
+    ///
+    /// # Errors
+    /// Why not; nothing has changed then.
+    pub(super) fn govern(&mut self, account: Address, action: Action) -> Result<(), &'static str> {
+        let voices: BTreeMap<Address, u128> = self
+            .chain
+            .seats
+            .now
+            .iter()
+            .map(|seat| PublicKey(seat.key).to_address())
+            .map(|validator| (validator, self.weight(&validator)))
+            .collect();
+        // On a public network two thirds of all stake decide, not only of what votes.
+        let whole = if self.is_open() { self.total_staked().0 } else { voices.len() as u128 };
+        let (height, notice, open) = (self.chain.height, self.notice(), self.is_open());
+        let voters = Voters { height, notice, voices: &voices, whole, open };
+        let mut book = std::mem::take(&mut self.chain.rules);
+        let result = book.act(account, action, &voters, |changes| self.stops(changes));
+        self.chain.rules = book;
+        result
+    }
+
+    /// Why `changes`, in the order of their heights, must not be made: at one of them the
+    /// network would have no validators, or validators, or a TEE platform that makes lanes
+    /// until then, would be left without what they need. All else is up to those who decide.
+    fn stops(&self, changes: &[&Change]) -> Option<&'static str> {
+        let accepted = |platform: TeePlatform, new: Option<&AcceptedCode>| match new {
+            None => self.platform_is_permitted(platform) && self.chain.code_registry.lists(platform),
+            // Builds of the software TEE stay unless others are listed.
+            Some(new) => new.permits(platform) && (new.code.lists(platform) || platform == TeePlatform::Simulation),
+        };
+        let seats = self.chain.seats.now.iter();
+        let mut platforms: Vec<TeePlatform> =
+            seats.map(|seat| self.declared_platform(&seat.key).unwrap_or(TeePlatform::Simulation)).collect();
+        let mut code: Option<&AcceptedCode> = None;
+        for together in changes.chunk_by(|a, b| a.from_height == b.from_height) {
+            let listed = together.iter().find_map(|change| change.validators.as_ref());
+            let next = together.iter().find_map(|change| change.tee.as_ref()).or(code);
+            if let Some(list) = listed {
+                if list.is_empty() {
+                    return Some("a network needs validators");
+                }
+                if list.len() > self.chain.max_validators {
+                    return Some("more validators than this network allows");
+                }
+                platforms = list.iter().map(|v| v.platform).collect();
+            }
+            for platform in &platforms {
+                let peers = platforms.iter().filter(|other| *other == platform).count();
+                if listed.is_some() && platforms.len() > 1 && peers < self.chain.min_per_platform {
+                    return Some("a TEE platform would have too few validators to check each other");
+                }
+                if (listed.is_some() || accepted(*platform, code)) && !accepted(*platform, next) {
+                    return Some("validators would be left on a TEE platform without accepted code");
+                }
+            }
+            code = next;
+        }
+        None
     }
 
     /// The chain id of a subnet: taken from its genesis, so that a transaction signed for
@@ -216,27 +270,17 @@ impl NodeEngine {
         aevor_core::primitives::ChainId(u64::from_be_bytes(first) | 1 << 63)
     }
 
-    /// Whether `sender` may send transactions here. Validators always may: they report
-    /// each other's misbehaviour.
-    pub(super) fn admits(&self, sender: &Address) -> bool {
-        self.subnet.admits(*sender)
-            || self.chain.seats.now.iter().any(|seat| PublicKey(seat.key).to_address() == *sender)
-    }
-
-    /// Accept other TEE code from `height` on. Until validators can vote on it (P-20),
-    /// every operator plans the same; a node that does not is left behind there.
-    pub fn plan_accepted(&mut self, height: u64, accepted: AcceptedCode) {
-        self.planned_accepted.insert(height, accepted);
-    }
-
-    /// Stands for the changes this node has planned and not yet made. Nodes of one
-    /// network should have the same.
-    #[must_use]
-    pub fn planned_changes(&self) -> [u8; 32] {
-        let next = self.chain.height + 1;
-        let seats: Vec<_> = self.planned_seats.range(next..).collect();
-        let accepted: Vec<_> = self.planned_accepted.range(next..).collect();
-        aevor_crypto::hash::Blake3Hash::hash(&bincode::serialize(&(seats, accepted)).unwrap_or_default()).0 .0
+    /// What `sender` may do here. Validators may do everything: they report each other's
+    /// misbehaviour and decide about the rules.
+    pub(super) fn standing(&self, sender: &Address) -> Standing {
+        if self.chain.seats.now.iter().any(|seat| PublicKey(seat.key).to_address() == *sender) {
+            return Standing::Member;
+        }
+        match self.chain.rules.subnet() {
+            Some(_) => self.chain.rules.standing(sender, self.chain.height + 1),
+            None if self.subnet.admits(*sender) => Standing::Member,
+            None => Standing::Stranger,
+        }
     }
 
     /// Whether the network accepts lanes this release makes with the software TEE.
@@ -251,8 +295,8 @@ impl NodeEngine {
         hasher.update(b"aevor-genesis");
         hasher.update(&self.root_now().0 .0);
         hasher.update(&self.chain.genesis_rules.0);
-        if self.chain.subnet.is_some() {
-            hasher.update(&bincode::serialize(&(&self.chain.subnet, &self.chain.subnet_name)).unwrap_or_default());
+        if let Some(name) = &self.chain.subnet_name {
+            hasher.update(&bincode::serialize(name).unwrap_or_default());
         }
         self.chain.genesis = hasher.finalize().0;
     }
@@ -351,11 +395,26 @@ impl NodeEngine {
                     self.chain.validator_platforms.insert(account, offer.platform);
                 }
             }
-            self.chain.seats.now = next;
+            for seat in std::mem::replace(&mut self.chain.seats.now, next) {
+                if !self.chain.seats.now.iter().any(|new| new.key == seat.key) {
+                    self.chain.rules.no_longer_votes(PublicKey(seat.key).to_address());
+                }
+            }
         }
         let height = self.chain.height;
-        let planned = self.planned_seats.get(&(height + 1)).filter(|_| !self.is_open()).map(|keys| {
-            let mut seats = self.seats_for(keys.iter().copied());
+        // Named by the state of the height before last, so that they vote from their first
+        // height on.
+        let listed = self.chain.rules.coming_validators().find(|(from, _)| *from == height + 2).map(|(_, list)| list.to_vec());
+        let planned = listed.map(|list| {
+            for validator in &list {
+                self.chain.validator_platforms.insert(validator.account(), validator.platform);
+            }
+            let mut seats = self.seats_for(list.iter().map(|v| v.key));
+            for seat in &mut seats {
+                if let Some(validator) = list.iter().find(|v| v.key == seat.key && !v.endpoint.is_empty()) {
+                    seat.endpoint.clone_from(&validator.endpoint);
+                }
+            }
             seats.retain(|seat| !self.is_barred(&PublicKey(seat.key).to_address()));
             seats
         });
@@ -392,9 +451,11 @@ impl NodeEngine {
         let seats = self.chain.seats.now.iter().chain(self.chain.seats.next.iter().flatten());
         let mut peers: BTreeMap<_, _> = seats.map(|seat| (seat.key, seat.endpoint.clone())).collect();
         peers.extend(self.candidates().map(|(_, offer)| (offer.key, offer.endpoint.clone())));
-        let planned = self.planned_seats.range(self.chain.height..).flat_map(|(_, keys)| keys);
-        for key in planned {
-            peers.entry(*key).or_default();
+        for validator in self.chain.rules.coming_validators().flat_map(|(_, list)| list) {
+            let endpoint = peers.entry(validator.key).or_default();
+            if endpoint.is_empty() {
+                endpoint.clone_from(&validator.endpoint);
+            }
         }
         peers
     }
@@ -409,9 +470,38 @@ impl NodeEngine {
             }
         }
         self.turn_seats(punished);
-        if let Some(accepted) = self.planned_accepted.get(&(self.chain.height + 1)).cloned() {
-            self.accept(accepted);
+        self.turn_rules();
+    }
+
+    /// Begin the changes of the rules decided for the next height.
+    fn turn_rules(&mut self) {
+        let mut book = std::mem::take(&mut self.chain.rules);
+        let begun = book.turn(self.chain.height + 1, self.notice(), |changes| {
+            self.stops(changes).inspect(|reason| tracing::warn!(reason, "a decided change of the rules does not begin"))
+        });
+        self.chain.rules = book;
+        for change in &begun {
+            if let Some(accepted) = &change.tee {
+                self.accept(accepted.clone());
+            }
+            if change.subnet.is_some() {
+                // The price starts from the new fees.
+                self.chain.base_fee = None;
+            }
+            tracing::info!(version = self.chain.rules.number(), from = self.chain.height + 1, "the network's rules have changed");
         }
+        if !begun.is_empty() {
+            self.drop_what_no_longer_may();
+        }
+    }
+
+    /// Give up waiting transactions the new rules do not let in, and tell their senders.
+    fn drop_what_no_longer_may(&mut self) {
+        let mut waiting = std::mem::replace(&mut self.mempool, super::waiting::WaitingList::new(0));
+        for (hash, reason) in waiting.drop_where(|tx| self.refusal(tx).filter(|_| !self.costs_too_much(tx))) {
+            self.dropped.note(hash, reason);
+        }
+        self.mempool = waiting;
     }
 
     /// Commit a decided round of verified lanes. `root` is what its votes signed:
@@ -429,6 +519,7 @@ impl NodeEngine {
             (StateItem::Validators, (!self.chain.seats.now.is_empty()).then(|| self.chain.seats.to_state())),
             (StateItem::Blocks, (blocks.count > 0).then(|| blocks.to_state())),
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
+            (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
         let mut round: aevor_client::trust::RoundLanes =
             lanes.iter().map(|v| (v.lane.attestation.producer.0, v.lane.digest())).collect();
@@ -480,7 +571,7 @@ impl NodeEngine {
             (Some(replaced), _) => replaced.clone(),
             (None, StateItem::Object(id)) => self.executor.object(id).map_err(failed)?.map(|r| r.to_state()),
             (None, StateItem::Account(account)) => account_state(&self.ledger.record(account)),
-            (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted) => None,
+            (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted | StateItem::Rules) => None,
         };
         let (area, key) = item.key();
         let proof = signed.tree.prove(area, &key, value.as_deref()).map_err(failed)?;
@@ -556,7 +647,10 @@ fn account_state(record: &AccountRecord) -> Option<Vec<u8>> {
 
 /// Whether applying the transaction again tells what its lane does not carry.
 pub(super) fn changes_registries(tx: &SignedTransaction) -> bool {
-    matches!(tx.transaction.tx_type, TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash)
+    matches!(
+        tx.transaction.tx_type,
+        TransactionType::Stake | TransactionType::Unstake | TransactionType::Slash | TransactionType::Governance
+    )
 }
 
 /// See [`StakePurpose`].
@@ -616,6 +710,54 @@ mod tests {
         assert_eq!(chosen(&node), [0u8; 0], "so everything stays as it is");
         let alone = self::node("alone", &all[3..4]);
         assert_eq!(chosen(&alone), [4], "a single validator is a network of its own");
+    }
+
+    #[test]
+    fn changes_are_refused_only_if_together_they_would_stop_validators() {
+        use aevor_client::rules::{Earlier, ListedValidator};
+        use TeePlatform::{IntelSgx, Simulation};
+        let mut node = node("stops", &[]);
+        node.begin_with(node.seats_for((1..3).map(key))).unwrap();
+        let none = |from_height| Change { from_height, subnet: None, tee: None, validators: None, earlier: Earlier::Keep };
+        let list = |from_height, platform| {
+            let validator = |n| ListedValidator { key: key(n), platform, endpoint: String::new() };
+            Change { validators: Some((1..4).map(validator).collect()), ..none(from_height) }
+        };
+        let code = |from_height, platforms: &[TeePlatform]| {
+            let mut accepted = AcceptedCode { platforms: platforms.to_vec(), ..AcceptedCode::default() };
+            accepted.code.allow(aevor_tee::registry::CodeIdentity::new(IntelSgx, vec![vec![7; 32]]));
+            Change { tee: Some(accepted), ..none(from_height) }
+        };
+        assert!(node.stops(&[&list(5, IntelSgx)]).is_some(), "no SGX build is accepted");
+        let (both, sgx, simulation) = (code(4, &[]), code(6, &[IntelSgx]), code(6, &[Simulation]));
+        assert_eq!(node.stops(&[&both, &list(5, IntelSgx), &sgx]), None);
+        assert!(node.stops(&[&both, &list(5, IntelSgx), &simulation]).is_some());
+        assert!(node.stops(&[&both, &sgx, &list(7, IntelSgx)]).is_some(), "at 6 they still use the software TEE");
+        assert_eq!(node.stops(&[&list(6, IntelSgx), &sgx]), None, "at the same height");
+        // Everything else is up to those who decide, one validator alone included.
+        let mut alone = list(5, Simulation);
+        alone.validators.as_mut().unwrap().truncate(1);
+        assert_eq!(node.stops(&[&alone]), None);
+        assert!(node.stops(&[&Change { validators: Some(Vec::new()), ..none(5) }]).is_some());
+    }
+
+    #[test]
+    fn a_validator_that_leaves_a_subnet_can_take_its_money_out() {
+        let mut node = node("leaves", &[]);
+        let rules = aevor_client::rules::SubnetRules {
+            fee: aevor_config::economics::FeeConfig::feeless(),
+            permissioned: true,
+            members: Vec::new(),
+            commit_for: 0,
+        };
+        assert!(node.begin_subnet(("s".into(), "S".into()), rules));
+        node.begin_with(node.seats_for((1..3).map(key))).unwrap();
+        assert_eq!(node.standing(&account(2)), Standing::Member);
+        node.chain.seats.next = Some(node.seats_for([key(1)]));
+        node.turn_seats(false);
+        assert_eq!(node.standing(&account(1)), Standing::Member);
+        assert_eq!(node.standing(&account(2)), Standing::Former);
+        assert_eq!(node.standing(&account(3)), Standing::Stranger);
     }
 
     #[test]

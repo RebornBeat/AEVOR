@@ -34,6 +34,9 @@ pub mod signing;
 /// Lanes and the evidence of their TEE.
 pub mod lane;
 
+/// The rules of a network, in versions.
+pub mod rules;
+
 /// Checking the answers of TEE services.
 pub mod service;
 
