@@ -3254,6 +3254,15 @@ impl NodeEngine {
         true
     }
 
+    /// As [`Self::fund`] for many accounts, stored once.
+    #[cfg(test)]
+    pub(crate) fn fund_all(&mut self, accounts: impl IntoIterator<Item = (Address, Amount)>) {
+        for (account, amount) in accounts {
+            self.ledger.credit(account, amount);
+        }
+        self.keep();
+    }
+
     /// The current balance of an account (zero if never funded).
     #[must_use]
     pub fn balance_of(&self, account: Address) -> Amount {

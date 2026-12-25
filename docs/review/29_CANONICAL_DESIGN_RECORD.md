@@ -43,8 +43,8 @@ deleted since 2026-12-25; the whole design has run between nodes inside one prog
 attestation and checking its enclave **code measurement** against a network-agreed
 registry. This is O(1) per block and requires no re-execution.
 
-**Evidence.** Re-execution runs at the produce rate (~11.5k tx/s) versus ~1.05M tx/s
-for attestation verification — ~90×. (☐ Measured with the old benchmarks, which timed rejected transactions; not to be quoted.) Using re-execution as the mechanism would
+**Evidence** (measured 2026-12-25 on one laptop, `BENCHMARK_LEDGER.md`). Checking the proof of a lane takes half a millisecond, running it again 45 to 1,300. The whole check of a lane, applying it included, is 35 times cheaper
+than running it again on one core. With storing it is 1.8 to 3.3 times, because storing takes 77 to 95% of the time (R-136). Using re-execution as the mechanism would
 reintroduce the O(N) execution cost Proof-of-Uncorruption exists to remove.
 
 **Supersedes.** Any text implying validators re-execute to detect corruption. A
@@ -432,7 +432,7 @@ receive and store. The partitions of §1.4 are the unit for it: a validator coul
 **How (O-6).** Partitions are grouped into 256 parts. 64 **keepers** per part are drawn by stake across all platforms at a checkpoint and change a few at a time. They store it, and make for it the checks that every node makes today (§1.7): right home, old versions, no money created. Two thirds of them sign the part's root, and the checkpoint takes it from there.
 A producer reads what it does not hold from keepers, with a proof. Checkers of a lane's evidence need no state. Built only if the measurements of step 11 show that one node cannot keep up.
 
-The present sharded mode goes (R-47): only tests use it, its certificates are unsigned, and they answer a question that no longer exists. With one home per object, two lanes cannot conflict.
+**The sharded mode stays (owner, 2026-12-25;** this said it goes). A node that keeps only its part of the state uses `ShardingMode`, and lanes store through it already (`apply_owned_delta`). What goes are the functions that checked whole rounds with it (R-47): with one home per object, two lanes cannot conflict.
 
 ### 2.3 Where a node's time goes
 Measured on one core with the old design, all state in memory:
@@ -463,16 +463,16 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Hardware | Should give | Today |
 |---|---|---|
 | TEE | No re-execution | Live; never run on real hardware |
-| More cores | Faster lanes | Signatures are checked and independent transactions run on all cores (R-42 ☑); ☐ the gain is not measured |
-| Faster validator | More work and more fees | Nothing: equal shares and lockstep rounds (P-3, P-10) |
+| More cores | Faster lanes | Signatures are checked and independent transactions run on all cores (R-42 ☑). Measured on 2 cores: 1.9 times with two threads, 2.2 times with four |
+| Faster validator | More work and more fees | Lanes no longer wait for others; the shares are still equal (P-10) |
 | GPU | Batches of signature checks, hashing | Interface only (R-12) |
 | CPU crypto instructions | Faster encryption and hashing | The wallet uses them; the node's detection code is not called |
 
 | Other lever | Today |
 |---|---|
-| Many lanes at once | Lost to lockstep: everyone waits for the slowest, at most one round a second (P-3) |
+| Many lanes at once | Built. Measured: 1 to 32 lanes, one node takes 22,000 to 36,000 payments a second, however many come. Storing is the limit (R-136), then §2.2 |
 | Evidence instead of execution | Live, except for lanes with staking or slashing |
-| Next lane before the last is certified | Built (`node/src/pipeline`), not live (P-6) |
+| Next lane before the last is certified | Live: a validator's lanes follow each other without waiting. `node/src/pipeline` is the earlier form, kept (owner, 2026-12-25) |
 | Each validator checks only some lanes | Live by platform group |
 | Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 

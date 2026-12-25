@@ -1,5 +1,7 @@
 # 23 — Scaling Factors: Verified Numbers and Where Throughput Actually Comes From
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 This answers three things directly: (1) is the throughput variation degradation or
 sandbox variance — verified by repeated runs, not asserted; (2) why "single-lane"
 looks faster than "multi-lane" and why multi-lane declines with lane count; and

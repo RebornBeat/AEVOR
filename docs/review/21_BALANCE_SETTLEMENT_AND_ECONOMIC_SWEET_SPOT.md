@@ -1,5 +1,7 @@
 # 21 — Balance Settlement, Rule Enforcement, and the Economic Sweet Spot (M39)
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 This milestone closes the settlement gap flagged in M38 (fees were *computed and
 reported* but never *debited*), hooks the finalized economics **into the actual
 throughput pipeline** (not a standalone simulation), and finalizes the economic

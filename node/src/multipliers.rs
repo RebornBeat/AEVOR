@@ -1,0 +1,311 @@
+//! The benchmark of the multipliers: how much cheaper it is to check a lane than to run it
+//! again, what more cores bring, and what many lanes at once bring.
+//!
+//! It uses the lanes, checks and checkpoints of the running node, with the software TEE, whose
+//! evidence is one signature. Every transaction has to have run, or it stops. Not part of the
+//! normal tests:
+//!
+//! ```text
+//! cargo test --release -p node --lib multipliers:: -- --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! The output goes into `docs/review/BENCHMARK_LEDGER.md`, with the machine it names.
+#![allow(clippy::cast_precision_loss)] // small numbers
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use aevor_core::consensus::SecurityLevel;
+use aevor_core::primitives::{Address, Amount, GasAmount, Nonce};
+use aevor_core::privacy::PrivacyLevel;
+use aevor_core::transaction::{SignedTransaction, Transaction, TransactionType};
+use aevor_crypto::agility::{derive_address, sign_transaction, sign_without_program, Signer};
+use aevor_crypto::signatures::Ed25519KeyPair;
+use aevor_tee::enclave::Enclave;
+use aevor_vm::instructions::Instruction as I;
+
+use crate::engine::NodeEngine;
+use crate::network::{LaneDriver, Timing};
+
+const REPEATS: usize = 5;
+
+fn key(n: usize) -> Ed25519KeyPair {
+    let mut seed = [7; 32];
+    seed[..8].copy_from_slice(&(n as u64).to_le_bytes());
+    Ed25519KeyPair::from_seed(seed)
+}
+
+fn address(key: &Ed25519KeyPair) -> Address {
+    derive_address(&key.public_key_multi())
+}
+
+fn validator(v: usize) -> Ed25519KeyPair {
+    key(usize::MAX - v)
+}
+
+/// The account that this one pays.
+fn paid_by(from: &Address) -> Address {
+    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+    hasher.update(&from.0);
+    Address(hasher.finalize().0 .0)
+}
+
+/// A payment to an account that nobody else pays, so that every transaction changes two.
+fn transfer(from: &Ed25519KeyPair, nonce: u64) -> SignedTransaction {
+    let to = paid_by(&address(from)).0;
+    let mut tx = Transaction::new_simple(from.public_key_multi(), Nonce(nonce), &[], &[], to.to_vec());
+    (tx.tx_type, tx.value) = (TransactionType::Transfer, Amount(1));
+    sign_without_program(tx, from)
+}
+
+/// A program that writes an object of its sender.
+fn program(from: &Ed25519KeyPair, nonce: u64) -> SignedTransaction {
+    let word = I::Ld(u64::from_be_bytes([5; 8]));
+    let code = [I::Ld(nonce), word, word, word, word, I::SlotWrite];
+    let object = aevor_vm::cross_contract::slot_object_id(&address(from), &[5; 32]);
+    let code = aevor_vm::bytecode::BytecodeCodec::encode(&code);
+    let mut tx = Transaction::new_simple(from.public_key_multi(), Nonce(nonce), &[], &[object], code);
+    tx.gas_limit = GasAmount(100_000);
+    sign_transaction(tx, from)
+}
+
+/// The engine of validator `v`, on a list of so many validators.
+fn engine(name: &str, v: usize, validators: usize, accounts: &[Ed25519KeyPair]) -> NodeEngine {
+    let folder = std::env::temp_dir().join(format!("aevor-multipliers-{name}-{v}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut engine = NodeEngine::open(folder, Address([1; 32]), PrivacyLevel::Public, SecurityLevel::Minimal).unwrap();
+    engine.fund_all(accounts.iter().map(|account| (address(account), Amount(1 << 60))));
+    let seats = engine.seats_for((0..validators).map(|v| validator(v).public_key_bytes()));
+    engine.set_attestation_key(validator(v));
+    engine.begin_with(seats).unwrap();
+    engine.know_the_list();
+    engine.set_independent();
+    engine
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1_000.0
+}
+
+fn median(times: &mut [f64]) -> f64 {
+    times.sort_by(f64::total_cmp);
+    times[times.len() / 2]
+}
+
+fn spread(times: &mut [f64]) -> String {
+    let middle = median(times);
+    format!("{middle:.1} ({:.1} to {:.1})", times[0], times[times.len() - 1])
+}
+
+/// Whether the machine is plugged in. On battery it is slower, so rows with both do not compare.
+fn power() -> &'static str {
+    let supplies = std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten();
+    let online: Vec<_> = supplies.filter_map(|supply| std::fs::read_to_string(supply.path().join("online")).ok()).collect();
+    match online.iter().map(|text| text.trim()).max() {
+        Some("0") => "battery",
+        Some(_) => "mains",
+        None => "?",
+    }
+}
+
+fn machine() {
+    let about = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let line = |name: &str| about.lines().find(|l| l.starts_with(name)).and_then(|l| l.split(": ").nth(1)).unwrap_or("?");
+    println!(
+        "\nMachine: {}, {} threads, optimized build {}, TEEs {:?}, load before {}",
+        line("model name"),
+        std::thread::available_parallelism().map_or(1, usize::from),
+        !cfg!(debug_assertions),
+        aevor_tee::evidence::detect_platforms(),
+        std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
+    );
+}
+
+type Make = fn(&Ed25519KeyPair, u64) -> SignedTransaction;
+
+/// One lane: run and prove it; check it; run it again; store it.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn checking_against_running_again() {
+    machine();
+    println!("Milliseconds, median of {REPEATS} (least to most).\n");
+    println!("| What | In one lane | Threads | Run and prove | Check the proof | Check all of the lane | Apply | Store | Run it again | Made a second | Taken a second by others | The same without the proof | Proof against running again | All together | Power |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let kinds: [(&str, Make); 2] = [("Payments", transfer), ("Programs that write", program)];
+    let most = std::thread::available_parallelism().map_or(1, usize::from);
+    for (name, make) in kinds {
+        let sizes = [(1_000, most), (5_000, 1), (5_000, 2), (5_000, most), (10_000, most), (25_000, most)];
+        for (size, threads) in sizes {
+            let accounts: Vec<_> = (0..size).map(key).collect();
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            let mut maker = engine("maker", 0, 1, &accounts);
+            let mut other = engine("other", 1, 1, &accounts);
+            let mut enclave = Enclave::start().unwrap();
+            let mut times: [Vec<f64>; 6] = Default::default();
+            for nonce in 1..=REPEATS as u64 {
+                let txs: Vec<_> = accounts.iter().map(|account| make(account, nonce)).collect();
+                let mut timed = |which: usize, work: &mut (dyn FnMut() + Send)| {
+                    let at = Instant::now();
+                    pool.install(work);
+                    times[which].push(ms(at));
+                };
+                let (mut lane, mut given) = (None, Some(txs));
+                timed(0, &mut || lane = Some(maker.make_lane(&mut enclave, 0, given.take().unwrap()).unwrap()));
+                let lane = Arc::new(lane.unwrap());
+                assert_eq!((lane.txs.included.len(), lane.txs.failed.len()), (size, 0), "all of them ran");
+                timed(1, &mut || other.check_evidence(&lane.lane).unwrap());
+                timed(2, &mut || other.check_lane_alone(&lane).unwrap());
+                timed(3, &mut || other.add_lane(&lane).unwrap());
+                other.back_to_checkpoint();
+                other.set_execute_again(true);
+                timed(5, &mut || other.add_lane(&lane).unwrap());
+                other.set_execute_again(false);
+                timed(4, &mut || drop(other.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap()));
+                maker.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+                assert_eq!(maker.state_root(), other.state_root());
+            }
+            // Running again was timed together with applying.
+            let again: Vec<f64> = times[5].iter().zip(&times[3]).map(|(both, apply)| both - apply).collect();
+            times[5] = again;
+            let middle: Vec<f64> = times.iter_mut().map(|t| median(t)).collect();
+            let (with, without) = (middle[1] + middle[2] + middle[3] + middle[4], middle[5] + middle[3] + middle[4]);
+            let rate = |took: f64| size as f64 / took * 1_000.0;
+            println!(
+                "| {name} | {size} | {threads} | {} | {:.2} | {} | {} | {} | {} | {:.0} | {:.0} | {:.0} | {:.0} times | {:.1} times | {} |",
+                spread(&mut times[0]), middle[1], spread(&mut times[2]), spread(&mut times[3]), spread(&mut times[4]), spread(&mut times[5]),
+                rate(middle[0]), rate(with), rate(without), middle[5] / middle[1], without / with, power(),
+            );
+        }
+    }
+}
+
+/// Lanes of many validators at once, each from its own accounts. Each is made for itself, as on
+/// a machine of its own; one node takes them all.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn many_lanes_at_one_node() {
+    const SIZE: usize = 2_000;
+    machine();
+    println!("{SIZE} payments in a lane; median of {REPEATS}.\n");
+    println!("| Lanes | Payments | Made a second in each lane | Together, if each validator has a machine like this (calculated) | Taken by one node | Taken a second (measured) | Bytes for a payment | Power |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for lanes in [1usize, 2, 4, 8, 16, 32] {
+        // Enough accounts for each validator, whose home the rule decides.
+        let accounts: Vec<_> = (0..SIZE * lanes * 3 / 2 + SIZE).map(key).collect();
+        let mut maker = engine("lanes-maker", 0, lanes, &accounts);
+        let mut taker = engine("lanes-taker", lanes, lanes, &accounts);
+        let homes: Vec<Vec<&Ed25519KeyPair>> = (0..lanes)
+            .map(|v| {
+                maker.set_attestation_key(validator(v));
+                let own: Vec<_> = accounts.iter().filter(|a| maker.sender_is_assigned_to_self(&address(a))).take(SIZE).collect();
+                own
+            })
+            .collect();
+        let count: usize = homes.iter().map(Vec::len).sum();
+        let mut enclaves: Vec<_> = (0..lanes).map(|_| Enclave::start().unwrap()).collect();
+        let (mut made, mut taken, mut bytes) = (Vec::new(), Vec::new(), 0);
+        for nonce in 1..=REPEATS as u64 {
+            let mut all = Vec::new();
+            for (v, own) in homes.iter().enumerate() {
+                let txs: Vec<_> = own.iter().map(|account| transfer(account, nonce)).collect();
+                maker.set_attestation_key(validator(v));
+                let at = Instant::now();
+                let lane = maker.make_lane(&mut enclaves[v], u32::try_from(v).unwrap(), txs).unwrap();
+                made.push(own.len() as f64 / ms(at) * 1_000.0);
+                assert_eq!(lane.txs.included.len(), own.len(), "all of them ran");
+                all.push(Arc::new(lane));
+            }
+            bytes = all.iter().map(|lane| bincode::serialized_size(lane.as_ref()).unwrap()).sum::<u64>() / count as u64;
+            let at = Instant::now();
+            for lane in &all {
+                taker.check_evidence(&lane.lane).unwrap();
+                taker.check_lane_alone(lane).unwrap();
+                taker.add_lane(lane).unwrap();
+            }
+            taker.commit_unconfirmed(&all).unwrap();
+            taken.push(ms(at));
+            maker.commit_unconfirmed(&all).unwrap();
+            assert_eq!(maker.state_root(), taker.state_root());
+        }
+        let (rate, took) = (median(&mut made), median(&mut taken));
+        println!(
+            "| {lanes} | {count} | {rate:.0} | {:.0} | {took:.1} ms | {:.0} | {bytes} | {} |",
+            rate * lanes as f64,
+            count as f64 / took * 1_000.0,
+            power()
+        );
+    }
+}
+
+/// Whole nodes with checkpoints and confirmations, all on this machine; messages take no time.
+/// Until every node has every payment.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn whole_networks_on_this_machine() {
+    const ACCOUNTS: usize = 4_000;
+    machine();
+    println!("| Validators, all on this machine | Payments | Until everybody has all of them | A second | Until all of it is final and stored everywhere | A second | Power |");
+    println!("|---|---|---|---|---|---|---|");
+    let accounts: Vec<_> = (0..ACCOUNTS).map(key).collect();
+    let txs: Vec<_> = (1..=5).flat_map(|nonce| accounts.iter().map(move |account| transfer(account, nonce))).collect();
+    let target: Vec<Address> = accounts.iter().map(|a| paid_by(&address(a))).collect();
+    for validators in [1usize, 4] {
+        let mut runs = Vec::new();
+        let mut finals = Vec::new();
+        for _ in 0..3 {
+            let network = aevor_network::gossip::LocalNetwork::new();
+            let engines: Vec<_> = (0..validators).map(|v| RwLock::new(engine("network", v, validators, &accounts))).collect();
+            for engine in &engines {
+                let mut engine = engine.write().unwrap();
+                engine.set_waiting_limit(txs.len());
+                for tx in &txs {
+                    let _ = engine.submit(tx.clone());
+                }
+            }
+            let ends: Vec<_> = engines.iter().map(|_| network.connect()).collect();
+            let done = AtomicBool::new(false);
+            let at = Instant::now();
+            std::thread::scope(|scope| {
+                for (v, (engine, end)) in engines.iter().zip(ends).enumerate() {
+                    let done = &done;
+                    scope.spawn(move || {
+                        let timing = Timing::live(Duration::from_secs(1));
+                        let mut driver = LaneDriver::new(end, validator(v), u32::try_from(v).unwrap(), None, timing).unwrap();
+                        while !done.load(Ordering::Relaxed) {
+                            driver.tick(engine).unwrap();
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    });
+                }
+                let all_there = |engine: &RwLock<NodeEngine>| {
+                    let engine = engine.read().unwrap();
+                    target.iter().all(|account| engine.balance_of(*account) == Amount(5))
+                };
+                while !engines.iter().all(all_there) {
+                    assert!(at.elapsed() < Duration::from_mins(3), "the payments do not arrive");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                runs.push(ms(at));
+                // The next checkpoint covers what is there now. Final is written to disk.
+                let all_final = |engine: &RwLock<NodeEngine>, height: u64| {
+                    let engine = engine.read().unwrap();
+                    engine.height() - engine.open_checkpoints() as u64 > height
+                };
+                let next = engines.iter().map(|engine| engine.read().unwrap().height()).max().unwrap();
+                while !engines.iter().all(|engine| all_final(engine, next)) {
+                    assert!(at.elapsed() < Duration::from_mins(3), "it does not become final");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                finals.push(ms(at));
+                done.store(true, Ordering::Relaxed);
+            });
+        }
+        let shown = spread(&mut runs);
+        let (final_shown, rate) = (spread(&mut finals), |took: f64| txs.len() as f64 / took * 1_000.0);
+        println!(
+            "| {validators} | {} | {shown} ms | {:.0} | {final_shown} ms | {:.0} | {} |",
+            txs.len(), rate(median(&mut runs)), rate(median(&mut finals)), power(),
+        );
+    }
+}

@@ -1,5 +1,7 @@
 # 22 — Where Corruption Detection Belongs, and What Scaling Needs at Real TEE
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 **Status: design capture, not a milestone.** This records a decision reached by
 review before committing code: a re-execution-based corruption primitive was
 prototyped, measured against the real-TEE model, found to be the wrong layer for

@@ -1570,3 +1570,35 @@ fn a_certificate_replaces_knowledge_of_another_platform() {
     driver.judge(engine);
     assert_eq!(driver.lanes[&digest].accepted, Some(true));
 }
+
+/// A quiet network makes a checkpoint only now and then. A payment does not wait for that to
+/// become final.
+#[test]
+fn a_payment_becomes_final_without_waiting_for_the_pause_of_a_quiet_network() {
+    let (_net, mut nodes) = network("quiet", 4, 4);
+    for node in &mut nodes {
+        node.driver.timing = Timing { idle_interval: Duration::from_secs(600), ..Timing::fast() };
+    }
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    let until = Instant::now() + Duration::from_secs(60);
+    let there = |n: &Node| {
+        let engine = read_lock(&n.engine);
+        n.driver.open.iter().all(|taken| taken.checkpoint.lanes().next().is_none())
+            && engine.lanes_ahead().is_empty()
+            && engine.balance_of(Address::from_bytes([5; 32])) == Amount::from_nano(7)
+    };
+    while !nodes.iter().all(there) {
+        assert!(Instant::now() < until, "{}", nodes[0].driver.describe(&nodes[0].engine));
+        for node in &mut nodes {
+            node.driver.tick(&node.engine).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let height = read_lock(&nodes[0].engine).height();
+    let quiet = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < quiet {
+        nodes.iter_mut().for_each(|n| drop(n.driver.tick(&n.engine).unwrap()));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(read_lock(&nodes[0].engine).height() <= height + 1, "then it is quiet again");
+}

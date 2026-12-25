@@ -1,5 +1,7 @@
 # AEVOR Benchmarks — Proof-of-Uncorruption Execution + Finality Path
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 Harness: `node/tests/benchmarks.rs` (run with
 `cargo test -p node --test benchmarks --release -- --ignored --nocapture`).
 

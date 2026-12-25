@@ -44,7 +44,7 @@ For the full vision, technology, economics, and honest status, see the **[Whitep
 | Capability | What it means |
 |---|---|
 | **Proof of Uncorruption** | Hardware-attested execution across five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), checked against the vendors' roots of trust. |
-| **Hardware as the multiplier** | No re-execution, all cores used, and by design more work and more fees for faster machines. ☐ Not measured yet. |
+| **Hardware as the multiplier** | No re-execution, all cores used, and by design more work and more fees for faster machines. Measured on one laptop ([ledger](docs/review/BENCHMARK_LEDGER.md)): checking a lane is 35 times cheaper than running it again on one core, and four threads make 2.2 times as much as one. ☐ More lanes do not add up yet, because every node stores everything. |
 | **Parallel execution** | Micro-DAG (independent transactions in parallel, those on the same object in order, uniform across every transaction type) + Macro-DAG (concurrent block production, deterministic fork resolution) + Execution DAG (VM cross-contract causal record, bound into the same attestation — built, tested, and populated on the node's production path). |
 | **One proven state** | A single tree over objects, accounts and settings. Validators sign its root, so clients can check any answer, or skip that and trust their node. History lies in files of its own and does not fill the memory. |
 | **Five privacy levels** | Public · Protected · Private · Confidential (TEE) · Secret-Shared (MPC), as a native object property. |

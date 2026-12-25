@@ -1,5 +1,7 @@
 # Performance, Uncapped Scaling, and the PoU Fast Path — Analysis, Hypotheses, and Benchmark Plan
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 This document answers four questions that came up after the M21 performance milestone:
 
 1. **Why did throughput flatline at ~14k tx/s, and why is that the *right* shape?**

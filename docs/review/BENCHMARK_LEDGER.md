@@ -1,7 +1,80 @@
 # AEVOR Benchmark Ledger
 
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
-> 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. AEVOR will be measured live, against Sui and others (owner, 2026-12-25).
+> 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
+
+## The multipliers, measured on the new network (2026-12-25)
+
+**Machine:** Intel Core i5-7200U (2 cores, 4 threads, a laptop processor of 2016), on mains power, power-saving mode, other programs open. Software TEE, whose proof is one signature; hardware evidence takes longer to check.
+**Tool:** `node/src/multipliers.rs`, median of 5 (networks: of 3). Every transaction has to have run and all nodes have to end with the same state, or it stops. A first run on battery was discarded: the charger was plugged in halfway.
+
+| The old multiplier | Is it true? | Measured |
+|---|---|---|
+| "Checking is 90 to 100 times faster than running again" | **For the check yes, for the node as a whole not yet** | The proof alone: 100 to 2,200 times, more the bigger the lane. The whole check of a lane with applying it in memory, payments: 35 times on one core, 16 times on four threads (only running again uses all of them). With storing: **1.8 to 3.3 times** |
+| "1.0 to 1.1 million a second checked by one node" | **No** | 22,000 to 36,000 a second with storing. About 460,000 without it (calculated from "Check all" and "Apply") |
+| "Lanes times the speed of one lane", up to 160 million | **No, not while every node stores everything** | 1 to 32 lanes: one node takes 22,000 to 36,000 a second, however many lanes there are. One validator like this makes about as much by itself |
+| "More cores make a validator faster" | **Yes** | Payments, 5,000 in a lane: 1 thread 12,700 a second, 2 threads 23,700, 4 threads (the same 2 cores) 27,500 |
+
+**What it means.** Storing takes 77 to 95% of the time a node needs for the lanes of others. As long as that is so, more lanes do not make the network faster. What helps, in this order: store faster (R-136), check lanes side by side on all cores, then split the state (`29` §2.2).
+The proof does what it should: it never gets in the way.
+
+### One lane
+
+| What | In one lane | Threads | Run and prove | Check the proof | Check all of the lane | Apply | Store | Run it again | Made a second | Taken a second by others | The same without the proof | Proof against running again | All together | Power |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Payments | 1000 | 4 | 46.3 (44.1 to 51.6) | 0.43 | 1.4 (1.0 to 2.0) | 1.1 (1.0 to 2.0) | 31.6 (25.7 to 56.3) | 45.6 (36.6 to 70.1) | 21596 | 28975 | 12774 | 106 times | 2.3 times | mains |
+| Payments | 5000 | 1 | 393.0 (342.6 to 432.8) | 0.43 | 5.1 (4.7 to 9.5) | 5.2 (4.3 to 9.6) | 151.8 (116.9 to 177.0) | 378.4 (347.3 to 431.0) | 12722 | 30758 | 9339 | 874 times | 3.3 times | mains |
+| Payments | 5000 | 2 | 211.1 (203.0 to 284.6) | 0.45 | 5.4 (4.6 to 6.4) | 5.7 (4.7 to 7.2) | 200.3 (197.4 to 477.6) | 218.9 (186.5 to 247.8) | 23688 | 23612 | 11770 | 486 times | 2.0 times | mains |
+| Payments | 5000 | 4 | 181.8 (178.5 to 192.2) | 0.44 | 5.9 (5.2 to 6.8) | 4.6 (4.2 to 8.9) | 199.7 (154.1 to 322.1) | 170.2 (165.2 to 180.0) | 27510 | 23734 | 13350 | 386 times | 1.8 times | mains |
+| Payments | 10000 | 4 | 481.3 (392.2 to 700.4) | 0.59 | 10.8 (9.0 to 21.3) | 14.3 (11.2 to 32.3) | 378.7 (274.9 to 463.3) | 456.4 (372.2 to 583.4) | 20778 | 24724 | 11772 | 774 times | 2.1 times | mains |
+| Payments | 25000 | 4 | 999.2 (919.7 to 1177.8) | 0.43 | 25.9 (24.1 to 43.4) | 27.7 (26.2 to 54.0) | 835.3 (670.0 to 1242.0) | 946.9 (913.4 to 981.2) | 25019 | 28109 | 13812 | 2226 times | 2.0 times | mains |
+| Programs that write | 1000 | 4 | 49.0 (46.9 to 54.6) | 0.43 | 2.6 (2.2 to 4.8) | 6.1 (3.5 to 8.1) | 31.5 (28.1 to 61.0) | 44.6 (40.9 to 50.5) | 20392 | 24613 | 12163 | 104 times | 2.0 times | mains |
+| Programs that write | 5000 | 1 | 420.0 (396.0 to 436.6) | 0.40 | 15.5 (12.6 to 17.1) | 33.2 (14.8 to 40.1) | 163.6 (110.6 to 185.7) | 411.0 (379.6 to 420.5) | 11905 | 23504 | 8227 | 1025 times | 2.9 times | mains |
+| Programs that write | 5000 | 2 | 291.4 (279.6 to 304.7) | 0.38 | 13.1 (11.7 to 15.7) | 30.5 (14.7 to 36.5) | 156.6 (118.9 to 179.0) | 274.2 (248.8 to 308.0) | 17157 | 24937 | 10839 | 717 times | 2.3 times | mains |
+| Programs that write | 5000 | 4 | 229.5 (199.1 to 244.9) | 0.44 | 12.9 (11.1 to 17.7) | 33.6 (19.4 to 37.0) | 157.9 (119.0 to 170.6) | 244.2 (230.5 to 284.1) | 21788 | 24408 | 11475 | 559 times | 2.1 times | mains |
+| Programs that write | 10000 | 4 | 488.4 (479.3 to 689.9) | 0.43 | 27.3 (23.7 to 35.7) | 62.5 (30.7 to 76.7) | 322.4 (231.7 to 417.8) | 509.0 (447.0 to 704.3) | 20474 | 24237 | 11187 | 1190 times | 2.2 times | mains |
+| Programs that write | 25000 | 4 | 1335.3 (1186.1 to 1463.2) | 0.65 | 70.6 (63.8 to 79.1) | 177.2 (89.6 to 179.0) | 836.4 (633.7 to 937.0) | 1322.1 (1255.2 to 1433.8) | 18723 | 23045 | 10703 | 2041 times | 2.2 times | mains |
+
+Milliseconds. "Taken a second by others": check the proof and the lane, apply it, store it. "The same without the proof": run it again, apply and store it. The last two columns but one compare the proof alone, and everything together.
+
+### Many lanes at one node
+
+| Lanes | Payments | Made a second in each lane | Together, if each validator has a machine like this (calculated) | Taken by one node | Taken a second (measured) | Bytes for a payment | Power |
+|---|---|---|---|---|---|---|---|
+| 1 | 2000 | 30674 | 30674 | 57.2 ms | 34969 | 481 | mains |
+| 2 | 4000 | 27560 | 55121 | 112.2 ms | 35658 | 481 | mains |
+| 4 | 8000 | 26553 | 106213 | 234.6 ms | 34104 | 481 | mains |
+| 8 | 16000 | 25979 | 207834 | 477.3 ms | 33521 | 481 | mains |
+| 16 | 32000 | 24698 | 395163 | 1156.5 ms | 27671 | 481 | mains |
+| 32 | 64000 | 18031 | 576992 | 2898.9 ms | 22078 | 481 | mains |
+
+### Whole networks, all nodes on this one machine
+
+| Validators, all on this machine | Payments | Until everybody has all of them | A second | Until all of it is final and stored everywhere | A second | Power |
+|---|---|---|---|---|---|---|
+| 1 | 20000 | 862.1 (733.6 to 926.8) ms | 23200 | 6537.8 (6416.5 to 6557.3) ms | 3059 | mains |
+| 4 | 20000 | 1325.9 (1286.3 to 1461.5) ms | 15084 | 11564.1 (11516.6 to 18090.4) ms | 1729 | mains |
+
+Messages take no time here, and the nodes share two cores. **Why final took so long:** a checkpoint becomes final with the next one, and when nothing new comes the next one waited for the pause of an idle network, 5 seconds. Corrected the same day (R-137), and measured again:
+
+| Validators | Final and stored everywhere, before | After | Everybody has all of them, before | After |
+|---|---|---|---|---|
+| 1 | 6,538 ms | 3,585 ms (3,491 to 4,876) | 862 ms | 1,235 ms (1,099 to 1,623) |
+| 4 | 11,564 ms | 7,830 ms (7,620 to 7,878) | 1,326 ms | 1,495 ms (1,416 to 1,523) |
+
+☐ Why four validators still take 7.8 seconds is not looked into. ☐ Whether the correction costs a little until everybody has the payments, or that is noise, is not known.
+
+### What better hardware could do: calculated, not measured
+
+| Case | Payments a second | From |
+|---|---|---|
+| A server with 192 cores making lanes | perhaps 1 to 3 million | 12,700 on one core here, if the gain goes on; measured only up to 2 cores |
+| The whole network, while every node stores everything | perhaps 50,000 to 100,000 | a processor two to three times as fast; storing does not use more cores |
+| A line of 10 Gbit/s | about 2.6 million | 481 bytes for a payment, measured |
+
+No GPU code runs. Evidence from real TEE hardware takes longer to check than the software TEE's; not measured.
+
+---
 
 **Purpose.** A single append-only record of every benchmark's *median of N≥5 runs*, with per-configuration spread, so a future session comparing a new run against "prior sessions" has a real distribution to compare against — not a single unlabeled number from an unknown configuration.
 

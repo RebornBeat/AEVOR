@@ -938,7 +938,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             let closing = self.validators.iter().any(|v| e.lane_key_is_closing(v));
             (lanes, new.map(|(_, (_, answer))| answer.clone()).collect::<Vec<_>>(), closing || e.seats().next.is_some() || self.lists.len() > 1)
         };
-        if lanes.is_empty() && keys.is_empty() && !changes && self.started.elapsed() < self.timing.idle_interval {
+        // What an open checkpoint covers becomes final with those that follow. It does not wait
+        // for the pause of a quiet network.
+        let unfinished = self.open.iter().any(|taken| taken.checkpoint.lanes().next().is_some());
+        if lanes.is_empty() && keys.is_empty() && !changes && !unfinished && self.started.elapsed() < self.timing.idle_interval {
             return;
         }
         let mut round: Round = lanes;

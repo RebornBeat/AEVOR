@@ -1,5 +1,7 @@
 # AEVOR Fee/Gas Analysis, Architecture Unification, and Sweet-Spot Confirmation
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 **Milestone 37.** This answers four questions directly: (1) is subnet handling a
 clean branch off the *one* canonical mainnet flow, or a parallel process? (2) are
 fees now single-source-of-truth with the original PoU/privacy/VM handling? (3) do

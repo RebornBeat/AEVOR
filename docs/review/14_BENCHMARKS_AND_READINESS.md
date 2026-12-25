@@ -1,5 +1,7 @@
 # AEVOR — Real Benchmarks & Honest Readiness Assessment
 
+> **Old figures, do not quote them** (2026-12-25). They come from benchmarks that timed rejected transactions, or multiply one lane's speed by the number of lanes. Measured since: [`BENCHMARK_LEDGER.md`](BENCHMARK_LEDGER.md).
+
 You asked me to confirm everything is finalized — no stubs, no placeholders, TEE ready, testnet/beta-mainnet/devnet all wired. I'm not going to rubber-stamp that, because it isn't true yet, and you've been clear you want the honest version. This document gives you (1) the **real measured numbers**, and (2) a **component-by-component readiness verdict** with the specific blockers.
 
 Bottom line up front: **the pure-software core is in good shape and measures well; the hardware-trust layer (TEE) is still simulation, and a few subsystems are still placeholders.** That means **devnet-ready today, testnet-ready for everything *except* real TEE validators, and *not* beta-mainnet-ready** until the items in §3 are closed. **Update:** two former blockers (default BLS finality wiring, and the PoU verify-by-attestation fast path) are now **done + measured** this milestone; the dominant remaining blocker is real TEE hardware attestation (§3.1).
