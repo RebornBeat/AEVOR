@@ -22,10 +22,22 @@ use crate::{NodeError, NodeResult};
 
 /// Someone who wants to be a validator and says how.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Offer {
+pub struct Offer {
     pub key: [u8; 32],
     pub platform: TeePlatform,
     pub endpoint: String,
+}
+
+/// What it takes to undo a checkpoint.
+pub(crate) struct Open {
+    start: super::ledger::Start,
+    before: Option<SignedState>,
+}
+
+impl std::fmt::Debug for Open {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Open")
+    }
 }
 
 /// The newest state the validators have signed. The engine itself is already one
@@ -50,6 +62,20 @@ struct Applied {
 }
 
 impl Applied {
+    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes) -> Self {
+        Self {
+            fresh: FreshLane {
+                lane_id: lane.lane_id,
+                attestation: lane.attestation.clone(),
+                delta_hash: lane.delta_hash(),
+                round: round.clone(),
+            },
+            changed: lane.delta.objects.iter().chain(&lane.delta.contract_code).cloned().collect(),
+            txs: txs.clone(),
+            after: std::sync::OnceLock::new(),
+        }
+    }
+
     /// The object as this lane left it, if it changed it, provable from the lane's
     /// evidence alone.
     fn object(
@@ -545,6 +571,89 @@ impl NodeEngine {
     /// # Errors
     /// The round does not apply, or the signed state is not this node's.
     pub fn commit_signed_round(&mut self, lanes: Vec<VerifiedLane>, round: &aevor_client::trust::RoundLanes, decision: &[u8], root: SignedRoot) -> NodeResult<LaneRoundOutcome> {
+        let applied = lanes.iter().map(|v| Applied::new(&v.lane, &v.txs, round)).collect();
+        self.commit_signed(applied, round, decision, root, |engine| engine.commit_round_within(lanes))
+    }
+
+    /// Commit a checkpoint: `lanes` in any order, `round` with every lane it covers and
+    /// everybody who was there, the signatures so far in `root`. Lanes on top of the
+    /// checkpoint before must have been taken back.
+    ///
+    /// # Errors
+    /// It does not apply, or builds on another state than this node's.
+    pub fn commit_checkpoint(
+        &mut self,
+        lanes: &[std::sync::Arc<super::lanes::ChainLane>],
+        new_keys: &[([u8; 32], [u8; 32])],
+        round: &aevor_client::trust::RoundLanes,
+        decision: &[u8],
+        root: SignedRoot,
+    ) -> NodeResult<LaneRoundOutcome> {
+        let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
+        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round)).collect();
+        let outcome = self.commit_signed(applied, round, decision, root, |engine| engine.cover(&ordered, new_keys))?;
+        self.know_the_list();
+        Ok(outcome)
+    }
+
+    /// As [`Self::commit_checkpoint`], but it can still be undone, and is not on disk.
+    ///
+    /// # Errors
+    /// As there. Nothing of it stays then.
+    pub fn open_checkpoint(
+        &mut self,
+        lanes: &[std::sync::Arc<super::lanes::ChainLane>],
+        new_keys: &[([u8; 32], [u8; 32])],
+        round: &aevor_client::trust::RoundLanes,
+        decision: &[u8],
+        root: SignedRoot,
+    ) -> NodeResult<LaneRoundOutcome> {
+        let before = self.signed.take();
+        let start = self.begin();
+        match self.commit_checkpoint(lanes, new_keys, round, decision, root) {
+            Ok(outcome) => {
+                self.open.push(Open { start, before });
+                Ok(outcome)
+            }
+            Err(error) => {
+                self.take_back(start);
+                self.signed = before;
+                Err(error)
+            }
+        }
+    }
+
+    /// Undo the newest checkpoint that is not final. Lanes on top of it must have been taken
+    /// back. `false` if there is none.
+    pub fn undo_checkpoint(&mut self) -> bool {
+        let Some(open) = self.open.pop() else { return false };
+        self.take_back(open.start);
+        self.signed = open.before;
+        self.know_the_list();
+        true
+    }
+
+    /// Checkpoints that are not final.
+    #[must_use]
+    pub fn open_checkpoints(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Whether the checkpoint that comes next begins with other validators. Homes move then,
+    /// so more than half of those now on the list have to agree on it.
+    #[must_use]
+    pub fn list_changes(&self) -> bool {
+        self.chain.seats.next.is_some()
+    }
+
+    fn commit_signed(
+        &mut self,
+        applied: Vec<Applied>,
+        round: &aevor_client::trust::RoundLanes,
+        decision: &[u8],
+        root: SignedRoot,
+        work: impl FnOnce(&mut Self) -> NodeResult<LaneRoundOutcome>,
+    ) -> NodeResult<LaneRoundOutcome> {
         self.state.settle();
         if root.height != self.chain.height || root.state_root != self.state.root().0 || root.block_hash != self.newest_block() {
             return Err(failed("the validators have signed another state"));
@@ -556,20 +665,6 @@ impl NodeEngine {
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
-        let applied = lanes
-            .iter()
-            .map(|v| Applied {
-                fresh: FreshLane {
-                    lane_id: v.lane.lane_id,
-                    attestation: v.lane.attestation.clone(),
-                    delta_hash: v.lane.delta_hash(),
-                    round: round.clone(),
-                },
-                changed: v.lane.delta.objects.iter().chain(&v.lane.delta.contract_code).cloned().collect(),
-                txs: v.txs.clone(),
-                after: std::sync::OnceLock::new(),
-            })
-            .collect();
         let outcome = self.as_one(|engine| {
             if engine.chain.seats.next.is_some() {
                 let (area, key) = StateItem::Validators.key();
@@ -582,7 +677,7 @@ impl NodeEngine {
             engine.executor.remember(&Self::round_purpose(root.height), decision, false).map_err(failed)?;
             engine.attendance = Some(round.iter().map(|(producer, _)| *producer).collect());
             engine.replaced_objects = Some(HashMap::new());
-            let outcome = engine.commit_round_within(lanes);
+            let outcome = work(engine);
             let objects = engine.replaced_objects.take().unwrap_or_default();
             replaced.extend(objects.into_iter().map(|(id, state)| (StateItem::Object(id), state)));
             replaced.extend(engine.ledger.before(mark).into_iter().map(|(account, record)| {
@@ -601,16 +696,25 @@ impl NodeEngine {
     /// The store cannot be read or does not match the state.
     pub fn proven(&self, item: &StateItem) -> NodeResult<Option<ProvenAnswer>> {
         let Some(signed) = &self.signed else { return Ok(None) };
+        // What lanes since the checkpoint have changed is not in it.
+        let since = self.ahead.as_ref();
+        let account_then = |account: &Address| {
+            let before = since.map(|ahead| self.ledger.before(ahead.start.mark)).unwrap_or_default();
+            before.get(account).cloned().unwrap_or_else(|| self.ledger.record(account))
+        };
         let value = match (signed.replaced.get(item), item) {
             (Some(replaced), _) => replaced.clone(),
+            (None, StateItem::Object(id)) if since.is_some_and(|ahead| ahead.replaced.contains_key(id)) => {
+                since.and_then(|ahead| ahead.replaced.get(id).cloned()).flatten()
+            }
             (None, StateItem::Object(id)) => self.executor.object(id).map_err(failed)?.map(|r| r.to_state()),
-            (None, StateItem::Account(account)) => account_state(&self.ledger.record(account)),
+            (None, StateItem::Account(account)) => account_state(&account_then(account)),
             (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted | StateItem::Rules) => None,
         };
         let (area, key) = item.key();
         let proof = signed.tree.prove(area, &key, value.as_deref()).map_err(failed)?;
         let newer = match item {
-            StateItem::Object(id) => signed.lanes.iter().find_map(|lane| lane.object(&signed.tree, id)),
+            StateItem::Object(id) => signed.lanes.iter().rev().find_map(|lane| lane.object(&signed.tree, id)),
             _ => None,
         };
         Ok(Some(ProvenAnswer { proof, root: signed.root.clone(), newer: newer.transpose()? }))

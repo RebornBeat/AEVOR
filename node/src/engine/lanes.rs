@@ -1,0 +1,1075 @@
+//! Lanes that wait for nobody (`29` §1.5).
+//!
+//! Every validator has a chain of lanes of its own. A lane names the one before, the
+//! checkpoint it builds on, and the lanes of others whose payments and calls it uses. It can
+//! be applied as soon as those are, in whatever order lanes arrive, and every node judges it
+//! alike: what others send to a home counts there only once the home's own chain has named it.
+//!
+//! The engine's state is that of the newest checkpoint. Lanes since then are applied on top
+//! of it and taken back when the next one comes. It covers some of them, in an order everybody
+//! works out alike, and the rest goes on top again.
+//!
+//! What concerns the whole network (who joins, the rules, punishments) a lane only asks for.
+//! It takes effect with the checkpoint, so no lane runs twice and none changes what is at
+//! home elsewhere.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use aevor_core::primitives::{Address, Amount, Hash256, PublicKey};
+use aevor_consensus::slashing::SlashingEvidence;
+use aevor_core::transaction::SignedTransaction;
+use aevor_crypto::hash::Blake3Hasher;
+use aevor_tee::enclave::Enclave;
+use serde::{Deserialize, Serialize};
+
+use super::calls::{place, CallChanges};
+use super::{ledger, transactions_commitment, LaneBlock, LaneTxs, NodeEngine, StateDelta, VerifiedLane, BURN_ADDRESS, REPORTER_SHARE};
+use crate::{NodeError, NodeResult};
+
+pub(crate) type Hash = [u8; 32];
+
+/// Where a lane belongs. The attestation binds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneHead {
+    /// Its place in the chain of its validator, from 1.
+    pub number: u64,
+    /// The digest of the lane before; zero for the first.
+    pub previous: Hash,
+    /// The height of the checkpoint it builds on. This is its time.
+    pub base: u64,
+    /// The newest lanes of others that it knows: validator, number, digest.
+    pub names: Vec<(Hash, u64, Hash)>,
+    /// The key of the enclave that made it.
+    pub lane_key: Hash,
+}
+
+impl LaneHead {
+    fn hash(&self, network: &Hash256) -> Hash {
+        let mut h = Blake3Hasher::new();
+        h.update(b"aevor-lane-head");
+        h.update(&network.0);
+        h.update(&bincode::serialize(self).unwrap_or_default());
+        h.finalize().0 .0
+    }
+}
+
+/// A lane as its validator sends it out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChainLane {
+    pub head: LaneHead,
+    pub lane: LaneBlock,
+    /// By the enclave. It signs each number once.
+    pub signature: Vec<u8>,
+    pub txs: LaneTxs,
+}
+
+impl ChainLane {
+    #[must_use]
+    pub fn producer(&self) -> Hash {
+        self.lane.attestation.producer.0
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> Hash {
+        self.lane.digest()
+    }
+
+    /// Whether the enclave and the validator signed it, for this network.
+    #[must_use]
+    pub fn is_signed(&self, network: &Hash256) -> bool {
+        let a = &self.lane.attestation;
+        a.position == self.head.hash(network)
+            && a.prior_root == self.head.previous
+            && self.lane.producer == a.producer
+            && a.signed_by_producer()
+            && Enclave::lane_is_signed(&self.head.lane_key, self.head.number, &self.digest(), &self.signature)
+    }
+
+    /// What proves that it was signed, without what it did.
+    #[must_use]
+    pub fn receipt(&self) -> LaneReceipt {
+        LaneReceipt {
+            head: self.head.clone(),
+            lane_id: self.lane.lane_id,
+            attestation: self.lane.attestation.clone(),
+            delta_hash: self.lane.delta_hash(),
+            signature: self.signature.clone(),
+        }
+    }
+}
+
+/// See [`ChainLane::receipt`]. Two of them for one number convict a validator.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LaneReceipt {
+    pub head: LaneHead,
+    pub lane_id: u32,
+    pub attestation: super::ExecutionAttestation,
+    pub delta_hash: Hash,
+    pub signature: Vec<u8>,
+}
+
+impl LaneReceipt {
+    fn digest(&self) -> Hash {
+        aevor_client::lane::lane_digest(self.lane_id, &self.attestation, &self.delta_hash)
+    }
+
+    fn is_signed(&self, network: &Hash256) -> bool {
+        self.attestation.position == self.head.hash(network)
+            && self.attestation.signed_by_producer()
+            && Enclave::lane_is_signed(&self.head.lane_key, self.head.number, &self.digest(), &self.signature)
+    }
+}
+
+/// What a lane asks the whole network for. It takes effect with the checkpoint that covers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Requests {
+    /// Accounts that staked for themselves.
+    pub joining: Vec<Address>,
+    /// Who wants to be a validator, and how.
+    pub(crate) offers: Vec<(Address, super::signed::Offer)>,
+    /// What accounts say about the rules.
+    pub governed: Vec<(Address, aevor_client::rules::Action)>,
+    /// Who reports whom, with the proof.
+    pub reports: Vec<(Address, Vec<u8>)>,
+}
+
+/// What a lane sends to accounts at home elsewhere.
+#[derive(Debug, Default)]
+struct Sent {
+    credits: Vec<(Address, u128)>,
+    calls: CallChanges,
+    /// The height the lane builds on: when its calls set out.
+    base: u64,
+}
+
+/// The lanes applied since the newest checkpoint.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LaneState {
+    /// The newest of each validator: number and digest.
+    tips: BTreeMap<Hash, (u64, Hash)>,
+    /// The newest lane of the second that the first has named.
+    named: BTreeMap<(Hash, Hash), u64>,
+    /// What they sent, by validator and number.
+    sent: BTreeMap<(Hash, u64), Arc<Sent>>,
+    /// Which home has taken in what was sent to it.
+    taken_in: BTreeSet<(Hash, u64, Address)>,
+}
+
+/// The state on top of the newest checkpoint.
+pub(crate) struct Ahead {
+    pub start: ledger::Start,
+    pub lanes: Vec<Arc<ChainLane>>,
+    /// Objects as the checkpoint has them, where lanes changed them since.
+    pub replaced: HashMap<aevor_core::primitives::ObjectId, Option<Vec<u8>>>,
+}
+
+impl std::fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ahead").field("lanes", &self.lanes.len()).finish_non_exhaustive()
+    }
+}
+
+/// Why a lane cannot be applied.
+#[derive(Debug)]
+pub enum LaneTrouble {
+    /// It needs this lane of this validator first.
+    Needs(Hash, u64),
+    /// It is applied or covered already, or belongs to a chain that has ended.
+    Old,
+    /// It is false.
+    Wrong(NodeError),
+}
+
+impl From<NodeError> for LaneTrouble {
+    fn from(error: NodeError) -> Self {
+        Self::Wrong(error)
+    }
+}
+
+fn wrong(lane: &ChainLane, reason: &str) -> NodeError {
+    NodeError::SubsystemCrash {
+        subsystem: "lanes".to_string(),
+        reason: format!("lane {} of {}: {reason}", lane.head.number, hex::encode(&lane.producer()[..4])),
+    }
+}
+
+pub(super) fn account_of(key: &Hash) -> Address {
+    PublicKey(*key).to_address()
+}
+
+impl NodeEngine {
+    /// The newest lane of this validator that is applied here.
+    #[must_use]
+    pub fn lane_tip(&self, producer: &Hash) -> (u64, Hash) {
+        let tip = self.lane_state.tips.get(producer).or_else(|| self.chain.lane_tips.get(producer));
+        tip.copied().unwrap_or_default()
+    }
+
+    /// The newest lane of this validator that a checkpoint covers.
+    #[must_use]
+    pub fn covered_tip(&self, producer: &Hash) -> (u64, Hash) {
+        self.chain.lane_tips.get(producer).copied().unwrap_or_default()
+    }
+
+    /// The enclave key this validator's lanes must come from, if the network knows one.
+    #[must_use]
+    pub fn accepted_lane_key(&self, producer: &Hash) -> Option<Hash> {
+        self.chain.lane_keys.get(producer).map(|(key, _)| *key)
+    }
+
+    /// Whether this validator's enclave key is being replaced: no more lanes of the old one
+    /// are approved.
+    #[must_use]
+    pub fn lane_key_is_closing(&self, producer: &Hash) -> bool {
+        self.chain.lane_keys.get(producer).is_some_and(|(_, next)| next.is_some())
+    }
+
+    /// Lanes applied since the newest checkpoint, in the order in which they were.
+    #[must_use]
+    pub fn lanes_ahead(&self) -> &[Arc<ChainLane>] {
+        self.ahead.as_ref().map_or(&[], |ahead| &ahead.lanes)
+    }
+
+    /// Whether a lane of another has sent calls here that no lane of this validator has named.
+    #[must_use]
+    pub fn calls_arrive_here(&self) -> bool {
+        let account = self.attestation_address();
+        self.lane_state.sent.iter().any(|((producer, number), sent)| {
+            !self.lane_state.taken_in.contains(&(*producer, *number, account)) && sent.calls.passed.iter().any(|(place, _)| self.is_home_of(place))
+        })
+    }
+
+    /// The root of the newest checkpoint's state, without the lanes on top of it.
+    #[must_use]
+    pub fn checkpoint_root(&self) -> Hash256 {
+        self.ahead.as_ref().map_or_else(|| self.state_root().0, |ahead| ahead.start.root())
+    }
+
+    /// Whether a new lane would do anything: transactions or calls wait here, or something
+    /// that others sent has not been taken in.
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        self.pending_count() > 0 || self.calls_wait_here() || self.calls_arrive_here()
+    }
+
+    /// Let `home` have what the lanes of `producer` up to `number` sent it.
+    fn take_in(&mut self, producer: Hash, number: u64, home: Address) {
+        let from = self.covered_tip(&producer).0 + 1;
+        for n in from..=number {
+            if !self.lane_state.taken_in.insert((producer, n, home)) {
+                continue;
+            }
+            let Some(sent) = self.lane_state.sent.get(&(producer, n)).cloned() else { continue };
+            self.receive_for(&sent, |engine, account| engine.homes.of(account).is_none_or(|h| *h == home));
+        }
+    }
+
+    /// Carry out what was sent to the accounts that `here` picks.
+    fn receive_for(&mut self, sent: &Sent, here: impl Fn(&Self, &Address) -> bool) {
+        for (account, amount) in &sent.credits {
+            if here(self, account) {
+                self.ledger.credit(*account, Amount::from_nano(*amount));
+            }
+        }
+        let changes = CallChanges {
+            passed: sent.calls.passed.iter().filter(|(at, _)| here(self, at)).cloned().collect(),
+            returned: sent.calls.returned.iter().filter(|(id, _)| here(self, &place(&id.0 .0))).copied().collect(),
+            ..CallChanges::default()
+        };
+        self.apply_calls_at(&changes, sent.base);
+    }
+
+    /// Make this validator's next lane out of `txs`, and have the enclave sign it. It is not
+    /// applied yet.
+    ///
+    /// # Errors
+    /// The programs cannot be run, the registered TEE makes no report, or the enclave has
+    /// signed this number already.
+    pub fn make_lane(&mut self, enclave: &mut Enclave, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<ChainLane> {
+        let me = self.attestation_key.public_key_bytes();
+        if self.accepted_lane_key(&me).is_some_and(|key| key != enclave.lane_key()) {
+            return Err(NodeError::SubsystemCrash {
+                subsystem: "attestation".to_string(),
+                reason: "the network does not know this enclave's key yet".to_string(),
+            });
+        }
+        let (number, previous) = self.lane_tip(&me);
+        let named = |other: &Hash| self.lane_state.named.get(&(me, *other)).copied().unwrap_or(0).max(self.covered_tip(other).0);
+        let names = self
+            .lane_state
+            .tips
+            .iter()
+            .filter(|(other, (newest, _))| **other != me && *newest > named(other))
+            .map(|(other, (newest, digest))| (*other, *newest, *digest))
+            .collect();
+        let head = LaneHead { number: number + 1, previous, base: self.chain.height, names, lane_key: enclave.lane_key() };
+        let position = head.hash(&self.chain.genesis);
+        let kept = txs.clone();
+        let home = self.attestation_address();
+        let (lane, txs) = self.on_trial(|engine| {
+            for (producer, newest, _) in &head.names {
+                engine.take_in(*producer, *newest, home);
+            }
+            engine.building_at = position;
+            engine.governed.clear();
+            engine.making = Some(Making { previous, reports: Vec::new() });
+            let produced = engine.produce_attested_batch(txs);
+            engine.making = None;
+            engine.building_at = [0; 32];
+            let (_, attestation, delta) = produced?;
+            let lane = LaneBlock { lane_id, producer: attestation.producer, attestation, delta };
+            let txs = LaneTxs {
+                all: kept,
+                included: std::mem::take(&mut engine.last_included),
+                failed: std::mem::take(&mut engine.last_failed),
+                events: std::mem::take(&mut engine.last_events),
+            };
+            Ok::<_, NodeError>((lane, txs))
+        })?;
+        let signature = enclave.sign_lane(head.number, &lane.digest()).map_err(|e| NodeError::SubsystemCrash {
+            subsystem: "attestation".to_string(),
+            reason: e.to_string(),
+        })?;
+        Ok(ChainLane { head, lane, signature, txs })
+    }
+
+    /// Whether a lane holds in itself: signatures, and that it is what its attestation says.
+    /// Whether the evidence is genuine the validators of its platform say.
+    ///
+    /// # Errors
+    /// It does not.
+    pub fn check_lane_alone(&self, lane: &ChainLane) -> NodeResult<()> {
+        let (a, d) = (&lane.lane.attestation, &lane.lane.delta);
+        if !lane.is_signed(&self.chain.genesis) {
+            return Err(wrong(lane, "is not signed by its validator and enclave for this network"));
+        }
+        if !self.platform_is_permitted(a.platform()) || !self.declared_platform_is_proven(a) {
+            return Err(wrong(lane, "its TEE is not the one its validator registered, or not accepted here"));
+        }
+        let bound = StateDelta::balance_commitment(&d.balances, &d.credits, &d.calls, &d.requests) == a.balance_commitment
+            && StateDelta::stake_commitment(&d.stakes) == a.stake_commitment
+            && StateDelta::delegation_commitment(&d.delegations) == a.delegation_commitment
+            && StateDelta::nonce_commitment(&d.nonces) == a.nonce_commitment
+            && StateDelta::contract_code_commitment(&d.contract_code) == a.contract_code_commitment
+            && StateDelta::read_commitment(&d.reads) == a.read_commitment
+            && StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts) == a.unbonding_commitment
+            && transactions_commitment(&lane.txs.included, &lane.txs.failed, &lane.txs.events) == a.tx_commitment
+            && d.changed_root() == a.new_root;
+        if !bound {
+            return Err(wrong(lane, "its changes are not the ones it attests"));
+        }
+        if a.settled_fees > 0 && !d.credits.contains(&(account_of(&lane.producer()), a.settled_fees)) {
+            return Err(wrong(lane, "its fees do not go to its producer"));
+        }
+        if !d.unbonding_cuts.is_empty() {
+            return Err(wrong(lane, "only a checkpoint punishes"));
+        }
+        if lane.txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
+            return Err(wrong(lane, "it carries another network's transaction"));
+        }
+        Ok(())
+    }
+
+    /// Apply a lane on top of the newest checkpoint. Its evidence must have been accepted.
+    ///
+    /// # Errors
+    /// It needs another first, is old, or false. Nothing of it stays then.
+    pub fn add_lane(&mut self, lane: &Arc<ChainLane>) -> Result<(), LaneTrouble> {
+        self.fits(lane)?;
+        if self.ahead.is_none() {
+            let start = self.begin();
+            self.ahead = Some(Ahead { start, lanes: Vec::new(), replaced: HashMap::new() });
+        }
+        self.replaced_objects = Some(HashMap::new());
+        let applied = self.as_one(|engine| engine.apply_chain_lane(lane));
+        let replaced = self.replaced_objects.take().unwrap_or_default();
+        applied?;
+        if let Some(ahead) = &mut self.ahead {
+            for (id, before) in replaced {
+                ahead.replaced.entry(id).or_insert(before);
+            }
+            ahead.lanes.push(lane.clone());
+        }
+        Ok(())
+    }
+
+    /// Go back to the newest checkpoint, and say which lanes were on top of it.
+    pub fn back_to_checkpoint(&mut self) -> Vec<Arc<ChainLane>> {
+        let Some(ahead) = self.ahead.take() else { return Vec::new() };
+        self.take_back(ahead.start);
+        ahead.lanes
+    }
+
+    /// Whether it is the turn of this lane.
+    fn fits(&self, lane: &ChainLane) -> Result<(), LaneTrouble> {
+        let (producer, head) = (lane.producer(), &lane.head);
+        let (number, digest) = self.lane_tip(&producer);
+        if head.number <= number {
+            return Err(LaneTrouble::Old);
+        }
+        if head.number > number + 1 {
+            return Err(LaneTrouble::Needs(producer, number + 1));
+        }
+        if head.previous != digest {
+            return Err(wrong(lane, "does not follow the one before").into());
+        }
+        if self.accepted_lane_key(&producer).is_some_and(|key| key != head.lane_key) {
+            return Err(wrong(lane, "comes from an enclave the network does not know").into());
+        }
+        if head.base > self.chain.height || head.base + 1 < self.chain.height {
+            return Err(LaneTrouble::Old);
+        }
+        for (other, n, _) in &head.names {
+            let known = self.lane_tip(other).0;
+            if *n > known {
+                return Err(LaneTrouble::Needs(*other, known + 1));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check a lane against the state and carry it out. What it sends elsewhere waits until
+    /// the other home names it.
+    fn apply_chain_lane(&mut self, lane: &ChainLane) -> NodeResult<()> {
+        let (producer, head) = (lane.producer(), &lane.head);
+        let home = account_of(&producer);
+        for (other, n, digest) in &head.names {
+            if self.lane_tip(other).0 == *n && self.lane_tip(other).1 != *digest {
+                return Err(wrong(lane, "names a lane that does not exist here"));
+            }
+            self.take_in(*other, *n, home);
+            let named = self.lane_state.named.entry((producer, *other)).or_default();
+            *named = (*named).max(*n);
+        }
+        let block = &lane.lane;
+        self.check_homes_at(block, head.base, true)?;
+        if !self.nonces_are_genuinely_valid(&block.delta.nonces) {
+            return Err(wrong(lane, "uses a nonce again"));
+        }
+        let of = |table: &ledger::Table<Amount>, account: &Address| table.get(account).map_or(0, |amount| amount.0);
+        let money = block.delta.conservation_report(
+            |account| of(&self.ledger.balances, account),
+            |account| of(&self.ledger.stakes, account),
+            block.attestation.settled_fees,
+            block.attestation.issuance,
+        );
+        if !money.holds() || block.attestation.issuance != 0 {
+            return Err(wrong(lane, &format!("does not add up: {money}")));
+        }
+        let called = self.calls_taken_by(block);
+        let known: std::collections::HashSet<Hash256> = lane.txs.all.iter().chain(&called).map(|tx| tx.transaction.hash).collect();
+        let mentioned = lane.txs.included.iter().chain(lane.txs.failed.iter().map(|(hash, _)| hash));
+        if !mentioned.into_iter().all(|hash| known.contains(hash)) {
+            return Err(wrong(lane, "mentions transactions it does not carry"));
+        }
+
+        let d = &block.delta;
+        self.apply_owned_delta(&d.objects, &d.balances, &d.stakes, &d.delegations, &d.nonces, &d.contract_code)?;
+        self.apply_unbondings(&d.unbondings, &d.unbonding_cuts);
+        let own = CallChanges { taken: d.calls.taken.clone(), lent: d.calls.lent.clone(), ..CallChanges::default() };
+        self.apply_calls_at(&own, head.base);
+        // What stays at home counts at once; the rest is on its way.
+        let sent = Sent {
+            credits: d.credits.clone(),
+            calls: CallChanges { passed: d.calls.passed.clone(), returned: d.calls.returned.clone(), ..CallChanges::default() },
+            base: head.base,
+        };
+        self.receive_for(&sent, |engine, account| engine.homes.of(account).is_none_or(|h| *h == home));
+        self.lane_state.taken_in.insert((producer, head.number, home));
+        self.lane_state.sent.insert((producer, head.number), Arc::new(sent));
+        self.lane_state.tips.insert(producer, (head.number, lane.digest()));
+        Ok(())
+    }
+
+    /// The order in which a checkpoint applies its lanes: every lane after those it needs,
+    /// and otherwise by validator. `None` if one is missing.
+    #[must_use]
+    pub fn in_order(&self, lanes: &[Arc<ChainLane>]) -> Option<Vec<Arc<ChainLane>>> {
+        let mut chains: BTreeMap<Hash, Vec<&Arc<ChainLane>>> = BTreeMap::new();
+        for lane in lanes {
+            chains.entry(lane.producer()).or_default().push(lane);
+        }
+        let mut done: BTreeMap<Hash, u64> = chains.keys().map(|p| (*p, self.covered_tip(p).0)).collect();
+        for chain in chains.values_mut() {
+            chain.sort_by_key(|lane| std::cmp::Reverse(lane.head.number));
+        }
+        let mut order = Vec::with_capacity(lanes.len());
+        while order.len() < lanes.len() {
+            let before = order.len();
+            for (producer, chain) in &mut chains {
+                while let Some(lane) = chain.last() {
+                    let has = |other: &Hash| done.get(other).copied().unwrap_or_else(|| self.covered_tip(other).0);
+                    if lane.head.number != has(producer) + 1 || lane.head.names.iter().any(|(other, n, _)| *n > has(other)) {
+                        break;
+                    }
+                    done.insert(*producer, lane.head.number);
+                    order.extend(chain.pop().cloned());
+                }
+            }
+            if order.len() == before {
+                return None;
+            }
+        }
+        Some(order)
+    }
+
+    /// Carry out what a checkpoint covers: its lanes, all that they sent, and what they asked
+    /// the network for. The engine must be at the checkpoint before.
+    pub(super) fn cover(&mut self, lanes: &[Arc<ChainLane>], new_keys: &[(Hash, Hash)]) -> NodeResult<super::LaneRoundOutcome> {
+        let ordered = self.in_order(lanes).ok_or_else(|| NodeError::SubsystemCrash {
+            subsystem: "lanes".to_string(),
+            reason: "the checkpoint leaves out a lane that another needs".to_string(),
+        })?;
+        let mut verified = Vec::with_capacity(ordered.len());
+        let mut objects_applied = 0;
+        for lane in &ordered {
+            self.fits(lane).map_err(|trouble| match trouble {
+                LaneTrouble::Wrong(error) => error,
+                other => wrong(lane, &format!("{other:?}")),
+            })?;
+            let called = self.calls_taken_by(&lane.lane);
+            self.apply_chain_lane(lane)?;
+            objects_applied += lane.lane.delta.objects.len() + lane.lane.delta.contract_code.len();
+            verified.push(VerifiedLane::covered(lane, called));
+        }
+        // Whatever is still on its way arrives now, for everybody alike.
+        let sent = std::mem::take(&mut self.lane_state.sent);
+        let taken_in = std::mem::take(&mut self.lane_state.taken_in);
+        for ((producer, number), sent) in sent {
+            self.receive_for(&sent, |engine, account| {
+                engine.homes.of(account).is_some_and(|home| !taken_in.contains(&(producer, number, *home)))
+            });
+        }
+        for (producer, tip) in std::mem::take(&mut self.lane_state).tips {
+            self.chain.lane_tips.insert(producer, tip);
+        }
+        for lane in &ordered {
+            self.chain.lane_keys.entry(lane.producer()).or_insert((lane.head.lane_key, None));
+        }
+        self.turn_lane_keys(new_keys);
+        for lane in &ordered {
+            for (reporter, proof) in &lane.lane.delta.requests.reports {
+                self.punish_reported(*reporter, proof);
+            }
+        }
+        self.chain.height += 1;
+        self.persist_height();
+        self.process_matured_unbonding();
+        self.publish_block_finalized();
+        let mut outcome = super::LaneRoundOutcome {
+            ordered_lanes: ordered.iter().map(|lane| lane.lane.lane_id).collect(),
+            state_root: aevor_core::storage::MerkleRoot(Hash256::ZERO),
+            lanes_applied: ordered.len(),
+            objects_applied,
+        };
+        self.finish_height(verified, &mut outcome);
+        Ok(outcome)
+    }
+
+    /// Keys announced last time count from now on; those in `new` are announced. In between
+    /// nobody approves lanes of the old key, so none is left out that somebody relies on.
+    fn turn_lane_keys(&mut self, new: &[(Hash, Hash)]) {
+        for (key, next) in self.chain.lane_keys.values_mut() {
+            if let Some(next) = next.take() {
+                *key = next;
+            }
+        }
+        for (producer, key) in new {
+            let entry = self.chain.lane_keys.entry(*producer).or_insert((*key, None));
+            if entry.0 != *key {
+                entry.1 = Some(*key);
+            }
+        }
+    }
+
+    /// Whether two receipts prove that a validator signed two lanes for one number; its key
+    /// and that number. The enclave must be the same: after a restart the numbers go on
+    /// from the newest checkpoint.
+    ///
+    /// # Errors
+    /// What is missing for a proof.
+    pub fn double_signing(&self, proof: &[u8]) -> Result<(Hash, Hash), String> {
+        let (a, b): (LaneReceipt, LaneReceipt) = bincode::deserialize(proof).map_err(|_| "it holds no two lanes")?;
+        let producer = a.attestation.producer.0;
+        if b.attestation.producer.0 != producer {
+            return Err("the lanes are not of one validator".into());
+        }
+        if !a.is_signed(&self.chain.genesis) || !b.is_signed(&self.chain.genesis) {
+            return Err("a lane is not signed".into());
+        }
+        if a.head.number != b.head.number || a.head.lane_key != b.head.lane_key || a.digest() == b.digest() {
+            return Err("they do not contradict each other".into());
+        }
+        let mut place = Blake3Hasher::new();
+        place.update(&a.head.lane_key);
+        place.update(&a.head.number.to_le_bytes());
+        Ok((producer, place.finalize().0 .0))
+    }
+
+    /// Punish a validator that signed twice: a tenth of what it loses goes to the reporter,
+    /// the rest to nobody. Once for each number.
+    fn punish_reported(&mut self, reporter: Address, proof: &[u8]) {
+        let Ok((offender, place)) = self.double_signing(proof) else { return };
+        if !self.note_punished((offender, place)) {
+            return;
+        }
+        let evidence = SlashingEvidence {
+            offender: aevor_core::primitives::Hash256(offender),
+            evidence_type: aevor_consensus::slashing::SlashingEvidenceType::DoubleSign,
+            evidence_a: proof.to_vec(),
+            evidence_b: None,
+            timestamp: aevor_core::consensus::ConsensusTimestamp { round: self.chain.height, sequence: 0, block_height: self.chain.height },
+        };
+        let taken = self.apply_slashing_evidence(&[evidence]).iter().fold(0u128, |sum, p| sum.saturating_add(p.slash_amount.0));
+        let reward = taken / REPORTER_SHARE;
+        self.ledger.credit(reporter, Amount::from_nano(reward));
+        self.ledger.credit(BURN_ADDRESS, Amount::from_nano(taken - reward));
+    }
+
+    /// Report that a validator signed two lanes for one number. The report is a transaction of
+    /// this validator's own.
+    pub fn report_two_lanes(&mut self, a: &ChainLane, b: &ChainLane) {
+        let proof = bincode::serialize(&(a.receipt(), b.receipt())).unwrap_or_default();
+        self.send_report(proof);
+    }
+}
+
+/// While a lane is being made.
+#[derive(Clone, Debug)]
+pub(crate) struct Making {
+    pub previous: Hash,
+    /// Reports of cheating it carries.
+    pub reports: Vec<(Address, Vec<u8>)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aevor_client::trust::{round_lanes_hash, RoundLanes, SignedRoot};
+    use aevor_core::primitives::{GasAmount, Nonce, ObjectId};
+    use aevor_core::transaction::{Transaction, TransactionType};
+    use aevor_crypto::agility::Signer;
+    use aevor_crypto::signatures::Ed25519KeyPair;
+    use aevor_vm::cross_contract::{contract_code_object_id, slot_object_id};
+    use aevor_vm::instructions::Instruction as I;
+
+    /// Random numbers that are the same each time.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % sides
+        }
+    }
+
+    fn validator(i: u8) -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed([i + 10; 32])
+    }
+
+    fn user(i: u8) -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed([i + 100; 32])
+    }
+
+    fn address(i: u8) -> Address {
+        aevor_crypto::agility::derive_address(&user(i).public_key_multi())
+    }
+
+    const USERS: u8 = 12;
+    const KEY: [u8; 32] = [1; 32];
+
+    struct Net {
+        nodes: Vec<NodeEngine>,
+        enclaves: Vec<Enclave>,
+        /// All lanes ever made.
+        made: Vec<Arc<ChainLane>>,
+        nonces: Vec<u64>,
+        money: u128,
+        dice: Dice,
+    }
+
+    fn words(bytes: [u8; 32]) -> Vec<I> {
+        bytes.chunks(8).map(|word| I::Ld(u64::from_be_bytes(word.try_into().unwrap()))).collect()
+    }
+
+    impl Net {
+        fn new(tag: &str, validators: u8, seed: u64) -> Self {
+            let nodes: Vec<NodeEngine> = (0..validators)
+                .map(|i| {
+                    let dir = std::env::temp_dir().join(format!("aevor-lanes-{tag}-{seed}-{i}-{}", std::process::id()));
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let level = aevor_core::consensus::SecurityLevel::Minimal;
+                    let mut e = NodeEngine::open(dir, Address([1; 32]), aevor_core::privacy::PrivacyLevel::Public, level).unwrap();
+                    for u in 0..USERS {
+                        e.fund(address(u), Amount::from_nano(10_000_000_000));
+                    }
+                    e.set_attestation_key(validator(i));
+                    let seats = e.seats_for((0..validators).map(|v| validator(v).public_key_bytes()));
+                    e.begin_with(seats).unwrap();
+                    e.know_the_list();
+                    e.set_in_rounds();
+                    e
+                })
+                .collect();
+            let enclaves = nodes.iter().map(|_| Enclave::start().unwrap()).collect();
+            let money = nodes[0].all_money();
+            Self { nodes, enclaves, made: Vec::new(), nonces: vec![0; usize::from(USERS)], money, dice: Dice(seed) }
+        }
+
+        fn sign(&mut self, from: u8, kind: Option<TransactionType>, reads: &[ObjectId], writes: &[ObjectId], payload: Vec<u8>, value: u128) -> SignedTransaction {
+            self.nonces[usize::from(from)] += 1;
+            let nonce = Nonce(self.nonces[usize::from(from)]);
+            let mut tx = Transaction::new_simple(user(from).public_key_multi(), nonce, reads, writes, payload);
+            tx.tx_type = kind.unwrap_or(tx.tx_type);
+            tx.value = Amount::from_nano(value);
+            tx.gas_limit = GasAmount(100_000);
+            aevor_crypto::agility::sign_transaction(tx, &user(from))
+        }
+
+        fn pay(&mut self, from: u8, to: u8, amount: u128) -> SignedTransaction {
+            self.sign(from, Some(TransactionType::Transfer), &[], &[], address(to).0.to_vec(), amount)
+        }
+
+        fn call(&mut self, from: u8, contracts: &[Address]) -> SignedTransaction {
+            let mut program = Vec::new();
+            for contract in contracts {
+                program.extend(words(contract.0));
+                program.push(I::CallContract);
+            }
+            let reads: Vec<_> = contracts.iter().map(contract_code_object_id).collect();
+            let writes: Vec<_> = contracts.iter().map(|c| slot_object_id(c, &KEY)).collect();
+            self.sign(from, None, &reads, &writes, aevor_vm::bytecode::BytecodeCodec::encode(&program), 0)
+        }
+
+        fn deploy(&mut self, from: u8) -> (SignedTransaction, Address) {
+            let mut code = words(KEY);
+            code.extend([I::SlotRead, I::Ld(1), I::Add]);
+            code.extend(words(KEY));
+            code.push(I::SlotWrite);
+            let code = aevor_vm::bytecode::BytecodeCodec::encode(&code);
+            let tx = self.sign(from, Some(TransactionType::Deploy), &[], &[], code, 0);
+            let at = crate::engine::deployed_address(&tx.transaction);
+            (tx, at)
+        }
+
+        fn home_of(&self, account: &Address) -> usize {
+            self.nodes.iter().position(|e| e.sender_is_assigned_to_self(account)).unwrap()
+        }
+
+        /// Validator `v` makes a lane and applies it.
+        fn make(&mut self, v: usize, txs: Vec<SignedTransaction>) -> Arc<ChainLane> {
+            let id = u32::try_from(v).unwrap();
+            let lane = Arc::new(self.nodes[v].make_lane(&mut self.enclaves[v], id, txs).unwrap());
+            self.nodes[v].check_lane_alone(&lane).unwrap();
+            self.nodes[v].add_lane(&lane).unwrap();
+            self.made.push(lane.clone());
+            lane
+        }
+
+        /// Node `n` gets the lanes it lacks, in random order, except for some.
+        fn hear(&mut self, n: usize, all: bool) {
+            let mut left: Vec<Arc<ChainLane>> = self.made.clone();
+            left.retain(|lane| lane.head.number > self.nodes[n].lane_tip(&lane.producer()).0);
+            if !all {
+                let keep = self.dice.roll(left.len() + 1);
+                while left.len() > keep {
+                    let at = self.dice.roll(left.len());
+                    left.swap_remove(at);
+                }
+            }
+            loop {
+                let before = left.len();
+                for i in (1..left.len()).rev() {
+                    let j = self.dice.roll(i + 1);
+                    left.swap(i, j);
+                }
+                left.retain(|lane| match self.nodes[n].add_lane(lane) {
+                    Ok(()) | Err(LaneTrouble::Old) => false,
+                    Err(LaneTrouble::Needs(..)) => true,
+                    Err(LaneTrouble::Wrong(error)) => panic!("{error}"),
+                });
+                if left.is_empty() || left.len() == before {
+                    assert!(!all || left.is_empty());
+                    return;
+                }
+            }
+        }
+
+        /// All nodes take the same checkpoint. It covers what node `by` has applied, all or
+        /// a part of it.
+        fn checkpoint(&mut self, by: usize, all: bool) {
+            let mut covered = self.nodes[by].lanes_ahead().to_vec();
+            if !all {
+                // The beginning of the order in which it applied them needs nothing else.
+                covered.truncate(self.dice.roll(covered.len() + 1));
+            }
+            let mut roots = BTreeSet::new();
+            for node in &mut self.nodes {
+                let ahead = node.back_to_checkpoint();
+                take(node, &covered, &[]);
+                roots.insert((node.height(), node.state_root().0 .0));
+                assert_eq!(node.all_money(), self.money, "money was made or lost");
+                for lane in &ahead {
+                    if lane.head.number <= node.covered_tip(&lane.producer()).0 {
+                        continue;
+                    }
+                    match node.add_lane(lane) {
+                        Ok(()) => {}
+                        trouble => panic!("it has to go on top again: {trouble:?}"),
+                    }
+                }
+            }
+            assert_eq!(roots.len(), 1, "the nodes disagree");
+        }
+
+        fn count(&self, contract: &Address) -> u64 {
+            let record = self.nodes[0].object(&slot_object_id(contract, &KEY));
+            record.map_or(0, |r| u64::from_be_bytes(r.data[..8].try_into().unwrap()))
+        }
+    }
+
+    fn take(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[(Hash, Hash)]) {
+        let mut round: RoundLanes = covered.iter().map(|lane| (lane.producer(), lane.digest())).collect();
+        round.sort_unstable();
+        let root = SignedRoot {
+            height: node.height(),
+            round: 0,
+            state_root: node.state_root().0,
+            block_hash: node.newest_block(),
+            lanes: Hash256(round_lanes_hash(&round)),
+            signatures: Vec::new(),
+        };
+        node.commit_checkpoint(covered, keys, &round, b"", root).unwrap();
+    }
+
+    /// Payments that are spent as soon as they arrive, contracts that are called from
+    /// everywhere, lanes that arrive in any order, and checkpoints that cover any part.
+    /// Every node has the same state after each checkpoint, and all money is there.
+    #[test]
+    fn nodes_agree_in_whatever_order_lanes_arrive() {
+        for seed in 1..=6u64 {
+            let mut net = Net::new("agree", 4, seed);
+            let mut contracts = Vec::new();
+            for from in 0..4 {
+                let (tx, at) = net.deploy(from);
+                let home = net.home_of(&address(from));
+                net.make(home, vec![tx]);
+                contracts.push(at);
+            }
+            (0..4).for_each(|n| net.hear(n, true));
+            net.checkpoint(0, true);
+            let mut calls = Vec::new();
+            let mut expected = vec![0u64; contracts.len()];
+            for step in 0..60 {
+                let v = net.dice.roll(4);
+                net.hear(v, false);
+                let mut txs = Vec::new();
+                for from in (0..USERS).filter(|u| net.home_of(&address(*u)) == v).collect::<Vec<_>>() {
+                    if net.dice.roll(3) == 0 {
+                        // Nearly all it has, so that it lives on what others send.
+                        let has = net.nodes[v].balance_of(address(from)).0;
+                        let to = u8::try_from(net.dice.roll(usize::from(USERS))).unwrap();
+                        if has > 600_000_000 {
+                            txs.push(net.pay(from, to, has - 500_000_000));
+                        }
+                    } else if net.dice.roll(4) == 0 && net.nodes[v].balance_of(address(from)).0 > 200_000_000 {
+                        let some: Vec<usize> = (0..contracts.len()).filter(|_| net.dice.roll(2) == 0).collect();
+                        if !some.is_empty() {
+                            some.iter().for_each(|c| expected[*c] += 1);
+                            let tx = net.call(from, &some.iter().map(|c| contracts[*c]).collect::<Vec<_>>());
+                            calls.push(tx.hash());
+                            txs.push(tx);
+                        }
+                    }
+                }
+                net.make(v, txs);
+                if step % 7 == 6 {
+                    // The proposer decides what it covers; the others have to have it.
+                    let by = net.dice.roll(4);
+                    (0..4).for_each(|n| net.hear(n, true));
+                    net.checkpoint(by, step % 2 == 0);
+                }
+            }
+            let mut rounds = 0;
+            while !net.nodes[0].no_calls_under_way() || rounds < 2 {
+                for v in 0..4 {
+                    net.hear(v, true);
+                    net.make(v, Vec::new());
+                }
+                (0..4).for_each(|n| net.hear(n, true));
+                net.checkpoint(0, true);
+                rounds += 1;
+                assert!(rounds < 200, "calls do not end");
+            }
+            for hash in &calls {
+                let outcome = net.nodes[1].transaction_outcome(*hash).expect("every call has an end");
+                assert!(outcome.succeeded, "{outcome:?}");
+            }
+            assert_eq!(contracts.iter().map(|c| net.count(c)).collect::<Vec<_>>(), expected, "seed {seed}");
+        }
+    }
+
+    /// What somebody sent counts at its home only once the home has named it.
+    #[test]
+    fn a_payment_counts_once_the_home_of_its_receiver_names_it() {
+        let mut net = Net::new("named", 2, 1);
+        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+        let to = (0..USERS).find(|u| net.home_of(&address(*u)) == 1).unwrap();
+        let start = net.nodes[1].balance_of(address(to));
+        let tx = net.pay(from, to, 1_000);
+        let paying = net.make(0, vec![tx]);
+        net.nodes[1].add_lane(&paying).unwrap();
+        assert_eq!(net.nodes[1].balance_of(address(to)), start, "nobody has named it");
+        let naming = net.make(1, Vec::new());
+        assert_eq!(naming.head.names, vec![(paying.producer(), 1, paying.digest())]);
+        for node in &mut net.nodes {
+            let _ = node.add_lane(&naming);
+            assert_eq!(node.balance_of(address(to)).0, start.0 + 1_000);
+        }
+        // A lane that names it cannot be applied before it.
+        let mut late = Net::new("late", 2, 2);
+        assert!(matches!(late.nodes[0].add_lane(&naming), Err(LaneTrouble::Wrong(_) | LaneTrouble::Needs(..))));
+    }
+
+    /// The enclave of a validator is broken and signs whatever its operator wants.
+    #[test]
+    fn false_lanes_are_refused_by_everybody() {
+        let mut net = Net::new("false", 2, 3);
+        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+        let other = (0..USERS).find(|u| net.home_of(&address(*u)) == 1).unwrap();
+        let tx = net.pay(from, other, 1_000);
+        let mut enclave = Enclave::start().unwrap();
+        let good = net.nodes[0].make_lane(&mut enclave, 0, vec![tx]).unwrap();
+        let network = net.nodes[0].chain.genesis;
+        // Signed again after each change, as a broken enclave would.
+        let forge = |change: &dyn Fn(&mut ChainLane)| {
+            let mut lane = good.clone();
+            change(&mut lane);
+            let mut broken = Enclave::start().unwrap();
+            lane.head.lane_key = broken.lane_key();
+            let d = &lane.lane.delta;
+            let a = &lane.lane.attestation;
+            lane.lane.attestation = super::super::ExecutionAttestation::seal_with(
+                &validator(0), false, lane.head.hash(&network), lane.head.previous, d.changed_root(),
+                transactions_commitment(&lane.txs.included, &lane.txs.failed, &lane.txs.events),
+                StateDelta::balance_commitment(&d.balances, &d.credits, &d.calls, &d.requests),
+                StateDelta::stake_commitment(&d.stakes), StateDelta::delegation_commitment(&d.delegations),
+                StateDelta::nonce_commitment(&d.nonces), StateDelta::contract_code_commitment(&d.contract_code),
+                a.flow_commitment, StateDelta::read_commitment(&d.reads), a.settled_fees, a.issuance,
+                StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts),
+            );
+            lane.signature = broken.sign_lane(lane.head.number, &lane.digest()).unwrap();
+            lane
+        };
+        let mut refused = |lane: ChainLane| {
+            let node = &mut net.nodes[1];
+            let alone = node.check_lane_alone(&lane);
+            let applied = alone.map_err(LaneTrouble::Wrong).and_then(|()| node.add_lane(&Arc::new(lane)));
+            node.back_to_checkpoint();
+            applied.err().map(|trouble| format!("{trouble:?}"))
+        };
+        assert_eq!(refused(forge(&|_| {})), None, "without a change it holds");
+        let says = |trouble: Option<String>, what: &str| assert!(trouble.as_ref().is_some_and(|t| t.contains(what)), "{what}: {trouble:?}");
+        says(refused(forge(&|l| l.lane.delta.credits.push((address(from), 5)))), "add up");
+        says(refused(forge(&|l| l.lane.delta.balances.push((address(other), -5)))), "another home");
+        says(refused(forge(&|l| {
+            l.lane.delta.stakes.push((address(other), -5));
+            l.lane.delta.credits.push((address(from), 5));
+        })), "another home");
+        says(refused(forge(&|l| l.head.number = 2)), "Needs");
+        says(refused(forge(&|l| l.head.previous = [5; 32])), "does not follow");
+        says(refused(forge(&|l| l.head.base = 7)), "Old");
+        says(refused(forge(&|l| l.head.names.push((validator(1).public_key_bytes(), 1, [1; 32])))), "Needs");
+        says(refused(forge(&|l| l.txs.included.push(Hash256([9; 32])))), "does not carry");
+        // Changed after it was signed, or signed by the validator but not by the enclave.
+        let mut lane = good.clone();
+        lane.lane.delta.credits[0].1 += 1;
+        says(refused(lane), "not signed");
+        let mut lane = good.clone();
+        lane.signature = Enclave::start().unwrap().sign_lane(1, &lane.digest()).unwrap();
+        says(refused(lane), "not signed");
+    }
+
+    /// Two lanes for one number convict; two enclaves of one validator do not, because after
+    /// a restart the numbers go on from the checkpoint. The new key counts from the second
+    /// checkpoint on.
+    #[test]
+    fn signing_twice_is_punished_and_a_restart_is_not() {
+        let mut net = Net::new("twice", 3, 4);
+        let cheat = validator(0).public_key_bytes();
+        for node in &mut net.nodes {
+            node.fund(account_of(&cheat), Amount::from_nano(1_000_000));
+            node.fund(account_of(&validator(1).public_key_bytes()), Amount::from_nano(1_000_000_000));
+            node.stake(account_of(&cheat), Amount::from_nano(1_000_000)).unwrap();
+        }
+        net.money = net.nodes[0].all_money();
+        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+        let tx = net.pay(from, 1, 5);
+        // A broken enclave: two of them with one key cannot be had here, so the same receipt
+        // is checked with keys that differ first.
+        let one = net.nodes[0].make_lane(&mut Enclave::start().unwrap(), 0, vec![tx]).unwrap();
+        let two = net.nodes[0].make_lane(&mut Enclave::start().unwrap(), 0, Vec::new()).unwrap();
+        let proof = |a: &ChainLane, b: &ChainLane| bincode::serialize(&(a.receipt(), b.receipt())).unwrap();
+        assert!(net.nodes[1].double_signing(&proof(&one, &two)).unwrap_err().contains("contradict"));
+        assert!(net.nodes[1].double_signing(&proof(&one, &one)).is_err());
+        let mut broken = Enclave::start().unwrap();
+        let first = net.nodes[0].make_lane(&mut broken, 0, Vec::new()).unwrap();
+        broken.forget_for_test();
+        let tx = net.pay(from, 1, 6);
+        let second = net.nodes[0].make_lane(&mut broken, 0, vec![tx]).unwrap();
+        assert!(net.nodes[1].double_signing(&proof(&first, &second)).is_ok());
+
+        net.nodes[1].report_two_lanes(&first, &second);
+        let waiting = net.nodes[1].drain_mempool();
+        assert_eq!(waiting.len(), 1);
+        net.make(1, waiting);
+        (0..3).for_each(|n| net.hear(n, true));
+        let stake = |net: &Net| net.nodes[2].stake_of(account_of(&cheat)).0;
+        assert_eq!(stake(&net), 1_000_000, "the lane itself takes nothing from anybody");
+        net.checkpoint(1, true);
+        let after = stake(&net);
+        assert!(after < 1_000_000);
+        // Once only.
+        net.nodes[1].report_two_lanes(&second, &first);
+        let waiting = net.nodes[1].drain_mempool();
+        net.make(1, waiting);
+        (0..3).for_each(|n| net.hear(n, true));
+        net.checkpoint(1, true);
+        assert_eq!(stake(&net), after);
+    }
+
+    #[test]
+    fn a_new_enclave_counts_from_the_second_checkpoint_on() {
+        let mut net = Net::new("restart", 2, 5);
+        net.make(0, Vec::new());
+        (0..2).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        let producer = validator(0).public_key_bytes();
+        let mut fresh = Enclave::start().unwrap();
+        let of_new = |net: &mut Net, fresh: &mut Enclave| {
+            // Its own node would not even make one. This one does.
+            let known = net.nodes[0].chain.lane_keys.clone();
+            assert!(known[&producer].0 == fresh.lane_key() || net.nodes[0].make_lane(fresh, 0, Vec::new()).is_err());
+            net.nodes[0].chain.lane_keys.clear();
+            let lane = Arc::new(net.nodes[0].make_lane(fresh, 0, Vec::new()).unwrap());
+            net.nodes[0].chain.lane_keys = known;
+            net.nodes[1].add_lane(&lane)
+        };
+        let mut early = Enclave::start().unwrap();
+        assert!(matches!(of_new(&mut net, &mut early), Err(LaneTrouble::Wrong(_))));
+        let keys = [(producer, fresh.lane_key())];
+        for node in &mut net.nodes {
+            take(node, &[], &keys);
+            assert!(node.lane_key_is_closing(&producer));
+        }
+        let mut other = Enclave::start().unwrap();
+        assert!(matches!(of_new(&mut net, &mut other), Err(LaneTrouble::Wrong(_))));
+        net.nodes.iter_mut().for_each(|node| take(node, &[], &[]));
+        assert_eq!(net.nodes[1].accepted_lane_key(&producer), Some(fresh.lane_key()));
+        let mut again = Enclave::start().unwrap();
+        assert!(matches!(of_new(&mut net, &mut again), Err(LaneTrouble::Wrong(_))));
+        of_new(&mut net, &mut fresh).unwrap();
+        assert_eq!(net.nodes[1].lane_tip(&producer).0, 2);
+    }
+}

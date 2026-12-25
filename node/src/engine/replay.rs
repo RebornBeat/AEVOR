@@ -55,13 +55,32 @@ pub struct VerifiedLane {
     effects: LaneEffects,
 }
 
+impl VerifiedLane {
+    /// A lane that a checkpoint covers. All it does besides its changes it says itself.
+    pub(super) fn covered(lane: &super::lanes::ChainLane, called: Vec<SignedTransaction>) -> Self {
+        let senders: std::collections::HashMap<Hash256, Address> =
+            lane.txs.all.iter().chain(&called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
+        let requests = &lane.lane.delta.requests;
+        let effects = LaneEffects {
+            included: lane.txs.included.iter().filter_map(|h| senders.get(h).map(|s| (*h, *s))).collect(),
+            new_validators: requests.joining.clone(),
+            offers: requests.offers.clone(),
+            governed: requests.governed.clone(),
+            reward: lane.lane.attestation.settled_fees,
+            called,
+            ..LaneEffects::default()
+        };
+        Self { lane: lane.lane.clone(), txs: lane.txs.clone(), effects }
+    }
+}
+
 fn mismatch(reason: &str) -> NodeError {
     NodeError::SubsystemCrash { subsystem: "replay".to_string(), reason: reason.to_string() }
 }
 
 impl NodeEngine {
     /// Run `action`, then put the engine back exactly as it was.
-    fn on_trial<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
+    pub(super) fn on_trial<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
         let start = self.begin();
         let result = action(self);
         self.take_back(start);
@@ -241,7 +260,7 @@ impl NodeEngine {
         self.as_one(|engine| engine.commit_round_within(lanes))
     }
 
-    pub(super) fn commit_round_within(&mut self, lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
+    pub(super) fn commit_round_within(&mut self, mut lanes: Vec<VerifiedLane>) -> NodeResult<LaneRoundOutcome> {
         let nobody = lanes.is_empty();
         let mut outcome = self.apply_decided_round(lanes.iter().map(|v| v.lane.clone()).collect())?;
         if nobody {
@@ -251,12 +270,18 @@ impl NodeEngine {
             self.process_matured_unbonding();
             self.publish_block_finalized();
         }
+        lanes.sort_by_key(|v| v.lane.lane_id);
+        self.finish_height(lanes, &mut outcome);
+        Ok(outcome)
+    }
+
+    /// What every height does after its lanes, given in the order in which they applied:
+    /// fees, joining, rules, punishments, validators, the block and the records.
+    pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome) {
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
-        let fees = lanes.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
+        let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
         self.advance_by_fees(fees);
-        let mut ordered: Vec<_> = lanes.into_iter().collect();
-        ordered.sort_by_key(|v| v.lane.lane_id);
         let me = self.attestation_key.public_key_bytes();
         let mut punished = false;
         for VerifiedLane { lane, effects, .. } in &mut ordered {
@@ -320,7 +345,6 @@ impl NodeEngine {
         for lane in &ordered {
             self.publish_tx_confirmed(&lane.effects.included);
         }
-        Ok(outcome)
     }
 }
 

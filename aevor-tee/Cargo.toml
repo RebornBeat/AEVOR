@@ -26,6 +26,10 @@ ring         = { workspace = true }
 # Producer side: the real NSM device interface (compiles anywhere, runs on Nitro):
 aws-nitro-enclaves-nsm-api = { workspace = true }
 
+[features]
+# A broken enclave, for tests that play a cheat. Never in the program.
+broken-enclave = []
+
 [dev-dependencies]
 rcgen        = { workspace = true }
 bincode      = { workspace = true }

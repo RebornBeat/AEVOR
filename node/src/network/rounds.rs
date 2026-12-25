@@ -3156,7 +3156,7 @@ mod tests {
             a.prior_root,
             a.new_root,
             a.tx_commitment,
-            crate::engine::StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls),
+            crate::engine::StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls, &lane.delta.requests),
             a.stake_commitment,
             a.delegation_commitment,
             a.nonce_commitment,

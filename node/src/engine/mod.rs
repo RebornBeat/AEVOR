@@ -54,6 +54,7 @@ pub use aevor_client::lane::{software_measurement, transactions_commitment, Exec
 mod ledger;
 mod calls;
 mod homes;
+pub mod lanes;
 mod presence;
 mod replay;
 mod signed;
@@ -237,10 +238,23 @@ pub struct NodeEngine {
     certified_lanes: std::collections::HashSet<[u8; 32]>,
     /// The position lanes are being built at; zero outside rounds.
     building_at: [u8; 32],
+    /// Whether every validator has a chain of lanes of its own.
+    independent: bool,
+    /// Set while an independent lane is made.
+    making: Option<lanes::Making>,
+    /// Lanes since the newest checkpoint, and what they sent.
+    lane_state: lanes::LaneState,
+    ahead: Option<lanes::Ahead>,
     /// The validators producing lanes in the current round; empty outside rounds.
     round_validators: Vec<Address>,
     /// Which of them is home to which accounts.
     homes: homes::Homes,
+    /// The homes from the next checkpoint on, if the state names other validators for then.
+    homes_next: Option<homes::Homes>,
+    /// Transactions whose senders have another home. The network takes them there.
+    to_other_homes: Vec<SignedTransaction>,
+    /// Checkpoints on top of the newest one that is final.
+    open: Vec<signed::Open>,
     /// The position of a height, once worked out.
     position: Option<(u64, [u8; 32])>,
     /// Whose lane is being run again; `None` when building this node's own.
@@ -423,14 +437,26 @@ pub struct StateDelta {
     /// Calls on their way to the home of what they change. Bound together with the balances,
     /// because money travels with them.
     pub calls: CallChanges,
+    /// What it asks the whole network for. Bound with the balances as well.
+    pub requests: lanes::Requests,
 }
 
 impl StateDelta {
+    /// A root over the objects the lane changed, code included. So its evidence alone proves
+    /// what became of each.
+    #[must_use]
+    pub fn changed_root(&self) -> [u8; 32] {
+        let mut tree = StateTree::new();
+        self.objects.iter().chain(&self.contract_code).for_each(|record| NodeEngine::object_into(&mut tree, record));
+        tree.settle();
+        tree.root_of(StateArea::Objects).0
+    }
+
     /// BLAKE3 commitment over the balance changes (canonical address order). This
     /// is what the attestation binds, and what a re-executing validator recomputes
     /// to catch a producer that settled balances incorrectly.
     #[must_use]
-    pub fn balance_commitment(balances: &[(Address, i128)], credits: &[(Address, u128)], calls: &CallChanges) -> [u8; 32] {
+    pub fn balance_commitment(balances: &[(Address, i128)], credits: &[(Address, u128)], calls: &CallChanges, requests: &lanes::Requests) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
         h.update(&(balances.len() as u64).to_le_bytes());
         for (addr, change) in balances {
@@ -441,7 +467,7 @@ impl StateDelta {
             h.update(&addr.0);
             h.update(&amt.to_le_bytes());
         }
-        h.update(&bincode::serialize(calls).unwrap_or_default());
+        h.update(&bincode::serialize(&(calls, requests)).unwrap_or_default());
         h.finalize().0 .0
     }
 
@@ -1695,10 +1721,17 @@ impl NodeEngine {
             execute_again: false,
             certified_lanes: std::collections::HashSet::new(),
             building_at: [0; 32],
+            independent: false,
+            making: None,
+            lane_state: lanes::LaneState::default(),
+            ahead: None,
             running_lane_of: None,
             _folder_lock: folder_lock,
             round_validators: Vec::new(),
             homes: homes::Homes::default(),
+            homes_next: None,
+            to_other_homes: Vec::new(),
+            open: Vec::new(),
             position: None,
             last_included: Vec::new(),
             signed: None,
@@ -1908,6 +1941,28 @@ impl NodeEngine {
     #[must_use]
     pub fn accepts_code_on(&self, platform: aevor_core::tee::TeePlatform) -> bool {
         self.chain.code_registry.lists(platform)
+    }
+
+    /// The code, platforms and vendors' keys that count here.
+    #[must_use]
+    pub fn accepted_code(&self) -> aevor_client::trust::AcceptedCode {
+        self.chain.accepted()
+    }
+
+    /// Have the registered TEE report that it binds `data`.
+    ///
+    /// # Errors
+    /// It makes no report.
+    pub fn attest(&self, data: &[u8; 64]) -> NodeResult<aevor_tee::evidence::AttestationEvidence> {
+        let evidence = if self.attests_with_hardware() {
+            aevor_tee::evidence::produce(data)
+        } else {
+            let report = aevor_tee::software::attest(&software_measurement(), data);
+            report.map(|report| Some(aevor_tee::evidence::AttestationEvidence::Simulation { report }))
+        };
+        let failed = |reason: String| NodeError::SubsystemCrash { subsystem: "attestation".to_string(), reason };
+        let none = || failed(format!("the registered TEE, {}, made no report", self.registered_platform().name()));
+        evidence.map_err(|e| failed(e.to_string()))?.ok_or_else(none)
     }
 
     /// Whether this validator registered TEE hardware.
@@ -3844,7 +3899,6 @@ impl NodeEngine {
     /// signed with this validator's own key and goes into its own lane, whichever
     /// validator its account is assigned to.
     pub fn report_double_signing(&mut self, a: &ExecutionAttestation, b: &ExecutionAttestation) {
-        use aevor_crypto::agility::Signer;
         let encoded = (bincode::serialize(a), bincode::serialize(b));
         let (Ok(evidence_a), Ok(evidence_b)) = encoded else { return };
         let evidence = SlashingEvidence {
@@ -3855,6 +3909,12 @@ impl NodeEngine {
             timestamp: aevor_core::consensus::ConsensusTimestamp::new(0, 0, self.chain.height),
         };
         let Ok(payload) = bincode::serialize(&evidence) else { return };
+        self.send_report(payload);
+    }
+
+    /// Queue a report of cheating, signed and paid by this validator.
+    fn send_report(&mut self, payload: Vec<u8>) {
+        use aevor_crypto::agility::Signer;
         let me = self.attestation_address();
         let pending = self.mempool.last_nonce(&me);
         let nonce = self.ledger.tx_nonces.get(&me).copied().max(pending).map_or(1, |n| n + 1);
@@ -3887,6 +3947,8 @@ impl NodeEngine {
         if !keys.is_empty() {
             self.set_round_validators(&keys);
         }
+        let account = |seat: &aevor_client::trust::Seat| aevor_core::primitives::PublicKey(seat.key).to_address();
+        self.homes_next = self.chain.seats.next.as_ref().map(|next| homes::Homes::new(next.iter().map(account).collect()));
     }
 
     /// Mark this engine as producing lanes of multi-validator rounds, so that
@@ -3970,14 +4032,49 @@ impl NodeEngine {
         let mut ready = waiting.take(most, |tx| self.costs_too_much(tx));
         self.mempool = waiting;
         let own = self.attestation_address();
-        ready.retain(|tx| {
-            let here = tx.sender() == own || self.sender_is_assigned_to_self(&tx.sender());
-            if !here {
-                self.dropped.note(tx.hash(), "its sender has another home by now; send it again");
+        let (mut here, mut later) = (Vec::with_capacity(ready.len()), Vec::new());
+        for tx in ready.drain(..) {
+            if tx.sender() != own && !self.sender_is_assigned_to_self(&tx.sender()) {
+                self.to_other_homes.push(tx);
+            } else if tx.sender() != own && self.moves_away(&tx.sender()) {
+                later.push(tx);
+            } else {
+                here.push(tx);
             }
-            here
-        });
-        ready
+        }
+        for tx in later {
+            self.requeue(tx);
+        }
+        here
+    }
+
+    /// Take what belongs to other homes, to send it there.
+    pub(crate) fn take_for_other_homes(&mut self) -> Vec<SignedTransaction> {
+        std::mem::take(&mut self.to_other_homes)
+    }
+
+    /// Take a transaction from a client: into the waiting list if its sender is at home here,
+    /// otherwise on its way to that home.
+    pub fn accept_transaction(&mut self, tx: SignedTransaction) -> bool {
+        let elsewhere = !self.sender_is_assigned_to_self(&tx.sender());
+        if !elsewhere || !self.independent {
+            return self.submit(tx);
+        }
+        let sound = correctly_signed(vec![tx.clone()]).1 == 0
+            && tx.transaction.chain_id == self.chain_id
+            && self.refusal(&tx).is_none()
+            && self.ledger.tx_nonces.get(&tx.sender()).is_none_or(|last| tx.transaction.nonce.0 > *last)
+            && self.to_other_homes.len() < self.mempool.limit;
+        if sound {
+            self.to_other_homes.push(tx);
+        }
+        sound
+    }
+
+    /// From now on lanes wait for nobody.
+    pub fn set_independent(&mut self) {
+        self.independent = true;
+        self.in_rounds = true;
     }
 
     /// How many transactions may wait at a time.
@@ -4208,6 +4305,16 @@ impl NodeEngine {
                     // `submit_verified_slashing_evidence`'s own doc), so a
                     // reporter cannot redirect a slash toward a victim of
                     // their choosing merely by naming them in `offender`.
+                    if let Some(mut making) = self.making.take() {
+                        // The checkpoint punishes; the lane only carries the proof there.
+                        let proven = self.double_signing(&tx.transaction.payload).is_ok();
+                        if proven {
+                            making.reports.push((tx.sender(), tx.transaction.payload.clone()));
+                        }
+                        self.making = Some(making);
+                        staking_results.push((hash, if proven { StakingTxResult::Accepted } else { StakingTxResult::Rejected }));
+                        continue;
+                    }
                     let Ok(evidence) = bincode::deserialize::<SlashingEvidence>(&tx.transaction.payload) else {
                         staking_results.push((hash, StakingTxResult::Rejected));
                         continue;
@@ -4494,7 +4601,8 @@ impl NodeEngine {
         &mut self,
         txs: Vec<SignedTransaction>,
     ) -> NodeResult<AttestedBatch> {
-        let prior_root = self.object_root();
+        let prior_root = self.making.as_ref().map_or_else(|| self.object_root(), |making| making.previous);
+        let registered = self.making.is_some().then(|| (self.chain.validator_registry.clone(), self.chain.offers.clone()));
         // rc3: refresh sender-routing topology EVERY block. Deterministic
         // by construction — every producer derives the ordering from its
         // own registration set at the same height, so assignment never
@@ -4673,7 +4781,18 @@ impl NodeEngine {
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;
         self.last_failed = failed;
-        let balance_commitment = StateDelta::balance_commitment(&balances, &credits, &routed.changes);
+        let requests = registered.map_or_else(lanes::Requests::default, |(registry, offers)| {
+            let mut joining: Vec<Address> = self.chain.validator_registry.difference(&registry).copied().collect();
+            joining.sort_unstable_by_key(|account| account.0);
+            let new = self.chain.offers.iter().filter(|(account, offer)| offers.get(account) != Some(offer));
+            lanes::Requests {
+                joining,
+                offers: new.map(|(account, offer)| (*account, offer.clone())).collect(),
+                governed: self.governed.clone(),
+                reports: self.making.as_ref().map(|making| making.reports.clone()).unwrap_or_default(),
+            }
+        });
+        let balance_commitment = StateDelta::balance_commitment(&balances, &credits, &routed.changes, &requests);
 
         let stakes = changes(self.ledger.stakes.before(start.stakes()), |account| self.stake_of(*account).0)?;
         let mut delegations: Vec<Delegated> = self
@@ -4722,6 +4841,7 @@ impl NodeEngine {
                 unbondings: unbondings.clone(),
                 unbonding_cuts: unbonding_cuts.clone(),
                 calls: routed.changes.clone(),
+                requests: requests.clone(),
             }
             .conservation_report(
                 |addr| before(&old_balances, &self.ledger.balances, addr),
@@ -4760,6 +4880,12 @@ impl NodeEngine {
         let settled_fees = settled;
         let issuance: u128 = 0;
 
+        let new_root = if self.making.is_some() {
+            let changed = StateDelta { objects: objects.clone(), contract_code: contract_code.clone(), ..StateDelta::default() };
+            changed.changed_root()
+        } else {
+            new_root
+        };
         let attestation = ExecutionAttestation::seal_with(
             &self.attestation_key,
             self.attests_with_hardware(),
@@ -4809,7 +4935,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts, calls: routed.changes }))
+        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts, calls: routed.changes, requests }))
     }
 
     /// Apply an attested batch as a *verifying* validator: check the producer's
@@ -4913,7 +5039,7 @@ impl NodeEngine {
         // balance. (A producer that settled balances *incorrectly but
         // self-consistently* is caught separately by a re-executing validator that
         // recomputes this commitment; see `detect_lane_corruption`.)
-        if StateDelta::balance_commitment(&delta.balances, &delta.credits, &delta.calls) != attestation.balance_commitment {
+        if StateDelta::balance_commitment(&delta.balances, &delta.credits, &delta.calls, &delta.requests) != attestation.balance_commitment {
             return Err(NodeError::SubsystemCrash {
                 subsystem: "attestation".to_string(),
                 reason: "balance delta does not match attested balance commitment".to_string(),
@@ -5345,7 +5471,7 @@ impl NodeEngine {
         // incrementally-built set rather than a precomputed one.
         let mut writes_seen: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
         for lane in ordering {
-            if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls)
+            if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls, &lane.delta.requests)
                 != lane.attestation.balance_commitment
             {
                 return Err(NodeError::SubsystemCrash {
@@ -5550,7 +5676,7 @@ impl NodeEngine {
                 reason: "two lanes claim the same transaction set".to_string(),
             });
         }
-        if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls)
+        if StateDelta::balance_commitment(&lane.delta.balances, &lane.delta.credits, &lane.delta.calls, &lane.delta.requests)
             != lane.attestation.balance_commitment
         {
             return Err(NodeError::SubsystemCrash {

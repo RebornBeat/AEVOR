@@ -191,7 +191,13 @@ impl NodeEngine {
     }
 
     pub(super) fn is_home_of(&self, account: &Address) -> bool {
-        self.homes.of(account).is_none_or(|home| *home == self.lane_owner())
+        self.homes.of(account).is_none_or(|home| *home == self.lane_owner()) && !self.moves_away(account)
+    }
+
+    /// Whether the next list of validators gives `account` another home. Until then nobody
+    /// touches it in a new lane, so that none is left out of the checkpoint that moves it.
+    pub(super) fn moves_away(&self, account: &Address) -> bool {
+        self.homes_next.as_ref().is_some_and(|next| next.of(account) != self.homes.of(account))
     }
 
     /// Who runs what: first the calls that wait at home here, then `new`, which were let in
@@ -254,6 +260,11 @@ impl NodeEngine {
 
     /// Bring queues and loans up to date with what a lane did.
     pub(super) fn apply_calls(&mut self, changes: &CallChanges) {
+        self.apply_calls_at(changes, self.chain.height);
+    }
+
+    /// As [`Self::apply_calls`], for a lane that builds on the checkpoint at height `since`.
+    pub(super) fn apply_calls_at(&mut self, changes: &CallChanges, since: u64) {
         // Each queue is written once, however many calls come and go.
         let mut queues: BTreeMap<[u8; 32], (HashSet<Hash256>, Vec<WaitingCall>)> = BTreeMap::new();
         for (at, hash, _) in &changes.taken {
@@ -271,17 +282,17 @@ impl NodeEngine {
                 calls.sort_unstable_by_key(|call| (call.since, std::cmp::Reverse(call.price), call.tx.hash().0));
             });
         }
-        let mut loans: BTreeMap<[u8; 32], (HashSet<ObjectId>, Vec<Loan>)> = BTreeMap::new();
-        for (id, _) in &changes.returned {
-            loans.entry(place(&id.0 .0).0).or_default().0.insert(*id);
+        let mut loans: BTreeMap<[u8; 32], (HashSet<(ObjectId, Hash256)>, Vec<Loan>)> = BTreeMap::new();
+        for back in &changes.returned {
+            loans.entry(place(&back.0 .0 .0).0).or_default().0.insert(*back);
         }
-        let since = self.chain.height;
         for (object, to) in &changes.lent {
             loans.entry(place(&object.0 .0).0).or_default().1.push(Loan { object: *object, to: *to, since });
         }
         for (at, (back, new)) in loans {
             self.ledger.change_lent(&Address(at), |lent| {
-                lent.retain(|loan| !back.contains(&loan.object));
+                // It may have been lent again already, to another call.
+                lent.retain(|loan| !back.contains(&(loan.object, loan.to)));
                 lent.extend(new);
                 lent.sort_unstable_by_key(|loan| loan.object.0 .0);
             });
@@ -310,7 +321,7 @@ impl NodeEngine {
     /// Refuse a lane that takes calls which are not its own, sends on what nobody gave it, or
     /// changes objects that are neither at home with it nor lent to a call it runs. Every node
     /// checks this without running anything.
-    pub(super) fn check_calls(&self, lane: &LaneBlock, producer: Address) -> NodeResult<()> {
+    pub(super) fn check_calls(&self, lane: &LaneBlock, producer: Address, base: u64) -> NodeResult<()> {
         let calls = &lane.delta.calls;
         let at_home = |account: &Address| self.homes.of(account).is_none_or(|home| *home == producer);
         let lent = self.all_lent();
@@ -330,17 +341,20 @@ impl NodeEngine {
                 Some(before) => WaitingCall { since: before.since, ..call.clone() } == **before,
                 None => at_home(&call.tx.sender()),
             };
-            if !sound || call.since != self.chain.height || !passed.insert(hash) {
+            if !sound || call.since != base || !passed.insert(hash) {
                 return Err(refused(lane, "sends on a call that is not its to send"));
             }
         }
+        // An object may come back and be lent again in one lane.
+        let back: HashSet<ObjectId> = calls.returned.iter().map(|(id, _)| *id).collect();
         let mut seen = HashSet::new();
         for (id, to) in &calls.lent {
-            if !at_home(&place(&id.0 .0)) || lent.contains_key(id) || !passed.contains(to) || !seen.insert(*id) {
+            if !at_home(&place(&id.0 .0)) || lent.contains_key(id) && !back.contains(id) || !passed.contains(to) || !seen.insert(*id) {
                 return Err(refused(lane, "lends an object that is not its to lend"));
             }
         }
         let ended = |hash: &Hash256| taken.contains_key(hash) && !passed.contains(hash);
+        seen.clear();
         for (id, to) in &calls.returned {
             if lent.get(id).is_none_or(|(has, _)| has != to) || !ended(to) || !seen.insert(*id) {
                 return Err(refused(lane, "gives back an object that was not lent to its call"));

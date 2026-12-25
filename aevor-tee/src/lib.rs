@@ -60,6 +60,9 @@ pub mod nitro;
 /// AEVOR's software TEE, for machines without TEE hardware.
 pub mod software;
 
+/// The lane key, and signing each step once.
+pub mod enclave;
+
 /// Platform-agnostic code identity: the network-agreed registry of enclave builds
 /// permitted to produce blocks, and the shared policy check across all platforms.
 pub mod registry;

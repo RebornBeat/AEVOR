@@ -488,6 +488,11 @@ chain_state! {
     /// How often the state named other validators; each time is a record of its own.
     handovers: u64 = 0,
     validator_platforms: HashMap<Address, aevor_core::tee::TeePlatform> = HashMap::new(),
+    /// How far each validator's chain of lanes is covered: number and digest. In the state root.
+    lane_tips: BTreeMap<[u8; 32], (u64, [u8; 32])> = BTreeMap::new(),
+    /// The enclave key each validator's lanes must come from, and the one that replaces it
+    /// with the next checkpoint. In the state root.
+    lane_keys: BTreeMap<[u8; 32], ([u8; 32], Option<[u8; 32]>)> = BTreeMap::new(),
     /// How many punishments this node has recorded; each is a record of its own.
     slashings: u64 = 0,
     code_registry: aevor_tee::registry::CodeRegistry = aevor_tee::registry::CodeRegistry::default(),
@@ -512,16 +517,24 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-8";
+const LAYOUT: &[u8] = b"accounts-9";
 
 /// What a unit of work starts from.
-pub(super) struct Start {
-    mark: Mark,
+pub(crate) struct Start {
+    pub(super) mark: Mark,
     chain: ChainState,
     state: aevor_storage::merkle::StateTree,
     validator_info: aevor_core::validator::ValidatorInfo,
     topology: (usize, usize),
     events: usize,
+    lane_state: super::lanes::LaneState,
+}
+
+impl Start {
+    /// The root of the state at that moment.
+    pub fn root(&self) -> aevor_core::primitives::Hash256 {
+        self.state.root().0
+    }
 }
 
 impl NodeEngine {
@@ -570,6 +583,8 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
         let rules = (chain.rules != aevor_client::rules::RuleBook::default()).then(|| chain.rules.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
+        let lanes = (!chain.lane_tips.is_empty()).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys)).unwrap_or_default());
+        let _ = state.set(StateArea::Accounts, &setting_state_key("lanes"), lanes.as_deref());
         let accepted = chain.accepted().to_state();
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
     }
@@ -615,6 +630,7 @@ impl NodeEngine {
             validator_info: self.validator_info.clone(),
             topology: (self.own_validator_index, self.validator_count),
             events: self.waiting_events.len(),
+            lane_state: self.lane_state.clone(),
         }
     }
 
@@ -628,6 +644,7 @@ impl NodeEngine {
         self.validator_info = start.validator_info;
         (self.own_validator_index, self.validator_count) = start.topology;
         self.waiting_events.truncate(start.events);
+        self.lane_state = start.lane_state;
     }
 
     /// Do `work` whole or not at all: if it fails, nothing of it remains, in
