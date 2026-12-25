@@ -517,7 +517,13 @@ impl NodeOrchestrator {
                     Some(self.config.data_dir.join(CONSENSUS_DIR)),
                 ))
             }
-            _ => None,
+            None => {
+                tracing::warn!(
+                    "no gossip_addr is set: this node makes no blocks and follows no network. \
+                     Transactions sent to it wait and never run. A node on its own needs one too"
+                );
+                None
+            }
         };
 
         self.state = OrchestratorState::Running;
