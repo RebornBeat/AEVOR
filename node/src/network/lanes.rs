@@ -1096,9 +1096,13 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         for depth in 0..self.open.len() {
             let (height, id, base) = (self.open[depth].checkpoint.height, self.open[depth].id, self.open[depth].checkpoint.base);
-            let own = self.worth(height, &id);
             let others = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
-            let others = others.filter(|((_, other), c)| *other != id && c.base == base && !self.bad.contains(other));
+            let mut others = others.filter(|((_, other), c)| *other != id && c.base == base && !self.bad.contains(other)).peekable();
+            // Weighing a long branch takes time. Mostly there is nothing to choose.
+            if others.peek().is_none() {
+                continue;
+            }
+            let own = self.worth(height, &id);
             let better = others.map(|((_, other), _)| (self.worth(height, other), *other)).filter(|(worth, _)| *worth > own).max();
             if let Some((_, other)) = better {
                 let checkpoint = self.checkpoints[&(height, other)].clone();
@@ -1356,7 +1360,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             // Of a long stretch some at a time.
             let present = self.present(engine);
             let from = if self.open.len() as u64 > WINDOW { u64::from(self.ticks / 8) * WINDOW / 2 % self.open.len() as u64 } else { 0 };
-            for wanted in (height..=present).filter(|h| *h == height || *h == present || (height + from..height + from + WINDOW).contains(h)) {
+            // The first ones always: there the others' branch parts from this one, and without
+            // that place nothing above it helps.
+            let of_use = |h: &u64| *h < height + WINDOW || *h == present || (height + from..height + from + WINDOW).contains(h);
+            for wanted in (height..=present).filter(of_use) {
                 self.send(&Message::WantDecision(wanted));
             }
             // And what comes after, so that it is faster than those who go on meanwhile.
@@ -1464,14 +1471,13 @@ struct Checkers {
 }
 
 impl Checkers {
-    /// Two thirds of those drawn, or of the whole platform when too many of them are away.
+    /// Two thirds of those drawn, by stake.
     fn are_enough(&self, voters: &BTreeSet<Hash>) -> bool {
-        let covers = |of: &BTreeMap<Hash, u128>| {
-            let whole = of.values().fold(0u128, |sum, w| sum.saturating_add(*w));
-            let by = of.iter().filter(|(v, _)| voters.contains(*v)).fold(0u128, |sum, (_, w)| sum.saturating_add(*w));
-            whole > 0 && whole - by <= whole / 3
-        };
-        covers(&self.drawn) || covers(&self.group)
+        // Only those drawn. If all others counted as well, two groups that share nobody could
+        // approve two lanes. Whoever is drawn and gone is replaced by the next draw.
+        let whole = self.drawn.values().fold(0u128, |sum, w| sum.saturating_add(*w));
+        let by = self.drawn.iter().filter(|(v, _)| voters.contains(*v)).fold(0u128, |sum, (_, w)| sum.saturating_add(*w));
+        whole > 0 && whole - by <= whole / 3
     }
 }
 

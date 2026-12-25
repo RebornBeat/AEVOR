@@ -742,13 +742,13 @@ fn object_writes_and_staking_execute_identically_everywhere() {
     let at = holder(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(write));
     assert!(write_lock(&nodes[at].engine).submit(garbage));
-    run(&mut nodes, 3);
+    run_until_quiet(&mut nodes);
     let at = holder(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(signed(3, &[], &[], TransactionType::Stake, 500)));
-    run(&mut nodes, 5);
+    run_until_quiet(&mut nodes);
     let at = holder(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(signed(4, &[], &[], TransactionType::Unstake, 200)));
-    run(&mut nodes, 8);
+    run_until_quiet(&mut nodes);
     let first = read_lock(&nodes[0].engine);
     assert_eq!(first.stake_of(sender), Amount::from_nano(300));
     for node in &nodes {
@@ -1185,12 +1185,47 @@ fn two_lanes_for_one_number_cost_stake_and_seat() {
 
 /// Two thirds of the stake drawn, or of the whole platform when too many of them are away.
 #[test]
-fn enough_checkers_is_two_thirds_of_those_drawn_or_of_the_platform() {
+fn enough_checkers_is_two_thirds_of_those_drawn_and_of_nobody_else() {
     let weights = |list: &[(u8, u128)]| list.iter().map(|(n, w)| ([*n; 32], *w)).collect::<BTreeMap<_, _>>();
     let checkers = Checkers { drawn: weights(&[(1, 10), (2, 10), (3, 10)]), group: weights(&[(1, 10), (2, 10), (3, 10), (4, 30)]) };
     let enough = |list: &[u8]| checkers.are_enough(&list.iter().map(|n| [*n; 32]).collect());
-    assert!(enough(&[1, 2]) && enough(&[1, 4]) && !enough(&[4]) && !enough(&[1]) && !enough(&[1, 9]));
+    assert!(enough(&[1, 2]) && !enough(&[1, 4]) && !enough(&[4]) && !enough(&[1]) && !enough(&[1, 9]));
     assert!(!Checkers { drawn: weights(&[]), group: weights(&[]) }.are_enough(&BTreeSet::new()));
+}
+
+/// One goes on alone for very long, the others for longer still. It finds the place where they
+/// parted at once, however many checkpoints it has to give up.
+#[test]
+fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
+    let mut net = Cut::new("long-alone", 4);
+    let all = [0, 1, 2, 3];
+    net.go(&all, "beginning", |n| (0..4).all(|i| n.done(i) >= 2));
+    let far = (0..4).find(|i| !read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1)).unwrap();
+    let mut parts = [0u8; 4];
+    parts[far] = 1;
+    net.split(&parts);
+    for (driver, _) in &mut net.nodes {
+        driver.timing = Timing { idle_interval: Duration::ZERO, step: Duration::from_millis(5), ..driver.timing };
+    }
+    let start = net.height(far);
+    net.go(&all, "alone", |n| n.height(far) > start + 60 && (0..4).all(|i| i == far || n.done(i) > start + 60));
+    for (driver, _) in &mut net.nodes {
+        driver.timing = Timing { idle_interval: Duration::from_millis(40), ..Timing::fast() };
+    }
+    assert!(net.done(far) <= start, "alone it makes nothing final");
+    net.split(&[0; 4]);
+    let mut steps = 0;
+    while net.nodes[far].0.open.len() > 60 {
+        for (driver, engine) in &mut net.nodes {
+            driver.tick(engine).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        steps += 1;
+        assert!(steps < 200, "{}", net.nodes[far].0.describe(&net.nodes[far].1));
+    }
+    assert!(net.pay(52, 3, 1));
+    net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, 52) == 3));
+    net.agree();
 }
 
 /// Cut at random places, again and again, while money moves. No two nodes ever make

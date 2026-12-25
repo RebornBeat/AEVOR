@@ -220,6 +220,9 @@ A second pass found three faults in the new text itself, also corrected: checker
   ☐ On real TEE hardware.
 - ◐ **P-5 Lanes are certified by their own TEE platform's validators on the live path** (`29` §2.3; §17.230; R-06).
   Two thirds of that group, never of all validators. ☐ R-43. ☑ No round needs more than half of the list any more; only a checkpoint, to become final.
+  ☐ **Same TEE, same version, identical environment (owner, 2026-12-25; `29` §1.7).** `checkers` in `node/src/network/lanes.rs` compares only the platform, so two versions of one TEE check each other during an upgrade.
+  The version of each validator is in the evidence for its lane key (`ServiceAnswer`), but is not kept: it has to be in the state, next to the key, so that all nodes draw the same group.
+  ☑ Two thirds of the drawn, and nobody else, are enough (`are_enough`, R-43, 2026-12-25). It also accepted two thirds of the whole platform.
 - ☐ **P-6 Pipelining and rc1′** (`29` §2.5; §17.232).
 - ☑ **P-7 Verification is grouped by TEE platform,** with certificates as the bridge to other platforms. The
   documents already decided this (§17.242, §17.230, §17.235, §17.138 part 4; explained in `29` §3.6).
@@ -238,10 +241,10 @@ A second pass found three faults in the new text itself, also corrected: checker
   **Do not run benchmarks before step 11 of §0.0** (owner's instruction, 2026-12-23). Speed is measured live, against Sui and others; `measure.rs` is deleted (owner, 2026-12-25).
 - ☑ **R-42 A producer checks signatures one at a time** (`check_and_apply_nonces`), then all of them again in parallel. Extra cores
   do not speed up production. Check once, in parallel, keeping the order. Transfers, staking and deployments also check one at a time.
-- ☐ **R-43 Certificates are asked to prevent double lanes, which a draw of verifiers cannot do** (`29` §1.6). If 30% of a platform's
+- ◐ **R-43 Certificates are asked to prevent double lanes, which a draw of verifiers cannot do** (`29` §1.6). If 30% of a platform's
   validators cheat, one draw of 64 can approve two lanes 15–25% of the time. `Verifiers::are_enough` also accepts two different groups that may share
   no member, and the draw depends on state the producer influences. Hidden today by the vote. Needs P-4, one group, and a seed from the last
-  checkpoint (`29` §1.7). **Before P-3e.**
+  checkpoint (`29` §1.7). ☑ The lane key (P-4), one group, drawn from the last checkpoint (2026-12-25). ☐ The random value from the proposer's enclave: now it is the hash of the last block, which a proposer can influence.
 - ☑ **R-44 Each round copies, hashes and saves whole account tables** (`on_trial`, `ledger_digest`, `persist_state_blob`), so cost
   grows with the number of accounts, not the number of transactions. Work on changed accounts only.
 - ☑ **R-45 A cheating validator can get its slashed stake back.** The whole penalty is paid to whoever reports it, so a validator that
@@ -1569,6 +1572,10 @@ and `calls.rs`, partly under other names. The table is the decision of 2026-12-2
 | 67 | Kept things that decide about the future (who is missing, which list comes) outside the state root | Whatever a later decision reads belongs in the root | ☑ In the root; in all tests every node's result for a checkpoint is now compared field by field |
 | 68 | A correction made at noon (a vanished validator is not punished twice) stopped the network an hour later, because it counted those who had left the list long ago | Run all tests after each correction, not only the one it was for | ☑ Found by the next full run |
 | 69 | Spent hours on a tool that compares the new network with the vote that was to be deleted, and gave numbers for one validator, which has nobody to vote with | Do not measure against something that goes. A figure that does not answer the question is not a result | ☑ Tool and vote deleted (owner) |
+| 70 | Left out a check when building the new network: whether each transaction a lane carries is what its sender signed. The old path had it. No test of the new one noticed | Before old code goes, compare its checks line by line with the new code, not only the names of the tests | ☑ Check and test are back; all other checks compared on 2026-12-25 |
+| 71 | Wrote "same platform" into `29` where the owner means the same TEE, version and environment, and built it that way | Write down the owner's sentence as it was said | ☐ Written down; the code is open (P-5) |
+| 72 | Deleted the vote before R-43 was closed, though the checklist says R-43 comes first because the vote hides it | Read what an item needs first, in the item itself, before starting it | ☑ Corrected the same day |
+| 73 | Called a node that had been alone for long "tested" after it had come back in short splits. After a long one (179 checkpoints) it looked for the place where the branches part one stretch after the other, and practically stood still | A test of coming back needs a long absence and a loaded machine too | ☐ Corrected, being repeated under load |
 | `aevor-core/src/protocol/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/state/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/storage/mod.rs` | 7 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |

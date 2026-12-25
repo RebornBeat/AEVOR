@@ -211,7 +211,9 @@ a power cut that restarted more than a third of the validators would stop the ch
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
 
 ### 1.7 What a certificate means, and what everyone checks
-**The group.** 64 places are drawn by stake among the validators of the producer's platform, all of them if there are fewer. **One group per producer from one checkpoint to the next, and no extra draws:** a second group would only need to
+**Who can check a lane (owner, 2026-12-25).** Validators with the same TEE, the same version and an identical environment as its producer. That is why each of them can prove it: what ran there would run the same with them. ☐ The code compares only the platform so far (CHECKLIST P-5).
+
+**The group.** 64 places are drawn by stake among those validators, all of them if there are fewer. **One group per producer from one checkpoint to the next, and no extra draws:** a second group would only need to
 overlap a little less to let two lanes through. Two thirds must say: the evidence is valid, the code is accepted, the lane names one of the two newest checkpoints, I hold this lane's data, and I have approved no other lane at this position.
 
 **So double lanes are stopped twice (O-8).** Even if some platform let an operator copy a running enclave with its key, the checkers' enclaves would each approve only one of the two lanes, and two thirds twice out of one group always overlap by a third.
@@ -519,14 +521,14 @@ a coarse interim pin and a human-readable tag).
 
 A validator never has to understand a different vendor's TEE.
 
-1. **Same platform checks same platform.** A lane is checked only by validators declared on the lane's own
-   platform (§17.242), against that vendor's root keys and that platform's accepted code.
+1. **Same environment checks same environment.** A lane is checked only by validators with the same TEE and the same version as its
+   producer (owner, 2026-12-25; §1.7), against that vendor's root keys and that platform's accepted code. ☐ Built so far: the same platform (§17.242).
 2. **They sign the verdict.** Enough matching signatures from that group form a certificate: two thirds of those
    drawn (§17.230).
 3. **Everyone else checks the certificate.** It is ordinary signatures, the same for every platform. This is the
    bridge between platforms (§17.235).
 
-**Versions need not align.** Measurements of different platforms are never compared. Each platform has its own
+**Versions need not align across the network.** Within a lane they do (point 1); during an upgrade each version has its own checkers. Measurements of different platforms are never compared. Each platform has its own
 list of accepted code, which may hold several versions during an upgrade (§17.138 part 4), and a minimum
 security version shuts out vulnerable ones (guide 06.09). What must match everywhere is the *result*, and it
 does because every platform runs the same canonical bytecode (guide 02.07).

@@ -198,6 +198,13 @@ pub(super) fn account_of(key: &Hash) -> Address {
     PublicKey(*key).to_address()
 }
 
+/// Whether a transaction's hash, which its sender signed, belongs to what it says.
+fn is_as_signed(tx: &SignedTransaction) -> bool {
+    let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+    hasher.update(&tx.transaction.signing_bytes());
+    hasher.finalize().0 == tx.transaction.hash
+}
+
 impl NodeEngine {
     /// The newest lane of this validator that is applied here.
     #[must_use]
@@ -367,6 +374,11 @@ impl NodeEngine {
         }
         if lane.txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
             return Err(wrong(lane, "it carries another network's transaction"));
+        }
+        // Everybody shows its transactions as they are here, and a call runs as it is here.
+        let passed = d.calls.passed.iter().map(|(_, call)| &call.tx);
+        if !lane.txs.all.iter().chain(passed).all(is_as_signed) {
+            return Err(wrong(lane, "a transaction in it is not what its sender signed"));
         }
         Ok(())
     }
@@ -1021,7 +1033,7 @@ mod tests {
         says(refused(forge(&|l| l.head.names.push((validator(1).public_key_bytes(), 1, [1; 32])))), "Needs");
         says(refused(forge(&|l| l.txs.included.push(Hash256([9; 32])))), "does not carry");
         // A transaction its sender never signed like that.
-        assert!(refused(forge(&|l| l.txs.all[0].transaction.value = Amount::from_nano(900))).is_some());
+        says(refused(forge(&|l| l.txs.all[0].transaction.value = Amount::from_nano(900))), "not what its sender signed");
         // Changed after it was signed, or signed by the validator but not by the enclave.
         let mut lane = good.clone();
         lane.lane.delta.credits[0].1 += 1;
