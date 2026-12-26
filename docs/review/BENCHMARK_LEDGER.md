@@ -3,6 +3,22 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## After every node checks what a lane saw (2026-12-26, night)
+
+Same machine, on mains power, commit `23d5b0e`. A lane with programs now names the version of every object they took. Making it took 91 ms (74 to 117) instead of 80 to 82, but the signatures, which were not touched, were also about a tenth slower in this run: no difference that can be told from the machine. What the check costs those who take the lane in was not measured by itself.
+**Final is not faster:** 20,000 payments with four validators take 2.8 seconds as before. That time is mostly the pause of a second between checkpoints, of which two are needed. The faster checkpoint shows in how much a node can take in, not in how long one payment waits.
+
+| What | In one lane | Check the signatures once, all cores | Let them wait | Make the lane of what waits | The same if checked again | Lanes alone, a second | With the signatures, a second | Power |
+|---|---|---|---|---|---|---|---|---|
+| Payments | 5000 | 130.7 (121.3 to 133.4) | 6.9 (6.2 to 29.0) | 25.7 (24.9 to 31.7) | 162.8 (162.8 to 162.8) | 194600 | 30620 | mains |
+| Programs that write | 5000 | 134.7 (126.4 to 158.1) | 9.5 (5.4 to 14.1) | 90.6 (74.4 to 117.4) | 206.4 (206.4 to 206.4) | 55166 | 21297 | mains |
+| Validators, all on this machine | Payments | Until everybody has all of them | A second | Until all of it is final and stored everywhere | A second | Power |
+|---|---|---|---|---|---|---|
+| 1 | 20000 | 236.0 (217.9 to 236.9) ms | 84744 | 2204.4 (2179.1 to 2277.9) ms | 9073 | mains |
+| 4 | 20000 | 1305.0 (1247.8 to 1326.6) ms | 15325 | 2844.8 (2802.1 to 2963.2) ms | 7030 | mains |
+
+---
+
 ## The checkpoint made faster (2026-12-26, evening)
 
 Same machine, on mains power. `133a9ff` and `72c046c` in turns, twice each. **The way of a running node:** a checkpoint that can still be undone, while the one before it goes to disk in the background. The older tables below called `commit_unconfirmed`, which waits for the disk; so their "Checkpoint" (510 to 594 ms) and "90%" are too high for a running node. Milliseconds, median of 7.
