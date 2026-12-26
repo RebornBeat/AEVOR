@@ -131,6 +131,21 @@ impl StateTree {
         Ok(())
     }
 
+    /// As [`Self::set`] for many, with the hash of each value
+    /// ([`aevor_core::storage::state_value_hash`]) worked out already.
+    ///
+    /// # Errors
+    /// One is not a state key. Nothing is set then.
+    pub fn set_hashed(&mut self, area: StateArea, changes: &[(StorageKey, Option<Hash256>)]) -> StorageResult<()> {
+        let changes = changes.iter().map(|(key, hash)| Ok((state_key(key)?, *hash))).collect::<StorageResult<Vec<_>>>()?;
+        let half = match area {
+            StateArea::Objects => &mut self.objects,
+            StateArea::Accounts => &mut self.accounts,
+        };
+        half.waiting.extend(changes);
+        Ok(())
+    }
+
     /// Work the changes made so far into the tree. Every root and proof does so
     /// for itself; doing it once saves that.
     pub fn settle(&mut self) {

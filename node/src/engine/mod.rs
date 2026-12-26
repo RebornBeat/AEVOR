@@ -264,6 +264,8 @@ pub struct NodeEngine {
     signed: Option<signed::SignedState>,
     /// While a round is committed: the objects it changes, as they were.
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
+    /// How far into the ledger's notes the state tree and the store have followed.
+    tree_at: ledger::Mark,
     /// What accounts said about the rules in the lane being built.
     governed: Vec<(Address, aevor_client::rules::Action)>,
     /// Double signings punished while building a lane: the offender and the position.
@@ -1725,6 +1727,7 @@ impl NodeEngine {
             last_included: Vec::new(),
             signed: None,
             replaced_objects: None,
+            tree_at: ledger::Mark::default(),
             governed: Vec::new(),
             punished_now: Vec::new(),
             attendance: None,
@@ -3002,17 +3005,36 @@ impl NodeEngine {
 
     /// Take over an object as another validator's lane left it: into the state
     /// tree, and into the store from which this node's own programs read.
-    fn apply_object(&mut self, record: &ObjectRecord) -> NodeResult<()> {
-        if let Some(replaced) = &mut self.replaced_objects {
-            let executor = &self.executor;
-            let before = || executor.object(&record.metadata.id).ok().flatten().map(|r| r.to_state());
-            replaced.entry(record.metadata.id).or_insert_with(before);
-        }
-        Self::object_into(&mut self.state, record);
-        self.executor.put_object(record).map(drop).map_err(|e| NodeError::SubsystemCrash {
+    fn apply_objects(&mut self, records: &[&ObjectRecord]) -> NodeResult<()> {
+        use rayon::prelude::*;
+        let failed = |e: aevor_execution::ExecutionError| NodeError::SubsystemCrash {
             subsystem: "storage".to_string(),
             reason: format!("cannot store an object of another lane: {e}"),
-        })
+        };
+        if let Some(replaced) = &mut self.replaced_objects {
+            for record in records {
+                if let std::collections::hash_map::Entry::Vacant(entry) = replaced.entry(record.metadata.id) {
+                    entry.insert(self.executor.stored_object(&record.metadata.id).map_err(failed)?);
+                }
+            }
+        }
+        // The state root and the store take the same form of it.
+        let ready: Vec<_> = records
+            .par_iter()
+            .with_min_len(64)
+            .map(|record| {
+                let state = record.to_state();
+                let hash = aevor_core::storage::state_value_hash(&state);
+                ((object_state_key(&record.metadata.id), Some(hash)), (record.metadata.id, state))
+            })
+            .collect();
+        let (hashes, stored): (Vec<_>, Vec<_>) = ready.into_iter().unzip();
+        let set = self.state.set_hashed(StateArea::Objects, &hashes);
+        debug_assert!(set.is_ok(), "every object has a proper key");
+        for (id, state) in stored {
+            self.executor.put_stored_object(&id, state).map_err(failed)?;
+        }
+        Ok(())
     }
 
     /// Add to a balance or take from it, never more than there is.
@@ -3057,17 +3079,10 @@ impl NodeEngine {
         nonces: &[(Address, u64)],
         contract_code: &[ObjectRecord],
     ) -> NodeResult<usize> {
-        let mut stored = 0usize;
-        for record in objects {
-            if self.sharding.owns_object(&record.metadata.id) {
-                self.apply_object(record)?;
-                stored += 1;
-            }
-        }
-        for record in contract_code {
-            self.apply_object(record)?;
-            stored += 1;
-        }
+        let owned = objects.iter().filter(|record| self.sharding.owns_object(&record.metadata.id));
+        let kept: Vec<&ObjectRecord> = owned.chain(contract_code).collect();
+        self.apply_objects(&kept)?;
+        let stored = kept.len();
         for (account, change) in balances {
             if self.sharding.owns_account(account) {
                 self.change_balance(account, *change)?;
@@ -5096,7 +5111,7 @@ impl NodeEngine {
         // without it, this validator could never itself read an object it
         // only ever received via another producer's attestation.
         for record in delta.objects.iter().chain(&delta.contract_code) {
-            self.apply_object(record)?;
+            self.apply_objects(&[record])?;
         }
         self.chain.height += 1;
         self.persist_height();

@@ -55,6 +55,8 @@ pub(super) struct SignedState {
     tree: StateTree,
     /// What has been different there.
     replaced: HashMap<StateItem, Option<Vec<u8>>>,
+    /// The same for accounts. Hardly any is ever asked for.
+    accounts: HashMap<Address, AccountRecord>,
     root: SignedRoot,
     blocks: BlockList,
     /// The lanes applied on it since: those of the next height.
@@ -679,7 +681,7 @@ impl NodeEngine {
         let (before, parts, handovers) = (self.signed.take(), self.stored_parts.clone(), self.chain.handovers);
         let start = self.begin();
         let done = self.commit_checkpoint(lanes, new_keys, round, decision, root);
-        match done.and_then(|outcome| self.write_layer(&start).map(|()| outcome)) {
+        match done.and_then(|outcome| self.write_layer().map(|()| outcome)) {
             Ok(outcome) => {
                 let made = (self.chain.handovers > handovers).then(|| self.recall(&handover_record(handovers), true)).flatten();
                 let handover = made.and_then(|bytes| bincode::deserialize::<(u64, Handover)>(&bytes).ok()).map(|(_, h)| (handovers, h));
@@ -766,6 +768,7 @@ impl NodeEngine {
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
+        let mut accounts = HashMap::new();
         let outcome = self.as_one(|engine| {
             if engine.turns_now(root.height, certified) {
                 let (area, key) = StateItem::Validators.key();
@@ -781,12 +784,10 @@ impl NodeEngine {
             let outcome = work(engine);
             let objects = engine.replaced_objects.take().unwrap_or_default();
             replaced.extend(objects.into_iter().map(|(id, state)| (StateItem::Object(id), state)));
-            replaced.extend(engine.ledger.before(mark).into_iter().map(|(account, record)| {
-                (StateItem::Account(account), account_state(&record))
-            }));
+            accounts = engine.ledger.before(mark);
             outcome
         })?;
-        self.signed = Some(SignedState { holds, tree, replaced, root, blocks, lanes: applied });
+        self.signed = Some(SignedState { holds, tree, replaced, accounts, root, blocks, lanes: applied });
         Ok(outcome)
     }
 
@@ -816,8 +817,12 @@ impl NodeEngine {
             let before = since.map(|ahead| self.ledger.before(ahead.start.mark)).unwrap_or_default();
             before.get(account).cloned().unwrap_or_else(|| self.ledger.record(account))
         };
-        let value = match (states.iter().find_map(|state| state.replaced.get(item)), item) {
-            (Some(replaced), _) => replaced.clone(),
+        let was = |state: &&SignedState| match item {
+            StateItem::Account(account) => state.accounts.get(account).map(account_state),
+            _ => state.replaced.get(item).cloned(),
+        };
+        let value = match (states.iter().find_map(was), item) {
+            (Some(replaced), _) => replaced,
             (None, StateItem::Object(id)) if since.is_some_and(|ahead| ahead.replaced.contains_key(id)) => {
                 since.and_then(|ahead| ahead.replaced.get(id).cloned()).flatten()
             }

@@ -270,6 +270,22 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
     }
 
+    /// As [`Self::put_object`], in the form [`ObjectRecord::to_state`] gives.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn put_stored_object(&mut self, id: &ObjectId, state: Vec<u8>) -> crate::ExecutionResult<()> {
+        self.store.put_stored(id, state).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
+    /// The stored form of an object.
+    ///
+    /// # Errors
+    /// The backend cannot be read.
+    pub fn stored_object(&self, id: &ObjectId) -> crate::ExecutionResult<Option<Vec<u8>>> {
+        self.store.stored(id).map_err(|e| crate::ExecutionError::VmFailed(format!("storage read failed: {e}")))
+    }
+
     /// Write a raw engine-metadata blob (p14) — chain-level state (height,
     /// a per-height block hash, a per-transaction event, a reserved
     /// consensus-state blob) that is durable but deliberately never enters

@@ -188,8 +188,10 @@ fn backend_err(e: &std::io::Error) -> crate::StorageError {
     crate::StorageError::BackendError(e.to_string())
 }
 
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
+/// What a byte does to the checksum, and in the further tables what it does with one to seven
+/// bytes after it, so that eight can be taken at once.
+const CRC_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0u32; 256]; 8];
     let mut n = 0;
     while n < 256 {
         #[allow(clippy::cast_possible_truncation)] // below 256
@@ -199,15 +201,32 @@ const CRC_TABLE: [u32; 256] = {
             crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
             bit += 1;
         }
-        table[n] = crc;
+        tables[0][n] = crc;
         n += 1;
     }
-    table
+    let mut after = 1;
+    while after < 8 {
+        let mut n = 0;
+        while n < 256 {
+            let before = tables[after - 1][n];
+            tables[after][n] = (before >> 8) ^ tables[0][(before & 0xFF) as usize];
+            n += 1;
+        }
+        after += 1;
+    }
+    tables
 };
 
 /// CRC-32/IEEE, to detect torn and damaged records.
 pub(crate) fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(u32::MAX, |crc, &b| (crc >> 8) ^ CRC_TABLE[(crc.to_le_bytes()[0] ^ b) as usize])
+    let (eights, rest) = data.as_chunks::<8>();
+    let crc = eights.iter().fold(u32::MAX, |crc, eight| {
+        let [a, b, c, d] = crc.to_le_bytes();
+        let [e, f, g, h, i, j, k, l] = *eight;
+        let taken = [a ^ e, b ^ f, c ^ g, d ^ h, i, j, k, l];
+        taken.iter().zip(CRC_TABLES.iter().rev()).fold(0, |sum, (byte, table)| sum ^ table[usize::from(*byte)])
+    });
+    !rest.iter().fold(crc, |crc, &b| (crc >> 8) ^ CRC_TABLES[0][usize::from(crc.to_le_bytes()[0] ^ b)])
 }
 
 /// Checksum of a group's head. It covers the position, so that a value that
@@ -741,6 +760,20 @@ mod tests {
     fn val(n: u8) -> StorageValue { StorageValue(vec![n]) }
 
     // ── BackendConfig ──────────────────────────────────────────
+
+    #[test]
+    fn the_checksum_is_crc_32_at_every_length() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "the value every implementation gives");
+        let slowly = |data: &[u8]| {
+            !data.iter().fold(u32::MAX, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg()))
+            })
+        };
+        let data: Vec<u8> = (0..300u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 24).to_le_bytes()[0]).collect();
+        for (from, to) in (0..data.len()).map(|n| (n % 9, n)).filter(|(from, to)| from <= to) {
+            assert_eq!(crc32(&data[from..to]), slowly(&data[from..to]), "{from} to {to}");
+        }
+    }
 
     #[test]
     fn backend_config_default_path_and_sizes() {

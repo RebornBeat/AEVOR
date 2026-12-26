@@ -309,3 +309,26 @@ fn whole_networks_on_this_machine() {
         );
     }
 }
+
+/// Only storing: a checkpoint with one lane of 5,000.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn storing_a_checkpoint() {
+    machine();
+    for (name, make) in [("Payments", transfer as Make), ("Programs that write", program)] {
+        let accounts: Vec<_> = (0..5_000).map(key).collect();
+        let (mut maker, mut other) = (engine("s-maker", 0, 1, &accounts), engine("s-other", 1, 1, &accounts));
+        let (mut enclave, mut times) = (Enclave::start().unwrap(), Vec::new());
+        for nonce in 1..=9 {
+            let txs: Vec<_> = accounts.iter().map(|a| make(a, nonce)).collect();
+            let lane = Arc::new(maker.make_lane(&mut enclave, 0, txs).unwrap());
+            other.add_lane(&lane).unwrap();
+            let at = Instant::now();
+            other.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+            times.push(ms(at));
+            maker.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+            assert_eq!(maker.state_root(), other.state_root());
+        }
+        println!("{name}: {} ms, power {}", spread(&mut times), power());
+    }
+}

@@ -2,6 +2,7 @@
 //!
 //! Keyed under domain `b"object"` in the storage backend.
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use aevor_core::primitives::{Address, Hash256, ObjectId};
 use aevor_core::privacy::PrivacyLevel;
@@ -421,15 +422,15 @@ impl ObjectStore {
         let read = |value: &aevor_core::storage::StorageValue| {
             ObjectRecord::from_state(&value.0).ok_or_else(|| StorageError::SerializationError("a stored object is damaged".into()))
         };
-        let mut moved = Vec::new();
-        for (key, value) in changes.iter().filter(|(key, _)| key.starts_with(&tag)) {
-            let before = self.backend.get(&StorageKey(key.clone()))?.as_ref().map(read).transpose()?;
+        let backend = &self.backend;
+        let changed: Vec<_> = changes.iter().filter(|(key, _)| key.starts_with(&tag)).collect();
+        let owners = |(key, value): &(&Vec<u8>, &Option<aevor_core::storage::StorageValue>)| {
+            let before = backend.get(&StorageKey((*key).clone()))?.as_ref().map(read).transpose()?;
             let now = value.as_ref().map(read).transpose()?;
-            if let Some(id) = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id) {
-                moved.push((id, before.and_then(|r| r.owner_now()), now.and_then(|r| r.owner_now())));
-            }
-        }
-        Ok(moved)
+            let id = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id);
+            Ok(id.map(|id| (id, before.and_then(|r| r.owner_now()), now.and_then(|r| r.owner_now()))))
+        };
+        changed.par_iter().with_min_len(64).filter_map(|one| owners(one).transpose()).collect()
     }
 
     fn read(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
@@ -509,6 +510,22 @@ impl ObjectStore {
             ))?;
         self.write_whole(key, Some(aevor_core::storage::StorageValue::from_bytes(data)))?;
         Ok(ObjectUpdateResult { id, new_version, new_hash })
+    }
+
+    /// As [`Self::put`], with what [`ObjectRecord::to_state`] gives for it.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn put_stored(&mut self, id: &ObjectId, state: Vec<u8>) -> StorageResult<()> {
+        self.write_whole(object_key(id), Some(aevor_core::storage::StorageValue(state)))
+    }
+
+    /// The stored form of an object, as [`ObjectRecord::to_state`] gives it.
+    ///
+    /// # Errors
+    /// The backend cannot be read.
+    pub fn stored(&self, id: &ObjectId) -> StorageResult<Option<Vec<u8>>> {
+        Ok(self.read(&object_key(id))?.map(|value| value.0))
     }
 
     /// Delete an object from the store.

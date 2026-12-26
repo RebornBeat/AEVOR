@@ -6,6 +6,7 @@
 //! accounts: taking changes back, storing just what changed, and working out the
 //! new state root.
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use aevor_core::primitives::{Address, Amount};
@@ -173,18 +174,18 @@ impl Ledger {
     }
 
     /// Accounts changed and not yet stored.
-    fn changed(&self) -> HashSet<Address> {
-        fn of<V>(table: &Table<V>) -> impl Iterator<Item = Address> + '_ {
-            table.undo.iter().map(|(account, _)| *account)
+    fn changed_since(&self, mark: Mark) -> HashSet<Address> {
+        fn of<V>(table: &Table<V>, from: usize) -> impl Iterator<Item = Address> + '_ {
+            table.undo.get(from..).unwrap_or_default().iter().map(|(account, _)| *account)
         }
-        of(&self.balances)
-            .chain(of(&self.stakes))
-            .chain(of(&self.delegations))
-            .chain(of(&self.tx_nonces))
-            .chain(of(&self.unbonding))
-            .chain(of(&self.commitments))
-            .chain(of(&self.waiting))
-            .chain(of(&self.lent))
+        of(&self.balances, mark.0[0])
+            .chain(of(&self.stakes, mark.0[1]))
+            .chain(of(&self.delegations, mark.0[2]))
+            .chain(of(&self.tx_nonces, mark.0[3]))
+            .chain(of(&self.unbonding, mark.0[4]))
+            .chain(of(&self.commitments, mark.0[5]))
+            .chain(of(&self.waiting, mark.0[6]))
+            .chain(of(&self.lent, mark.0[7]))
             .collect()
     }
 
@@ -233,7 +234,7 @@ impl Ledger {
             }
             (account, record)
         };
-        changed.into_iter().map(of).collect()
+        changed.into_par_iter().map(of).collect()
     }
 
     fn forget_changes(&mut self) {
@@ -552,6 +553,7 @@ const LAYOUT: &[u8] = b"accounts-10";
 /// What a unit of work starts from.
 pub(crate) struct Start {
     pub(super) mark: Mark,
+    pub(super) tree_at: Mark,
     chain: ChainState,
     state: aevor_storage::merkle::StateTree,
     validator_info: aevor_core::validator::ValidatorInfo,
@@ -649,23 +651,37 @@ impl NodeEngine {
         all
     }
 
-    /// Bring the state tree up to date with the accounts and settings.
-    fn update_tree(&mut self) -> HashMap<Address, Option<Vec<u8>>> {
-        let mut records = HashMap::new();
-        for account in self.ledger.changed() {
-            let record = self.ledger.record(&account);
+    /// Bring the state tree and the unit under way in the store up to date with the accounts,
+    /// and the tree with the settings. Only accounts that changed since the last time.
+    fn update_tree(&mut self) -> NodeResult<()> {
+        let ledger = &self.ledger;
+        let changed: Vec<Address> = ledger.changed_since(self.tree_at).into_iter().collect();
+        let work = |account: &Address| {
+            let record = ledger.record(account);
             let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
-            let _ = self.state.set(StateArea::Accounts, &account_state_key(&account), bytes.as_deref());
-            records.insert(account, bytes);
+            let hash = bytes.as_deref().map(aevor_core::storage::state_value_hash);
+            ((account_state_key(account), hash), (*account, bytes))
+        };
+        let (hashes, records): (Vec<_>, Vec<_>) = changed.par_iter().with_min_len(64).map(work).unzip();
+        let set = self.state.set_hashed(StateArea::Accounts, &hashes);
+        debug_assert!(set.is_ok(), "every account has a proper key");
+        // Outside a unit nothing may reach the disk by halves. The next unit takes it along.
+        if self.units > 0 {
+            for (account, bytes) in records {
+                self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
+            }
+            self.tree_at = self.ledger.mark();
         }
         Self::settings_into(&self.chain, &mut self.state);
         self.state.settle();
-        records
+        Ok(())
     }
 
     /// The root over the whole state as it is now, in the middle of a unit too.
     pub(super) fn root_now(&mut self) -> aevor_core::storage::MerkleRoot {
-        self.update_tree();
+        if let Err(error) = self.update_tree() {
+            tracing::error!(%error, "could not follow a change; restart this node");
+        }
         self.state.root()
     }
 
@@ -685,6 +701,7 @@ impl NodeEngine {
         self.state.settle();
         Start {
             mark: self.ledger.mark(),
+            tree_at: self.tree_at,
             chain: self.chain.clone(),
             state: self.state.clone(),
             validator_info: self.validator_info.clone(),
@@ -701,6 +718,7 @@ impl NodeEngine {
         self.ledger.take_back(start.mark);
         self.chain = start.chain;
         self.state = start.state;
+        self.tree_at = start.tree_at;
         self.validator_info = start.validator_info;
         (self.own_validator_index, self.validator_count) = start.topology;
         self.waiting_events.truncate(start.events);
@@ -732,6 +750,7 @@ impl NodeEngine {
         self.units -= 1;
         if self.units == 0 {
             self.ledger.forget_changes();
+            self.tree_at = Mark::default();
             self.send_waiting_events();
         }
         outcome
@@ -739,13 +758,8 @@ impl NodeEngine {
 
     /// Put accounts and settings of a checkpoint that can still be undone into its layer of the
     /// store, so that it can be made final by itself later.
-    pub(super) fn write_layer(&mut self, start: &Start) -> NodeResult<()> {
-        self.update_tree();
-        for account in self.ledger.before(start.mark).into_keys() {
-            let record = self.ledger.record(&account);
-            let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
-            self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
-        }
+    pub(super) fn write_layer(&mut self) -> NodeResult<()> {
+        self.update_tree()?;
         self.write_parts()
     }
 
@@ -760,11 +774,13 @@ impl NodeEngine {
             (None, None) => (self.ledger.mark(), self.waiting_events.len()),
         };
         self.ledger.forget_until(done);
+        self.tree_at = self.tree_at.less(done);
         let later = self.waiting_events.split_off(events);
         self.send_waiting_events();
         self.waiting_events = later;
         for start in self.open.iter_mut().map(|open| &mut open.start).chain(self.ahead.as_mut().map(|ahead| &mut ahead.start)) {
             start.mark = start.mark.less(done);
+            start.tree_at = start.tree_at.less(done);
             start.events -= events;
         }
         Ok(())
@@ -773,9 +789,7 @@ impl NodeEngine {
     /// Hand changed accounts and settings to the store. The notes for taking them
     /// back stay until they are on disk.
     fn write_changes(&mut self) -> NodeResult<()> {
-        for (account, bytes) in self.update_tree() {
-            self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
-        }
+        self.update_tree()?;
         self.write_parts()
     }
 
@@ -804,6 +818,7 @@ mod tests {
     use super::*;
     use aevor_core::consensus::SecurityLevel;
     use aevor_core::privacy::PrivacyLevel;
+    use aevor_core::storage::MerkleRoot;
     use aevor_crypto::signatures::Ed25519KeyPair;
 
     fn account(n: u8) -> Address {
@@ -894,6 +909,64 @@ mod tests {
         // Everything still held back is found when its time comes.
         ledger.release_until(u64::MAX);
         assert!(ledger.unbonding.is_empty());
+    }
+
+    /// The tree and the store follow the accounts step by step, through units within units that
+    /// are kept or taken back. In the end they are what a start from the disk gives.
+    #[test]
+    fn the_root_and_the_store_follow_every_change_and_every_undoing() {
+        let mut seed = 11u64;
+        let mut roll = move |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        let folder = folder("follows");
+        let mut node = open(&folder).unwrap();
+        for round in 0..40 {
+            let mut starts: Vec<(Start, MerkleRoot)> = Vec::new();
+            for _ in 0..30 {
+                let who = account(u8::try_from(roll(20)).unwrap());
+                match roll(8) {
+                    0..=3 if !starts.is_empty() => node.ledger.balances.insert(who, nano(u128::from(roll(9)))),
+                    4 if !starts.is_empty() => node.ledger.set_stake(who, nano(u128::from(roll(9)))),
+                    5 => drop(node.root_now()),
+                    6 if starts.len() < 4 => {
+                        let root = node.root_now();
+                        starts.push((node.begin(), root));
+                    }
+                    _ => {
+                        if let Some((start, before)) = starts.pop() {
+                            if starts.is_empty() || roll(2) == 0 {
+                                node.take_back(start);
+                                assert_eq!(node.root_now(), before, "round {round}");
+                            } else {
+                                node.executor.commit().unwrap();
+                                node.units -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            while let Some((start, before)) = starts.pop() {
+                node.take_back(start);
+                assert_eq!(node.root_now(), before, "round {round}");
+            }
+            node.as_one(|node| {
+                node.ledger.balances.insert(account(u8::try_from(roll(20)).unwrap()), nano(u128::from(roll(9))));
+                let root = node.root_now();
+                node.ledger.balances.insert(account(u8::try_from(roll(20)).unwrap()), nano(u128::from(roll(9))));
+                assert_eq!(node.on_trial(|node| Ok::<_, NodeError>(node.root_now())).unwrap(), node.root_now());
+                let _ = root;
+                Ok(())
+            })
+            .unwrap();
+            if round % 8 == 7 {
+                let root = node.root_now();
+                drop(node);
+                node = open(&folder).unwrap();
+                assert_eq!(node.state_root(), root, "round {round}");
+            }
+        }
     }
 
     #[test]
