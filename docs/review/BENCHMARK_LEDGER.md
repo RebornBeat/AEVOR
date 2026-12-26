@@ -3,6 +3,24 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## Writing in the background (2026-12-25, night)
+
+Same machine, **on battery**, so not to be compared with the tables below. Both programs run in turns: `55068d7` against `ec7e4b1`. The newer one also puts on disk what each validator confirms before it says so, against a restart of all at once. 20,000 payments, median of 3.
+
+| Validators, all on this machine | Final and stored everywhere, before | After | Everybody has all of them, before | After |
+|---|---|---|---|---|
+| 1 | 2,522 and 2,497 ms | 2,428 and 2,428 ms | 1,089 and 1,069 ms | 1,132 and 1,117 ms |
+| 4 | 4,353 and 6,330 ms | **3,390 and 3,120 ms** | 1,326 and 1,337 ms | 1,354 and 1,284 ms |
+
+| Storing one checkpoint with 5,000, without a network | Before | After |
+|---|---|---|
+| Payments | 83 and 84 ms | 82 and 86 ms: no gain |
+| Programs that write | 104 and 109 ms | 100 and 97 ms |
+
+Preparing results, accounts and tree changes on all cores gained little on two cores. What helps the network is that nobody waits for the disk any more.
+
+---
+
 ## Storing made faster (2026-12-25, evening)
 
 Same machine and tool as below, commit `55068d7`. **Not all of the gain is the code:** fewer programs were open than for the first table. The same programs run in turns, minutes apart, give the gain of the code alone:
