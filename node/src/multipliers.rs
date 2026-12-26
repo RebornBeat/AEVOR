@@ -338,3 +338,66 @@ fn storing_a_checkpoint() {
         println!("{name}: {} ms, power {}", spread(&mut times), power());
     }
 }
+
+/// The same payments in one lane and in many, and few or many payments in one checkpoint. Tells
+/// whether lanes cost something by themselves, or only what is in them.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn the_same_payments_in_more_lanes() {
+    use rayon::prelude::*;
+    machine();
+    println!("Milliseconds, median of {REPEATS}.\n");
+    println!("| Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Taken a second | Power |");
+    println!("|---|---|---|---|---|---|---|---|");
+    for (total, lanes) in [(4_000usize, 1usize), (4_000, 4), (4_000, 16), (32_000, 1), (32_000, 4), (32_000, 16), (32_000, 32)] {
+        // The same accounts in the state every time.
+        let accounts: Vec<_> = (0..56_000).map(key).collect();
+        let mut maker = engine("same-maker", 0, lanes, &accounts);
+        let mut taker = engine("same-taker", lanes, lanes, &accounts);
+        let homes: Vec<Vec<&Ed25519KeyPair>> = (0..lanes)
+            .map(|v| {
+                maker.set_attestation_key(validator(v));
+                accounts.iter().filter(|a| maker.sender_is_assigned_to_self(&address(a))).take(total / lanes).collect()
+            })
+            .collect();
+        let count: usize = homes.iter().map(Vec::len).sum();
+        let mut enclaves: Vec<_> = (0..lanes).map(|_| Enclave::start().unwrap()).collect();
+        let mut times: [Vec<f64>; 4] = Default::default();
+        for nonce in 1..=REPEATS as u64 {
+            let mut all = Vec::new();
+            for (v, own) in homes.iter().enumerate() {
+                maker.set_attestation_key(validator(v));
+                let txs = own.iter().map(|account| transfer(account, nonce)).collect();
+                all.push(Arc::new(maker.make_lane(&mut enclaves[v], 0, txs).unwrap()));
+            }
+            assert_eq!(all.iter().map(|lane| lane.txs.included.len()).sum::<usize>(), count, "all of them ran");
+            // Copies, so that neither way finds the fingerprints of the other.
+            let copy = || all.iter().map(|lane| Arc::new(lane.as_ref().clone())).collect::<Vec<_>>();
+            let check = |lane: &Arc<crate::engine::lanes::ChainLane>| {
+                taker.check_evidence(&lane.lane).unwrap();
+                taker.check_lane_alone(lane).unwrap();
+            };
+            let (first, second) = (copy(), copy());
+            let at = Instant::now();
+            first.iter().for_each(check);
+            times[0].push(ms(at));
+            let at = Instant::now();
+            second.par_iter().for_each(check);
+            times[1].push(ms(at));
+            let at = Instant::now();
+            for lane in &second {
+                taker.add_lane(lane).unwrap();
+            }
+            times[2].push(ms(at));
+            let at = Instant::now();
+            taker.commit_unconfirmed(&second).unwrap();
+            times[3].push(ms(at));
+            maker.commit_unconfirmed(&all).unwrap();
+            assert_eq!(maker.state_root(), taker.state_root());
+        }
+        let shown: Vec<String> = times.iter_mut().map(|t| spread(t)).collect();
+        let middle: Vec<f64> = times.iter_mut().map(|t| median(t)).collect();
+        let took = middle[1] + middle[2] + middle[3];
+        println!("| {count} | {lanes} | {} | {} | {} | {} | {:.0} | {} |", shown[0], shown[1], shown[2], shown[3], count as f64 / took * 1_000.0, power());
+    }
+}

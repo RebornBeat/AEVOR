@@ -73,6 +73,18 @@ regression-tested (`lane_cannot_be_attributed_to_a_victim_validator`).
 **Supersedes.** Any description of lane attribution as metadata alongside the
 attestation.
 
+### 1.3a The Dual-DAG and the Execution DAG
+**Canonical** (whitepaper §4; this record left it out until 2026-12-25). Three graphs, each at its own level. None of them needs a vote or a leader.
+
+| Graph | What it connects | In the running code |
+|---|---|---|
+| **Micro-DAG** | Transactions within a lane, by the objects they declare. Independent ones run side by side, dependent ones one after the other | `DependencyAnalyzer::execution_waves`, used by `aevor-execution/src/composed`. Programs, deployed contracts included. ☐ Payments, staking and deployments run one after the other beside it, although the whitepaper says every transaction takes this path |
+| **Execution DAG** | Which transaction called which contract, and what depended on what | Its hash (`flow_commitment`) is signed with the result. The same result by another path is not the same lane |
+| **Macro-DAG** | Lanes of all validators: each names the lane before it and the lanes whose payments and calls it uses (§1.5) | `LaneHead.previous` and `names`. `in_order` follows it, so all nodes get the same state in whatever order lanes arrive. `aevor-dag/src/macro_dag` is an earlier form and not used for it. ☐ Independent lanes are still merged one after the other |
+
+**A validator and the state of the chain are two things.** A validator runs only what is at home with it and waits for nobody; more lanes do not slow it. The state of the chain is what all lanes together changed. Every node merges it, without running anything again.
+**The Uncorrupted Frontier** is the newest checkpoint with the lanes on top of it.
+
 ### 1.4 Everything has one home
 **Canonical (final review).** Every account and object belongs to one of 65,536 **partitions**, given by the first two bytes of its address or id. Each partition is assigned
 to one validator, whose lane is its **home**. Only the home lane may change what is in it. **One exception:** any lane may add a payment to a balance anywhere, because additions can be applied in any order. What a contract stores gets ids in the contract's own partition, so a contract and its

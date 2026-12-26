@@ -3,6 +3,25 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## Do more lanes cost something by themselves? (2026-12-25, night)
+
+Same machine, on battery. The same payments in one lane and in many, always with 56,000 accounts in the state. This is one node merging all lanes into its copy of the chain, not the speed of the validators.
+
+| Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Taken a second | Power |
+|---|---|---|---|---|---|---|---|
+| 4000 | 1 | 4.4 (3.9 to 7.0) | 4.7 (3.8 to 5.3) | 4.9 (4.2 to 7.1) | 75.8 (66.1 to 78.7) | 46877 | battery |
+| 4000 | 4 | 6.8 (6.0 to 11.4) | 4.0 (3.9 to 6.9) | 3.5 (3.3 to 5.6) | 77.5 (65.1 to 108.1) | 47089 | battery |
+| 4000 | 16 | 16.2 (14.9 to 17.4) | 6.3 (6.0 to 7.3) | 3.9 (3.2 to 4.9) | 75.1 (67.1 to 89.3) | 46899 | battery |
+| 32000 | 1 | 27.9 (25.3 to 33.6) | 28.5 (24.5 to 32.3) | 42.5 (38.0 to 54.5) | 566.3 (532.1 to 584.1) | 50210 | battery |
+| 32000 | 4 | 30.1 (28.7 to 33.3) | 24.5 (19.9 to 31.7) | 36.1 (35.2 to 43.5) | 583.2 (538.8 to 1132.3) | 49707 | battery |
+| 32000 | 16 | 41.5 (36.7 to 44.6) | 22.9 (21.7 to 27.2) | 31.7 (29.3 to 42.0) | 558.5 (489.7 to 743.7) | 52200 | battery |
+| 32000 | 32 | 53.6 (47.1 to 79.3) | 26.1 (24.5 to 41.1) | 36.1 (27.8 to 53.7) | 681.6 (623.7 to 706.3) | 43025 | battery |
+
+Milliseconds. **No, up to 16 lanes.** With 32 it is 14% slower. Nor is a large checkpoint slower than a small one. In the tables below the number of accounts in the state grew with the lanes (98,000 with 32); that is the likely cause there, not shown yet.
+**The checkpoint takes 86 to 90% of the time,** merging lanes before it 3 to 7%. Checking lanes side by side takes half the time from 16 lanes on.
+
+---
+
 ## Writing in the background (2026-12-25, night)
 
 Same machine, **on battery**, so not to be compared with the tables below. Both programs run in turns: `55068d7` against `ec7e4b1`. The newer one also puts on disk what each validator confirms before it says so, against a restart of all at once. 20,000 payments, median of 3.
