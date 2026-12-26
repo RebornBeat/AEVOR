@@ -2,6 +2,8 @@
 //!
 //! Keyed under domain `b"object"` in the storage backend.
 
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use aevor_core::primitives::{Address, Hash256, ObjectId};
@@ -205,13 +207,92 @@ pub struct ObjectUpdateResult {
 
 type Changes = std::collections::HashMap<Vec<u8>, Option<aevor_core::storage::StorageValue>>;
 
+/// Objects with their owners before and after.
+type Moved = Vec<(ObjectId, Option<Address>, Option<Address>)>;
+
+/// What is on disk. Only one writes it at a time.
+struct Disk {
+    backend: Box<dyn crate::backend::StorageBackend>,
+    history: crate::history::History,
+}
+
+impl Disk {
+    /// Write `changes` whole or not at all, and wait until they are on disk.
+    fn write_down(&mut self, changes: &Changes, owners_too: bool) -> StorageResult<Moved> {
+        let moved = if owners_too { self.moved_objects(changes)? } else { Moved::new() };
+        let before = self.history.mark();
+        if let Err(error) = self.write_together(changes) {
+            if let (Some(before), true) = (before, self.history.mark() != before) {
+                self.history.cut_back(before)?;
+            }
+            return Err(error);
+        }
+        self.backend.flush()?;
+        Ok(moved)
+    }
+
+    /// History first, then the state with the mark of how far it goes. Whenever the machine
+    /// stops, the next start finds both or neither.
+    fn write_together(&mut self, changes: &Changes) -> StorageResult<()> {
+        let domains = [HISTORY_DOMAIN, PERMANENT_DOMAIN].map(StorageKey::domain_tag);
+        let is_history = |key: &[u8]| domains.iter().any(|tag| key.starts_with(tag));
+        let mut batch = Vec::with_capacity(changes.len());
+        let mut history = Vec::new();
+        for (key, value) in changes {
+            match (is_history(key), value) {
+                (false, _) => batch.push((StorageKey(key.clone()), value.clone())),
+                (true, Some(value)) => {
+                    let key = key[..].try_into().map_err(|_| StorageError::BackendError("a key of unusual length".into()))?;
+                    history.push(crate::history::Entry { key, value: &value.0 });
+                }
+                // What happened is never deleted one by one.
+                (true, None) => {}
+            }
+        }
+        if !history.is_empty() {
+            if let Some(mark) = self.history.append(&history)? {
+                let bytes = bincode::serialize(&mark).map_err(|e| StorageError::SerializationError(e.to_string()))?;
+                batch.push((meta_key(HISTORY_MARK), Some(aevor_core::storage::StorageValue(bytes))));
+            }
+        }
+        self.backend.write_batch(batch)
+    }
+
+    /// The objects among `changes` with their owners before and after.
+    fn moved_objects(&self, changes: &Changes) -> StorageResult<Moved> {
+        let tag = StorageKey::domain_tag(OBJECT_DOMAIN);
+        let read = |value: &aevor_core::storage::StorageValue| {
+            ObjectRecord::from_state(&value.0).ok_or_else(|| StorageError::SerializationError("a stored object is damaged".into()))
+        };
+        let backend = &self.backend;
+        let changed: Vec<_> = changes.iter().filter(|(key, _)| key.starts_with(&tag)).collect();
+        let owners = |(key, value): &(&Vec<u8>, &Option<aevor_core::storage::StorageValue>)| {
+            let before = backend.get(&StorageKey((*key).clone()))?.as_ref().map(read).transpose()?;
+            let now = value.as_ref().map(read).transpose()?;
+            let id = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id);
+            Ok(id.map(|id| (id, before.and_then(|r| r.owner_now()), now.and_then(|r| r.owner_now()))))
+        };
+        changed.par_iter().with_min_len(64).filter_map(|one| owners(one).transpose()).collect()
+    }
+}
+
+/// Whoever writes in the background.
+enum Writer {
+    Nobody,
+    Busy(std::thread::JoinHandle<StorageResult<Moved>>),
+    Done(StorageResult<Moved>),
+}
+
 /// Key-value object store backed by the configured `StorageBackend`.
 pub struct ObjectStore {
-    backend: Box<dyn crate::backend::StorageBackend>,
+    disk: Arc<RwLock<Disk>>,
+    /// What is on its way to the disk, or could not be written yet. It is read from here
+    /// until it is there.
+    underway: Option<Arc<Changes>>,
+    writer: Mutex<Writer>,
     /// Units of work under way, the innermost last. What they write is held here
     /// and reaches the backend together, or not at all.
     units: Vec<Changes>,
-    history: crate::history::History,
     /// Who owns what, once [`Self::index_owners`] was called.
     owners: Option<crate::history::Owners>,
 }
@@ -219,7 +300,62 @@ pub struct ObjectStore {
 impl ObjectStore {
     /// Create a new object store using the given backend.
     pub fn new(backend: Box<dyn crate::backend::StorageBackend>) -> Self {
-        Self { backend, units: Vec::new(), history: crate::history::History::memory(), owners: None }
+        let disk = Disk { backend, history: crate::history::History::memory() };
+        Self { disk: Arc::new(RwLock::new(disk)), underway: None, writer: Mutex::new(Writer::Nobody), units: Vec::new(), owners: None }
+    }
+
+    fn disk(&self) -> RwLockReadGuard<'_, Disk> {
+        self.disk.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn disk_to_write(&mut self) -> RwLockWriteGuard<'_, Disk> {
+        self.disk.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait until nobody writes in the background.
+    fn wait(&self) {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        *writer = match std::mem::replace(&mut *writer, Writer::Nobody) {
+            Writer::Busy(thread) => {
+                Writer::Done(thread.join().unwrap_or_else(|_| Err(StorageError::BackendError("writing to disk broke off".into()))))
+            }
+            other => other,
+        };
+    }
+
+    /// See that all that was given to [`Self::commit_oldest`] is on disk. What could not be
+    /// written is tried once more.
+    ///
+    /// # Errors
+    /// The disk refuses again. Nothing is lost: it is still read from memory, and the next
+    /// call tries once more.
+    pub fn finish_writing(&mut self) -> StorageResult<()> {
+        self.wait();
+        let writer = self.writer.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let done = std::mem::replace(writer, Writer::Nobody);
+        let Some(changes) = self.underway.clone() else { return Ok(()) };
+        let owners_too = self.owners.is_some();
+        let moved = match done {
+            Writer::Done(Ok(moved)) => moved,
+            _ => self.disk_to_write().write_down(&changes, owners_too)?,
+        };
+        self.underway = None;
+        self.note_owners(moved);
+        Ok(())
+    }
+
+    fn note_owners(&mut self, moved: Moved) {
+        if let Some(owners) = &mut self.owners {
+            for (id, before, now) in moved {
+                owners.change(id, before, now);
+            }
+        }
+    }
+
+    /// What was written last under `key`, in a unit or on its way to the disk. The outer `None`:
+    /// nothing, the disk has it.
+    fn in_memory(&self, key: &[u8]) -> Option<&Option<aevor_core::storage::StorageValue>> {
+        self.units.iter().rev().chain(self.underway.as_deref()).find_map(|unit| unit.get(key))
     }
 
     /// Keep history in `folder`, for `days` or for ever.
@@ -230,7 +366,9 @@ impl ObjectStore {
     pub fn keep_history_in(&mut self, folder: std::path::PathBuf, days: Option<u32>) -> StorageResult<()> {
         let unreadable = |_| StorageError::SerializationError("the end of the history cannot be read".into());
         let mark = self.get_meta(HISTORY_MARK)?.map(|bytes| bincode::deserialize(&bytes).map_err(unreadable)).transpose()?;
-        self.history = crate::history::History::open(folder, mark, StorageKey::domain_tag(PERMANENT_DOMAIN), days)?;
+        self.finish_writing()?;
+        let history = crate::history::History::open(folder, mark, StorageKey::domain_tag(PERMANENT_DOMAIN), days)?;
+        self.disk_to_write().history = history;
         Ok(())
     }
 
@@ -239,7 +377,8 @@ impl ObjectStore {
     /// # Errors
     /// Too short.
     pub fn keep_history_for(&mut self, days: Option<u32>) -> StorageResult<()> {
-        self.history.keep_for(days)
+        self.finish_writing()?;
+        self.disk_to_write().history.keep_for(days)
     }
 
     /// From now on keep track of who owns what; `records` are all objects there are.
@@ -257,11 +396,11 @@ impl ObjectStore {
         // What is written in units under way is not in the index yet.
         let tag = StorageKey::domain_tag(OBJECT_DOMAIN);
         let mut newer: std::collections::BTreeMap<[u8; 32], bool> = std::collections::BTreeMap::new();
-        for (key, value) in self.units.iter().flat_map(|unit| unit.iter()).filter(|(key, _)| key.starts_with(&tag)) {
+        for (key, value) in self.underway.as_deref().into_iter().chain(&self.units).flat_map(|unit| unit.iter()).filter(|(key, _)| key.starts_with(&tag)) {
             let read = |value: &aevor_core::storage::StorageValue| ObjectRecord::from_state(&value.0);
             let (record, theirs) = match value {
                 Some(value) => (read(value), read(value).and_then(|record| record.owner_now()) == Some(*owner)),
-                None => (self.backend.get(&StorageKey(key.clone())).ok().flatten().as_ref().and_then(read), false),
+                None => (self.disk().backend.get(&StorageKey(key.clone())).ok().flatten().as_ref().and_then(read), false),
             };
             if let Some(record) = record {
                 newer.insert(record.metadata.id.as_hash().0, theirs);
@@ -301,11 +440,11 @@ impl ObjectStore {
     /// It cannot be read or is damaged.
     pub fn get_history(&self, purpose: &[u8], permanent: bool) -> StorageResult<Option<Vec<u8>>> {
         let key = StorageKey::in_domain(if permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN }, purpose);
-        if let Some(written) = self.units.iter().rev().find_map(|unit| unit.get(&key.0)) {
+        if let Some(written) = self.in_memory(&key.0) {
             return Ok(written.clone().map(|v| v.0));
         }
         let key = key.0.try_into().map_err(|_| StorageError::BackendError("a key of unusual length".into()))?;
-        self.history.get(&key)
+        self.disk().history.get(&key)
     }
 
     /// Start a unit of work: later reads see later writes, but nothing reaches
@@ -331,122 +470,70 @@ impl ObjectStore {
             outer.extend(changes);
             return Ok(());
         }
-        self.write_down(changes).map_err(|(changes, error)| {
-            self.units.push(changes);
-            error
-        })
+        let owners_too = self.owners.is_some();
+        let written = self.finish_writing().and_then(|()| self.disk_to_write().write_down(&changes, owners_too));
+        match written {
+            Ok(moved) => {
+                self.note_owners(moved);
+                Ok(())
+            }
+            Err(error) => {
+                self.units.push(changes);
+                Err(error)
+            }
+        }
     }
 
     /// Write the `n` outermost units to the backend, together, while those within them stay
     /// under way.
     /// `more` is history that belongs to it as well.
     ///
+    /// The writing itself happens in the background; until it is done they are read from memory.
+    /// One after the other: what was given before is on disk when this returns without an error.
+    ///
     /// # Errors
-    /// As [`Self::commit`].
+    /// What was given before could not be written. Then nothing of this is taken over.
     pub fn commit_oldest(&mut self, n: usize, more: &[(Vec<u8>, Vec<u8>, bool)]) -> StorageResult<()> {
         if n == 0 || self.units.len() < n {
             return Ok(());
         }
-        let before: Vec<Changes> = self.units.drain(..n).collect();
+        self.finish_writing()?;
         let mut changes = Changes::new();
-        for unit in &before {
-            changes.extend(unit.iter().map(|(key, value)| (key.clone(), value.clone())));
+        for unit in self.units.drain(..n) {
+            changes.extend(unit);
         }
         for (purpose, data, permanent) in more {
             let domain = if *permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
             changes.insert(StorageKey::in_domain(domain, purpose).0, Some(aevor_core::storage::StorageValue::from_bytes(data.clone())));
         }
-        self.write_down(changes).map_err(|(_, error)| {
-            self.units.splice(..0, before);
-            error
-        })
-    }
-
-    fn write_down(&mut self, changes: Changes) -> Result<(), (Changes, StorageError)> {
-        // Only here do owners change, so there is never anything to take back.
-        let moved = match self.moved_objects(&changes) {
-            Ok(moved) => moved,
-            Err(error) => return Err((changes, error)),
-        };
-        let before = self.history.mark();
-        if let Err(error) = self.write_together(&changes) {
-            if let (Some(before), true) = (before, self.history.mark() != before) {
-                if let Err(worse) = self.history.cut_back(before) {
-                    return Err((changes, worse));
-                }
-            }
-            return Err((changes, error));
-        }
-        if let Some(owners) = &mut self.owners {
-            for (id, before, now) in moved {
-                owners.change(id, before, now);
-            }
-        }
-        self.backend.flush().map_err(|error| (Changes::new(), error))
-    }
-
-    /// History first, then the state with the mark of how far it goes. Whenever the machine
-    /// stops, the next start finds both or neither.
-    fn write_together(&mut self, changes: &Changes) -> StorageResult<()> {
-        let domains = [HISTORY_DOMAIN, PERMANENT_DOMAIN].map(StorageKey::domain_tag);
-        let is_history = |key: &[u8]| domains.iter().any(|tag| key.starts_with(tag));
-        let mut batch = Vec::with_capacity(changes.len());
-        let mut history = Vec::new();
-        for (key, value) in changes {
-            match (is_history(key), value) {
-                (false, _) => batch.push((StorageKey(key.clone()), value.clone())),
-                (true, Some(value)) => {
-                    let key = key[..].try_into().map_err(|_| StorageError::BackendError("a key of unusual length".into()))?;
-                    history.push(crate::history::Entry { key, value: &value.0 });
-                }
-                // What happened is never deleted one by one.
-                (true, None) => {}
-            }
-        }
-        if !history.is_empty() {
-            if let Some(mark) = self.history.append(&history)? {
-                let bytes = bincode::serialize(&mark).map_err(|e| StorageError::SerializationError(e.to_string()))?;
-                batch.push((meta_key(HISTORY_MARK), Some(aevor_core::storage::StorageValue(bytes))));
-            }
-        }
-        self.backend.write_batch(batch)
-    }
-
-    /// The objects among `changes` with their owners before and after.
-    #[allow(clippy::type_complexity)] // used once
-    fn moved_objects(&self, changes: &Changes) -> StorageResult<Vec<(ObjectId, Option<Address>, Option<Address>)>> {
-        if self.owners.is_none() {
-            return Ok(Vec::new());
-        }
-        let tag = StorageKey::domain_tag(OBJECT_DOMAIN);
-        let read = |value: &aevor_core::storage::StorageValue| {
-            ObjectRecord::from_state(&value.0).ok_or_else(|| StorageError::SerializationError("a stored object is damaged".into()))
-        };
-        let backend = &self.backend;
-        let changed: Vec<_> = changes.iter().filter(|(key, _)| key.starts_with(&tag)).collect();
-        let owners = |(key, value): &(&Vec<u8>, &Option<aevor_core::storage::StorageValue>)| {
-            let before = backend.get(&StorageKey((*key).clone()))?.as_ref().map(read).transpose()?;
-            let now = value.as_ref().map(read).transpose()?;
-            let id = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id);
-            Ok(id.map(|id| (id, before.and_then(|r| r.owner_now()), now.and_then(|r| r.owner_now()))))
-        };
-        changed.par_iter().with_min_len(64).filter_map(|one| owners(one).transpose()).collect()
+        let changes = Arc::new(changes);
+        self.underway = Some(changes.clone());
+        let (disk, owners_too) = (self.disk.clone(), self.owners.is_some());
+        let work = move || disk.write().unwrap_or_else(PoisonError::into_inner).write_down(&changes, owners_too);
+        let writer = self.writer.get_mut().unwrap_or_else(PoisonError::into_inner);
+        // Without a thread it is written with the next call.
+        *writer = std::thread::Builder::new().name("aevor-storage".into()).spawn(work).map_or(Writer::Nobody, Writer::Busy);
+        Ok(())
     }
 
     fn read(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
-        match self.units.iter().rev().find_map(|unit| unit.get(&key.0)) {
+        match self.in_memory(&key.0) {
             Some(written) => Ok(written.clone()),
-            None => self.backend.get(key),
+            None => self.disk().backend.get(key),
         }
     }
 
     fn write(&mut self, key: StorageKey, value: Option<aevor_core::storage::StorageValue>) -> StorageResult<()> {
-        match (self.units.last_mut(), value) {
-            (Some(unit), value) => drop(unit.insert(key.0, value)),
-            (None, Some(value)) => self.backend.put(key, value)?,
-            (None, None) => self.backend.delete(&key)?,
+        if let Some(unit) = self.units.last_mut() {
+            unit.insert(key.0, value);
+            return Ok(());
         }
-        Ok(())
+        self.finish_writing()?;
+        let mut disk = self.disk_to_write();
+        match value {
+            Some(value) => disk.backend.put(key, value),
+            None => disk.backend.delete(&key),
+        }
     }
 
     /// Store an account, or remove it.
@@ -497,7 +584,8 @@ impl ObjectStore {
     /// # Errors
     /// The backend cannot be read, or an account is damaged.
     pub fn all_accounts(&self) -> StorageResult<Vec<(Address, Vec<u8>)>> {
-        let stored = self.backend.scan_prefix(&StorageKey::domain_tag(ACCOUNT_DOMAIN))?;
+        self.wait();
+        let stored = self.disk().backend.scan_prefix(&StorageKey::domain_tag(ACCOUNT_DOMAIN))?;
         let split = |(_, value): (StorageKey, aevor_core::storage::StorageValue)| {
             let (address, record) = value.0.split_first_chunk::<32>()?;
             Some((Address(*address), record.to_vec()))
@@ -585,7 +673,8 @@ impl ObjectStore {
     /// Returns an error if the backend scan fails.
     pub fn all_records(&self) -> StorageResult<Vec<ObjectRecord>> {
         let mut records = Vec::new();
-        for (_key, value) in self.backend.scan_prefix(&StorageKey::domain_tag(OBJECT_DOMAIN))? {
+        self.wait();
+        for (_key, value) in self.disk().backend.scan_prefix(&StorageKey::domain_tag(OBJECT_DOMAIN))? {
             // Leaving one out would give this node another state than the rest.
             records.push(ObjectRecord::from_state(&value.0).ok_or_else(|| {
                 StorageError::SerializationError("a stored object is damaged".into())
@@ -613,7 +702,8 @@ impl ObjectStore {
         if !self.units.is_empty() {
             return Ok(());
         }
-        self.backend.flush()
+        self.finish_writing()?;
+        self.disk_to_write().backend.flush()
     }
 
     /// Read an engine-metadata blob written via [`Self::put_meta`].
@@ -632,7 +722,9 @@ impl ObjectStore {
     /// # Errors
     /// Returns an error if the backend scan fails.
     pub fn all_meta_records(&self) -> StorageResult<Vec<(StorageKey, Vec<u8>)>> {
+        self.wait();
         Ok(self
+            .disk()
             .backend
             .scan_prefix(&StorageKey::domain_tag(META_DOMAIN))?
             .into_iter()
@@ -650,6 +742,15 @@ impl ObjectStore {
     }
 }
 
+impl Drop for ObjectStore {
+    /// Whoever closes the store finds all of it on disk.
+    fn drop(&mut self) {
+        if let Err(error) = self.finish_writing() {
+            tracing::error!(%error, "the last changes are not on disk; the next start finds what was written before, whole");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +759,97 @@ mod tests {
 
     fn make_record(id_byte: u8) -> ObjectRecord {
         ObjectRecord::new(ObjectId(Hash256([id_byte; 32])), Address([id_byte; 32]), vec![id_byte; 64]).changed(|_| {})
+    }
+
+    /// A slow disk that refuses when it is told to.
+    struct Moody {
+        inner: crate::backend::MemoryBackend,
+        refuses: Arc<std::sync::atomic::AtomicBool>,
+        written: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl crate::backend::StorageBackend for Moody {
+        fn get(&self, key: &StorageKey) -> StorageResult<Option<aevor_core::storage::StorageValue>> {
+            self.inner.get(key)
+        }
+        fn put(&mut self, key: StorageKey, value: aevor_core::storage::StorageValue) -> StorageResult<()> {
+            self.inner.put(key, value)
+        }
+        fn delete(&mut self, key: &StorageKey) -> StorageResult<()> {
+            self.inner.delete(key)
+        }
+        fn write_batch(&mut self, changes: Vec<(StorageKey, Option<aevor_core::storage::StorageValue>)>) -> StorageResult<()> {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if self.refuses.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(StorageError::BackendError("full".into()));
+            }
+            self.written.lock().unwrap().push(changes.len());
+            self.inner.write_batch(changes)
+        }
+        fn flush(&mut self) -> StorageResult<()> {
+            self.inner.flush()
+        }
+        fn scan(&self) -> StorageResult<Vec<(StorageKey, aevor_core::storage::StorageValue)>> {
+            self.inner.scan()
+        }
+    }
+
+    /// What goes to disk in the background is read all the while, goes there in order, and is
+    /// not lost when the disk refuses.
+    #[test]
+    fn writing_in_the_background_loses_nothing_even_when_the_disk_refuses() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (refuses, written) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(Mutex::new(Vec::new())));
+        let moody = Moody { inner: crate::backend::MemoryBackend::new(), refuses: refuses.clone(), written: written.clone() };
+        let mut store = ObjectStore::new(Box::new(moody));
+        store.index_owners(&[]);
+        let seen = |store: &ObjectStore, name: &[u8]| store.get_meta(name).unwrap().map(|bytes| bytes[0]);
+        let mine = |store: &ObjectStore, n: u8| store.owned_by(&Address([n; 32]), None, 9).len();
+        // Three checkpoints within each other, as when they are open.
+        for n in 1..=3u8 {
+            store.begin();
+            store.put_meta(b"last", &[n]).unwrap();
+            store.put_meta(&[n], &[n]).unwrap();
+            store.put(&make_record(n)).unwrap();
+        }
+        store.commit_oldest(1, &[(b"story".to_vec(), vec![1], false)]).unwrap();
+        assert!(written.lock().unwrap().is_empty(), "it is still being written");
+        assert_eq!((seen(&store, &[1]), seen(&store, b"last"), mine(&store, 1), mine(&store, 3)), (Some(1), Some(3), 1, 1));
+        assert_eq!(store.get_history(b"story", false).unwrap(), Some(vec![1]));
+        // The second waits for the first, and the disk refuses it.
+        refuses.store(false, SeqCst);
+        store.commit_oldest(1, &[]).unwrap();
+        assert_eq!(written.lock().unwrap().len(), 1, "the first is there before the second begins");
+        refuses.store(true, SeqCst);
+        store.wait();
+        // Whether it was caught or not: with the next one it shows.
+        let third = store.commit_oldest(1, &[]);
+        if third.is_err() {
+            assert_eq!(store.units.len(), 1, "the third is not taken over");
+        } else {
+            store.wait();
+            assert!(store.finish_writing().is_err());
+        }
+        for n in 1..=3 {
+            assert_eq!((seen(&store, &[n]), mine(&store, n)), (Some(n), 1), "all of it is still read");
+        }
+        assert_eq!(seen(&store, b"last"), Some(3));
+        refuses.store(false, SeqCst);
+        store.finish_writing().unwrap();
+        if !store.units.is_empty() {
+            store.commit_oldest(1, &[]).unwrap();
+        }
+        store.flush().unwrap();
+        assert!(store.underway.is_none() && store.units.is_empty());
+        for n in 1..=3 {
+            assert_eq!(store.disk().backend.get(&meta_key(&[n])).unwrap().unwrap().0, [n]);
+            assert_eq!(mine(&store, n), 1);
+        }
+        assert_eq!(store.disk().backend.get(&meta_key(b"last")).unwrap().unwrap().0, [3]);
+        assert_eq!(store.all_records().unwrap().len(), 3);
+        // Something by itself comes after all that.
+        store.put_meta(b"last", &[4]).unwrap();
+        assert_eq!(store.disk().backend.get(&meta_key(b"last")).unwrap().unwrap().0, [4]);
     }
 
     #[test]
@@ -680,7 +872,7 @@ mod tests {
         store.commit().unwrap();
         // Nothing is stored before the outermost ends.
         assert_eq!(store.all_accounts().unwrap(), [(bob, b"bob".to_vec())]);
-        assert_eq!(store.backend.get(&meta_key(b"kept")).unwrap().unwrap().0, b"1");
+        assert_eq!(store.disk().backend.get(&meta_key(b"kept")).unwrap().unwrap().0, b"1");
         store.commit().unwrap();
         assert_eq!(store.all_accounts().unwrap(), [(alice, b"alice".to_vec())]);
         assert_eq!((get(&store, b"kept"), get(&store, b"inner")), (Some(b"2".to_vec()), Some(b"4".to_vec())));

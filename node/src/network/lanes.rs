@@ -1163,13 +1163,11 @@ impl<T: MessageTransport> LaneDriver<T> {
         Ok(())
     }
 
-    /// Final ones are in the state now.
-    fn forget_kept(&mut self) {
-        let Some(dir) = &self.dir else { return };
-        let first = self.open.first().map_or(u64::MAX, |taken| taken.checkpoint.height);
-        let Some(last) = self.newest_final.as_ref().map(|taken| taken.checkpoint.height) else { return };
+    /// Those up to `last` are in the state on disk.
+    fn forget_kept(&mut self, last: Option<u64>) {
+        let (Some(dir), Some(last)) = (&self.dir, last) else { return };
         self.kept.retain(|(height, id)| {
-            let needed = *height > last || *height >= first;
+            let needed = *height > last;
             if !needed {
                 let _ = std::fs::remove_file(dir.join(format!("{KEPT}{height:020}-{}.bin", hex::encode(&id[..8]))));
             }
@@ -1422,8 +1420,11 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         e.close_oldest(&decisions)?;
         drop(e);
+        // The state of the ones before these is on disk for certain now; that of these is on
+        // its way. Until it is there, they stay among the kept.
+        let on_disk = self.newest_final.as_ref().map(|taken| taken.checkpoint.height);
         self.newest_final = self.open.drain(..n).next_back();
-        self.forget_kept();
+        self.forget_kept(on_disk);
         self.forget(engine);
         Ok(())
     }

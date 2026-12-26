@@ -1672,19 +1672,33 @@ fn a_lane_is_checked_by_those_with_the_same_environment() {
     assert!(!driver.verdicts.get(&digest).is_some_and(|said| said.contains_key(&me)), "it vouches only for its own kind");
 }
 
+fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let to = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_folder(&path, &to);
+        } else if std::fs::copy(&path, &to).is_err() {
+            assert!(!path.exists(), "only a file that is gone by now cannot be copied");
+        }
+    }
+}
+
 /// The power goes out for everybody at the same moment. What was not final is only in memory,
 /// but every validator has confirmed it already and may confirm nothing else for that height.
 /// The network goes on all the same, and what was final is still there.
 #[test]
 fn all_validators_restart_at_once_and_the_network_goes_on() {
     for n in [1u8, 4] {
-        let base = std::env::temp_dir().join(format!("aevor-all-restart-{n}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let open = |i: u8| {
+        let root = std::env::temp_dir().join(format!("aevor-all-restart-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut base = root.join("0");
+        let open = |base: &std::path::Path, i: u8| {
             let (owner, public) = (Address::from_bytes([1; 32]), aevor_core::privacy::PrivacyLevel::Public);
             NodeEngine::open(base.join(format!("state-{i}")), owner, public, aevor_core::consensus::SecurityLevel::Minimal).unwrap()
         };
-        let start = |net: &LocalNetwork, i: u8, mut engine: NodeEngine| {
+        let start = |base: &std::path::Path, net: &LocalNetwork, i: u8, mut engine: NodeEngine| {
             engine.set_attestation_key(keys(i));
             engine.know_the_list();
             let journal = Some(base.join(format!("journal-{i}")));
@@ -1693,14 +1707,14 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
         let net = LocalNetwork::new();
         let mut nodes: Vec<Node> = (0..n)
             .map(|i| {
-                let mut engine = open(i);
+                let mut engine = open(&base, i);
                 engine.fund(funded().1, Amount::from_nano(1_000_000_000));
                 let seats = engine.seats_for(set(n));
                 engine.begin_with(seats).unwrap();
-                start(&net, i, engine)
+                start(&base, &net, i, engine)
             })
             .collect();
-        for round in 1..=4u64 {
+        for round in 1..=6u64 {
             assert!(nodes.iter().any(|node| write_lock(&node.engine).submit(transfer(61, 1, round))), "{n} round {round}");
             run_until_paid(&mut nodes, 61, u128::from(round));
             let last = nodes.iter().map(|node| read_lock(&node.engine).height()).max().unwrap() + 2;
@@ -1709,13 +1723,24 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
             assert!(nodes.iter().all(|node| !node.driver.open.is_empty()));
             let done: Vec<u64> = nodes.iter().map(|node| read_lock(&node.engine).height() - node.driver.open.len() as u64).collect();
             let confirmed: Vec<_> = nodes.iter().map(|node| node.driver.journal.confirmed.unwrap()).collect();
+            if round % 2 == 0 {
+                // A power cut: what is on the disks at this moment, while a checkpoint may
+                // still be on its way there. The programs do not get to close anything.
+                let cut = root.join(round.to_string());
+                for i in 0..n {
+                    for part in [format!("state-{i}"), format!("journal-{i}")] {
+                        copy_folder(&base.join(&part), &cut.join(&part));
+                    }
+                }
+                base = cut;
+            }
             drop(nodes);
             let net = LocalNetwork::new();
-            nodes = (0..n).map(|i| start(&net, i, open(i))).collect();
+            nodes = (0..n).map(|i| start(&base, &net, i, open(&base, i))).collect();
             for (i, node) in nodes.iter().enumerate() {
                 let engine = read_lock(&node.engine);
-                assert!(engine.height() >= done[i], "{n}: what was final is there");
-                assert_eq!(engine.balance_of(Address::from_bytes([61; 32])).0, u128::from(round));
+                // The last final ones may still have been on their way. They are among the kept.
+                assert!(engine.height() >= done[i] || round % 2 == 0, "{n}: what was final is there");
                 assert_eq!(node.driver.journal.confirmed, Some(confirmed[i]));
             }
             let on = confirmed.iter().map(|(height, _)| *height).max().unwrap() + 4;
@@ -1728,8 +1753,10 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
                 assert!(Instant::now() < until, "{n} validators stand still after round {round}: {}", nodes[0].driver.describe(&nodes[0].engine));
             }
             same_blocks(&nodes, on);
+            let paid = |node: &Node| read_lock(&node.engine).balance_of(Address::from_bytes([61; 32])).0;
+            assert!(nodes.iter().all(|node| paid(node) == u128::from(round)), "{n}: nothing final is gone");
         }
         drop(nodes);
-        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
