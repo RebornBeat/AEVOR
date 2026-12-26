@@ -63,7 +63,7 @@ Same machine, on mains power. `133a9ff` and `72c046c` in turns, twice each. **Th
 | after | 32000 | 1 | 23.8 (22.0 to 25.5) | 23.8 (22.8 to 27.7) | 17.9 (15.2 to 28.3) | 132.1 (122.3 to 145.3) | 33.0 (1.8 to 37.4) | 154670 | mains |
 | after | 32000 | 32 | 48.9 (44.3 to 57.6) | 23.0 (19.5 to 23.9) | 24.9 (24.6 to 33.9) | 137.1 (134.1 to 181.2) | 57.7 (1.5 to 64.1) | 131849 | mains |
 
-"Hand it to the disk" is mostly waiting: here checkpoints follow each other without a pause, in a network at least a second lies between them. The state had 56,000 accounts.
+"Hand it to the disk" is mostly waiting: here checkpoints follow each other without a pause, in a network at least a second lay between them then (no longer since R-141, the same day). The state had 56,000 accounts.
 
 **Where the time of a checkpoint went** (32,000 payments in one lane, on battery, before): what accounts had before 88, state tree 56, applying again 52, handing accounts to the store 35, records of accounts 26, putting units together 23, results 20, list of transactions 17, changed accounts 12, hash of the block 9.
 
@@ -177,6 +177,18 @@ Same machine and tool as below, commit `55068d7`. **Not all of the gain is the c
 | 32 lanes | 22,100 | 34,100 |
 
 Storing now takes 76 to 90% of the time for a lane of others; all together, checking is 2.0 to 4.5 times cheaper than running again. It is still what limits a node's own copy of the state. Validators are not slowed by it. ☐ From 16 lanes on it gets slower; not looked into.
+
+**Without the fixed pause** (2026-12-26, `the_waits_under_load_and_with_one_gone`, commit `22cbb01`, mains; all validators in one program on 4 threads, a message takes 30 ms; median of 8 payments, lowest and highest in brackets; time until final and handed to the disk on every node):
+
+| Validators | Besides | Pause of 1 s | No pause |
+|---|---|---|---|
+| 4 | nothing | 1,993 ms (1,843 to 2,158) | 218 (180 to 257) |
+| 4, one of them gone | nothing | 2,009 (1,818 to 2,162) | 170 (150 to 256) |
+| 4 | 2,000 payments a second | 3,555 (2,527 to 6,676) | 1,746 (1,035 to 2,520) and 2,397 (1,436 to 3,119) |
+| 8 | nothing | 2,067 (1,902 to 2,492) | 549 (304 to 838) |
+| 16 | nothing | 3,938 (2,852 to 5,635) | 5,390 (3,285 to 17,927) |
+
+The first two rows without pause began with a guess of 300 ms, those with 8 and 16 with 2 s; under load both were tried. What sixteen validators would need on machines of their own is not known from this.
 
 **Final, corrected.** The first tables of this evening waited for one checkpoint more than needed, and that one came only after the pause of a quiet network. A payment is final about two seconds after it was sent (checkpoints at least one second apart, final with the second). Measured again until the last checkpoint that covers any of 20,000 payments is on disk on every node:
 
