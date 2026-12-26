@@ -211,7 +211,7 @@ a power cut that restarted more than a third of the validators would stop the ch
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
 
 ### 1.7 What a certificate means, and what everyone checks
-**Who can check a lane (owner, 2026-12-25).** Validators with the same TEE, the same version and an identical environment as its producer. That is why each of them can prove it: what ran there would run the same with them. ☐ The code compares only the platform so far (CHECKLIST P-5).
+**Who can check a lane (owner, 2026-12-25).** Validators with the same TEE, the same version and an identical environment as its producer. That is why each of them can prove it: what ran there would run the same with them. **Which environments exist is governance's decision (owner, 2026-12-25):** only approved ones are accepted, so there are no further rules for upgrades. Built 2026-12-25: the state names the environment behind each enclave key, from the evidence for that key; if nobody else has the producer's environment, its evidence alone counts, checked by every node against the approved list.
 
 **The group.** 64 places are drawn by stake among those validators, all of them if there are fewer. **One group per producer from one checkpoint to the next, and no extra draws:** a second group would only need to
 overlap a little less to let two lanes through. Two thirds must say: the evidence is valid, the code is accepted, the lane names one of the two newest checkpoints, I hold this lane's data, and I have approved no other lane at this position.
@@ -522,7 +522,7 @@ a coarse interim pin and a human-readable tag).
 A validator never has to understand a different vendor's TEE.
 
 1. **Same environment checks same environment.** A lane is checked only by validators with the same TEE and the same version as its
-   producer (owner, 2026-12-25; §1.7), against that vendor's root keys and that platform's accepted code. ☐ Built so far: the same platform (§17.242).
+   producer (owner, 2026-12-25; §1.7), against that vendor's root keys and that platform's accepted code. Built 2026-12-25.
 2. **They sign the verdict.** Enough matching signatures from that group form a certificate: two thirds of those
    drawn (§17.230).
 3. **Everyone else checks the certificate.** It is ordinary signatures, the same for every platform. This is the
@@ -603,7 +603,7 @@ AEVOR writes far more than anything else, so the log is the right kind of store.
 - They are stored in the same unit as the height: history first, then the state with a mark of how far the history goes. After a power cut both are there or neither. Missing or damaged history is an error, never "there is no such thing".
 - Only the keys of the newest file (at most 256 MB or a million entries) are in memory. Full files have a sorted index on disk.
 - **Each node chooses** `history_days`, at least 30, or keeps everything, the default. Hashes of blocks, the list of blocks, changes of validators and punishments stay in any case: contracts and clients may ask for them, and every node must answer alike. ☐ That the network as a whole keeps everything (§1.8, Reed-Solomon pieces) comes with step 6; until then some nodes must keep all.
-- **What a validator has signed is forced to disk before it is sent.** Else a power cut could make it sign twice.
+- **What a validator has signed is forced to disk before it is sent.** Else a power cut could make it sign twice. **With it the checkpoint itself and its lanes** (2026-12-25): if all validators restart at once, nobody else has them, and none may confirm anything else for that height. Without this the network stood still for good (found by a test). After a restart every validator goes on from there.
 - A commitment to a subnet's rules stands with the account that made it, and is proven with it. Growing lists have one record per entry.
 - **"Which objects are mine?"** Every node answers it, page by page, from an index in memory that follows the stored state. Each object is proven; that the node names all of them cannot be.
 

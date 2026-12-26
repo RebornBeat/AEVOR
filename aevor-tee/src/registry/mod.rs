@@ -46,6 +46,25 @@ pub struct VerifiedEnclave {
     pub security_version: Option<u64>,
 }
 
+impl VerifiedEnclave {
+    /// Stands for everything that makes two enclaves the same: the TEE, the code and its
+    /// security version. Validators with the same one can check each other's lanes, because
+    /// what ran there would run the same with them.
+    #[must_use]
+    pub fn environment(&self) -> [u8; 32] {
+        let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+        hasher.update(b"aevor-environment");
+        hasher.update(self.platform.name().as_bytes());
+        for measurement in &self.measurements {
+            hasher.update(&(measurement.len() as u64).to_le_bytes());
+            hasher.update(measurement);
+        }
+        hasher.update(&[u8::from(self.security_version.is_some())]);
+        hasher.update(&self.security_version.unwrap_or(0).to_le_bytes());
+        hasher.finalize().0 .0
+    }
+}
+
 /// One accepted enclave build: the measurements permitted to produce blocks on a
 /// given platform.
 /// Derives `Serialize`/`Deserialize` (§17.208) so a [`CodeRegistry`] built
@@ -193,6 +212,30 @@ pub fn check_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_environment_is_the_tee_the_code_and_its_version() {
+        let one = |platform, code: &[u8], signer: &[u8], version| VerifiedEnclave {
+            platform,
+            measurements: vec![code.to_vec(), signer.to_vec()],
+            user_data: vec![1],
+            nonce: Vec::new(),
+            timestamp_ms: None,
+            security_version: version,
+        };
+        let same = one(TeePlatform::IntelSgx, b"code", b"signer", Some(3));
+        assert_eq!(same.environment(), VerifiedEnclave { user_data: vec![2], timestamp_ms: Some(9), nonce: vec![7], ..same.clone() }.environment());
+        let others = [
+            one(TeePlatform::AwsNitro, b"code", b"signer", Some(3)),
+            one(TeePlatform::IntelSgx, b"other", b"signer", Some(3)),
+            one(TeePlatform::IntelSgx, b"codes", b"igner", Some(3)),
+            one(TeePlatform::IntelSgx, b"code", b"signer", Some(4)),
+            one(TeePlatform::IntelSgx, b"code", b"signer", Some(0)),
+            one(TeePlatform::IntelSgx, b"code", b"signer", None),
+        ];
+        let all: std::collections::BTreeSet<_> = others.iter().chain([&same]).map(VerifiedEnclave::environment).collect();
+        assert_eq!(all.len(), 7);
+    }
 
     fn enclave(platform: TeePlatform, m: Vec<Vec<u8>>) -> VerifiedEnclave {
         VerifiedEnclave {

@@ -345,6 +345,22 @@ impl ComposedExecutor {
             .map_err(|e| crate::ExecutionError::VmFailed(format!("history write failed: {e}")))
     }
 
+    /// As [`Self::remember`] for many that are not permanent.
+    ///
+    /// # Errors
+    /// The disk refuses.
+    pub fn remember_many(&mut self, entries: Vec<(Vec<u8>, Vec<u8>)>) -> crate::ExecutionResult<()> {
+        self.store.put_histories(entries).map_err(|e| crate::ExecutionError::VmFailed(format!("history write failed: {e}")))
+    }
+
+    /// As [`Self::put_account`] for many.
+    ///
+    /// # Errors
+    /// The disk refuses.
+    pub fn put_accounts(&mut self, records: Vec<(Address, Option<Vec<u8>>)>) -> crate::ExecutionResult<()> {
+        self.store.put_accounts(records).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
     /// What [`Self::remember`] stored.
     ///
     /// # Errors

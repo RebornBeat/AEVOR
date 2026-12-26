@@ -458,6 +458,40 @@ impl ObjectStore {
         self.write(StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
     }
 
+    /// As [`Self::put_account`] for many. Their places are worked out on all cores.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn put_accounts(&mut self, records: Vec<(Address, Option<Vec<u8>>)>) -> StorageResult<()> {
+        let place = |(address, record): (Address, Option<Vec<u8>>)| {
+            let value = record.map(|record| aevor_core::storage::StorageValue([&address.0[..], &record].concat()));
+            (StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
+        };
+        self.write_all(records.into_par_iter().with_min_len(64).map(place).collect())
+    }
+
+    /// As [`Self::put_history`] for many that are not permanent.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn put_histories(&mut self, entries: Vec<(Vec<u8>, Vec<u8>)>) -> StorageResult<()> {
+        let place = |(purpose, data): (Vec<u8>, Vec<u8>)| {
+            (StorageKey::in_domain(HISTORY_DOMAIN, &purpose), Some(aevor_core::storage::StorageValue(data)))
+        };
+        self.write_all(entries.into_par_iter().with_min_len(64).map(place).collect())
+    }
+
+    /// Write in the unit under way, or else as one unit of their own.
+    fn write_all(&mut self, entries: Vec<(StorageKey, Option<aevor_core::storage::StorageValue>)>) -> StorageResult<()> {
+        if let Some(unit) = self.units.last_mut() {
+            unit.extend(entries.into_iter().map(|(key, value)| (key.0, value)));
+            return Ok(());
+        }
+        self.begin();
+        self.write_all(entries)?;
+        self.commit().inspect_err(|_| self.take_back())
+    }
+
     /// Every stored account with its record.
     ///
     /// # Errors

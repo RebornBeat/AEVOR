@@ -5,7 +5,6 @@
 //! that work. Unchanged branches are shared between copies, so a copy costs
 //! nothing and a lane can be tried and thrown away.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aevor_core::primitives::Hash256;
@@ -14,6 +13,7 @@ pub use aevor_core::storage::{MerkleProof, MerkleRoot, StorageKey, StorageValue}
 pub use aevor_crypto::merkle::{IncrementalMerkleTree, MerkleTree};
 
 use crate::{StorageError, StorageResult};
+use rayon::prelude::*;
 
 type Key = [u8; 32];
 /// Changes below a branch are worked out in parallel from this many on.
@@ -78,13 +78,19 @@ fn changed(link: &Link, changes: &[(Key, Option<Hash256>)], depth: usize) -> Lin
 #[derive(Clone, Default)]
 struct Half {
     top: Link,
-    /// Changes not yet worked in.
-    waiting: BTreeMap<Key, Option<Hash256>>,
+    /// Changes not yet worked in, in the order they came: the last one for a key counts.
+    waiting: Vec<(Key, Option<Hash256>)>,
 }
 
 impl Half {
     fn settled(&self) -> Link {
-        let changes: Vec<_> = self.waiting.iter().map(|(key, value)| (*key, *value)).collect();
+        if self.waiting.is_empty() {
+            return self.top.clone();
+        }
+        // Backwards, so that of several for one key the last comes first and stays.
+        let mut changes: Vec<_> = self.waiting.iter().rev().copied().collect();
+        changes.par_sort_by_key(|(key, _)| *key);
+        changes.dedup_by_key(|(key, _)| *key);
         changed(&self.top, &changes, 0)
     }
 
@@ -127,7 +133,7 @@ impl StateTree {
             StateArea::Objects => &mut self.objects,
             StateArea::Accounts => &mut self.accounts,
         };
-        half.waiting.insert(key, value.map(state_value_hash));
+        half.waiting.push((key, value.map(state_value_hash)));
         Ok(())
     }
 
@@ -215,6 +221,7 @@ fn state_key(key: &StorageKey) -> StorageResult<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use StateArea::{Accounts, Objects};
 
     /// A small repeatable source of numbers.

@@ -1360,7 +1360,7 @@ fn a_lane_is_judged_only_by_validators_of_its_own_platform() {
             assert!(ticked.is_ok() || others.iter().any(|o| usize::from(*o) == i), "{ticked:?}");
             let engine = read_lock(&node.engine);
             for held in node.driver.lanes.values().filter(|held| held.lane.producer() == keys(u8::try_from(at).unwrap()).public_key_bytes()) {
-                let checkers = node.driver.checkers(&engine, &held.lane);
+                let Some((_, checkers)) = node.driver.checkers(&engine, &held.lane) else { continue };
                 assert_eq!(checkers.group.len(), 3, "the other validators with the software TEE");
                 // The word of another platform's validators counts for nothing.
                 assert!(!checkers.are_enough(&sgx.iter().copied().collect()));
@@ -1601,4 +1601,135 @@ fn a_payment_becomes_final_without_waiting_for_the_pause_of_a_quiet_network() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(read_lock(&nodes[0].engine).height() <= height + 1, "then it is quiet again");
+}
+
+/// The network knows of every validator what it runs in and what it runs. Only those with the
+/// same TEE, the same code and the same version check each other's lanes.
+#[test]
+fn a_lane_is_checked_by_those_with_the_same_environment() {
+    let (_net, mut nodes) = network("environment", 6, 6);
+    run(&mut nodes, 3);
+    let list = set(6);
+    for node in &nodes {
+        let engine = read_lock(&node.engine);
+        let known: BTreeSet<_> = list.iter().map(|v| engine.accepted_environment(v)).collect();
+        assert_eq!(known.len(), 1, "all run the same here");
+        assert!(known.first().unwrap().is_some());
+    }
+    let at = home(&nodes);
+    let lane = {
+        let node = &mut nodes[at];
+        let mut engine = write_lock(&node.engine);
+        engine.make_lane(&mut node.driver.enclave, 0, vec![transfer(5, 7, 1)]).unwrap()
+    };
+    let producer = lane.producer();
+    let watching = (at + 1) % 6;
+    let Node { driver, engine } = &mut nodes[watching];
+    let group = |driver: &LaneDriver<LocalEndpoint>| {
+        let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
+        checkers.group.into_keys().collect::<BTreeSet<Hash>>()
+    };
+    let others: Vec<Hash> = list.iter().copied().filter(|v| *v != producer).collect();
+    assert_eq!(group(driver), others.iter().copied().collect(), "everybody but the producer");
+    // Two of them run another version, on the same TEE, approved like the first.
+    let me = driver.me();
+    let newer: Vec<Hash> = others.iter().copied().filter(|v| *v != me).take(2).collect();
+    for validator in &newer {
+        let key = read_lock(engine).accepted_lane_key(validator).unwrap();
+        write_lock(engine).set_environment(key, [9; 32]);
+    }
+    let same = group(driver);
+    assert!(same.len() == 3 && newer.iter().all(|v| !same.contains(v)));
+    // Their word counts for nothing there, and enough of the others is enough.
+    let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
+    assert!(!checkers.are_enough(&newer.iter().copied().collect()) && checkers.are_enough(&same));
+    // The producer runs what those two run: only they check it, and this node does not.
+    write_lock(engine).set_environment(lane.head.lane_key, [9; 32]);
+    assert_eq!(group(driver), newer.iter().copied().collect());
+    let digest = lane.digest();
+    let hold = |driver: &mut LaneDriver<LocalEndpoint>| {
+        driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted: None, since: Instant::now(), misfit: None });
+        driver.judge(engine);
+        driver.lanes[&digest].accepted
+    };
+    assert_eq!(hold(driver), None, "it waits for their word");
+    assert!(!driver.verdicts.get(&digest).is_some_and(|said| said.contains_key(&me)));
+    // Nobody else runs it: everybody checks its evidence. That says something else than the key.
+    write_lock(engine).set_environment(lane.head.lane_key, [8; 32]);
+    assert!(group(driver).is_empty());
+    assert_eq!(hold(driver), Some(false));
+    // And if it says the same, the evidence is enough, against what the network has approved.
+    let real = read_lock(engine).environment_in(lane.lane.attestation.tee_evidence.as_ref().unwrap()).unwrap();
+    write_lock(engine).set_environment(lane.head.lane_key, real);
+    for validator in others.iter().filter(|v| **v != me) {
+        let key = read_lock(engine).accepted_lane_key(validator).unwrap();
+        write_lock(engine).set_environment(key, [9; 32]);
+    }
+    let mine = read_lock(engine).accepted_lane_key(&me).unwrap();
+    write_lock(engine).set_environment(mine, [9; 32]);
+    assert!(group(driver).is_empty());
+    assert_eq!(hold(driver), Some(true));
+    assert!(!driver.verdicts.get(&digest).is_some_and(|said| said.contains_key(&me)), "it vouches only for its own kind");
+}
+
+/// The power goes out for everybody at the same moment. What was not final is only in memory,
+/// but every validator has confirmed it already and may confirm nothing else for that height.
+/// The network goes on all the same, and what was final is still there.
+#[test]
+fn all_validators_restart_at_once_and_the_network_goes_on() {
+    for n in [1u8, 4] {
+        let base = std::env::temp_dir().join(format!("aevor-all-restart-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let open = |i: u8| {
+            let (owner, public) = (Address::from_bytes([1; 32]), aevor_core::privacy::PrivacyLevel::Public);
+            NodeEngine::open(base.join(format!("state-{i}")), owner, public, aevor_core::consensus::SecurityLevel::Minimal).unwrap()
+        };
+        let start = |net: &LocalNetwork, i: u8, mut engine: NodeEngine| {
+            engine.set_attestation_key(keys(i));
+            engine.know_the_list();
+            let journal = Some(base.join(format!("journal-{i}")));
+            Node { driver: LaneDriver::new(net.connect(), keys(i), u32::from(i), journal, Timing::fast()).unwrap(), engine: RwLock::new(engine) }
+        };
+        let net = LocalNetwork::new();
+        let mut nodes: Vec<Node> = (0..n)
+            .map(|i| {
+                let mut engine = open(i);
+                engine.fund(funded().1, Amount::from_nano(1_000_000_000));
+                let seats = engine.seats_for(set(n));
+                engine.begin_with(seats).unwrap();
+                start(&net, i, engine)
+            })
+            .collect();
+        for round in 1..=4u64 {
+            assert!(nodes.iter().any(|node| write_lock(&node.engine).submit(transfer(61, 1, round))), "{n} round {round}");
+            run_until_paid(&mut nodes, 61, u128::from(round));
+            let last = nodes.iter().map(|node| read_lock(&node.engine).height()).max().unwrap() + 2;
+            run(&mut nodes, last);
+            // Everybody has confirmed something that is not final.
+            assert!(nodes.iter().all(|node| !node.driver.open.is_empty()));
+            let done: Vec<u64> = nodes.iter().map(|node| read_lock(&node.engine).height() - node.driver.open.len() as u64).collect();
+            let confirmed: Vec<_> = nodes.iter().map(|node| node.driver.journal.confirmed.unwrap()).collect();
+            drop(nodes);
+            let net = LocalNetwork::new();
+            nodes = (0..n).map(|i| start(&net, i, open(i))).collect();
+            for (i, node) in nodes.iter().enumerate() {
+                let engine = read_lock(&node.engine);
+                assert!(engine.height() >= done[i], "{n}: what was final is there");
+                assert_eq!(engine.balance_of(Address::from_bytes([61; 32])).0, u128::from(round));
+                assert_eq!(node.driver.journal.confirmed, Some(confirmed[i]));
+            }
+            let on = confirmed.iter().map(|(height, _)| *height).max().unwrap() + 4;
+            let until = Instant::now() + Duration::from_secs(20);
+            while nodes.iter().any(|node| read_lock(&node.engine).height() - (node.driver.open.len() as u64) < on) {
+                for node in &mut nodes {
+                    node.driver.tick(&node.engine).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+                assert!(Instant::now() < until, "{n} validators stand still after round {round}: {}", nodes[0].driver.describe(&nodes[0].engine));
+            }
+            same_blocks(&nodes, on);
+        }
+        drop(nodes);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

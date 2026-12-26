@@ -16,6 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use aevor_core::primitives::{Address, Amount, Hash256, PublicKey};
 use aevor_consensus::slashing::SlashingEvidence;
 use aevor_core::transaction::SignedTransaction;
@@ -147,6 +149,15 @@ impl LaneReceipt {
     }
 }
 
+/// A new enclave, as a checkpoint takes note of it.
+#[derive(Clone, Copy, Debug)]
+pub struct NewKey {
+    pub validator: Hash,
+    pub key: Hash,
+    /// What it runs in and what it runs; see [`NodeEngine::environment_in`].
+    pub environment: Hash,
+}
+
 /// What a lane asks the whole network for. It takes effect with the checkpoint that covers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Requests {
@@ -243,6 +254,24 @@ impl NodeEngine {
     #[must_use]
     pub fn covered_tip(&self, producer: &Hash) -> (u64, Hash) {
         self.chain.lane_tips.get(producer).copied().unwrap_or_default()
+    }
+
+    /// The environment of the enclave whose lanes the network accepts from this validator.
+    #[must_use]
+    pub fn accepted_environment(&self, producer: &Hash) -> Option<Hash> {
+        self.chain.environments.get(&self.accepted_lane_key(producer)?).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_environment(&mut self, key: Hash, environment: Hash) {
+        self.chain.environments.insert(key, environment);
+    }
+
+    /// The environment that evidence shows: which TEE, which code, which version. `None` if the
+    /// evidence is not genuine.
+    #[must_use]
+    pub fn environment_in(&self, evidence: &aevor_tee::evidence::AttestationEvidence) -> Option<Hash> {
+        evidence.verify(&self.chain.trust_roots).ok().map(|enclave| enclave.environment())
     }
 
     /// The enclave key this validator's lanes must come from, if the network knows one.
@@ -403,7 +432,7 @@ impl NodeEngine {
         }
         // Everybody shows its transactions as they are here, and a call runs as it is here.
         let passed = d.calls.passed.iter().map(|(_, call)| &call.tx);
-        if !lane.txs.all.iter().chain(passed).all(is_as_signed) {
+        if !lane.txs.all.par_iter().with_min_len(64).chain(passed.par_bridge()).all(is_as_signed) {
             return Err(wrong(lane, "a transaction in it is not what its sender signed"));
         }
         Ok(())
@@ -587,7 +616,7 @@ impl NodeEngine {
 
     /// Carry out what a checkpoint covers: its lanes, all that they sent, and what they asked
     /// the network for. The engine must be at the checkpoint before.
-    pub(super) fn cover(&mut self, lanes: &[Arc<ChainLane>], new_keys: &[(Hash, Hash)], certified: bool) -> NodeResult<super::LaneRoundOutcome> {
+    pub(super) fn cover(&mut self, lanes: &[Arc<ChainLane>], new_keys: &[NewKey], certified: bool) -> NodeResult<super::LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| NodeError::SubsystemCrash {
             subsystem: "lanes".to_string(),
             reason: "the checkpoint leaves out a lane that another needs".to_string(),
@@ -616,7 +645,12 @@ impl NodeEngine {
             self.chain.lane_tips.insert(producer, tip);
         }
         for lane in &ordered {
-            self.chain.lane_keys.entry(lane.producer()).or_insert((lane.head.lane_key, None));
+            if !self.chain.lane_keys.contains_key(&lane.producer()) {
+                self.chain.lane_keys.insert(lane.producer(), (lane.head.lane_key, None));
+                if let Some(environment) = lane.lane.attestation.tee_evidence.as_ref().and_then(|e| self.environment_in(e)) {
+                    self.chain.environments.insert(lane.head.lane_key, environment);
+                }
+            }
         }
         self.turn_lane_keys(new_keys);
         for lane in &ordered {
@@ -640,18 +674,21 @@ impl NodeEngine {
 
     /// Keys announced last time count from now on; those in `new` are announced. In between
     /// nobody approves lanes of the old key, so none is left out that somebody relies on.
-    fn turn_lane_keys(&mut self, new: &[(Hash, Hash)]) {
+    fn turn_lane_keys(&mut self, new: &[NewKey]) {
         for (key, next) in self.chain.lane_keys.values_mut() {
             if let Some(next) = next.take() {
                 *key = next;
             }
         }
-        for (producer, key) in new {
-            let entry = self.chain.lane_keys.entry(*producer).or_insert((*key, None));
-            if entry.0 != *key {
-                entry.1 = Some(*key);
+        for new in new {
+            let entry = self.chain.lane_keys.entry(new.validator).or_insert((new.key, None));
+            if entry.0 != new.key {
+                entry.1 = Some(new.key);
             }
+            self.chain.environments.insert(new.key, new.environment);
         }
+        let used: BTreeSet<Hash> = self.chain.lane_keys.values().flat_map(|(key, next)| [Some(*key), *next]).flatten().collect();
+        self.chain.environments.retain(|key, _| used.contains(key));
     }
 
     /// Whether two receipts prove that a validator signed two lanes for one number; its key
@@ -905,7 +942,7 @@ mod tests {
         }
     }
 
-    fn take(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[(Hash, Hash)]) {
+    fn take(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[NewKey]) {
         let mut round: RoundLanes = covered.iter().map(|lane| (lane.producer(), lane.digest())).collect();
         round.sort_unstable();
         let root = SignedRoot {
@@ -1136,7 +1173,8 @@ mod tests {
         };
         let mut early = Enclave::start().unwrap();
         assert!(matches!(of_new(&mut net, &mut early), Err(LaneTrouble::Wrong(_))));
-        let keys = [(producer, fresh.lane_key())];
+        let environment = net.nodes[0].accepted_environment(&producer).expect("its first lane showed it");
+        let keys = [NewKey { validator: producer, key: fresh.lane_key(), environment }];
         for node in &mut net.nodes {
             take(node, &[], &keys);
             assert!(node.lane_key_is_closing(&producer));

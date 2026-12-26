@@ -636,7 +636,7 @@ impl NodeEngine {
     pub fn commit_checkpoint(
         &mut self,
         lanes: &[std::sync::Arc<super::lanes::ChainLane>],
-        new_keys: &[([u8; 32], [u8; 32])],
+        new_keys: &[super::lanes::NewKey],
         round: &aevor_client::trust::RoundLanes,
         decision: &[u8],
         root: SignedRoot,
@@ -676,7 +676,7 @@ impl NodeEngine {
     pub fn open_checkpoint(
         &mut self,
         lanes: &[std::sync::Arc<super::lanes::ChainLane>],
-        new_keys: &[([u8; 32], [u8; 32])],
+        new_keys: &[super::lanes::NewKey],
         round: &aevor_client::trust::RoundLanes,
         decision: &[u8],
         root: SignedRoot,

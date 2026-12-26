@@ -36,7 +36,7 @@ use aevor_network::gossip::{MessageTransport, NetworkMessage};
 use aevor_tee::enclave::Enclave;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::lanes::{ChainLane, LaneTrouble};
+use crate::engine::lanes::{ChainLane, LaneTrouble, NewKey};
 use crate::engine::{LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
 
@@ -50,6 +50,21 @@ const WITHOUT_LANE: Hash = [0; 32];
 /// In a [`Round`], beside a key of zeros: it names enough confirmations of the one before.
 const NAMES_ENOUGH: Hash = [1; 32];
 const JOURNAL: &str = "confirmations.bin";
+/// Checkpoints that are not final, one file each: a hash of the rest, then a [`Decision`].
+const KEPT: &str = "open-";
+
+/// The files of `dir` with checkpoints that were not final.
+fn kept_files(dir: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
+    let ours = |path: &PathBuf| {
+        let named = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(KEPT));
+        named && path.extension().is_some_and(|end| end == "bin")
+    };
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?.map(|entry| entry.map(|e| e.path())).collect::<std::io::Result<_>>()?;
+    files.retain(ours);
+    files.sort_unstable();
+    Ok(files)
+}
+
 /// Carry what this validator last confirmed from one folder to a new one, so that rebuilding
 /// the state cannot make it confirm something else for the same height.
 ///
@@ -59,6 +74,10 @@ pub fn keep_signatures(old: &std::path::Path, new: &std::path::Path) -> std::io:
     match std::fs::read(old.join(JOURNAL)) {
         Ok(bytes) => {
             std::fs::create_dir_all(new)?;
+            for file in kept_files(old)? {
+                let name = file.file_name().unwrap_or_default();
+                aevor_storage::history::replace(&new.join(name), &std::fs::read(&file)?).map_err(std::io::Error::other)?;
+            }
             aevor_storage::history::replace(&new.join(JOURNAL), &bytes).map_err(std::io::Error::other)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -300,8 +319,12 @@ pub struct LaneDriver<T: MessageTransport> {
     /// Checkpoints applied here that are not final, and the newest that is.
     open: Vec<Taken>,
     newest_final: Option<Taken>,
+    /// Those of them that are on disk, with what it takes to apply them again.
+    kept: BTreeSet<(u64, Hash)>,
     /// Enclave keys that validators have announced, with evidence that holds.
     announced: BTreeMap<Hash, (Hash, ServiceAnswer)>,
+    /// The environment of each of these enclaves, by its key.
+    environments: BTreeMap<Hash, Hash>,
     /// Who was heard of since the last checkpoint.
     heard: BTreeSet<Hash>,
 
@@ -405,7 +428,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             confirmations: BTreeMap::new(),
             open: Vec::new(),
             newest_final: None,
+            kept: BTreeSet::new(),
             announced: BTreeMap::new(),
+            environments: BTreeMap::new(),
             heard: BTreeSet::new(),
             started: Instant::now(),
             made: None,
@@ -507,14 +532,30 @@ impl<T: MessageTransport> LaneDriver<T> {
         Ok(())
     }
 
+    /// What a validator's enclave with this key runs in and what it runs, as far as is known.
+    fn environment(&self, engine: &NodeEngine, validator: &Hash, key: Option<Hash>) -> Option<Hash> {
+        let accepted = engine.accepted_lane_key(validator);
+        let key = key.or(accepted).or_else(|| self.announced.get(validator).map(|(key, _)| *key))?;
+        let known = engine.accepted_environment(validator).filter(|_| accepted == Some(key));
+        known.or_else(|| self.environments.get(&key).copied())
+    }
+
     /// The validators that check this producer's lanes until the next checkpoint: drawn by
-    /// stake among those of its platform.
-    fn checkers(&self, engine: &NodeEngine, lane: &ChainLane) -> Checkers {
+    /// stake among those with the same TEE, the same code and the same version, in short the
+    /// same environment, all of them approved by the network. `None` as long as nothing is
+    /// known about the producer's enclave.
+    fn checkers(&self, engine: &NodeEngine, lane: &ChainLane) -> Option<(Hash, Checkers)> {
         let (producer, platform) = (lane.producer(), lane.lane.attestation.platform());
+        let environment = self.environment(engine, &producer, Some(lane.head.lane_key))?;
+        let same = |v: &Hash| match self.environment(engine, v, None) {
+            Some(other) => other == environment,
+            // It has not said yet what it runs. Until then what it registered counts.
+            None => engine.declared_platform(v).is_none_or(|p| p == platform),
+        };
         let group: BTreeMap<Hash, u128> = self
             .weights
             .iter()
-            .filter(|(v, _)| **v != producer && engine.declared_platform(v).is_none_or(|p| p == platform))
+            .filter(|(v, _)| **v != producer && same(v))
             .map(|(v, weight)| (*v, *weight))
             .collect();
         let mut drawn = BTreeMap::new();
@@ -538,7 +579,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 drawn.insert(key, weight);
             }
         }
-        Checkers { drawn, group }
+        Some((environment, Checkers { drawn, group }))
     }
 
     fn receive(&mut self, engine: &RwLock<NodeEngine>) {
@@ -692,8 +733,10 @@ impl<T: MessageTransport> LaneDriver<T> {
         let registered = e.declared_platform(&validator).is_none_or(|p| p == answer.evidence.platform());
         let network = e.accepted_code();
         let checked = answer.check(&key_question(&e), &validator, &network.code, &network);
-        if registered && checked.is_ok() {
+        let environment = e.environment_in(&answer.evidence);
+        if let (true, Ok(()), Some(environment)) = (registered, &checked, environment) {
             self.heard.insert(validator);
+            self.environments.insert(key, environment);
             self.announced.insert(validator, (key, answer));
         } else if let Err(error) = checked {
             tracing::warn!(validator = %hex::encode(validator), %error, "refused the key of an enclave");
@@ -761,6 +804,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             let evidence = e.attest(&data)?;
             let message = aevor_client::lane::signed_message(data.to_vec(), Some(&evidence));
             let signature = self.keys.sign(&message).0 .0.to_vec();
+            if let Some(environment) = e.environment_in(&evidence) {
+                self.environments.insert(key, environment);
+            }
             self.announced.insert(me, (key, ServiceAnswer { answer: key.to_vec(), provider: me, evidence, signature }));
         } else if !self.ticks.is_multiple_of(REPEAT_TICKS) {
             return Ok(());
@@ -815,16 +861,27 @@ impl<T: MessageTransport> LaneDriver<T> {
         for lane in open {
             let digest = lane.digest();
             let e = read_lock(engine);
-            let checkers = self.checkers(&e, &lane);
+            // Its own of before a split may come back from others.
+            if lane.producer() == me {
+                let holds = e.check_evidence(&lane.lane).is_ok();
+                drop(e);
+                self.set_accepted(&digest, holds);
+                continue;
+            }
+            let Some((environment, checkers)) = self.checkers(&e, &lane) else { continue };
             let waited = self.lanes.get(&digest).is_some_and(|h| h.since.elapsed() >= self.timing.step);
             let mine = checkers.group.contains_key(&me) && (checkers.drawn.contains_key(&me) || waited);
             // One that follows and has the same platform, or a network without platforms, can
             // check for itself.
             let alone = !member && e.declared_platform(&lane.producer()).is_none();
-            // Its own of before a split may come back from others.
-            let own = lane.producer() == me;
-            if mine || alone || own || self.weights.len() == 1 {
-                let holds = e.check_evidence(&lane.lane);
+            // Nobody else has its environment: its evidence proves it, against what the network
+            // has approved.
+            let nobody = checkers.group.is_empty();
+            if mine || alone || nobody {
+                let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| e.environment_in(evidence));
+                let holds = e.check_evidence(&lane.lane).and_then(|()| {
+                    (shown == Some(environment)).then_some(()).ok_or_else(|| trouble("it ran in another environment than its enclave's key"))
+                });
                 drop(e);
                 if let Err(error) = &holds {
                     tracing::warn!(validator = %hex::encode(lane.producer()), %error, "refused a lane's TEE evidence");
@@ -832,7 +889,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 // A second lane for one number is not approved, but its evidence may hold. If the
                 // others take that one, it counts.
                 let holds = holds.is_ok();
-                if member && !own {
+                if mine {
                     let (producer, number) = (lane.producer(), lane.head.number);
                     let (accepted, signature) = self.enclave.judge_lane(&producer, number, &digest, holds);
                     let enclave = self.enclave.lane_key();
@@ -1027,12 +1084,6 @@ impl<T: MessageTransport> LaneDriver<T> {
             }
         }
         let Some((id, names_enough)) = choice else { return Ok(()) };
-        // On disk before it leaves, so that a restart cannot sign another.
-        self.journal.confirmed = Some((height, id));
-        if let Some(parent) = self.parent().filter(|_| names_enough) {
-            self.journal.locked = Some((parent.checkpoint.height, parent.id));
-        }
-        self.save()?;
         let mut confirmation = Confirmation {
             height,
             id,
@@ -1043,9 +1094,87 @@ impl<T: MessageTransport> LaneDriver<T> {
             above_signature: Vec::new(),
         };
         confirmation.above_signature = self.keys.sign(&confirmation.above_bytes()).0 .0.to_vec();
+        // On disk before it leaves: that it confirmed this one, so that a restart cannot sign
+        // another; and before that the checkpoint itself. If all validators restart at once,
+        // nobody else has it, and without it none of them could ever go on.
+        self.keep_open(&self.checkpoints[&(height, id)].clone(), &confirmation)?;
+        self.journal.confirmed = Some((height, id));
+        if let Some(parent) = self.parent().filter(|_| names_enough) {
+            self.journal.locked = Some((parent.checkpoint.height, parent.id));
+        }
+        self.save()?;
         self.send(&Message::Confirmation(confirmation.clone()));
         self.confirmations.entry((height, id)).or_default().insert(confirmation.voter, confirmation);
         Ok(())
+    }
+
+    /// Put on disk what is not there yet of the checkpoints this node stands on, and `newest`
+    /// with its own confirmation.
+    fn keep_open(&mut self, newest: &Checkpoint, own: &Confirmation) -> NodeResult<()> {
+        let Some(dir) = &self.dir else { return Ok(()) };
+        for checkpoint in self.open.iter().map(|taken| &taken.checkpoint).chain([newest]) {
+            let place = (checkpoint.height, checkpoint.id());
+            if self.kept.contains(&place) {
+                continue;
+            }
+            let mut decision = self.decision(checkpoint).ok_or_else(|| trouble("a lane of an open checkpoint is gone"))?;
+            if place.1 == own.id {
+                decision.confirmations.push(own.clone());
+            }
+            let bytes = bincode::serialize(&decision).map_err(|e| trouble(e.to_string()))?;
+            let name = format!("{KEPT}{:020}-{}.bin", place.0, hex::encode(&place.1[..8]));
+            aevor_storage::history::replace(&dir.join(name), &[&sha(&[&bytes])[..], &bytes].concat())
+                .map_err(|e| trouble(format!("cannot keep an open checkpoint: {e}")))?;
+            self.kept.insert(place);
+        }
+        Ok(())
+    }
+
+    /// After a restart: the checkpoints this validator stood on that were not final. They are
+    /// its own, so nothing in them is asked again but whether the files are whole.
+    fn remember_open(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
+        let Some(dir) = self.dir.clone() else { return Ok(()) };
+        let present = self.present(engine);
+        let unreadable = |e: std::io::Error| trouble(format!("cannot read an open checkpoint: {e}"));
+        for file in kept_files(&dir).map_err(unreadable)? {
+            let bytes = std::fs::read(&file).map_err(unreadable)?;
+            let whole = bytes.split_first_chunk::<32>().filter(|(hash, rest)| **hash == sha(&[rest]));
+            let decision = whole.and_then(|(_, rest)| bincode::deserialize::<Decision>(rest).ok());
+            let decision = decision.ok_or_else(|| trouble(format!("{} is damaged; restore it", file.display())))?;
+            let (height, id) = (decision.checkpoint.height, decision.checkpoint.id());
+            if height < present {
+                let _ = std::fs::remove_file(&file);
+                continue;
+            }
+            self.saw(height, present);
+            for key in &decision.checkpoint.keys {
+                self.take_key(key.clone(), engine);
+            }
+            for lane in decision.lanes {
+                let held = Held { lane: Arc::new(lane), accepted: Some(true), since: Instant::now(), misfit: None };
+                self.lanes.insert(held.lane.digest(), held);
+            }
+            for confirmation in decision.confirmations {
+                self.confirmations.entry((height, id)).or_default().insert(confirmation.voter, confirmation);
+            }
+            self.checkpoints.insert((height, id), decision.checkpoint);
+            self.kept.insert((height, id));
+        }
+        Ok(())
+    }
+
+    /// Final ones are in the state now.
+    fn forget_kept(&mut self) {
+        let Some(dir) = &self.dir else { return };
+        let first = self.open.first().map_or(u64::MAX, |taken| taken.checkpoint.height);
+        let Some(last) = self.newest_final.as_ref().map(|taken| taken.checkpoint.height) else { return };
+        self.kept.retain(|(height, id)| {
+            let needed = *height > last || *height >= first;
+            if !needed {
+                let _ = std::fs::remove_file(dir.join(format!("{KEPT}{height:020}-{}.bin", hex::encode(&id[..8]))));
+            }
+            needed
+        });
     }
 
     fn save(&self) -> NodeResult<()> {
@@ -1182,7 +1311,18 @@ impl<T: MessageTransport> LaneDriver<T> {
         let Some(mut decision) = self.decision(checkpoint) else { return Ok(false) };
         decision.lists.clone_from(&self.lists);
         let lanes: Vec<Arc<ChainLane>> = checkpoint.lanes().filter_map(|digest| self.lanes.get(digest)).map(|h| h.lane.clone()).collect();
-        let keys: Vec<(Hash, Hash)> = checkpoint.keys.iter().filter_map(new_key).collect();
+        let keys = {
+            let e = read_lock(engine);
+            let new = |answer: &ServiceAnswer| {
+                let (validator, key) = new_key(answer)?;
+                Some(NewKey { validator, key, environment: e.environment_in(&answer.evidence)? })
+            };
+            checkpoint.keys.iter().map(new).collect::<Option<Vec<NewKey>>>()
+        };
+        let Some(keys) = keys else {
+            self.bad.insert(checkpoint.id());
+            return Ok(false);
+        };
         let root = SignedRoot {
             height: checkpoint.height,
             round: u32::from(checkpoint.names_enough()),
@@ -1283,6 +1423,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         e.close_oldest(&decisions)?;
         drop(e);
         self.newest_final = self.open.drain(..n).next_back();
+        self.forget_kept();
         self.forget(engine);
         Ok(())
     }
@@ -1316,6 +1457,8 @@ impl<T: MessageTransport> LaneDriver<T> {
             let lanes = &self.lanes;
             self.verdicts.retain(|digest, _| lanes.contains_key(digest));
             self.announced.retain(|validator, (key, _)| e.accepted_lane_key(validator) != Some(*key));
+            let announced: BTreeSet<Hash> = self.announced.values().map(|(key, _)| *key).collect();
+            self.environments.retain(|key, _| announced.contains(key));
         }
     }
 
@@ -1432,6 +1575,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         if self.prepared_for.is_none() {
             self.begin_height(engine)?;
             self.remember_newest(engine);
+            self.remember_open(engine)?;
         }
         self.prepare(engine)?;
         self.ticks = self.ticks.wrapping_add(1);
@@ -1476,7 +1620,7 @@ impl<T: MessageTransport> LaneDriver<T> {
 /// Who may vouch for a lane, and what each counts.
 struct Checkers {
     drawn: BTreeMap<Hash, u128>,
-    /// Every validator on its platform except its producer.
+    /// Every validator with the environment of its producer, except the producer.
     group: BTreeMap<Hash, u128>,
 }
 

@@ -525,6 +525,9 @@ chain_state! {
     /// The enclave key each validator's lanes must come from, and the one that replaces it
     /// with the next checkpoint. In the state root.
     lane_keys: BTreeMap<[u8; 32], ([u8; 32], Option<[u8; 32]>)> = BTreeMap::new(),
+    /// The environment behind each of these keys, as its evidence showed it: which TEE, which
+    /// code, which version. In the state root.
+    environments: BTreeMap<[u8; 32], [u8; 32]> = BTreeMap::new(),
     /// How many punishments this node has recorded; each is a record of its own.
     slashings: u64 = 0,
     code_registry: aevor_tee::registry::CodeRegistry = aevor_tee::registry::CodeRegistry::default(),
@@ -549,7 +552,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-10";
+const LAYOUT: &[u8] = b"accounts-11";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -616,7 +619,7 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
         let rules = (chain.rules != aevor_client::rules::RuleBook::default()).then(|| chain.rules.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
-        let lanes = (!chain.lane_tips.is_empty()).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys)).unwrap_or_default());
+        let lanes = (!chain.lane_tips.is_empty()).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys, &chain.environments)).unwrap_or_default());
         let _ = state.set(StateArea::Accounts, &setting_state_key("lanes"), lanes.as_deref());
         // What a checkpoint says besides its lanes, and what later ones go by. If two nodes
         // differed in it, they would decide differently one day; so it is in the root.
@@ -642,7 +645,7 @@ impl NodeEngine {
             ("block".to_string(), format!("{:?}", self.block(c.height))),
             ("height, fee, epoch".into(), format!("{:?}", (c.height, c.base_fee, c.blocks_per_epoch, c.certified_run, c.next_since, c.replaced_at, c.choose_again))),
             ("seats".into(), format!("{:?} before {:?}", c.seats, c.seats_before)),
-            ("tips, keys".into(), format!("{:?} {:?}", c.lane_tips, c.lane_keys)),
+            ("tips, keys".into(), format!("{:?} {:?} {:?}", c.lane_tips, c.lane_keys, c.environments)),
             ("presence".into(), format!("{:?} {:?} {:?}", c.missed, c.vanished, c.barred)),
             ("offers, blocks".into(), format!("{:?} {:?}", c.offers, c.blocks)),
         ];
@@ -668,9 +671,7 @@ impl NodeEngine {
         debug_assert!(set.is_ok(), "every account has a proper key");
         // Outside a unit nothing may reach the disk by halves. The next unit takes it along.
         if self.units > 0 {
-            for (account, bytes) in records {
-                self.executor.put_account(&account, bytes.as_deref()).map_err(storage_failed)?;
-            }
+            self.executor.put_accounts(records).map_err(storage_failed)?;
             self.tree_at = self.ledger.mark();
         }
         Self::settings_into(&self.chain, &mut self.state);

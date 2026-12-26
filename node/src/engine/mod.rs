@@ -2265,6 +2265,9 @@ impl NodeEngine {
     /// `tx_hashes`'s existing semantics, not narrowed to only the
     /// object-conflict-accepted subset).
     fn publish_tx_confirmed(&mut self, tx_senders: &[(Hash256, Address)]) {
+        if self.event_bus.is_none() {
+            return;
+        }
         for (hash, sender) in tx_senders {
             self.publish(aevor_api::websocket::Event::TxConfirmed {
                 tx_hash_hex: hex::encode(hash.0),
@@ -2274,12 +2277,18 @@ impl NodeEngine {
     }
 
     /// Remember what became of these transactions, for anyone who asks.
-    fn record_outcomes(&mut self, txs: impl IntoIterator<Item = (Hash256, Option<FailureReason>)>, notes: &Notes) {
-        for (hash, failure) in txs {
+    fn record_outcomes(&mut self, txs: Vec<(Hash256, Option<FailureReason>)>, notes: &Notes) {
+        use rayon::prelude::*;
+        let height = self.chain.height;
+        let entry = |(hash, failure): (Hash256, Option<FailureReason>)| {
             let metadata = notes.get(&hash).cloned().unwrap_or_default();
-            let (height, succeeded) = (self.chain.height, failure.is_none());
-            let outcome = aevor_core::transaction::TransactionOutcome { height, succeeded, failure, metadata };
-            self.remember(&Self::outcome_purpose(hash), &outcome, false);
+            let outcome = aevor_core::transaction::TransactionOutcome { height, succeeded: failure.is_none(), failure, metadata };
+            Ok((Self::outcome_purpose(hash), bincode::serialize(&outcome).map_err(|e| e.to_string())?))
+        };
+        let entries = txs.into_par_iter().with_min_len(64).map(entry).collect::<Result<Vec<_>, String>>();
+        let stored = entries.and_then(|entries| self.executor.remember_many(entries).map_err(|e| e.to_string()));
+        if let Err(error) = stored {
+            tracing::error!(%error, height, "could not remember what became of transactions");
         }
     }
 
@@ -4123,8 +4132,8 @@ impl NodeEngine {
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| (*h, None)), &notes);
-        self.record_outcomes(applied.failures.iter().map(|(h, reason)| (*h, Some(*reason))), &notes);
+        self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| (*h, None)).collect(), &notes);
+        self.record_outcomes(applied.failures.iter().map(|(h, reason)| (*h, Some(*reason))).collect(), &notes);
         let state_root = self.root_now();
 
         // 4. Compute the block hash committing to height, state root, and txs.
@@ -4768,8 +4777,8 @@ impl NodeEngine {
                 (h, reasons.get(&h).copied().unwrap_or(other))
             })
             .collect();
-        self.record_outcomes(included.iter().map(|h| (*h, None)), &notes);
-        self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))), &notes);
+        self.record_outcomes(included.iter().map(|h| (*h, None)).collect(), &notes);
+        self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))).collect(), &notes);
         let tx_commitment = Hash256(transactions_commitment(&included, &failed, &applied.emitted_events));
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;
