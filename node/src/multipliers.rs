@@ -322,11 +322,12 @@ fn whole_networks_on_this_machine() {
 fn storing_a_checkpoint() {
     machine();
     for (name, make) in [("Payments", transfer as Make), ("Programs that write", program)] {
-        let accounts: Vec<_> = (0..5_000).map(key).collect();
+        // Many more accounts in the state than change, as in a real one.
+        let accounts: Vec<_> = (0..56_000).map(key).collect();
         let (mut maker, mut other) = (engine("s-maker", 0, 1, &accounts), engine("s-other", 1, 1, &accounts));
         let (mut enclave, mut times) = (Enclave::start().unwrap(), Vec::new());
         for nonce in 1..=9 {
-            let txs: Vec<_> = accounts.iter().map(|a| make(a, nonce)).collect();
+            let txs: Vec<_> = accounts[..5_000].iter().map(|a| make(a, nonce)).collect();
             let lane = Arc::new(maker.make_lane(&mut enclave, 0, txs).unwrap());
             other.add_lane(&lane).unwrap();
             let at = Instant::now();
