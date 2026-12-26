@@ -191,10 +191,15 @@ impl CrossCallState<'_> {
 ///
 /// # What it does not do
 ///
-/// It does **not** decide conflicts or schedule lanes. Conflicts are rejected
-/// before execution begins, in `aevor-dag`; by the time the VM runs anything the
-/// conflict question is settled. This records what *did* happen, not what *may*
-/// run in parallel.
+/// It does **not** decide what runs in parallel: `aevor-dag` has settled that, and the
+/// order of those that depend on each other, before the VM runs anything. This records
+/// what *did* happen.
+///
+/// # Why two flows never look alike
+///
+/// A call is recorded after the calls it made itself, so the records of a transaction end
+/// with the call it made last, and those of the next begin behind it. The same call by two
+/// transactions has the same hash; the order tells whose it was.
 #[derive(Clone, Debug, Default)]
 pub struct CrossContractTracer {
     dag: aevor_dag::execution_dag::ExecutionDag,
@@ -367,6 +372,28 @@ mod tests {
         assert_eq!(t.dag().node_count(), 0, "nothing to attest — not even the transaction itself");
         assert_eq!(t.dag().edge_count(), 0, "no edge for a call that never ran");
         assert_eq!(t.depth_rejections(), 1);
+    }
+
+    /// Two transactions call the same contract, and only one of these calls leads to another.
+    /// The calls have the same hashes; still it shows in the commitment which one it was.
+    #[test]
+    fn it_is_signed_which_transaction_a_nested_call_belongs_to() {
+        let shop = super::CrossCallState::call_hash(None, super::Address([7; 32]), 0);
+        let bank = super::CrossCallState::call_hash(Some(super::Address([7; 32])), super::Address([8; 32]), 1);
+        let flow = |nested_in: u8| {
+            let mut lane = super::CrossContractTracer::new();
+            for tx in [1, 2] {
+                let mut one = super::CrossContractTracer::new();
+                one.begin_transaction(h(tx));
+                if tx == nested_in {
+                    one.record_call(shop, bank); // As the interpreter does: the inner one first.
+                }
+                one.record_call(h(tx), shop);
+                lane.merge(&one);
+            }
+            lane.commitment()
+        };
+        assert_ne!(flow(1), flow(2));
     }
 
     #[test]

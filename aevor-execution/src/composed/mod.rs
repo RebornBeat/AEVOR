@@ -438,22 +438,11 @@ impl ComposedExecutor {
     /// Process a batch where each accepted transaction also **executes a
     /// bytecode program on the VM** before its writes are persisted.
     ///
-    /// The full canonical path: DAG conflict detection rejects conflicting
-    /// transactions before execution; each surviving transaction's bytecode is
-    /// decoded and run on the interpreter (`aevor_vm::interpreter::Interpreter`);
-    /// if execution **fails** (out of gas, abort,
-    /// etc.) the transaction is rejected and **no state is committed** (never a
-    /// partial commit); only on a verified successful execution are its writes
-    /// persisted. A transaction without a program can create, hand over and
+    /// The Micro-DAG puts those that touch the same object in order; all others run
+    /// at the same time on the interpreter (`aevor_vm::interpreter::Interpreter`).
+    /// One that **fails** (out of gas, abort, etc.) stores nothing and pays its gas;
+    /// only what succeeded is stored. A transaction without a program can create, hand over and
     /// delete objects itself; declaring an object changes nothing.
-    ///
-    /// # `store` locking (§6.4c6/v7)
-    ///
-    /// Wrapped in a `Mutex` (see the struct docs) so each transaction in the
-    /// parallel pass can construct its own [`GatedObjectStore`] safely.
-    /// Programs have disjoint read/write sets by construction — the same
-    /// guarantee that already makes parallel VM execution sound — so lock
-    /// contention is real but brief.
     ///
     /// Thin wrapper: identical to calling
     /// [`Self::process_program_batch_and_trace`] and discarding its

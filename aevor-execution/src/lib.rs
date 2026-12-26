@@ -1,37 +1,13 @@
-//! # AEVOR Execution: Multi-TEE Orchestration and Coordination
+//! # AEVOR Execution
 //!
-//! `aevor-execution` orchestrates the complete transaction execution pipeline,
-//! coordinating `AevorVM`, TEE environments, parallel scheduling, and privacy
-//! boundary management into a unified execution framework.
+//! Runs the transactions of a lane: [`composed`] puts them in order with the Micro-DAG of
+//! `aevor-dag`, runs those that share nothing at the same time on `aevor-vm`, and stores what
+//! the successful ones wrote. The result is the same as running them one after another in the
+//! order of the lane. The node makes the evidence for the whole lane
+//! (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.14).
 //!
-//! ## Responsibilities
-//!
-//! This crate owns the execution pipeline from transaction receipt to result commitment:
-//!
-//! 1. **Pre-execution**: dependency analysis, TEE allocation, gas validation
-//! 2. **Parallel scheduling**: lane assignment across available execution resources
-//! 3. **Deterministic execution**: coordinated `AevorVM` invocations with TEE attestation
-//! 4. **Post-execution**: result collection, state commitment, receipt generation
-//!
-//! ## Multi-TEE Coordination
-//!
-//! Applications can span multiple TEE instances for scalability, fault tolerance, or
-//! geographic distribution. This crate coordinates state consistency across distributed
-//! secure execution environments, ensuring mathematically identical outcomes regardless
-//! of which TEE instances process individual transactions.
-//!
-//! ## Privacy Boundary Management
-//!
-//! The execution orchestrator enforces privacy boundaries across the complete execution
-//! lifecycle. Private objects are never exposed to non-TEE execution contexts, and
-//! cross-privacy coordination is mediated through mathematically verified channels.
-//!
-//! ## Deterministic Parallel Execution
-//!
-//! This crate implements AEVOR's Transaction-Level Parallel Execution with Mathematical
-//! Verification — the corrected architecture that replaces the original "superposition"
-//! concept. All parallel execution is deterministic: identical inputs always produce
-//! identical outputs, enabling mathematical verification and consensus certainty.
+//! That is the only path a running node takes. [`enclave`] is an earlier way of making
+//! evidence and is used by tests; the other modules have no user (`CHECKLIST` R-95).
 
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]

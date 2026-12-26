@@ -7,7 +7,7 @@
 //! permissionless), and an **enforced privacy baseline** (a minimum
 //! [`PrivacyLevel`], exactly as an individual object carries its own). Everything
 //! else — the transaction type, the VM, gas metering, PoU attestation, the
-//! micro-DAG conflict rejection, privacy-boundary enforcement — is shared,
+//! order given by the Micro-DAG, privacy-boundary enforcement — is shared,
 //! unchanged, with mainnet. Mainnet is simply [`SubnetPolicy::public_mainnet`].
 //!
 //! **Fees are single-source-of-truth.** A subnet carries the same

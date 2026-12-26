@@ -1,52 +1,22 @@
-//! # `AevorVM`: Hyper-Performant Double DAG Execution Environment
+//! # `AevorVM`
 //!
-//! `aevor-vm` implements `AevorVM`, AEVOR's revolutionary smart contract execution
-//! environment built on the Double DAG architecture with native TEE integration,
-//! mixed privacy support, and cross-platform behavioral consistency.
+//! Runs the one bytecode of AEVOR. How it fits the design is in
+//! `docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.14.
 //!
-//! ## Double DAG Execution Architecture
+//! - [`interpreter`] runs a program. Every step costs gas; a program that fails leaves nothing
+//!   behind and pays for what it used.
+//! - [`objects`] lets it touch only what its transaction declared. That is what makes it safe
+//!   to run independent transactions at the same time; their order is worked out before, by
+//!   the Micro-DAG in `aevor-dag`.
+//! - [`cross_contract`] records every call between contracts in the Execution DAG, whose hash
+//!   is signed with the result.
 //!
-//! `AevorVM` operates on two complementary DAG layers simultaneously:
+//! The whole lane runs inside the validator's TEE; a program needs no TEE of its own.
 //!
-//! **Object DAG** — tracks which blockchain objects each contract reads and writes,
-//! enabling the Micro-DAG scheduler to identify independent contracts that can execute
-//! in true parallel without any coordination overhead.
-//!
-//! **Execution DAG** — records the causal relationships between contract invocations,
-//! enabling mathematical verification of execution flow correctness through TEE attestation.
-//!
-//! ## Move-First Architecture
-//!
-//! `AevorVM` uses the Move language as its primary smart contract language, extended with
-//! AEVOR-specific capabilities:
-//! - Native TEE service access through type-safe interfaces
-//! - Object-level privacy policy declarations
-//! - Mixed privacy execution (public and private in the same contract)
-//! - Cross-platform attestation integration
-//!
-//! ## TEE-Secured Runtime
-//!
-//! The VM runtime can operate inside TEE environments for confidential contract
-//! execution. When TEE execution is requested, the entire VM state is isolated within
-//! the secure enclave and execution is attested cryptographically.
-//!
-//! ## Performance Reference Values
-//!
-//! The following are measured reference points on specific hardware configurations.
-//! Throughput scales unboundedly with available computational resources and JIT
-//! optimization — these are observed minimums, not architectural ceilings.
-//! Latency values are approximate and hardware-dependent.
-//!
-//! | Contract Type    | Observed TPS (Reference) | Approx. Latency |
-//! |-----------------|--------------------------|-----------------|
-//! | Basic           | 50,000+                  | ~1ms            |
-//! | TEE-Enhanced    | 25,000+                  | ~2ms            |
-//! | Mixed Privacy   | 15,000+                  | ~5ms            |
-//! | Cross-Contract  | 10,000+                  | ~10ms           |
-//!
-//! JIT compilation of hot code paths (activated after configurable warmup)
-//! has demonstrated an additional 2×–4× performance improvement for frequently
-//! executed contracts on reference hardware.
+//! **Not there yet:** a language that compiles to it (`CHECKLIST` L-1 to L-6), private objects
+//! (`29` §6), money held by contracts (`29` §5.2). `jit`, `move_runtime`, `privacy`, `stdlib` and
+//! `path_classifier` have no user (R-103): in particular nothing is compiled just in time.
+//! Speeds are in `docs/review/BENCHMARK_LEDGER.md` and nowhere else.
 
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]
@@ -305,8 +275,8 @@ pub enum VmError {
     /// An object access (read or write) was attempted on an object the
     /// transaction did not declare — refused, not silently allowed. See
     /// `aevor_vm::objects::GatedObjectStore` and `CHECKLIST.md` §17.127
-    /// Finding 4: this gate is what keeps the Micro-DAG's pre-execution
-    /// conflict rejection sound once contracts can touch real objects.
+    /// Finding 4: this gate is what makes the order that the
+    /// Micro-DAG works out beforehand hold for what contracts really touch.
     #[error("undeclared object access: transaction did not declare {access} access to object {id}")]
     UndeclaredObjectAccess {
         /// The object id that was accessed without being declared.

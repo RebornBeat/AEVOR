@@ -51,7 +51,7 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | 12 | Rewrite the documents once (until then `README` and `WHITEPAPER` carry a notice of what is not true yet) | R-124 | `29` |
 | 13 | Disguised use and secret-shared objects, names, bridge, governance | P-15, P-19, P-20, P-27, P-28 | `29` §2.2, §6, §7 |
 
-**State on 2026-12-25** (the vote on every height is deleted; the node runs independent lanes):
+**State on 2026-12-26** (the vote on every height is deleted; the node runs independent lanes):
 
 | Step | Done | Missing |
 |---|---|---|
@@ -542,6 +542,9 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ◐ **R-138 What one validator can do, which adds up over all of them** (`BENCHMARK_LEDGER`). ☑ Signatures were checked twice, 77% of the time for a lane; now once, before the engine is locked ☑ no root of the whole state and no results for a lane that is only being made ☑ payments of different senders side by side
   ☐ what is left of a lane (27 ms for 5,000) runs mostly on one core and holds a machine with many cores at about 180,000 a second ☐ staking and deployments side by side ☐ the waiting list has to be inside the TEE where the node is split (SGX, TrustZone, Keystone).
 - ☑ **R-139 A payment given to a validator that is not its sender's home was refused** instead of sent on (2026-12-25): the code for it stood in a branch that is never reached. With several real nodes most payments would have failed. Test: `a_validator_that_is_not_the_home_sends_a_payment_on`.
+- ◐ **R-140 `29` read again from beginning to end and compared with the code, AevorVM and the execution included** (2026-12-26). `29` §0.1 has the state of each part of the headline, §1.14 the VM.
+  ☑ Some 40 places in `29` that still described the vote, steps already built, or withdrawn figures ☑ descriptions of `aevor-dag`, `aevor-vm` and `aevor-execution`: invented "measured" speeds (R-103), refusing conflicts (R-46), parts nobody uses described as running ☑ whitepaper §3.4, §4.2 to §4.4, guides 6.5a, c6, 02.xx ☑ test that the signed record of calls shows whose a nested call was
+  ☐ `Entropy` can be chosen by the producer of the lane: mix in the checkpoint's random value (with R-43) ☐ `TeeEnter`, `TeeExit`, `TeeAttest` only set a flag: settle with `29` §6. No fault was found in how the VM runs, orders, isolates and records programs.
 - ◐ **R-137 Final waited for the pause of a quiet network.** ☑ While an open checkpoint covers lanes, the next one follows at once (`node/src/network/lanes.rs`). A payment is final about 2 seconds after it was sent; 20,000 are final and stored on every node in 2.4 seconds with one validator
   and 3.6 to 4.1 with four, all on one laptop. ☐ Measure between machines.
 - ☐ **R-135 The software TEE compared with hardware** (`29` §1.6, §3.6; asked for by the owner, 2026-12-25). Read in `software`, `evidence`, `lane`, `engine`, `signed`; not yet run on real nodes.
@@ -1603,6 +1606,7 @@ and `calls.rs`, partly under other names. The table is the decision of 2026-12-2
 | 79 | `29` did not mention the Dual-DAG, and I spoke of "slower with more lanes" as if it were the network. It was one node merging everything into its copy of the state | Keep apart what a validator does and what every node merges. Carry the named parts of the whitepaper over into `29`, or say why not | ☑ `29` §1.3a; measured with the same payments in one lane and in many |
 | 80 | Built the sending on of payments into a branch of the server that is never reached, and did not test it through the server | A capability is only there when a test goes in where a user does | ☑ R-139 |
 | 81 | Estimated 1 to 3 million payments a second for a machine with 192 cores, without looking at how much runs on one core | Find the part that does not grow before calculating with cores | ☑ Corrected in the ledger |
+| 82 | After deleting the vote, corrected `29` only where the work of the day touched it; some 40 places went on describing the old way, and crates and guides still said conflicts are refused, months after R-46 | When a rule changes, search every document and crate for the old one at once | ☑ R-140 |
 | `aevor-core/src/protocol/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/state/mod.rs` | 6 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |
 | `aevor-core/src/storage/mod.rs` | 7 | r1-r14, h1 | 29 §1.9; guides 02.xx | yes | keep |

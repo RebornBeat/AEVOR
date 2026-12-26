@@ -20,17 +20,16 @@ pub struct TransactionContext {
     /// actually needs: the caller's own. Safe as a single snapshot
     /// rather than a live query, because no transaction in this
     /// codebase's current design mutates another address's balance as a
-    /// side effect — every real mutation (`fund`/`debit`/`stake`/
-    /// `unstake`) is self-directed, and two transactions from the same
-    /// sender would conflict and one would be rejected before execution
-    /// (the Micro-DAG's own conflict-detection guarantee) rather than
-    /// both running against a balance that changed between them.
+    /// side effect. All programs of one sender in a lane see the balance from
+    /// before the lane's programs ran; one that comes from another home brings
+    /// along what its sender had there.
     pub sender_balance: aevor_core::primitives::Amount,
     /// A real, deterministic per-batch seed (§17.214/WU-26 `ea9`) — the
     /// same value for every transaction in the same batch/round, derived
-    /// from the batch's own transaction hashes plus block height, so
-    /// every validator re-executing the identical batch derives the
-    /// identical value. Deliberately NOT unique per transaction: a
+    /// from the batch's own transaction hashes plus the checkpoint's number,
+    /// so whoever runs the lane again gets the identical value. **The producer
+    /// of the lane can choose it** by adding a transaction of its own: it is
+    /// no basis for a lottery (`29` §1.14). Deliberately NOT unique per transaction: a
     /// contract needing per-call uniqueness mixes this with its own
     /// transaction-specific data (its own hash, a nonce) rather than
     /// this field alone — the same "shared beacon plus request-specific

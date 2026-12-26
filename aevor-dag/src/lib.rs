@@ -1,58 +1,28 @@
-//! # AEVOR DAG: The Uncorrupted Dual-DAG Frontier
+//! # AEVOR DAG: parallel execution, and the record of what ran
 //!
-//! `aevor-dag` implements AEVOR's revolutionary Dual-DAG state advancement architecture
-//! that enables genuine blockchain trilemma transcendence through parallel execution
-//! scaling with available computational resources.
+//! AEVOR has three graphs (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.3a). None of them
+//! needs a vote or a leader.
 //!
-//! ## Dual-DAG Architecture
+//! | Graph | What it connects | Where it runs |
+//! |---|---|---|
+//! | Micro-DAG | Transactions within a lane, by the objects they declare | [`dependency`], used by `aevor-execution::composed` |
+//! | Execution DAG | Calls between contracts | [`execution_dag`], filled by `aevor-vm::cross_contract` and signed with the result |
+//! | Macro-DAG | Lanes of all validators | `node/src/engine/lanes.rs`; [`macro_dag`] here is an earlier form that the node does not use |
 //!
-//! ### Micro-DAG: Transaction-Level Parallelism
-//!
-//! The Micro-DAG analyzes object-level dependencies between transactions to identify
-//! independent operations that can execute simultaneously. Transactions reading and writing
-//! disjoint object sets execute in true parallel — no coordination, no sequential blocking.
-//! Conflicting transactions are **rejected before execution begins** — no state is ever
-//! unwound after execution. Finalized state is immutable.
+//! ## Conflicts are ordered, never refused
 //!
 //! ```text
-//! Transaction A: reads [Obj1], writes [Obj2]   ─┐
-//! Transaction B: reads [Obj3], writes [Obj4]   ─┼─ Execute in parallel
-//! Transaction C: reads [Obj5], writes [Obj6]   ─┘
-//! Transaction D: reads [Obj2], writes [Obj7]     ─ Must wait for A (dependency)
-//! Transaction E: reads [Obj2], writes [Obj2]     ─ Rejected (conflicts with A)
+//! A: reads [1], writes [2]   ─┐
+//! B: reads [3], writes [4]   ─┼─ share nothing: at the same time
+//! C: reads [5], writes [6]   ─┘
+//! D: reads [2], writes [7]    ── after A
+//! E: writes [2]               ── after A and D
 //! ```
 //!
-//! ### Macro-DAG: Concurrent Block Production
+//! The order is fixed before anything runs, so no state is ever unwound, and nobody has to
+//! send a transaction again because somebody else used the same object.
 //!
-//! The Macro-DAG enables multiple validators to produce blocks simultaneously without
-//! leader election bottlenecks. All concurrent blocks contribute to network consensus,
-//! and throughput **increases** with validator participation rather than degrading.
-//!
-//! ## Uncorrupted Frontier
-//!
-//! The frontier tracks the mathematically verified leading edge of blockchain state.
-//! Advancement requires TEE attestation of execution correctness — corruption is
-//! mathematically impossible, not merely economically difficult. Corrupted branches
-//! are isolated and excluded from frontier advancement; finalized transactions are
-//! never reversed.
-//!
-//! ## Logical Ordering
-//!
-//! All ordering uses dependency-based logical sequencing with blockchain consensus time
-//! authority. No external clock synchronization, no timing-based coordination bottlenecks.
-//!
-//! ## Throughput Scaling
-//!
-//! The following are measured reference points on specific hardware configurations.
-//! Throughput scales unboundedly with available computational resources — these are
-//! floors, not ceilings.
-//!
-//! | Validators | Concurrent Producers | Measured TPS (Reference) |
-//! |-----------|---------------------|--------------------------|
-//! | 100       | 6–8                 | ~50,000                  |
-//! | 500       | 12–16               | ~125,000                 |
-//! | 1,000     | 18–24               | ~200,000                 |
-//! | 2,000+    | 30+                 | ~350,000+                |
+//! The other modules have no user in the running node (`CHECKLIST` R-78).
 
 #![warn(clippy::all)]
 #![warn(clippy::pedantic)]

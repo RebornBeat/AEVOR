@@ -2,7 +2,7 @@
 //!
 //! This is NOT an isolated unit test — it drives a real `NodeEngine` through the
 //! whole pipeline with real subsystems: wallet key generation, transaction
-//! signing, signature verification, DAG conflict rejection, VM bytecode
+//! signing, signature verification, order by the Micro-DAG, VM bytecode
 //! execution, durable log-structured persistence, authenticated Merkle state
 //! commitment + proofs, and a real finality proof over a validator committee.
 

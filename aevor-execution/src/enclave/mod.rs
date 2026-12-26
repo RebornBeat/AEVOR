@@ -1,6 +1,9 @@
 //! In-enclave execution and execution attestation — the foundation of Proof of
 //! Uncorruption.
 //!
+//! **Not on the path of a running node** (`CHECKLIST` R-95): the node makes the evidence for a
+//! whole lane in `node/src/engine`. Used by tests only.
+//!
 //! # Why this module exists
 //!
 //! AEVOR's central claim is that a result is correct because *hardware attested
@@ -9,8 +12,8 @@
 //! execution path actually runs inside a TEE and **emits an attestation that
 //! commits to the result it produced**.
 //!
-//! [`ComposedExecutor`] is the wired execution path (pre-execution conflict
-//! rejection → parallel execution → commit). This module wraps it in a
+//! [`ComposedExecutor`] is the wired execution path (order → parallel execution
+//! → commit). This module wraps it in a
 //! [`TeeRuntime`] so that every batch it executes yields an
 //! [`AttestationReport`] whose `user_data` is a digest **binding that specific
 //! outcome**. Consensus then verifies the attestation before the result may
@@ -123,7 +126,7 @@ pub fn outcome_digest(outcome: &ProgramOutcome) -> Hash256 {
 /// This is the seam between [`crate::composed::ComposedExecutor`] (the wired
 /// execution path) and `aevor-tee` (the hardware trust root). Wrapping rather
 /// than replacing the composed executor keeps a single execution path: the
-/// conflict-rejection and parallel-execution semantics are exactly those the
+/// ordering and parallel-execution semantics are exactly those the
 /// end-to-end suite already exercises, now carried out inside an enclave and
 /// witnessed by an attestation.
 pub struct EnclaveExecutor {

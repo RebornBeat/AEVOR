@@ -12,7 +12,7 @@ Confirmed repeatedly across this build: the plain `Interpreter::execute` path (s
 
 ## The gate — why this file exists at all
 
-The Micro-DAG's pre-execution conflict rejection is this project's central scaling claim: two transactions are checked for conflicts *before* either executes, using each transaction's *declared* `ReadWriteSet`. If the VM could touch an object outside that declaration, a conflict could exist that was never checked — the scaling claim becomes actively false for any transaction that hits this path.
+The Micro-DAG decides *before* anything runs which transactions run at the same time and which one after the other, from each one's *declared* `ReadWriteSet`. If the VM could touch an object outside that declaration, two that depend on each other could run at the same time, and nodes could get different results.
 
 Every access through `GatedObjectStore` is checked:
 - **Read**: refused unless the object id is in `declared.reads` *or* `declared.writes`.

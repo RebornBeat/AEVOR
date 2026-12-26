@@ -87,12 +87,11 @@ impl VmObject {
 /// exploited didn't exist either. **The moment object access is wired — this
 /// struct — the gap stops being dormant.**
 ///
-/// The Micro-DAG's pre-execution conflict rejection is this project's central
-/// scaling claim: two transactions are checked for conflicts *before* either
-/// executes, using each transaction's *declared* [`ReadWriteSet`]. If the VM
-/// could touch an object outside that declaration, a conflict could exist
-/// that was never checked — the scaling claim would be **actively false** for
-/// any transaction that hits this path.
+/// The Micro-DAG decides *before* anything runs which transactions run at the
+/// same time and which one after the other, from each one's *declared*
+/// [`ReadWriteSet`]. If the VM could touch an object outside that declaration,
+/// two that depend on each other could run at the same time, and nodes could
+/// get different results.
 ///
 /// `GatedObjectStore` is the enforcement point: every read is checked against
 /// `declared.reads ∪ declared.writes`; every write is checked against

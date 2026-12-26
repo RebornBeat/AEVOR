@@ -6,15 +6,13 @@
 //!
 //! ```text
 //! signed tx ──▶ signature verify (aevor-crypto agility)
-//!           ──▶ DAG conflict rejection + VM execution + durable persist
+//!           ──▶ order by the Micro-DAG + VM execution + durable persist
 //!               (aevor-execution ComposedExecutor over a LogBackend)
-//!           ──▶ authenticated state commitment (aevor-storage MerkleProver)
-//!           ──▶ finality proof over a validator committee (aevor-consensus)
+//!           ──▶ evidence for the lane (TEE), signed by the enclave (`lanes`)
+//!           ──▶ checkpoint: root of the whole state, confirmed afterwards
 //! ```
 //!
-//! Every stage is real: durable log-structured storage, real DAG conflict
-//! detection, the real bytecode interpreter, a real binary Merkle tree, and a
-//! real (populated) finality proof. No stubs on this path.
+//! The design is `docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.3a to §1.8 and §1.14.
 
 use aevor_consensus::engine::{AttestationCollection, ConsensusEngine};
 use aevor_consensus::slashing::{
@@ -92,9 +90,9 @@ pub struct BlockOutcome {
     pub height: u64,
     /// Hash committing to this block (height ‖ state root ‖ accepted tx hashes).
     pub block_hash: BlockHash,
-    /// Transactions accepted (valid signature, no conflict, executed OK).
+    /// Transactions accepted (valid signature, executed OK).
     pub accepted: usize,
-    /// Transactions rejected by execution (conflict or failed program).
+    /// Transactions whose program failed.
     pub rejected: usize,
     /// Transactions dropped before execution for a bad/absent signature.
     pub bad_signature: usize,
