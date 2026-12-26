@@ -420,6 +420,7 @@ fn simple_instruction(node: &IrNode) -> (Instruction, bool) {
         IrNode::ReturnWord(_) => Instruction::ReturnWord,
         IrNode::ArgCount => Instruction::ArgCount,
         IrNode::CurrentHeight => Instruction::CurrentHeight,
+        IrNode::CurrentTime => Instruction::CurrentTime,
         IrNode::Caller => Instruction::Caller,
         IrNode::ImmediateCaller => Instruction::ImmediateCaller,
         IrNode::BlockRound => Instruction::BlockRound,
@@ -683,6 +684,7 @@ mod tests {
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {
             height: aevor_core::primitives::BlockHeight(1),
+            time: 0,
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
             chain_id: aevor_core::primitives::ChainId(1),
         };
@@ -836,6 +838,7 @@ mod tests {
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {
             height: aevor_core::primitives::BlockHeight(1),
+            time: 0,
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
             chain_id: aevor_core::primitives::ChainId(1),
         };
@@ -901,6 +904,7 @@ mod tests {
         let heap = aevor_vm::memory::PrivateHeap::new(4096);
         let block_context = aevor_vm::context::BlockContext {
             height: aevor_core::primitives::BlockHeight(1),
+            time: 0,
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
             chain_id: aevor_core::primitives::ChainId(1),
         };
@@ -1199,6 +1203,7 @@ mod tests {
             };
             let block = aevor_vm::context::BlockContext {
                 height: aevor_core::primitives::BlockHeight(1),
+                time: 0,
                 timestamp: aevor_core::consensus::ConsensusTimestamp { round: 0, sequence: 0, block_height: 1 },
                 chain_id: aevor_core::primitives::ChainId(1),
             };

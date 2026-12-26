@@ -607,12 +607,16 @@ chain_state! {
     /// Whether genesis has been applied.
     started: bool = false,
     height: u64 = 0,
+    /// The chain's own time in milliseconds since it began (`29` §1.8); covered by the state root.
+    time: u64 = 0,
+    /// The same in the checkpoint before.
+    time_before: u64 = 0,
     /// The base fee in nano per gas, once it has moved from the configured one.
     base_fee: Option<u64> = None,
     /// What this node has earned.
     validator_reward: Amount = Amount::ZERO,
     min_validator_stake: Amount = Amount::ZERO,
-    unbonding_period_blocks: u64 = 0,
+    unbonding_seconds: u64 = 0,
     permitted_platforms: HashSet<aevor_core::tee::TeePlatform> = HashSet::new(),
     validator_registry: HashSet<Address> = HashSet::new(),
     /// The validators; covered by the state root.
@@ -627,7 +631,7 @@ chain_state! {
     replaced_at: u64 = 0,
     /// Somebody was punished, or an epoch began, while another change was still under way.
     choose_again: (bool, bool) = (false, false),
-    /// The first height of the last list that the rules named and that was taken.
+    /// When the last list that the rules named and that was taken began.
     listed_from: u64 = 0,
     /// Stands for the state and the rules the network began with.
     genesis: aevor_core::primitives::Hash256 = aevor_core::primitives::Hash256::ZERO,
@@ -644,17 +648,18 @@ chain_state! {
     /// Who wants to be a validator.
     offers: BTreeMap<Address, super::signed::Offer> = BTreeMap::new(),
     max_validators: usize = usize::MAX,
-    /// Heights in an epoch. Validators change with the epoch.
-    blocks_per_epoch: u64 = 86_400,
+    /// Seconds in an epoch. Validators change with the epoch.
+    epoch_seconds: u64 = 86_400,
     /// Validators a TEE platform needs to take part.
     min_per_platform: usize = 2,
     /// The least that can be delegated to one validator, and to how many.
     min_delegation: Amount = Amount::ZERO,
     max_delegations: usize = 16,
-    /// Punished validators and the height until which they have no vote.
+    /// Punished validators and the second until which they have no vote.
     barred: BTreeMap<Address, u64> = BTreeMap::new(),
-    /// For how many heights in a row nothing was heard of a validator.
-    missed: BTreeMap<[u8; 32], u64> = BTreeMap::new(),
+    /// For how many checkpoints in a row nothing was heard of a validator, and the time of the
+    /// last before them.
+    missed: BTreeMap<[u8; 32], (u64, u64)> = BTreeMap::new(),
     /// Validators that vanished, by key.
     vanished: BTreeMap<[u8; 32], super::presence::Vanished> = BTreeMap::new(),
     /// All blocks before the newest; covered by the state root.
@@ -694,7 +699,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-12";
+const LAYOUT: &[u8] = b"accounts-13";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -755,6 +760,8 @@ impl NodeEngine {
     fn settings_into(chain: &ChainState, state: &mut aevor_storage::merkle::StateTree) {
         let fee = chain.base_fee.map(u64::to_le_bytes);
         let _ = state.set(StateArea::Accounts, &setting_state_key("base-fee"), fee.as_ref().map(|b| &b[..]));
+        let time = (chain.time > 0).then(|| [chain.time.to_le_bytes(), chain.time_before.to_le_bytes()].concat());
+        let _ = state.set(StateArea::Accounts, &setting_state_key("time"), time.as_ref().map(|b| &b[..]));
         let seats = (!chain.seats.now.is_empty()).then(|| chain.seats.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::SEATS), seats.as_deref());
         let blocks = (chain.blocks.count > 0).then(|| chain.blocks.to_state());
@@ -785,7 +792,7 @@ impl NodeEngine {
         accounts.dedup();
         let mut all = vec![
             ("block".to_string(), format!("{:?}", self.block(c.height))),
-            ("height, fee, epoch".into(), format!("{:?}", (c.height, c.base_fee, c.blocks_per_epoch, c.certified_run, c.next_since, c.replaced_at, c.choose_again))),
+            ("height, time, fee, epoch".into(), format!("{:?}", (c.height, c.time, c.base_fee, c.epoch_seconds, c.certified_run, c.next_since, c.replaced_at, c.choose_again))),
             ("seats".into(), format!("{:?} before {:?}", c.seats, c.seats_before)),
             ("tips, keys".into(), format!("{:?} {:?} {:?}", c.lane_tips, c.lane_keys, c.environments)),
             ("presence".into(), format!("{:?} {:?} {:?}", c.missed, c.vanished, c.barred)),
@@ -1213,7 +1220,7 @@ mod tests {
         node.set_event_bus(events);
         let work = |engine: &mut NodeEngine| {
             engine.stake(account(2), nano(400))?;
-            engine.chain.height += 1;
+            engine.go_on_to_the_next_height();
             engine.publish_block_finalized();
             // A unit within it that succeeds goes with the rest.
             engine.as_one(|engine| engine.stake(account(2), nano(100)))

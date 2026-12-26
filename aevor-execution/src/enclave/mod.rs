@@ -486,6 +486,7 @@ mod tests {
     fn block_context() -> BlockContext {
         BlockContext {
             height: aevor_core::primitives::BlockHeight(1),
+            time: 0,
             timestamp: aevor_core::consensus::ConsensusTimestamp { round: 1, sequence: 0, block_height: 1 },
             chain_id: aevor_core::primitives::ChainId::MAINNET,
         }

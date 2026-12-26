@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use aevor_client::rules::Action;
 use aevor_client::service::{answer_data, ServiceAnswer};
-use aevor_client::trust::{enough, round_id, round_lanes_hash, vote_bytes, SignedRoot};
+use aevor_client::trust::{chain_time, enough, round_id, round_lanes_hash, time_in, time_mark, vote_bytes, SignedRoot};
 use aevor_core::primitives::Hash256;
 use aevor_core::transaction::SignedTransaction;
 use aevor_crypto::hash::Blake3Hasher;
@@ -107,6 +107,10 @@ pub struct Timing {
     pub idle_interval: Duration,
     /// How long to wait for confirmations or for whoever is due, before going on without.
     pub step: Duration,
+    /// Let every checkpoint take a second of the chain's time, instead of measuring it. So a test
+    /// of days does not take days.
+    #[cfg(test)]
+    pub counts: bool,
 }
 
 impl Timing {
@@ -117,16 +121,20 @@ impl Timing {
             min_interval,
             idle_interval: Duration::from_secs(5).max(min_interval),
             step: Duration::from_secs(2),
+            #[cfg(test)]
+            counts: false,
         }
     }
 
     /// Short waits, for tests.
+    #[cfg(test)]
     #[must_use]
     pub fn fast() -> Self {
         Self {
             min_interval: Duration::ZERO,
             idle_interval: Duration::ZERO,
             step: Duration::from_millis(100),
+            counts: true,
         }
     }
 }
@@ -209,6 +217,15 @@ struct Confirmation {
     /// The open checkpoints it builds on, and a signature over all of this.
     above: Vec<(u64, Hash)>,
     above_signature: Vec<u8>,
+    clock: Reading,
+}
+
+/// What the clock in a validator's enclave showed when it confirmed a checkpoint (`29` §1.8).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Reading {
+    time: u64,
+    enclave: Hash,
+    signature: Vec<u8>,
 }
 
 impl Confirmation {
@@ -219,6 +236,7 @@ impl Confirmation {
     fn is_genuine(&self) -> bool {
         signed_by(&self.voter, &vote_bytes(self.height, u32::from(self.names_enough), 1, Some(self.id)), &self.signature)
             && signed_by(&self.voter, &self.above_bytes(), &self.above_signature)
+            && Enclave::time_is_signed(&self.clock.enclave, self.height, &self.id, self.clock.time, &self.clock.signature)
     }
 }
 
@@ -301,6 +319,9 @@ pub struct LaneDriver<T: MessageTransport> {
 
     /// The height for which the next fields were read from the state.
     prepared_for: Option<(u64, Hash)>,
+    /// The chain's time in the present state, and the enclaves whose clocks count there.
+    chain_time: u64,
+    clocks: BTreeMap<Hash, Hash>,
     base: Base,
     validators: Vec<Hash>,
     weights: Weights,
@@ -416,6 +437,8 @@ impl<T: MessageTransport> LaneDriver<T> {
             dir,
             journal,
             prepared_for: None,
+            chain_time: 0,
+            clocks: BTreeMap::new(),
             base: Base::default(),
             validators: Vec::new(),
             weights: BTreeMap::new(),
@@ -487,9 +510,23 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.prepared_for.map_or(0, |(height, _)| height)
     }
 
+    /// The chain's time in a checkpoint that carries these confirmations of the one before. Only
+    /// clocks in enclaves that the network knows count.
+    fn time_after(&self, before: &[Confirmation]) -> u64 {
+        let Some(parent) = self.parent() else { return self.chain_time };
+        let of_it = |c: &&Confirmation| (c.height, c.id) == (parent.checkpoint.height, parent.id);
+        let known = |c: &&Confirmation| self.clocks.get(&c.voter) == Some(&c.clock.enclave) && c.is_genuine();
+        let readings = before.iter().filter(of_it).filter(known).map(|c| (c.voter, c.clock.time)).collect();
+        chain_time(self.chain_time, &parent.lists, &readings)
+    }
+
     /// Whether a checkpoint that builds on the present state is right in what it says about
-    /// the one before.
+    /// the one before, and about the time.
     fn right_about_the_one_before(&mut self, checkpoint: &Checkpoint) -> bool {
+        let time = checkpoint.names_enough().then(|| self.time_after(&checkpoint.before));
+        if time_in(&checkpoint.round) != time {
+            return false;
+        }
         if !checkpoint.names_enough() {
             return true;
         }
@@ -517,6 +554,15 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.lists = e.lists().iter().map(weights).collect();
         self.weights = self.lists[0].clone();
         self.validators = self.weights.keys().copied().collect();
+        self.chain_time = e.time();
+        self.enclave.learn_time(self.chain_time);
+        #[cfg(test)]
+        if self.timing.counts {
+            // What is confirmed now is named by the checkpoint after it.
+            self.enclave.stand_still_at((now.0 + 2) * 1_000);
+        }
+        let everybody = self.lists.iter().flat_map(BTreeMap::keys);
+        self.clocks = everybody.filter_map(|v| Some((*v, e.accepted_lane_key(v)?))).collect();
         self.expected = self.validators.iter().filter(|key| !e.was_missing(key)).copied().collect();
         self.base = Base { state_root: e.checkpoint_root().0, block: now.1 };
         e.set_follower(!self.weights.contains_key(&self.keys.public_key_bytes()));
@@ -1036,8 +1082,9 @@ impl<T: MessageTransport> LaneDriver<T> {
         let with: BTreeSet<Hash> = round.iter().map(|(v, _)| *v).collect();
         let there = self.heard.iter().chain([&me]).filter(|v| self.weights.contains_key(*v) && !with.contains(*v));
         round.extend(there.collect::<BTreeSet<_>>().into_iter().map(|v| (*v, WITHOUT_LANE)));
-        if before.is_some() {
+        if let Some(before) = &before {
             round.push(([0; 32], NAMES_ENOUGH));
+            round.push(time_mark(self.time_after(before)));
         }
         round.sort_unstable();
         round.dedup();
@@ -1114,7 +1161,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             }
         }
         let Some((id, names_enough)) = choice else { return Ok(()) };
+        let (time, signature) = self.enclave.sign_time(height, &id);
+        let clock = Reading { time, enclave: self.enclave.lane_key(), signature };
         let mut confirmation = Confirmation {
+            clock,
             height,
             id,
             names_enough,

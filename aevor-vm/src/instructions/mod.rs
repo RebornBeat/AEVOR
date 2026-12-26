@@ -164,6 +164,11 @@ pub enum Instruction {
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
     /// combining this with the existing `Jz`/comparison instructions.
     CurrentHeight,
+    /// Push the chain's own time in seconds since it began, for everything that lasts: deadlines,
+    /// vesting, waiting periods. It is the time of the checkpoint the lane builds on, which may be
+    /// up to an epoch old. So it never shows too much time, but it may show too little: that
+    /// something is **over** can be relied on, that it is **not over yet** cannot.
+    CurrentTime,
     // ── Environment accessors (§17.214, WU-26) ────────────────────
     // Added directly against a real gap: a contract had no way to know
     // who invoked it, what value it was invoked with, or any block/chain
@@ -357,7 +362,7 @@ impl Instruction {
             // The first look or change of an object costs more; the gate adds it.
             Self::ObjReadAt | Self::ObjInfo | Self::LookAt | Self::LookInfo => 100,
             Self::ObjWriteAt                   => 200,
-            Self::CurrentHeight                =>  50,
+            Self::CurrentHeight | Self::CurrentTime =>  50,
             // Environment reads are cheap (comparable to CurrentHeight) --
             // Caller and TxValue read a wider value (4 words / 2 words)
             // so cost a little more; Revert unwinds rather than computing

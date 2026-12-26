@@ -162,6 +162,8 @@ pub enum IrNode {
     /// Push the current block height (real time-based contract logic —
     /// deadlines, vesting, time-locks).
     CurrentHeight,
+    /// The chain's own time in seconds; see `aevor-vm`'s `CurrentTime`.
+    CurrentTime,
     /// Push the calling address as four stack words (§17.214/WU-26 `ea1`
     /// — `aevor-vm`'s `Caller`), the same wide/multi-word encoding
     /// [`IrObjectId`] already uses for a 256-bit value. Documented
@@ -308,6 +310,7 @@ impl IrNode {
             | Self::Return(None)
             | Self::ArgCount
             | Self::CurrentHeight
+            | Self::CurrentTime
             | Self::Caller
             | Self::ImmediateCaller
             | Self::BlockRound

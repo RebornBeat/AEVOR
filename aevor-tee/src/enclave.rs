@@ -31,6 +31,23 @@ pub struct Enclave {
     approved: BTreeMap<(Hash, u64), Hash>,
     /// The newest checkpoint proven.
     checkpoint: Option<(u64, Hash)>,
+    clock: Clock,
+}
+
+/// A timer that runs on by itself. It is told the chain's time and from then on measures what
+/// passes; no outside clock sets it. Milliseconds since the chain began.
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    time: u64,
+    /// When that was; `None` in tests that let it stand.
+    at: Option<std::time::Instant>,
+}
+
+impl Clock {
+    fn read(&self) -> u64 {
+        let passed = self.at.map_or(0, |at| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX));
+        self.time.saturating_add(passed)
+    }
 }
 
 impl std::fmt::Debug for Enclave {
@@ -65,6 +82,10 @@ fn checkpoint_message(number: u64, checkpoint: &Hash) -> Vec<u8> {
     message(b"aevor-enclave-checkpoint", &[&number.to_le_bytes(), checkpoint])
 }
 
+fn time_message(number: u64, checkpoint: &Hash, time: u64) -> Vec<u8> {
+    message(b"aevor-enclave-time", &[&number.to_le_bytes(), checkpoint, &time.to_le_bytes()])
+}
+
 fn verify(key: &Hash, message: &[u8], signature: &[u8]) -> bool {
     signature.try_into().is_ok_and(|signature| Ed25519KeyPair::verify_raw(key, message, signature))
 }
@@ -78,7 +99,7 @@ impl Enclave {
         let mut seed = [0; 32];
         getrandom::getrandom(&mut seed).map_err(|e| refused(&format!("no randomness: {e}")))?;
         let key = Ed25519KeyPair::from_seed(seed);
-        Ok(Self { key, lane: None, approved: BTreeMap::new(), checkpoint: None })
+        Ok(Self { key, lane: None, approved: BTreeMap::new(), checkpoint: None, clock: Clock { time: 0, at: Some(std::time::Instant::now()) } })
     }
 
     /// As if it were broken: it no longer knows what it signed. Exists in tests only, so that
@@ -87,6 +108,27 @@ impl Enclave {
     pub fn forget_for_test(&mut self) {
         (self.lane, self.checkpoint) = (None, None);
         self.approved.clear();
+    }
+
+    /// Let the clock stand at `time`, for tests that count checkpoints instead of waiting.
+    #[cfg(any(test, feature = "broken-enclave"))]
+    pub fn stand_still_at(&mut self, time: u64) {
+        self.clock = Clock { time, at: None };
+    }
+
+    /// The chain has reached `time`. A clock that is behind, as after a start, goes on from
+    /// there; one that is ahead is not turned back.
+    pub fn learn_time(&mut self, time: u64) {
+        if self.clock.at.is_some() && self.clock.read() < time {
+            self.clock = Clock { time, at: Some(std::time::Instant::now()) };
+        }
+    }
+
+    /// Say with the confirmation of a checkpoint what this enclave's clock shows.
+    #[must_use]
+    pub fn sign_time(&self, number: u64, checkpoint: &Hash) -> (u64, Vec<u8>) {
+        let time = self.clock.read();
+        (time, self.sign(&time_message(number, checkpoint, time)))
     }
 
     /// The public part of the lane key.
@@ -158,6 +200,12 @@ impl Enclave {
     pub fn checkpoint_is_signed(key: &Hash, number: u64, checkpoint: &Hash, signature: &[u8]) -> bool {
         verify(key, &checkpoint_message(number, checkpoint), signature)
     }
+
+    /// Whether the enclave with this key said that its clock showed this.
+    #[must_use]
+    pub fn time_is_signed(key: &Hash, number: u64, checkpoint: &Hash, time: u64, signature: &[u8]) -> bool {
+        verify(key, &time_message(number, checkpoint, time), signature)
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +228,21 @@ mod tests {
         assert!(!Enclave::checkpoint_is_signed(&key, 1, &[1; 32], &first));
         // A second copy of the program has another key.
         assert_ne!(Enclave::start().unwrap().lane_key(), key);
+    }
+
+    #[test]
+    fn its_clock_runs_by_itself_and_never_back() {
+        let mut enclave = Enclave::start().unwrap();
+        enclave.learn_time(5_000_000);
+        let (first, signature) = enclave.sign_time(3, &[1; 32]);
+        assert!((5_000_000..5_010_000).contains(&first));
+        assert!(Enclave::time_is_signed(&enclave.lane_key(), 3, &[1; 32], first, &signature));
+        assert!(!Enclave::time_is_signed(&enclave.lane_key(), 3, &[1; 32], first + 1, &signature));
+        assert!(!Enclave::time_is_signed(&enclave.lane_key(), 4, &[1; 32], first, &signature));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        enclave.learn_time(1_000);
+        let (second, _) = enclave.sign_time(4, &[2; 32]);
+        assert!(second >= first + 30, "it measures by itself and is not turned back");
     }
 
     #[test]

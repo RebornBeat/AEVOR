@@ -149,9 +149,11 @@ pub struct NodeStatusReply {
     pub signed_height: Option<u64>,
     /// The present epoch, counted from 0.
     pub epoch: u64,
-    /// Heights of the present epoch that are done, of [`Self::epoch_length`].
-    pub epoch_height: u64,
+    /// Seconds of the present epoch that have passed, of [`Self::epoch_length`].
+    pub epoch_passed: u64,
     pub epoch_length: u64,
+    /// The chain's own time, in seconds since it began.
+    pub time: u64,
     /// Whether other validators vote from the next height on.
     pub validators_change: bool,
     /// Validators with a vote.
@@ -171,6 +173,8 @@ pub struct BlockSummary {
     pub previous: aevor_core::primitives::Hash256,
     /// The root of the state after it.
     pub state_root: aevor_core::primitives::Hash256,
+    /// The chain's own time in milliseconds since it began.
+    pub time: u64,
     /// Its transactions, by lane.
     pub transactions: Vec<BlockTransaction>,
 }
@@ -184,6 +188,7 @@ impl BlockSummary {
         hasher.update(&self.height.to_le_bytes());
         hasher.update(&self.previous.0);
         hasher.update(&self.state_root.0);
+        hasher.update(&self.time.to_le_bytes());
         hasher.update(&(self.transactions.len() as u64).to_le_bytes());
         // In large pieces: that is several times as fast as 97 bytes at a time.
         let mut piece = Vec::with_capacity(97 * 1_024.min(self.transactions.len()));

@@ -38,7 +38,7 @@ amount_nano = 100000000000
 
 ## Validators going offline
 
-Nobody waits for those who are gone. The others go on after a short pause. After 10 heights without a sign of it, one
+Nobody waits for those who are gone. The others go on after a short pause. After 10 seconds without a sign of it (and at least three checkpoints), one
 to two minutes, a validator is taken off the list, and what it did is spread over the others. It comes back by itself: once it
 runs again and has caught up, it asks for its seat.
 
@@ -119,7 +119,7 @@ permissioned = true                                  # only validators and those
 permitted_participants = ["<address>", "<address>"]
 fees_enabled = false                                 # transactions cost nothing
 # fee_policy = "flat:2"                              # with fees: a fixed price, in nano per gas
-commit_for_heights = 5000000                         # members may commit to these rules for up to so many heights
+commit_for_seconds = 5000000                         # members may commit to these rules for up to so many seconds
 
 [tee]
 permitted_platforms = ["amd-sev"]                    # TEE hardware only; the software TEE is for testnet
@@ -134,12 +134,12 @@ Everything on a subnet can be read by its nodes; private objects come later.
 
 Fees, members and validators of a subnet, and the accepted TEE code of any network, change **on the chain**. Nobody edits
 files or restarts, and a node that joins years later learns every change from the chain. The past never changes: each
-height goes by the rules of its time.
+moment goes by the rules of its time. Times are seconds of the chain's own time (`time` in `aevor status node`), not heights.
 
 A validator writes the change and proposes it:
 
 ```toml
-from_height = 90000              # the first height it applies to: at least a day ahead (7 days on public networks)
+from_time = 90000              # the second of the chain's time from which it applies: at least 86400 ahead (7 days on public networks)
 earlier_commitments = "keep"     # or "end": members who had committed must commit again
 
 [subnet]                         # the whole section as it shall be from then on
@@ -149,7 +149,7 @@ permissioned = true
 permitted_participants = ["<address>"]
 fees_enabled = true
 fee_policy = "flat:2"
-commit_for_heights = 5000000     # without this line nobody can commit to the new rules
+commit_for_seconds = 5000000     # without this line nobody can commit to the new rules
 
 [[validators]]                   # optional: all validators from then on
 key = "ed25519:<public key>"
@@ -169,8 +169,8 @@ Whether a proposal was refused is in `aevor status transaction <hash>`; the log 
 
 | Who | What a change means |
 |---|---|
-| A member who committed (`aevor network commit --until <height>`) | With `keep`: keeps the old fees and the membership until that height, and never pays more than the others. With `end`: goes by the new rules at once and may commit to them |
-| Any other member | The new rules, from that height on |
+| A member who committed (`aevor network commit --until <second>`) | With `keep`: keeps the old fees and the membership until then, and never pays more than the others. With `end`: goes by the new rules at once and may commit to them |
+| Any other member | The new rules, from then on |
 | Somebody whose transaction was signed while nothing cost anything | It is dropped, and its status says why. Nobody pays without having agreed |
 | Somebody who was a member or validator, or used the subnet while it was open to all | Can still send their money and hand over their objects, nothing else |
 | Contracts and objects | Stay as they are |
@@ -184,7 +184,7 @@ validators left without accepted TEE code or without enough others on their plat
    the table above.
 2. Propose a change with `[tee]` that lists the old and the new one
    (`accepted_code = ["simulation:<old>", "simulation:<new>"]`). List everything that shall count from then on.
-3. After its height, upgrade one node at a time.
+3. After its time, upgrade one node at a time.
 4. Leave the old one out with a second change.
 
 **This works between releases with the same rules version** (`rules_version` in `aevor status node`). Releases with

@@ -38,8 +38,11 @@ pub struct LaneHead {
     pub number: u64,
     /// The digest of the lane before; zero for the first.
     pub previous: Hash,
-    /// The height of the checkpoint it builds on. This is its time.
+    /// The height of the checkpoint it builds on.
     pub base: u64,
+    /// The chain's time in that checkpoint, in milliseconds. This is the time of the lane. It may
+    /// be up to an epoch old, so it does not prove when the lane was made.
+    pub time: u64,
     /// The newest lanes of others that it knows: validator, number, digest.
     pub names: Vec<(Hash, u64, Hash)>,
     /// The key of the enclave that made it.
@@ -197,8 +200,8 @@ pub struct Requests {
 struct Sent {
     credits: Vec<(Address, u128)>,
     calls: CallChanges,
-    /// The height the lane builds on: when its calls set out.
-    base: u64,
+    /// The time of the lane: when its calls set out.
+    time: u64,
 }
 
 /// The lanes applied since the newest checkpoint.
@@ -357,7 +360,7 @@ impl NodeEngine {
             returned: sent.calls.returned.iter().filter(|(id, _)| here(self, &place(&id.0 .0))).copied().collect(),
             ..CallChanges::default()
         };
-        self.apply_calls_at(&changes, sent.base);
+        self.apply_calls_at(&changes, sent.time);
     }
 
     /// Make this validator's next lane out of `txs`, and have the enclave sign it. It is not
@@ -410,7 +413,7 @@ impl NodeEngine {
             .filter(|(other, (newest, _))| **other != me && *newest > named(other))
             .map(|(other, (newest, digest))| (*other, *newest, *digest))
             .collect();
-        let head = LaneHead { number: number + 1, previous, base: self.chain.height, names, lane_key: enclave.lane_key() };
+        let head = LaneHead { number: number + 1, previous, base: self.chain.height, time: self.chain.time, names, lane_key: enclave.lane_key() };
         let position = head.hash(&self.chain.genesis);
         let kept = txs.clone();
         let home = self.attestation_address();
@@ -565,8 +568,11 @@ impl NodeEngine {
         }
         // Its own time. One that was made while the network was split may be some checkpoints
         // old; what it did still holds as long as nothing it touched has moved.
-        if head.base > self.chain.height || head.base.saturating_add(self.chain.blocks_per_epoch) < self.chain.height {
+        if head.base > self.chain.height || head.time.saturating_add(self.chain.epoch_seconds.saturating_mul(1_000)) < self.chain.time {
             return Err(LaneTrouble::Old);
+        }
+        if head.time > self.chain.time || head.base == self.chain.height && head.time != self.chain.time {
+            return Err(wrong(lane, "names another time than its checkpoint has").into());
         }
         for (other, n, _) in &head.names {
             let known = self.lane_tip(other).0;
@@ -591,7 +597,7 @@ impl NodeEngine {
             *named = (*named).max(*n);
         }
         let block = &lane.lane;
-        self.check_homes_at(block, head.base, true)?;
+        self.check_homes_at(block, head.time, true)?;
         if !self.nonces_are_genuinely_valid(&block.delta.nonces) {
             return Err(wrong(lane, "uses a nonce again"));
         }
@@ -615,12 +621,12 @@ impl NodeEngine {
         self.apply_owned_delta(&d.objects, &d.balances, &d.stakes, &d.delegations, &d.nonces, &d.contract_code)?;
         self.apply_unbondings(&d.unbondings, &d.unbonding_cuts);
         let own = CallChanges { taken: d.calls.taken.clone(), lent: d.calls.lent.clone(), ..CallChanges::default() };
-        self.apply_calls_at(&own, head.base);
+        self.apply_calls_at(&own, head.time);
         // What stays at home counts at once; the rest is on its way.
         let sent = Sent {
             credits: d.credits.clone(),
             calls: CallChanges { passed: d.calls.passed.clone(), returned: d.calls.returned.clone(), ..CallChanges::default() },
-            base: head.base,
+            time: head.time,
         };
         self.receive_for(&sent, |engine, account| engine.homes.of(account).is_none_or(|h| *h == home));
         self.lane_state.taken_in.insert((producer, head.number, home));
@@ -705,7 +711,7 @@ impl NodeEngine {
                 self.punish_reported(*reporter, proof);
             }
         }
-        self.chain.height += 1;
+        self.go_on_to_the_next_height();
         self.persist_height();
         self.process_matured_unbonding();
         self.publish_block_finalized();
@@ -1025,6 +1031,7 @@ mod tests {
 
     fn take(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[NewKey]) {
         let mut round: RoundLanes = covered.iter().map(|lane| (lane.producer(), lane.digest())).collect();
+        round.push(aevor_client::trust::time_mark(node.time() + 1_000));
         round.sort_unstable();
         let root = SignedRoot {
             height: node.height(),
@@ -1255,7 +1262,7 @@ mod tests {
         let tx = net.call_whole(from, &[here], &[look]);
         let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap().lane;
         let seen = |id: ObjectId| good.delta.seen.iter().position(|(seen, _)| *seen == id).expect("it was seen");
-        let base = net.nodes[1].height();
+        let base = net.nodes[1].time();
         let check = |lane: &LaneBlock| net.nodes[1].check_homes_at(lane, base, true).map_err(|e| e.to_string());
         check(&good).unwrap();
         let (code, elsewhere) = (seen(contract_code_object_id(&here)), seen(look));
@@ -1494,7 +1501,7 @@ mod tests {
         let idle = net.nodes[home].make_lane(&mut Enclave::start().unwrap(), 0, Vec::new());
         assert!(idle.is_err(), "another enclave than the one the network knows");
         let idle = net.nodes[home].make_lane(&mut net.enclaves[home], 0, Vec::new()).unwrap().lane;
-        let base = net.nodes[3].height();
+        let base = net.nodes[3].time();
         let check = |lane: &LaneBlock| net.nodes[3].check_homes_at(lane, base, true).map_err(|e| e.to_string());
         assert_eq!(good.delta.calls.taken.len(), 1);
         assert!(check(&good).is_ok() && check(&idle).is_ok());

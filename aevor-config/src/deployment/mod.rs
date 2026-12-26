@@ -107,7 +107,7 @@ pub struct SubnetDeploymentConfig {
     /// For how many heights an account may commit to these rules, and so keep its fees and
     /// membership when they change. 0: not at all.
     #[serde(default)]
-    pub commit_for_heights: u64,
+    pub commit_for_seconds: u64,
     /// Privacy level enforced on this subnet.
     #[serde(default)]
     pub enforced_privacy_level: Option<String>,

@@ -22,10 +22,9 @@ use aevor_vm::cross_contract::whole_partition_id;
 use super::{LaneBlock, NodeEngine};
 use crate::{NodeError, NodeResult};
 
-/// Heights an object may be lent to one call. After that those who wait for it fail and are
-/// paid back. A long queue that moves on fails nobody. In `29` it is two checkpoints; they
-/// come with step 6.
-const LONGEST_LOAN: u64 = 20;
+/// How long an object may be lent to one call, in milliseconds of the chain's time. After that
+/// those who wait for it fail and are paid back. A long queue that moves on fails nobody.
+const LONGEST_LOAN: u64 = 20_000;
 
 /// What a lane does with calls that are on their way.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -136,7 +135,7 @@ impl Work<'_> {
                 if lent_since.is_some() || self.somebody_is_first(&there, at) {
                     self.waited_for.extend(there.iter().copied());
                     if stands == Some(*at) {
-                        if lent_since.is_some_and(|since| self.engine.chain.height > since.saturating_add(LONGEST_LOAN)) {
+                        if lent_since.is_some_and(|since| self.engine.chain.time > since.saturating_add(LONGEST_LOAN)) {
                             self.leave(&call, *at);
                             self.give_back(&objects, hash);
                             self.routed.given_up.push(call);
@@ -151,7 +150,7 @@ impl Work<'_> {
                     Some(from) => self.leave(&call, from),
                     None => self.routed.set_aside.push((call.tx.sender(), call.set_aside.0)),
                 }
-                let since = self.engine.chain.height;
+                let since = self.engine.chain.time;
                 self.lent.extend(lending.iter().map(|id| (*id, (hash, since))));
                 self.routed.changes.lent.extend(lending.into_iter().map(|id| (id, hash)));
                 self.routed.changes.passed.push((*at, WaitingCall { since, ..call }));
@@ -239,7 +238,7 @@ impl NodeEngine {
             let gas = tx.transaction.gas_limit.0.saturating_sub(tx.basic_gas());
             let set_aside = Amount::from_nano(u128::from(gas).saturating_mul(u128::from(price)));
             let balance = self.balance_of(tx.sender());
-            work.advance(WaitingCall { tx, price, set_aside, balance, since: self.chain.height }, None);
+            work.advance(WaitingCall { tx, price, set_aside, balance, since: self.chain.time }, None);
         }
         work.routed
     }
@@ -288,10 +287,10 @@ impl NodeEngine {
 
     /// Bring queues and loans up to date with what a lane did.
     pub(super) fn apply_calls(&mut self, changes: &CallChanges) {
-        self.apply_calls_at(changes, self.chain.height);
+        self.apply_calls_at(changes, self.chain.time);
     }
 
-    /// As [`Self::apply_calls`], for a lane that builds on the checkpoint at height `since`.
+    /// As [`Self::apply_calls`], for a lane of the time `since`.
     pub(super) fn apply_calls_at(&mut self, changes: &CallChanges, since: u64) {
         // Each queue is written once, however many calls come and go.
         let mut queues: BTreeMap<[u8; 32], (HashSet<Hash256>, Vec<WaitingCall>)> = BTreeMap::new();
@@ -349,7 +348,7 @@ impl NodeEngine {
     /// Refuse a lane that takes calls which are not its own, sends on what nobody gave it, or
     /// changes objects that are neither at home with it nor lent to a call it runs. Every node
     /// checks this without running anything.
-    pub(super) fn check_calls(&self, lane: &LaneBlock, producer: Address, base: u64) -> NodeResult<()> {
+    pub(super) fn check_calls(&self, lane: &LaneBlock, producer: Address, time: u64) -> NodeResult<()> {
         let calls = &lane.delta.calls;
         let at_home = |account: &Address| self.homes.of(account).is_none_or(|home| *home == producer);
         let lent = self.all_lent();
@@ -369,7 +368,7 @@ impl NodeEngine {
                 Some(before) => WaitingCall { since: before.since, ..call.clone() } == **before,
                 None => at_home(&call.tx.sender()),
             };
-            if !sound || call.since != base || !passed.insert(hash) {
+            if !sound || call.since != time || !passed.insert(hash) {
                 return Err(refused(lane, "sends on a call that is not its to send"));
             }
         }

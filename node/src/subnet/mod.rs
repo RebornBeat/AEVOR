@@ -332,7 +332,7 @@ mod tests {
             permitted_participants: vec![format!("0x{}", "11".repeat(32))],
             fees_enabled: false,
             fee_policy: None,
-            commit_for_heights: 0,
+            commit_for_seconds: 0,
             enforced_privacy_level: Some("private".into()),
         };
         let policy = SubnetPolicy::from_deployment_config(&cfg).unwrap();
@@ -352,7 +352,7 @@ mod tests {
             permitted_participants: vec![],
             fees_enabled: true,
             fee_policy: None,
-            commit_for_heights: 0,
+            commit_for_seconds: 0,
             enforced_privacy_level: None,
         };
         let policy = SubnetPolicy::from_deployment_config(&cfg).unwrap();
@@ -369,7 +369,7 @@ mod tests {
             permitted_participants: vec![],
             fees_enabled: true,
             fee_policy: None,
-            commit_for_heights: 0,
+            commit_for_seconds: 0,
             enforced_privacy_level: Some("ultra".into()),
         };
         assert!(SubnetPolicy::from_deployment_config(&cfg).is_err());

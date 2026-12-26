@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use super::NodeEngine;
 
-/// Heights in a row without a sign of a validator, after which it leaves the list.
+/// Seconds without a sign of a validator, after which it leaves the list,
 pub const MISSED_UNTIL_OUT: u64 = 10;
+/// if so many checkpoints in a row have gone by without it: in a quiet network ten seconds are
+/// only two of them.
+const MISSED_CHECKPOINTS: u64 = 3;
 /// Vanishing this often within [`REMEMBERED_EPOCHS`] costs stake.
 const TOO_OFTEN: usize = 3;
 /// As long as stake stays bound.
@@ -20,7 +23,7 @@ const VANISHED_COSTS_ONE_IN: u128 = 100;
 /// A validator that has vanished, now or not long ago.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Vanished {
-    /// The heights at which it was taken off the list.
+    /// The seconds at which it was taken off the list.
     pub at: Vec<u64>,
     /// Its seat, while it is away.
     pub seat: Option<Seat>,
@@ -69,7 +72,7 @@ impl NodeEngine {
     /// Note who took part in the height that ends, `there`, and take off the list whoever
     /// has not been heard of for long.
     pub(super) fn note_who_is_there(&mut self, there: &[[u8; 32]]) {
-        let height = self.chain.height;
+        let (height, now, before) = (self.chain.height, self.now(), self.chain.time_before);
         let mut out = Vec::new();
         // One that is noted already stays on the list until its removal is final.
         let listed = |key: &[u8; 32]| self.chain.seats.now.iter().any(|seat| seat.key == *key);
@@ -82,9 +85,9 @@ impl NodeEngine {
                 self.chain.missed.remove(&seat.key);
                 continue;
             }
-            let missed = self.chain.missed.entry(seat.key).or_default();
+            let (missed, since) = self.chain.missed.entry(seat.key).or_insert((0, before / 1_000));
             *missed += 1;
-            if *missed >= MISSED_UNTIL_OUT {
+            if *missed >= MISSED_CHECKPOINTS && now.saturating_sub(*since) >= MISSED_UNTIL_OUT {
                 out.push(seat.clone());
             }
         }
@@ -94,14 +97,14 @@ impl NodeEngine {
                 tracing::warn!(validator = %hex::encode(seat.key), height, "a validator has vanished; the others go on without it");
                 self.chain.missed.remove(&seat.key);
                 let vanished = self.chain.vanished.entry(seat.key).or_default();
-                vanished.at.push(height);
+                vanished.at.push(now);
                 *vanished = Vanished { at: std::mem::take(&mut vanished.at), seat: Some(seat), back: false, settled: false };
             }
         }
         self.punish_the_vanished();
-        let remembered = self.chain.blocks_per_epoch.saturating_mul(REMEMBERED_EPOCHS);
+        let remembered = self.chain.epoch_seconds.saturating_mul(REMEMBERED_EPOCHS);
         self.chain.vanished.retain(|_, v| {
-            v.at.retain(|at| at.saturating_add(remembered) > height || v.seat.is_some());
+            v.at.retain(|at| at.saturating_add(remembered) > now || v.seat.is_some());
             v.seat.is_some() || !v.at.is_empty()
         });
     }
@@ -109,14 +112,14 @@ impl NodeEngine {
     /// Whoever vanishes for the third time or stays away for more than an epoch loses 1% of
     /// its own stake, once for each absence. How many others are gone makes no difference.
     fn punish_the_vanished(&mut self) {
-        let (height, epoch) = (self.chain.height, self.chain.blocks_per_epoch);
+        let (now, epoch) = (self.now(), self.chain.epoch_seconds);
         let last = |v: &Vanished| v.at.last().copied().unwrap_or_default();
         let due: Vec<[u8; 32]> = self
             .chain
             .vanished
             .iter()
             .filter(|(_, v)| v.seat.is_some() && !v.settled)
-            .filter(|(_, v)| v.at.len() >= TOO_OFTEN || height > last(v).saturating_add(epoch))
+            .filter(|(_, v)| v.at.len() >= TOO_OFTEN || now > last(v).saturating_add(epoch))
             .map(|(key, _)| *key)
             .collect();
         for key in due {
@@ -127,7 +130,7 @@ impl NodeEngine {
                 self.ledger.set_stake(account, left);
                 self.record_slashing(&SlashingRecord {
                     validator: Hash256(key),
-                    epoch: EpochNumber::from_u64(height),
+                    epoch: EpochNumber::from_u64(now / epoch),
                     amount_slashed: cut,
                     severity: ViolationSeverity::Moderate,
                 });
@@ -202,7 +205,7 @@ mod tests {
     /// `heights` with only validators `there`.
     fn pass(node: &mut NodeEngine, heights: u64, there: &[u8]) {
         for _ in 0..heights {
-            node.chain.height += 1;
+            node.go_on_to_the_next_height();
             node.attendance = Some(there.iter().map(|n| key(*n)).collect());
             node.close_height(false, true);
         }

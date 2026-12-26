@@ -58,6 +58,8 @@ pub struct TransactionContext {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockContext {
     pub height: BlockHeight,
+    /// The chain's own time in seconds since it began (`29` §1.8).
+    pub time: u64,
     pub timestamp: ConsensusTimestamp,
     pub chain_id: ChainId,
 }
@@ -100,6 +102,7 @@ mod tests {
     fn block_ctx() -> BlockContext {
         BlockContext {
             height: BlockHeight(100),
+            time: 0,
             timestamp: ConsensusTimestamp::new(1, 0, 100),
             chain_id: ChainId::MAINNET,
         }

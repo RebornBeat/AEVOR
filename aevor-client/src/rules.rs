@@ -2,7 +2,7 @@
 //!
 //! Every change is a transaction of the validators and stands in the state, so a node
 //! that joins years later learns of it like everybody else. What happened stays as it
-//! was: each height goes by the version of its time. A change says from which height it
+//! was: every moment goes by the version of its time. A change says from which second of the chain's time it
 //! applies, at least the time of notice later, and whether earlier commitments keep
 //! their version or end; whoever wants one then commits again.
 
@@ -29,7 +29,7 @@ pub struct SubnetRules {
     pub permissioned: bool,
     /// Sorted.
     pub members: Vec<Address>,
-    /// For how many heights an account may commit to these rules; 0: not at all.
+    /// For how many seconds an account may commit to these rules; 0: not at all.
     pub commit_for: u64,
 }
 
@@ -60,7 +60,7 @@ impl SubnetRules {
             hex32(text).map(Address).ok_or_else(|| format!("not an address among the permitted participants: '{text}'"))
         };
         let members: BTreeSet<Address> = config.permitted_participants.iter().map(member).collect::<Result<_, _>>()?;
-        let commit_for = config.commit_for_heights;
+        let commit_for = config.commit_for_seconds;
         Ok(Self { fee, permissioned: config.permissioned, members: members.into_iter().collect(), commit_for })
     }
 
@@ -168,7 +168,7 @@ impl TeePolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Earlier {
-    /// They hold until the height they name.
+    /// They hold until the second they name.
     Keep,
     /// They end when the change begins. Whoever wants one commits again.
     End,
@@ -177,8 +177,8 @@ pub enum Earlier {
 /// A change of the rules. What is `None` stays as it is; what is there replaces the old.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
-    /// The first height it applies to.
-    pub from_height: u64,
+    /// The first second of the chain's time it applies to.
+    pub from_time: u64,
     pub subnet: Option<SubnetRules>,
     /// Builds of the software TEE stay accepted unless it lists others.
     pub tee: Option<AcceptedCode>,
@@ -190,7 +190,7 @@ pub struct Change {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChangeFile {
-    from_height: u64,
+    from_time: u64,
     earlier_commitments: Option<Earlier>,
     subnet: Option<SubnetDeploymentConfig>,
     tee: Option<TeePolicy>,
@@ -227,7 +227,7 @@ impl Change {
         };
         let validators = file.validators.map(|list| list.into_iter().map(validator).collect::<Result<Vec<_>, String>>());
         let change = Self {
-            from_height: file.from_height,
+            from_time: file.from_time,
             subnet,
             tee: file.tee.as_ref().map(TeePolicy::accepted).transpose()?,
             validators: validators.transpose()?,
@@ -256,7 +256,7 @@ pub enum Action {
     Propose(Box<Change>),
     /// A validator approves the change with this id.
     Approve(Hash256),
-    /// An account commits to the present version until a height, and keeps its fees and its
+    /// An account commits to the present version until a second of the chain's time, and keeps its fees and its
     /// membership until then, unless a change ends earlier commitments.
     Commit { version: u64, until: u64 },
     /// A validator that was taken off the list for being absent is back.
@@ -277,10 +277,10 @@ impl Action {
     }
 }
 
-/// The rules from a height on.
+/// The rules from a second of the chain's time on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
-    pub from_height: u64,
+    pub from_time: u64,
     /// The change that brought it; zero for the first.
     pub change: Hash256,
     /// Fees and members; `None` on the public networks.
@@ -291,7 +291,7 @@ pub struct Version {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commitment {
     pub version: u64,
-    /// The last height it holds for.
+    /// The last second it holds for.
     pub until: u64,
 }
 
@@ -316,8 +316,8 @@ pub enum Standing {
 
 /// Who decides, and when a decision can begin.
 pub struct Voters<'a> {
-    /// The height the decision falls in.
-    pub height: u64,
+    /// The chain's time when the decision falls.
+    pub now: u64,
     /// Heights between a decision and its beginning.
     pub notice: u64,
     /// What each validator's approval counts.
@@ -342,7 +342,7 @@ pub struct RuleBook {
     /// The first stands for the beginning; empty means that nothing ever changed.
     pub versions: Vec<Version>,
     pub proposals: BTreeMap<Hash256, Proposal>,
-    /// Approved, and waiting for their height.
+    /// Approved, and waiting for their time.
     pub decided: BTreeMap<Hash256, Change>,
     /// Commitments to versions before this one have ended. The commitments themselves stand
     /// with the accounts.
@@ -355,7 +355,7 @@ impl RuleBook {
     /// The book of a subnet that begins with `rules`.
     #[must_use]
     pub fn begin(rules: SubnetRules) -> Self {
-        let first = Version { from_height: 0, change: Hash256::ZERO, subnet: Some(rules) };
+        let first = Version { from_time: 0, change: Hash256::ZERO, subnet: Some(rules) };
         Self { versions: vec![first], ..Self::default() }
     }
 
@@ -377,33 +377,33 @@ impl RuleBook {
         self.versions.last()?.subnet.as_ref()
     }
 
-    /// The version that applied at `height`: its number and what it says.
+    /// The version that applied at `time`: its number and what it says.
     #[must_use]
-    pub fn at(&self, height: u64) -> Option<(u64, &Version)> {
-        let number = self.versions.partition_point(|version| version.from_height <= height);
+    pub fn at(&self, time: u64) -> Option<(u64, &Version)> {
+        let number = self.versions.partition_point(|version| version.from_time <= time);
         Some((number as u64, self.versions.get(number.checked_sub(1)?)?))
     }
 
-    /// The rules `commitment` holds for at `height`.
-    fn committed(&self, commitment: Option<Commitment>, height: u64) -> Option<&SubnetRules> {
-        let commitment = commitment.filter(|c| height <= c.until && c.version >= self.ended_before)?;
+    /// The rules `commitment` holds for at `time`.
+    fn committed(&self, commitment: Option<Commitment>, time: u64) -> Option<&SubnetRules> {
+        let commitment = commitment.filter(|c| time <= c.until && c.version >= self.ended_before)?;
         self.versions.get(usize::try_from(commitment.version).ok()?.checked_sub(1)?)?.subnet.as_ref()
     }
 
-    /// What an account with `commitment` pays per gas at `height` where everybody else pays
+    /// What an account with `commitment` pays per gas at `time` where everybody else pays
     /// `now`: never more than under the version it is committed to.
     #[must_use]
-    pub fn price(&self, commitment: Option<Commitment>, height: u64, now: u64) -> u64 {
+    pub fn price(&self, commitment: Option<Commitment>, time: u64, now: u64) -> u64 {
         let price = |fee: &FeeConfig| if fee.enabled { fee.base_fee_nano.max(fee.min_gas_price_nano) } else { 0 };
-        let committed = self.committed(commitment, height).map(|rules| price(&rules.fee));
+        let committed = self.committed(commitment, time).map(|rules| price(&rules.fee));
         committed.map_or(now, |agreed| agreed.min(now))
     }
 
-    /// What `account`, with `commitment`, may do at `height`.
+    /// What `account`, with `commitment`, may do at `time`.
     #[must_use]
-    pub fn standing(&self, account: &Address, commitment: Option<Commitment>, height: u64) -> Standing {
+    pub fn standing(&self, account: &Address, commitment: Option<Commitment>, time: u64) -> Standing {
         let Some(now) = self.subnet() else { return Standing::Member };
-        if now.admits(account) || self.committed(commitment, height).is_some_and(|rules| rules.admits(account)) {
+        if now.admits(account) || self.committed(commitment, time).is_some_and(|rules| rules.admits(account)) {
             Standing::Member
         } else if self.former.contains(account) || self.versions.iter().filter_map(|v| v.subnet.as_ref()).any(|v| v.admits(account)) {
             Standing::Former
@@ -420,7 +420,7 @@ impl RuleBook {
     }
 
     /// Carry out `action` of `account`. `stops` says why changes must not be made; it gets
-    /// all that is decided together with the new one, in the order of their heights.
+    /// all that is decided together with the new one, in the order of their times.
     ///
     /// # Errors
     /// Why not; nothing has changed then.
@@ -444,7 +444,7 @@ impl RuleBook {
                 if !voters.open && change.subnet.is_some() && self.subnet().is_none() {
                     return Err("this network is no subnet");
                 }
-                if change.from_height <= voters.height.saturating_add(voters.notice) {
+                if change.from_time <= voters.now.saturating_add(voters.notice) {
                     return Err("it begins before the time of notice is over");
                 }
                 self.fits(&change, &stops)?;
@@ -476,16 +476,16 @@ impl RuleBook {
     /// Whether `change` can be made together with what is decided already.
     fn fits(&self, change: &Change, stops: impl Fn(&[&Change]) -> Option<&'static str>) -> Result<(), &'static str> {
         let same_rules = |other: &&Change| {
-            other.from_height == change.from_height
+            other.from_time == change.from_time
                 && (other.subnet.is_some() && change.subnet.is_some()
                     || other.tee.is_some() && change.tee.is_some()
                     || other.validators.is_some() && change.validators.is_some())
         };
         if self.decided.values().any(|other| same_rules(&other)) {
-            return Err("another change of the same rules begins at that height");
+            return Err("another change of the same rules begins at that second");
         }
         let mut all: Vec<&Change> = self.decided.values().chain([change]).collect();
-        all.sort_by_key(|c| c.from_height);
+        all.sort_by_key(|c| c.from_time);
         stops(&all).map_or(Ok(()), Err)
     }
 
@@ -498,7 +498,7 @@ impl RuleBook {
         account: Address,
         before: Option<Commitment>,
         (version, until): (u64, u64),
-        height: u64,
+        time: u64,
     ) -> Result<Commitment, &'static str> {
         let rules = self.subnet().ok_or("only the rules of a subnet can be committed to")?;
         if version != self.number() {
@@ -507,7 +507,7 @@ impl RuleBook {
         if !rules.admits(&account) {
             return Err("only a member can commit");
         }
-        if until <= height || until > height.saturating_add(rules.commit_for) {
+        if until <= time || until > time.saturating_add(rules.commit_for) {
             return Err("these rules allow no commitment of that length");
         }
         if before.is_some_and(|c| c.version == version && c.until >= until) {
@@ -516,20 +516,20 @@ impl RuleBook {
         Ok(Commitment { version, until })
     }
 
-    /// Begin what was decided for `height`; called when the height before is done. Returns
+    /// Begin what was decided for `time`; called when the checkpoint before is done. Returns
     /// it, so that validators and TEE code follow. A change that `stops` objects to by now
     /// is dropped: it would leave validators without a platform.
-    pub fn turn(&mut self, height: u64, notice: u64, stops: impl Fn(&[&Change]) -> Option<&'static str>) -> Vec<Change> {
-        self.proposals.retain(|_, p| p.change.from_height > height.saturating_add(notice));
-        let due: Vec<Hash256> = self.decided.iter().filter(|(_, c)| c.from_height <= height).map(|(id, _)| *id).collect();
+    pub fn turn(&mut self, time: u64, notice: u64, stops: impl Fn(&[&Change]) -> Option<&'static str>) -> Vec<Change> {
+        self.proposals.retain(|_, p| p.change.from_time > time.saturating_add(notice));
+        let due: Vec<Hash256> = self.decided.iter().filter(|(_, c)| c.from_time <= time).map(|(id, _)| *id).collect();
         let mut begun = Vec::new();
         for id in due {
             let Some(change) = self.decided.remove(&id).filter(|change| stops(&[change]).is_none()) else { continue };
             if self.versions.is_empty() {
-                self.versions.push(Version { from_height: 0, change: Hash256::ZERO, subnet: None });
+                self.versions.push(Version { from_time: 0, change: Hash256::ZERO, subnet: None });
             }
             let subnet = change.subnet.clone().or_else(|| self.subnet().cloned());
-            self.versions.push(Version { from_height: height, change: id, subnet });
+            self.versions.push(Version { from_time: time, change: id, subnet });
             if change.earlier == Earlier::End {
                 self.ended_before = self.number();
             }
@@ -538,9 +538,9 @@ impl RuleBook {
         begun
     }
 
-    /// Validators a decided change names, with the first height they vote on.
+    /// Validators a decided change names, with the second from which they vote.
     pub fn coming_validators(&self) -> impl Iterator<Item = (u64, &[ListedValidator])> {
-        self.decided.values().filter_map(|c| Some((c.from_height, c.validators.as_deref()?)))
+        self.decided.values().filter_map(|c| Some((c.from_time, c.validators.as_deref()?)))
     }
 }
 
@@ -568,14 +568,14 @@ mod tests {
         SubnetRules { fee, permissioned: true, members: members.iter().map(|n| account(*n)).collect(), commit_for: 1_000 }
     }
 
-    fn change(from_height: u64, subnet: SubnetRules, earlier: Earlier) -> Change {
-        Change { from_height, subnet: Some(subnet), tee: None, validators: None, earlier }
+    fn change(from_time: u64, subnet: SubnetRules, earlier: Earlier) -> Change {
+        Change { from_time, subnet: Some(subnet), tee: None, validators: None, earlier }
     }
 
     /// Validators 101, 102 and 103 with one voice each and ten heights of notice.
     fn act(book: &mut RuleBook, height: u64, by: u8, action: Action) -> Result<(), &'static str> {
         let voices = [101, 102, 103].map(|n| (account(n), 1)).into();
-        book.act(account(by), action, &Voters { height, notice: 10, voices: &voices, whole: 3, open: false }, |_| None)
+        book.act(account(by), action, &Voters { now: height, notice: 10, voices: &voices, whole: 3, open: false }, |_| None)
     }
 
     fn commit(book: &RuleBook, height: u64, by: u8, version: u64, until: u64) -> Result<Commitment, &'static str> {
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn a_change_is_checked_together_with_those_already_decided() {
         let voices = [101, 102, 103].map(|n| (account(n), 1)).into();
-        let voters = Voters { height: 1, notice: 10, voices: &voices, whole: 3, open: false };
+        let voters = Voters { now: 1, notice: 10, voices: &voices, whole: 3, open: false };
         let two = |all: &[&Change]| (all.len() > 1).then_some("not both");
         let mut book = RuleBook::begin(rules(0, &[1]));
         let (first, second) = (change(50, rules(3, &[1]), Earlier::Keep), change(60, rules(4, &[1]), Earlier::Keep));
@@ -710,7 +710,7 @@ mod tests {
     #[test]
     fn public_networks_change_only_tee_code_this_way() {
         let voices = [(account(101), 70)].into();
-        let voters = Voters { height: 1, notice: 10, voices: &voices, whole: 100, open: true };
+        let voters = Voters { now: 1, notice: 10, voices: &voices, whole: 100, open: true };
         let mut book = RuleBook::default();
         let subnet = change(50, rules(3, &[1]), Earlier::Keep);
         assert!(book.act(account(101), Action::Propose(Box::new(subnet.clone())), &voters, |_| None).is_err());
@@ -725,13 +725,13 @@ mod tests {
     fn a_change_is_read_from_a_file_or_refused() {
         let member = "11".repeat(32);
         let text = format!(
-            "from_height = 90\nearlier_commitments = \"end\"\n[subnet]\nsubnet_id = \"c\"\nname = \"C\"\npermissioned = true\n\
+            "from_time = 90\nearlier_commitments = \"end\"\n[subnet]\nsubnet_id = \"c\"\nname = \"C\"\npermissioned = true\n\
              permitted_participants = [\"{member}\"]\nfees_enabled = true\nfee_policy = \"flat:2\"\n\
              [tee]\naccepted_code = [\"amd-sev:0a\"]\n[[validators]]\nkey = \"ed25519:{member}\"\nplatform = \"simulation\"\naddress = \"10.0.0.1:5\"\n"
         );
         let read = Change::from_toml(&text).unwrap();
         let subnet = read.subnet.as_ref().unwrap();
-        assert_eq!((read.from_height, read.earlier, subnet.fee.base_fee_nano, &subnet.members[..]), (90, Earlier::End, 2, &[account(0x11)][..]));
+        assert_eq!((read.from_time, read.earlier, subnet.fee.base_fee_nano, &subnet.members[..]), (90, Earlier::End, 2, &[account(0x11)][..]));
         assert_eq!(read.validators.as_ref().unwrap()[0].endpoint, "10.0.0.1:5");
         assert_eq!(Action::from_payload(&Action::Propose(Box::new(read.clone())).to_payload()), Some(Action::Propose(Box::new(read))));
         for (from, to) in [
@@ -744,6 +744,6 @@ mod tests {
         ] {
             assert!(Change::from_toml(&text.replace(from, to)).is_err(), "{from} -> {to}");
         }
-        assert!(Change::from_toml("from_height = 5\n").is_err(), "it changes nothing");
+        assert!(Change::from_toml("from_time = 5\n").is_err(), "it changes nothing");
     }
 }

@@ -227,9 +227,9 @@ fn decide(nodes: &[Node], nonce: u64, by: [u8; 3], change: &aevor_client::rules:
     }
 }
 
-fn no_change(from_height: u64) -> aevor_client::rules::Change {
+fn no_change(from_time: u64) -> aevor_client::rules::Change {
     let earlier = aevor_client::rules::Earlier::Keep;
-    aevor_client::rules::Change { from_height, subnet: None, tee: None, validators: None, earlier }
+    aevor_client::rules::Change { from_time, subnet: None, tee: None, validators: None, earlier }
 }
 
 fn tick_until(nodes: &mut [Node], height: u64) {
@@ -604,10 +604,10 @@ fn accepted_code_changes_for_everyone_at_one_height() {
     for node in &nodes {
         write_lock(&node.engine).set_epoch(2);
     }
-    let with = |identity: CodeIdentity, platforms: Vec<TeePlatform>, from_height| {
+    let with = |identity: CodeIdentity, platforms: Vec<TeePlatform>, from_time| {
         let mut accepted = AcceptedCode { platforms, ..AcceptedCode::default() };
         accepted.code.allow(identity);
-        Change { tee: Some(accepted), ..no_change(from_height) }
+        Change { tee: Some(accepted), ..no_change(from_time) }
     };
     let nitro = || CodeIdentity::new(TeePlatform::AwsNitro, vec![vec![5; 48]; 4]);
     let says = |node: &Node| {
@@ -1300,6 +1300,56 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
     assert_eq!(before.len(), now.len());
 }
 
+/// The chain's time runs as fast as real time, however many checkpoints there are, and is the
+/// same on every node. One of four whose clock is a year ahead, and which publishes its share of
+/// the checkpoints, does not move it. Stake is free after its time and not after so many
+/// checkpoints. A validator that starts anew goes on with the chain's time.
+#[test]
+fn the_chains_time_is_measured_and_a_false_clock_changes_nothing() {
+    let (net, mut nodes) = network("time", 4, 4);
+    let staker = Address::from_bytes([77; 32]);
+    for node in &mut nodes {
+        node.driver.timing.counts = false;
+        let mut e = write_lock(&node.engine);
+        e.fund(staker, Amount::from_nano(1_000));
+        e.stake(staker, Amount::from_nano(600)).unwrap();
+        e.unstake(staker, Amount::from_nano(600), 2).unwrap();
+    }
+    nodes[3].driver.enclave.stand_still_at(31_536_000_000);
+    run(&mut nodes, 6);
+    let time = |nodes: &[Node]| read_lock(&nodes[0].engine).time();
+    let (start, from, height) = (Instant::now(), time(&nodes), read_lock(&nodes[0].engine).height());
+    assert_eq!(read_lock(&nodes[0].engine).balance_of(staker).0, 400, "two seconds are not over");
+    while start.elapsed() < Duration::from_millis(1_500) {
+        nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (passed, real) = (time(&nodes) - from, u64::try_from(start.elapsed().as_millis()).unwrap());
+    // It is as late as the confirmations it goes by.
+    assert!(passed <= real + 200 && passed + 700 >= real, "{passed} ms on the chain, {real} ms really");
+    let checkpoints = read_lock(&nodes[0].engine).height() - height;
+    assert!(checkpoints > 3, "{checkpoints}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while nodes.iter().any(|n| read_lock(&n.engine).balance_of(staker).0 < 1_000) {
+        nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(Instant::now() < deadline);
+    }
+    for node in &nodes {
+        let e = read_lock(&node.engine);
+        let block = (1..=e.height()).filter_map(|h| e.block(h)).find(|b| b.time >= 2_000).unwrap();
+        assert!(block.height <= e.height() && e.now() >= 2 && e.now() < 60);
+    }
+    let least = nodes.iter().map(|n| read_lock(&n.engine).height()).min().unwrap();
+    same_blocks(&nodes, least - nodes.iter().map(|n| n.driver.open.len() as u64).max().unwrap());
+    // After a start its clock begins at nothing and learns the chain's time.
+    let again = &mut nodes[1];
+    again.driver = driver(&net, 1);
+    again.driver.timing.counts = false;
+    again.driver.tick(&again.engine).unwrap();
+    assert!(again.driver.enclave.sign_time(1, &[0; 32]).0 >= read_lock(&again.engine).time());
+}
+
 /// Whoever is not on the list is not heard, and nobody can speak for another. A checkpoint
 /// without genuine confirmations is not taken.
 #[test]
@@ -1311,7 +1361,10 @@ fn messages_from_outsiders_and_forged_confirmations_are_ignored() {
     let height = node.driver.present_height();
     let (id, forger) = ([9; 32], keys(9));
     for voter in [keys(1).public_key_bytes(), forger.public_key_bytes()] {
+        let clock = Enclave::start().unwrap();
+        let (time, signature) = clock.sign_time(height, &id);
         let mut c = Confirmation {
+            clock: Reading { time, enclave: clock.lane_key(), signature },
             height,
             id,
             names_enough: false,

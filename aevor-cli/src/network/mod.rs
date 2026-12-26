@@ -9,7 +9,7 @@ use crate::{context::CliContext, output::OutputWriter, CliError, CliResult};
 
 #[derive(Debug, Args)]
 pub struct ProposeArgs {
-    /// TOML file with the change: `from_height`, and `[subnet]`, `[tee]` or
+    /// TOML file with the change: `from_time`, and `[subnet]`, `[tee]` or
     /// `[[validators]]`.
     pub file: std::path::PathBuf,
     /// The validator's key file.
@@ -28,7 +28,7 @@ pub struct ApproveArgs {
 
 #[derive(Debug, Args)]
 pub struct CommitArgs {
-    /// The last height the commitment holds for.
+    /// The last second of the chain's time (`aevor status node`) the commitment holds for.
     #[arg(long)]
     pub until: u64,
     /// The member's key file.
@@ -48,7 +48,7 @@ pub enum NetworkCommand {
     /// As a validator: approve a proposed change. Two thirds decide.
     Approve(ApproveArgs),
     /// As a member of a subnet: commit to the present rules, and keep their fees and your
-    /// membership until a height, unless a change ends earlier commitments.
+    /// membership until a second of the chain's time, unless a change ends earlier commitments.
     Commit(CommitArgs),
 }
 
@@ -56,7 +56,7 @@ pub enum NetworkCommand {
 struct SubnetReport {
     fees: String,
     members: Option<Vec<String>>,
-    commitments_for_heights: u64,
+    commitments_for_seconds: u64,
 }
 
 impl From<&SubnetRules> for SubnetReport {
@@ -67,21 +67,21 @@ impl From<&SubnetRules> for SubnetReport {
             (true, _) => format!("from {} nano per gas, moving with demand", rules.fee.base_fee_nano),
         };
         let members = rules.permissioned.then(|| rules.members.iter().map(|m| hex::encode(m.0)).collect());
-        Self { fees, members, commitments_for_heights: rules.commit_for }
+        Self { fees, members, commitments_for_seconds: rules.commit_for }
     }
 }
 
 #[derive(Serialize)]
 struct VersionReport {
     version: u64,
-    from_height: u64,
+    from_time: u64,
     subnet: Option<SubnetReport>,
 }
 
 #[derive(Serialize)]
 struct ChangeReport {
     change: String,
-    from_height: u64,
+    from_time: u64,
     subnet: Option<SubnetReport>,
     changes_tee_code: bool,
     validators: Option<Vec<String>>,
@@ -94,7 +94,7 @@ impl ChangeReport {
         let validator = |v: &aevor_client::rules::ListedValidator| format!("{}@{}", hex::encode(v.key), v.platform.name());
         Self {
             change: hex::encode(id.0),
-            from_height: change.from_height,
+            from_time: change.from_time,
             subnet: change.subnet.as_ref().map(Into::into),
             changes_tee_code: change.tee.is_some(),
             validators: change.validators.as_ref().map(|list| list.iter().map(validator).collect()),
@@ -121,7 +121,7 @@ impl RulesReport {
     fn of(book: &RuleBook, proven: bool) -> Self {
         let versions = book.versions.iter().zip(1..).map(|(v, version)| VersionReport {
             version,
-            from_height: v.from_height,
+            from_time: v.from_time,
             subnet: v.subnet.as_ref().map(Into::into),
         });
         Self {
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_report_names_versions_and_what_is_under_way() {
-        let text = "from_height = 9\nearlier_commitments = \"end\"\n[subnet]\nsubnet_id = \"c\"\nname = \"C\"\nfees_enabled = true\nfee_policy = \"flat:2\"\n";
+        let text = "from_time = 9\nearlier_commitments = \"end\"\n[subnet]\nsubnet_id = \"c\"\nname = \"C\"\nfees_enabled = true\nfee_policy = \"flat:2\"\n";
         let change = Change::from_toml(text).unwrap();
         let mut book = RuleBook::begin(change.subnet.clone().unwrap());
         book.decided.insert(change.id(), change.clone());

@@ -86,9 +86,9 @@ impl NodeEngine {
         self.homes.of(account).copied()
     }
 
-    /// As [`Self::check_homes`], for a lane that builds on the checkpoint at height `base`.
+    /// As [`Self::check_homes`], for a lane whose checkpoint has the time `time`.
     /// `stakes_too`: it may not touch the stake of others either.
-    pub(crate) fn check_homes_at(&self, lane: &LaneBlock, base: u64, stakes_too: bool) -> NodeResult<()> {
+    pub(crate) fn check_homes_at(&self, lane: &LaneBlock, time: u64, stakes_too: bool) -> NodeResult<()> {
         let producer = aevor_core::primitives::PublicKey(lane.attestation.producer.0).to_address();
         let delta = &lane.delta;
         let changed = delta.balances.iter().map(|(account, _)| account);
@@ -104,7 +104,7 @@ impl NodeEngine {
                 });
             }
         }
-        self.check_calls(lane, producer, base)
+        self.check_calls(lane, producer, time)
     }
 }
 

@@ -289,6 +289,43 @@ pub fn enough(list: impl IntoIterator<Item = ([u8; 32], u128)>, agree: impl Fn(&
     with > without || with > 0 && with == without && first.is_some_and(|(_, agrees)| agrees)
 }
 
+/// The chain's time after `readings` ([`Enclave` clocks](aevor_tee::enclave::Enclave::sign_time),
+/// milliseconds): the latest that members of each list with more than a third of its whole
+/// weight have reached, never before `now` (`29` §1.8). At least one of them is honest, so the
+/// chain is never ahead of all honest clocks, whoever chose which readings are carried.
+#[must_use]
+pub fn chain_time(now: u64, lists: &[std::collections::BTreeMap<[u8; 32], u128>], readings: &std::collections::BTreeMap<[u8; 32], u64>) -> u64 {
+    let reached = |list: &std::collections::BTreeMap<[u8; 32], u128>| {
+        let whole = list.values().fold(0u128, |sum, weight| sum.saturating_add(*weight));
+        let mut told: Vec<(u64, u128)> = readings.iter().filter_map(|(key, time)| Some((*time, *list.get(key)?))).collect();
+        told.sort_unstable_by_key(|(time, _)| std::cmp::Reverse(*time));
+        let mut with = 0u128;
+        told.into_iter().find_map(|(time, weight)| {
+            with = with.saturating_add(weight);
+            (with > whole / 3).then_some(time)
+        })
+    };
+    lists.iter().map(reached).min().flatten().map_or(now, |time| time.max(now))
+}
+
+const TIME: &[u8; 24] = b"aevor-time-of-checkpoint";
+
+/// The time of a checkpoint among what it names ([`RoundLanes`]), beside a key of zeros.
+#[must_use]
+pub fn time_mark(time: u64) -> ([u8; 32], [u8; 32]) {
+    let mut mark = [0; 32];
+    mark[..24].copy_from_slice(TIME);
+    mark[24..].copy_from_slice(&time.to_be_bytes());
+    ([0; 32], mark)
+}
+
+/// The time that a checkpoint names, if it does.
+#[must_use]
+pub fn time_in(round: &RoundLanes) -> Option<u64> {
+    let mark = round.iter().find(|(key, mark)| *key == [0; 32] && mark[..24] == TIME[..])?.1;
+    mark[24..].try_into().ok().map(u64::from_be_bytes)
+}
+
 /// Something in the state that can be proven.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StateItem {
@@ -834,6 +871,24 @@ mod tests {
     }
 
     #[test]
+    fn a_third_of_the_stake_cannot_put_the_clock_forward() {
+        let list: std::collections::BTreeMap<[u8; 32], u128> = (0..9u8).map(|n| ([n; 32], 10)).collect();
+        let told = |of: &[(u8, u64)]| of.iter().map(|(n, time)| ([*n; 32], *time)).collect();
+        let time = |of: &[(u8, u64)]| chain_time(100, std::slice::from_ref(&list), &told(of));
+        assert_eq!(time(&[(0, 900), (1, 900), (2, 900), (3, 130), (4, 120)]), 130, "a third is not enough");
+        assert_eq!(time(&[(0, 900), (1, 900), (2, 900), (3, 900), (4, 120)]), 900);
+        assert_eq!(time(&[(0, 900), (1, 900), (2, 900)]), 100, "too few say anything");
+        assert_eq!(time(&[(0, 5), (1, 5), (2, 5), (3, 5), (4, 5)]), 100, "never back");
+        assert_eq!(time(&[(20, 900), (21, 900), (22, 900), (23, 900)]), 100, "strangers do not count");
+        // While two lists have to agree, both have to have reached it. By weight, not by number.
+        let other = [([0; 32], 1), ([1; 32], 1), ([2; 32], 1), ([3; 32], 97)].into();
+        let readings = told(&[(0, 900), (1, 900), (2, 900), (3, 500), (4, 120)]);
+        assert_eq!(chain_time(100, &[list.clone(), other], &readings), 500);
+        let round = vec![([0; 32], [1; 32]), time_mark(77), ([5; 32], [0; 32])];
+        assert_eq!((time_in(&round), time_in(&round[..1].to_vec())), (Some(77), None));
+    }
+
+    #[test]
     fn a_root_needs_more_than_half_of_the_stake_not_of_the_heads() {
         let set = seats(&[(1, 60), (2, 10), (3, 10), (4, 10)]);
         let by = |signers: &[u8]| sign(5, Hash256([1; 32]), signers).is_signed_by(&set);
@@ -1040,7 +1095,7 @@ mod tests {
                 details: BlockTransaction::details_of(&notes, &[(1, 2)], None),
             }];
             let mut block =
-                BlockSummary { height, block_hash: Hash256::ZERO, previous, state_root: Hash256([1; 32]), transactions };
+                BlockSummary { height, block_hash: Hash256::ZERO, previous, state_root: Hash256([1; 32]), time: height * 1_000, transactions };
             block.block_hash = block.computed_hash();
             block
         };

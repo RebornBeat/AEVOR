@@ -790,7 +790,7 @@ mod tests {
             permitted_participants: Vec::new(),
             fees_enabled: false,
             fee_policy: None,
-            commit_for_heights: 0,
+            commit_for_seconds: 0,
             enforced_privacy_level: None,
         };
         let start = |network: &str, permitted: &[&str]| {
@@ -883,7 +883,7 @@ mod tests {
             permitted_participants: members.iter().map(|m| hex::encode(address(*m).0)).collect(),
             fees_enabled: fees,
             fee_policy: None,
-            commit_for_heights: 0,
+            commit_for_seconds: 0,
             enforced_privacy_level: None,
         };
         let config = |tag: &str, network: &str, subnet| {

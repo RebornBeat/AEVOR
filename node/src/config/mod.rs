@@ -145,9 +145,9 @@ mod tests {
         for bad in [
             "genesis_accounts = []",
             "[[genesis_allocations]]\naddress = \"00\"\namount = 5",
-            "[[validator_changes]]\nfrom_height = 5\nvalidators = []",
+            "[[validator_changes]]\nfrom_time = 5\nvalidators = []",
             "[tee]\naccepted_cod = []",
-            "[[tee_changes]]\nfrom_height = 5",
+            "[[tee_changes]]\nfrom_time = 5",
         ] {
             assert!(toml::from_str::<NodeConfig>(&format!("{good}{bad}\n")).is_err(), "{bad}");
         }

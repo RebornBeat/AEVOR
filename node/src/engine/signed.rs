@@ -231,11 +231,11 @@ impl NodeEngine {
         &self.chain.rules
     }
 
-    /// Heights between a decision about the rules and its beginning: a day where the
+    /// Seconds between a decision about the rules and its beginning: a day where the
     /// operators name the validators, seven on a public network (`29` §7).
     #[must_use]
     pub fn notice(&self) -> u64 {
-        self.chain.blocks_per_epoch * if self.is_open() { 7 } else { 1 }
+        self.chain.epoch_seconds * if self.is_open() { 7 } else { 1 }
     }
 
     /// Carry out what an account says about the rules.
@@ -261,8 +261,8 @@ impl NodeEngine {
             .collect();
         // On a public network two thirds of all stake decide, not only of what votes.
         let whole = if self.is_open() { self.total_staked().0 } else { voices.len() as u128 };
-        let (height, notice, open) = (self.chain.height, self.notice(), self.is_open());
-        let voters = Voters { height, notice, voices: &voices, whole, open };
+        let (now, notice, open) = (self.now(), self.notice(), self.is_open());
+        let voters = Voters { now, notice, voices: &voices, whole, open };
         let mut book = std::mem::take(&mut self.chain.rules);
         let result = book.act(account, action, &voters, |changes| self.stops(changes));
         self.chain.rules = book;
@@ -296,7 +296,7 @@ impl NodeEngine {
             return Some("this network does not take the software TEE");
         }
         let mut code: Option<&AcceptedCode> = None;
-        for together in changes.chunk_by(|a, b| a.from_height == b.from_height) {
+        for together in changes.chunk_by(|a, b| a.from_time == b.from_time) {
             let listed = together.iter().find_map(|change| change.validators.as_ref());
             let next = together.iter().find_map(|change| change.tee.as_ref()).or(code);
             if let Some(list) = listed {
@@ -339,7 +339,7 @@ impl NodeEngine {
             return Standing::Member;
         }
         match self.chain.rules.subnet() {
-            Some(_) => self.chain.rules.standing(sender, self.commitment_of(sender), self.chain.height + 1),
+            Some(_) => self.chain.rules.standing(sender, self.commitment_of(sender), self.now() + 1),
             None if self.subnet.admits(*sender) => Standing::Member,
             None => Standing::Stranger,
         }
@@ -370,7 +370,7 @@ impl NodeEngine {
 
     #[cfg(test)]
     pub(crate) fn set_epoch(&mut self, blocks: u64) {
-        self.chain.blocks_per_epoch = blocks;
+        self.chain.epoch_seconds = blocks;
         self.keep();
     }
 
@@ -394,7 +394,7 @@ impl NodeEngine {
 
     /// Whether `account` is punished with having no vote at present.
     pub(super) fn is_barred(&self, account: &Address) -> bool {
-        self.chain.barred.get(account).is_some_and(|until| *until > self.chain.height)
+        self.chain.barred.get(account).is_some_and(|until| *until > self.now())
     }
 
     /// Note a punishment: exclusion for good, or for some epochs.
@@ -406,7 +406,7 @@ impl NodeEngine {
         let until = if record.severity.tombstones() {
             u64::MAX
         } else {
-            self.chain.height.saturating_add(epochs.saturating_mul(self.chain.blocks_per_epoch))
+            self.now().saturating_add(epochs.saturating_mul(self.chain.epoch_seconds))
         };
         let account = PublicKey(record.validator.0).to_address();
         let bar = self.chain.barred.entry(account).or_default();
@@ -455,7 +455,8 @@ impl NodeEngine {
     /// be undone, the change waits for one from which it is certain that the change itself is
     /// final: `certified` says whether the checkpoint names enough confirmations of the one before.
     fn turn_seats(&mut self, punished: bool, certified: bool) {
-        let epoch = self.chain.height.is_multiple_of(self.chain.blocks_per_epoch);
+        // The first checkpoint of an epoch.
+        let epoch = self.now() / self.chain.epoch_seconds != self.chain.time_before / 1_000 / self.chain.epoch_seconds;
         let height = self.chain.height.saturating_sub(1);
         let turns = self.turns_now(height, certified);
         self.chain.certified_run = if certified { self.chain.certified_run + 1 } else { 0 };
@@ -486,9 +487,9 @@ impl NodeEngine {
                 }
             }
         }
-        let height = self.chain.height;
-        // Named three heights ahead: the change itself has to be final before they count.
-        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= height + 3 && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
+        let now = self.now();
+        // Named three seconds ahead: the change itself has to be final before they count.
+        let listed = self.chain.rules.coming_validators().filter(|(from, _)| *from <= now + 3 && *from > self.chain.listed_from).last().map(|(from, list)| (from, list.to_vec()));
         let planned = listed.map(|(from, list)| {
             self.chain.listed_from = from;
             for validator in &list {
@@ -599,7 +600,7 @@ impl NodeEngine {
     /// Begin the changes of the rules decided for the next height.
     fn turn_rules(&mut self) {
         let mut book = std::mem::take(&mut self.chain.rules);
-        let begun = book.turn(self.chain.height + 1, self.notice(), |changes| {
+        let begun = book.turn(self.now() + 1, self.notice(), |changes| {
             self.stops(changes).inspect(|reason| tracing::warn!(reason, "a decided change of the rules does not begin"))
         });
         self.chain.rules = book;
@@ -611,7 +612,7 @@ impl NodeEngine {
                 // The price starts from the new fees.
                 self.chain.base_fee = None;
             }
-            tracing::info!(version = self.chain.rules.number(), from = self.chain.height + 1, "the network's rules have changed");
+            tracing::info!(version = self.chain.rules.number(), from = self.now() + 1, "the network's rules have changed");
         }
         if !begun.is_empty() {
             self.drop_what_no_longer_may();
@@ -644,6 +645,7 @@ impl NodeEngine {
         let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
         let applied = ordered.iter().map(|l| Applied::new(l, round)).collect();
         let certified = root.round == 1;
+        self.time_told = Some(aevor_client::trust::time_in(round));
         let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified))?;
         self.know_the_list();
         Ok(outcome)
@@ -693,6 +695,8 @@ impl NodeEngine {
     fn unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> (aevor_client::trust::RoundLanes, SignedRoot) {
         self.back_to_checkpoint();
         let mut round: aevor_client::trust::RoundLanes = lanes.iter().map(|lane| (lane.producer(), lane.digest())).collect();
+        // Without validators whose clocks could say, a second for each.
+        round.push(aevor_client::trust::time_mark(self.chain.time + 1_000));
         round.sort_unstable();
         let root = SignedRoot {
             height: self.chain.height,
@@ -1012,15 +1016,15 @@ mod tests {
         use TeePlatform::{IntelSgx, Simulation};
         let mut node = node("stops", &[]);
         node.begin_with(node.seats_for((1..3).map(key))).unwrap();
-        let none = |from_height| Change { from_height, subnet: None, tee: None, validators: None, earlier: Earlier::Keep };
-        let list = |from_height, platform| {
+        let none = |from_time| Change { from_time, subnet: None, tee: None, validators: None, earlier: Earlier::Keep };
+        let list = |from_time, platform| {
             let validator = |n| ListedValidator { key: key(n), platform, endpoint: String::new() };
-            Change { validators: Some((1..4).map(validator).collect()), ..none(from_height) }
+            Change { validators: Some((1..4).map(validator).collect()), ..none(from_time) }
         };
-        let code = |from_height, platforms: &[TeePlatform]| {
+        let code = |from_time, platforms: &[TeePlatform]| {
             let mut accepted = AcceptedCode { platforms: platforms.to_vec(), ..AcceptedCode::default() };
             accepted.code.allow(aevor_tee::registry::CodeIdentity::new(IntelSgx, vec![vec![7; 32]]));
-            Change { tee: Some(accepted), ..none(from_height) }
+            Change { tee: Some(accepted), ..none(from_time) }
         };
         assert!(node.stops(&[&list(5, IntelSgx)]).is_some(), "no SGX build is accepted");
         let (both, sgx, simulation) = (code(4, &[]), code(6, &[IntelSgx]), code(6, &[Simulation]));
@@ -1071,7 +1075,7 @@ mod tests {
         assert_eq!((node.commitment_of(&account(7)), node.commitment_of(&account(8))), (Some(kept), None));
         assert!(!node.note_punished((key(1), [5; 32])), "nobody is punished twice for one thing, restart or not");
         // Dearer rules: only who committed keeps the old price.
-        node.chain.rules.versions.push(aevor_client::rules::Version { from_height: 10, change: Hash256([1; 32]), subnet: Some(rules(9)) });
+        node.chain.rules.versions.push(aevor_client::rules::Version { from_time: 10, change: Hash256([1; 32]), subnet: Some(rules(9)) });
         let price = |node: &NodeEngine, n| node.chain.rules.price(node.commitment_of(&account(n)), 20, 9);
         assert_eq!((price(&node, 7), price(&node, 8)), (3, 9));
         node.chain.rules.ended_before = 2;
@@ -1094,7 +1098,7 @@ mod tests {
         node.chain.next_since = node.chain.height;
         for _ in 0..2 {
             assert_eq!(node.standing(&account(2)), Standing::Member, "until the change is final");
-            node.chain.height += 1;
+            node.go_on_to_the_next_height();
             node.turn_seats(false, true);
         }
         assert_eq!(node.standing(&account(1)), Standing::Member);
@@ -1116,13 +1120,13 @@ mod tests {
         node.close_height(true, true);
         let next = node.seats().next.clone().unwrap();
         assert_eq!(next.len(), 2, "at once, not with the next epoch");
-        node.chain.height = 14 * 100 - 1;
+        node.chain.time = (14 * 100 - 1) * 1_000;
         assert_eq!(chosen(&node), [3, 4]);
-        node.chain.height = 14 * 100;
+        node.chain.time = 14 * 100 * 1_000;
         assert_eq!(chosen(&node), [1, 3, 4]);
         // A later, lighter punishment does not shorten an earlier one.
         punish(&mut node, 2, ViolationSeverity::Moderate);
-        node.chain.height = u64::MAX - 1;
+        node.chain.time = u64::MAX - 1;
         assert_eq!(chosen(&node), [1, 3, 4]);
     }
 }

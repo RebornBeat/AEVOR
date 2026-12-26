@@ -263,6 +263,9 @@ pub struct NodeEngine {
     signed: Option<signed::SignedState>,
     /// While a round is committed: the objects it changes, as they were.
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
+    /// The time that the checkpoint under way names, if it comes from a network; the inner `None`
+    /// if it names none, because too few have confirmed the one before.
+    time_told: Option<Option<u64>>,
     /// For tests: make payments one after the other, as all other transactions, to compare.
     one_by_one: bool,
     /// How far into the ledger's notes the state tree and the store have followed.
@@ -1346,7 +1349,7 @@ mod code_registry_wiring_tests {
         assert_eq!(penalties[0].jail_epochs, 14);
         assert_eq!(
             node.validator_info().status,
-            aevor_core::validator::ValidatorStatus::Jailed { release_epoch: before_height + 14 * node.chain.blocks_per_epoch }
+            aevor_core::validator::ValidatorStatus::Jailed { release_epoch: before_height + 14 * node.chain.epoch_seconds }
         );
         assert!(!node.validator_info().is_voting());
     }
@@ -1688,6 +1691,7 @@ impl NodeEngine {
             last_included: Vec::new(),
             signed: None,
             replaced_objects: None,
+            time_told: None,
             one_by_one: false,
             tree_at: ledger::Mark::default(),
             governed: Vec::new(),
@@ -2170,15 +2174,15 @@ impl NodeEngine {
     /// Configure the unbonding period `NodeServer`'s staking RPC applies
     /// (§17.150) — a governance/deployment action, same shape as
     /// [`Self::set_min_validator_stake`].
-    pub fn set_unbonding_period_blocks(&mut self, blocks: u64) {
-        self.chain.unbonding_period_blocks = blocks;
+    pub fn set_unbonding_seconds(&mut self, blocks: u64) {
+        self.chain.unbonding_seconds = blocks;
         self.keep();
     }
 
     /// The currently configured unbonding period, in blocks.
     #[must_use]
-    pub fn unbonding_period_blocks(&self) -> u64 {
-        self.chain.unbonding_period_blocks
+    pub fn unbonding_seconds(&self) -> u64 {
+        self.chain.unbonding_seconds
     }
 
     /// Configure the event bus this node publishes real state-transition
@@ -2612,10 +2616,10 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Take `amount` out of the stake, to be spent after `blocks` heights.
-    fn release_later(&mut self, addr: Address, amount: Amount, blocks: u64) {
+    /// Take `amount` out of the stake, to be spent after `seconds` of the chain's time.
+    fn release_later(&mut self, addr: Address, amount: Amount, seconds: u64) {
         self.ledger.set_stake(addr, self.stake_of(addr).saturating_sub(amount));
-        self.ledger.withdraw_at(addr, amount, self.chain.height.saturating_add(blocks));
+        self.ledger.withdraw_at(addr, amount, self.now().saturating_add(seconds));
         self.keep();
     }
 
@@ -2636,17 +2640,15 @@ impl NodeEngine {
     /// Begin unbonding `amount` of `addr`'s stake (§17.146). Moves it out of
     /// `stakes` immediately (no longer counted toward voting weight or
     /// [`Self::total_staked`]) but *not* yet back into spendable `balances`
-    /// — it becomes withdrawable only once [`Self::height`] reaches
-    /// `release_height` (`self.chain.height + unbonding_period_blocks`), matching
-    /// `ValidatorSetConfig::unbonding_epochs`'s real policy, applied against
-    /// the same honestly-provisional height-as-epoch mapping used elsewhere
-    /// in this build (§17.141). [`Self::process_matured_unbonding`] runs
+    /// — it becomes withdrawable once `unbonding_seconds` of the chain's time
+    /// ([`Self::now`]) have passed, from `ValidatorSetConfig::unbonding_epochs`.
+    /// [`Self::process_matured_unbonding`] runs
     /// automatically after every height advance to actually release matured
     /// entries.
     ///
     /// # Errors
     /// Returns an error if `addr` does not have `amount` currently staked.
-    pub fn unstake(&mut self, addr: Address, amount: Amount, unbonding_period_blocks: u64) -> NodeResult<()> {
+    pub fn unstake(&mut self, addr: Address, amount: Amount, unbonding_seconds: u64) -> NodeResult<()> {
         let own = self.ledger.own_stake(&addr);
         if own < amount {
             return Err(staking_error(format!(
@@ -2654,7 +2656,7 @@ impl NodeEngine {
                 own.0, amount.0
             )));
         }
-        self.release_later(addr, amount, unbonding_period_blocks);
+        self.release_later(addr, amount, unbonding_seconds);
         if addr == self.attestation_address() && own == amount {
             self.validator_info.status = aevor_core::validator::ValidatorStatus::Leaving;
         }
@@ -2666,8 +2668,32 @@ impl NodeEngine {
     /// Called automatically whenever the height advances: with every checkpoint, and in
     /// [`Self::process_block`] and [`Self::produce_attested_batch`]. Exposed publicly too, for direct testing.
     pub fn process_matured_unbonding(&mut self) {
-        self.ledger.release_until(self.chain.height);
+        self.ledger.release_until(self.now());
         self.keep();
+    }
+
+    /// The chain's own time in whole seconds since it began (`29` §1.8). What lasts goes by it;
+    /// what comes first, by the height.
+    #[must_use]
+    pub fn now(&self) -> u64 {
+        self.chain.time / 1_000
+    }
+
+    /// [`Self::now`] in milliseconds.
+    #[must_use]
+    pub fn time(&self) -> u64 {
+        self.chain.time
+    }
+
+    /// One height more. Its time is what the checkpoint names. An engine without a network has no
+    /// clocks to go by and counts a second for each.
+    pub(crate) fn go_on_to_the_next_height(&mut self) {
+        self.chain.height += 1;
+        self.chain.time_before = self.chain.time;
+        self.chain.time = match self.time_told.take() {
+            Some(told) => told.unwrap_or(self.chain.time).max(self.chain.time),
+            None => self.chain.time.saturating_add(1_000),
+        };
     }
 
     /// Configure the hardware roots of trust used to verify peers' TEE
@@ -2796,7 +2822,7 @@ impl NodeEngine {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Tombstoned;
                 } else if penalty.jail_epochs > 0 {
                     self.validator_info.status = aevor_core::validator::ValidatorStatus::Jailed {
-                        release_epoch: self.chain.height + penalty.jail_epochs * self.chain.blocks_per_epoch,
+                        release_epoch: self.now().saturating_add(penalty.jail_epochs.saturating_mul(self.chain.epoch_seconds)),
                     };
                 }
             }
@@ -3109,7 +3135,7 @@ impl NodeEngine {
         if deciding {
             return 0;
         }
-        self.chain.rules.price(self.commitment_of(&sender), self.chain.height + 1, self.current_base_fee())
+        self.chain.rules.price(self.commitment_of(&sender), self.now() + 1, self.current_base_fee())
     }
 
     /// Whether `tx` was signed where nothing costs anything, and would now be charged.
@@ -3655,16 +3681,16 @@ impl NodeEngine {
         let staking = aevor_config::economics::StakingConfig::default();
         self.chain.min_delegation = Amount::from_nano(staking.min_delegation_nano);
         self.chain.max_delegations = staking.max_delegations_per_address;
-        self.chain.blocks_per_epoch = consensus.blocks_per_epoch.max(1);
+        self.chain.epoch_seconds = consensus.epoch_seconds.max(1);
         // Longer than an epoch, so nobody has a vote and nothing to lose.
         let epochs = consensus.validator_set.unbonding_epochs.max(2);
-        self.set_unbonding_period_blocks(epochs.saturating_mul(self.chain.blocks_per_epoch));
+        self.set_unbonding_seconds(epochs.saturating_mul(self.chain.epoch_seconds));
         let seats = self.seats_for(self.chain.offers.values().map(|offer| offer.key).collect::<Vec<_>>());
         self.begin_with(seats)?;
         let rules = bincode::serialize(&(
             consensus.min_validator_stake,
             consensus.max_validators as u64,
-            consensus.blocks_per_epoch,
+            consensus.epoch_seconds,
             consensus.min_validators_per_platform as u64,
             PROTOCOL_RULES_VERSION,
         ));
@@ -3955,9 +3981,10 @@ impl NodeEngine {
             network_rules: self.chain.rules.number(),
             signed_height: self.signed_height(),
             validators: self.chain.seats.now.len() as u64,
-            epoch: self.chain.height / self.chain.blocks_per_epoch,
-            epoch_height: self.chain.height % self.chain.blocks_per_epoch,
-            epoch_length: self.chain.blocks_per_epoch,
+            time: self.now(),
+            epoch: self.now() / self.chain.epoch_seconds,
+            epoch_passed: self.now() % self.chain.epoch_seconds,
+            epoch_length: self.chain.epoch_seconds,
             validators_change: self.chain.seats.next.is_some(),
             tee_platform: aevor_tee::evidence::detect_platform().map(|p| format!("{p:?}")),
         }
@@ -4083,7 +4110,7 @@ impl NodeEngine {
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
 
-        self.chain.height += 1;
+        self.go_on_to_the_next_height();
         self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
@@ -4209,7 +4236,7 @@ impl NodeEngine {
                             self.delegate_stake(sender, amount, validator)
                         }
                         (false, Some(StakePurpose::Back(validator))) if amount > Amount::ZERO => {
-                            self.undelegate(sender, amount, validator, self.unbonding_period_blocks())
+                            self.undelegate(sender, amount, validator, self.unbonding_seconds())
                         }
                         // With nothing sent, a validator changes its address or TEE.
                         (true, Some(StakePurpose::Validate { platform, endpoint })) => {
@@ -4224,7 +4251,7 @@ impl NodeEngine {
                             result
                         }
                         (false, Some(StakePurpose::Own)) if amount > Amount::ZERO => {
-                            self.unstake(sender, amount, self.unbonding_period_blocks())
+                            self.unstake(sender, amount, self.unbonding_seconds())
                         }
                         _ => {
                             staking_results.push((hash, StakingTxResult::Rejected));
@@ -4453,6 +4480,7 @@ impl NodeEngine {
         // exists and is tracked; it was simply never handed to execution.
         let block_context = BlockContext {
             height: aevor_core::primitives::BlockHeight(self.chain.height),
+            time: self.now(),
             timestamp: ConsensusTimestamp { round: self.chain.height, sequence: 0, block_height: self.chain.height },
             chain_id: self.chain_id,
         };
@@ -4723,7 +4751,7 @@ impl NodeEngine {
             self.persist_emitted_events(&applied.emitted_events);
         }
 
-        self.chain.height += 1;
+        self.go_on_to_the_next_height();
         self.persist_height();
         // In a networked round this waits until every lane is applied: a
         // peer's balances were computed before maturity and would erase it.
@@ -5417,7 +5445,7 @@ mod staking_tests {
         // Advance height without a real batch — process_matured_unbonding is
         // exposed publicly precisely so this can be tested directly.
         for _ in 0..3 {
-            node.chain.height += 1;
+            node.go_on_to_the_next_height();
             node.process_matured_unbonding();
         }
         assert_eq!(node.balance_of(addr), Amount::from_nano(1_000), "matured unbonding must be fully credited back");
@@ -5642,7 +5670,7 @@ mod staking_transaction_tests {
         let wallet = Ed25519KeyPair::from_seed([65u8; 32]);
         let addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         assert!(node.fund(addr, Amount::from_nano(10_000 + FEES)));
-        node.set_unbonding_period_blocks(5);
+        node.set_unbonding_seconds(5);
         let stake_tx = staking_tx(&wallet, aevor_core::transaction::TransactionType::Stake, 4_000);
         let mut fees = node.basic_fee(&stake_tx);
         node.produce_attested_batch(vec![stake_tx]).unwrap();
@@ -6647,8 +6675,8 @@ mod genesis_tests {
         let seats = &node.seats().now;
         assert_eq!((seats.len(), seats[0].key, seats[0].weight), (1, kp.public_key_bytes(), 1_000_000_000));
         assert_eq!(node.first_validators(), seats);
-        assert_eq!(node.unbonding_period_blocks(), consensus.validator_set.unbonding_epochs * consensus.blocks_per_epoch);
-        assert!(node.unbonding_period_blocks() > consensus.blocks_per_epoch);
+        assert_eq!(node.unbonding_seconds(), consensus.validator_set.unbonding_epochs * consensus.epoch_seconds);
+        assert!(node.unbonding_seconds() > consensus.epoch_seconds);
     }
 
     #[test]
@@ -7420,9 +7448,9 @@ mod genesis_and_height_persistence_tests {
             assert_eq!(engine.chain.height, 0, "height must genuinely start at 0 for a fresh chain");
             // Advance height directly, exercising the exact same
             // persist_height() call path every real height increment uses.
-            engine.chain.height += 1;
+            engine.go_on_to_the_next_height();
             engine.persist_height();
-            engine.chain.height += 1;
+            engine.go_on_to_the_next_height();
             engine.persist_height();
             assert_eq!(engine.chain.height, 2);
         } // engine dropped -- simulating a real process restart
@@ -7583,12 +7611,12 @@ mod extended_engine_state_persistence_tests {
             let mut engine = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
                 .expect("first open must succeed");
             engine.set_min_validator_stake(Amount::from_nano(777));
-            engine.set_unbonding_period_blocks(42);
+            engine.set_unbonding_seconds(42);
         }
         let restarted = NodeEngine::open_from_genesis(dir.clone(), owner, PrivacyLevel::Public, SecurityLevel::Minimal, &genesis, &consensus)
             .expect("restart must succeed");
         assert_eq!(restarted.chain.min_validator_stake, Amount::from_nano(777), "an operator-configured minimum stake must survive a restart, not silently revert");
-        assert_eq!(restarted.chain.unbonding_period_blocks, 42, "an operator-configured unbonding period must survive a restart");
+        assert_eq!(restarted.chain.unbonding_seconds, 42, "an operator-configured unbonding period must survive a restart");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

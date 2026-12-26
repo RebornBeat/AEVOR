@@ -41,7 +41,7 @@ pub fn mainnet_defaults() -> AevorConfig {
         consensus: ConsensusConfig {
             min_validator_stake: 100_000 * 1_000_000_000u128,
             max_validators: 256,
-            blocks_per_epoch: 86_400,
+            epoch_seconds: 86_400,
             ..Default::default()
         },
         economics: EconomicsConfig {
@@ -78,7 +78,7 @@ pub fn devnet_defaults() -> AevorConfig {
     config.tee.attestation.require_production = true;
     config.consensus.min_validator_stake = 1_000_000_000u128; // 1 AEVOR
     config.consensus.max_validators = 16;
-    config.consensus.blocks_per_epoch = 100;
+    config.consensus.epoch_seconds = 100;
     config.deployment.mode = DeploymentMode::PublicDevnet;
     config
 }
@@ -120,7 +120,7 @@ mod tests {
         let cfg = mainnet_defaults();
         assert!(cfg.consensus.min_validator_stake > 0);
         assert_eq!(cfg.consensus.max_validators, 256);
-        assert_eq!(cfg.consensus.blocks_per_epoch, 86_400);
+        assert_eq!(cfg.consensus.epoch_seconds, 86_400);
     }
 
     #[test]
@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(devnet.deployment.mode, DeploymentMode::PublicDevnet);
         assert!(devnet.consensus.min_validator_stake < testnet.consensus.min_validator_stake);
         assert_eq!(devnet.consensus.max_validators, 16);
-        assert_eq!(devnet.consensus.blocks_per_epoch, 100);
+        assert_eq!(devnet.consensus.epoch_seconds, 100);
     }
 
     #[test]

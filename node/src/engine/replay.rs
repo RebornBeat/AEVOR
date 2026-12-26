@@ -184,6 +184,7 @@ impl NodeEngine {
             block_hash: Hash256::ZERO,
             previous,
             state_root: outcome.state_root.0,
+            time: self.chain.time,
             transactions,
         };
         summary.block_hash = summary.computed_hash();

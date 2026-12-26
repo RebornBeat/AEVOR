@@ -788,6 +788,7 @@ impl Interpreter {
                 Instruction::CurrentHeight => {
                     self.stack.push(block_context.height.0);
                 }
+                Instruction::CurrentTime => self.stack.push(block_context.time),
                 // §17.214/WU-26: the real implementations. Caller pushes
                 // the same 4-big-endian-word encoding ObjRead/ObjWrite/
                 // CallContract already use for a 256-bit value, so a
@@ -955,7 +956,7 @@ impl Interpreter {
 mod tests {
     use super::*;
     use crate::instructions::Instruction::{
-        Add, Alloc, And, BlockHashAt, BlockRound, Call, Arg, ArgCount, CallContract, CallWithArgs, Caller, ChainId, CurrentHeight, ImmediateCaller, ReturnWord,
+        Add, Alloc, And, BlockHashAt, BlockRound, Call, Arg, ArgCount, CallContract, CallWithArgs, Caller, ChainId, CurrentHeight, CurrentTime, ImmediateCaller, ReturnWord,
         DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
         Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjCreate, ObjDelete, ObjHandOver, ObjInfo, ObjRead, ObjReadAt, ObjWrite, ObjWriteAt, Or, Pop, Ret, Revert, SelfBalance, SlotRead, SlotWrite, LookAt, LookInfo, St, Shl,
         Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
@@ -1339,6 +1340,7 @@ mod tests {
     pub(super) fn block_ctx(height: u64) -> crate::context::BlockContext {
         crate::context::BlockContext {
             height: aevor_core::primitives::BlockHeight(height),
+            time: height * 60,
             timestamp: aevor_core::consensus::ConsensusTimestamp {
                 round: height,
                 sequence: 0,
@@ -1407,6 +1409,16 @@ mod tests {
 
     fn on(id: &aevor_core::primitives::ObjectId, before: &[Instruction], after: &[Instruction]) -> Vec<Instruction> {
         [before, &words(&id.0 .0), after].concat()
+    }
+
+    #[test]
+    fn a_program_can_ask_for_the_chains_own_time() {
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        let declared = rw(vec![], vec![]);
+        let mut vm = Interpreter::new(GasAmount(1_000), 16);
+        let program = [CurrentTime, CurrentHeight];
+        vm.execute_with_objects(&program, &mut fresh_gated(&mut store, &declared), &sender_ctx(1), &generous_heap(), &block_ctx(7)).unwrap();
+        assert_eq!(vm.stack, [7 * 60, 7]);
     }
 
     /// A contract declared as a whole may use everything it stores, whatever it chooses while it
