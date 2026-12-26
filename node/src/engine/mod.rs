@@ -266,6 +266,8 @@ pub struct NodeEngine {
     /// The time that the checkpoint under way names, if it comes from a network; the inner `None`
     /// if it names none, because too few have confirmed the one before.
     time_told: Option<Option<u64>>,
+    /// Rung when a transaction comes in, so that the validator makes its lane at once.
+    bell: aevor_network::gossip::Bell,
     /// For tests: make payments one after the other, as all other transactions, to compare.
     one_by_one: bool,
     /// How far into the ledger's notes the state tree and the store have followed.
@@ -1692,6 +1694,7 @@ impl NodeEngine {
             signed: None,
             replaced_objects: None,
             time_told: None,
+            bell: aevor_network::gossip::Bell::default(),
             one_by_one: false,
             tree_at: ledger::Mark::default(),
             governed: Vec::new(),
@@ -3160,9 +3163,18 @@ impl NodeEngine {
         u128::from(tx.basic_gas()) * u128::from(self.current_base_fee())
     }
 
-    /// Move the base fee after a block that used `gas`. Use beyond the block
-    /// limit counts as a full block, which bounds each step.
-    fn advance_fee_market(&mut self, gas: u64) {
+    /// Move the base fee, once for every second of the chain's time however many checkpoints
+    /// come in it. `gas` is what the newest one used, whose time is `now`; the limits hold for a
+    /// second. Use beyond the limit counts as full, which bounds each step.
+    fn advance_fee_market(&mut self, gas: u64, now: u64) {
+        self.chain.fee_gas = self.chain.fee_gas.saturating_add(gas);
+        let passed = now.saturating_sub(self.chain.fee_since) / 1_000;
+        if passed == 0 {
+            self.keep();
+            return;
+        }
+        self.chain.fee_since = now;
+        let gas = std::mem::take(&mut self.chain.fee_gas) / passed;
         let fee = self.fees();
         let gas = gas.min(fee.block_gas_limit);
         let next = self.fee_market().after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
@@ -3174,9 +3186,9 @@ impl NodeEngine {
     }
 
     /// The same for someone who knows only the fees that were settled.
-    fn advance_by_fees(&mut self, fees: u128) {
+    fn advance_by_fees(&mut self, fees: u128, now: u64) {
         let gas = fees.checked_div(u128::from(self.current_base_fee())).unwrap_or(0);
-        self.advance_fee_market(u64::try_from(gas).unwrap_or(u64::MAX));
+        self.advance_fee_market(u64::try_from(gas).unwrap_or(u64::MAX), now);
     }
 
     #[cfg(test)]
@@ -3485,7 +3497,8 @@ impl NodeEngine {
             self.keep();
         }
         // As the other validators do it, who know only the fees.
-        self.advance_by_fees(fees.0);
+        // The height is still to come, and without a network it takes a second.
+        self.advance_by_fees(fees.0, self.chain.time + 1_000);
         (gas, fees)
     }
 
@@ -3852,6 +3865,7 @@ impl NodeEngine {
             waiting::Offered::Replaced(other) => self.dropped.note(other, "its sender replaced it by one that pays more"),
             waiting::Offered::PushedOut(other) => self.dropped.note(other, "the waiting list was full and others paid more"),
         }
+        self.bell.ring();
         true
     }
 
@@ -3891,6 +3905,16 @@ impl NodeEngine {
         } else {
             self.dropped.note(tx.hash(), "another transaction used its nonce");
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slashings_for_test(&self) -> u64 {
+        self.chain.slashings
+    }
+
+    /// Ring `bell` whenever there is something new to do.
+    pub fn ring_with(&mut self, bell: aevor_network::gossip::Bell) {
+        self.bell = bell;
     }
 
     /// Queue a report of cheating, signed and paid by this validator.
@@ -4052,6 +4076,7 @@ impl NodeEngine {
             && self.to_other_homes.len() < self.mempool.limit;
         if sound {
             self.to_other_homes.push(tx);
+            self.bell.ring();
         }
         sound
     }
@@ -7809,6 +7834,26 @@ mod fee_tests {
         }
     }
 
+    /// The same work in the same time costs the same, whether it comes in one checkpoint or in
+    /// ten: the price goes by the chain's time.
+    #[test]
+    fn the_price_moves_with_time_and_not_with_the_number_of_checkpoints() {
+        let after = |tag: &str, each: u64, checkpoints: u64| {
+            let mut node = node(tag, FEES).0;
+            let full = node.fees().block_gas_limit;
+            node.chain.fee_since = 0;
+            for n in 1..=checkpoints * 8 {
+                node.advance_fee_market(full / checkpoints, n * each);
+            }
+            node.current_base_fee()
+        };
+        let slow = after("price-slow", 1_000, 1);
+        assert!(slow > node("price-start", FEES).0.current_base_fee(), "full seconds make it dearer");
+        assert_eq!(after("price-fast", 100, 10), slow);
+        // Half as fast is not twice as full.
+        assert!(after("price-quiet", 5_000, 1) < slow);
+    }
+
     /// `29` §5.1: the whole signed limit, at the highest signed price, is set
     /// aside before anything runs. Whoever cannot cover it is refused.
     #[test]
@@ -7838,6 +7883,24 @@ mod fee_tests {
         let paid = attestation.settled_fees;
         assert!(paid > 0 && paid < most / 10, "it pays today's price for what it used");
         assert_eq!(enough.balance_of(account).0, most - paid);
+    }
+
+    /// What may be used for gas is set aside before anything else, so it cannot be staked in the
+    /// same transaction. The sender pays only for the size, and with a lower limit it works.
+    #[test]
+    fn what_is_set_aside_for_gas_cannot_be_staked() {
+        let price = u128::from(node("stake-price", 0).0.current_base_fee());
+        for (limit, works) in [(1_000_000u64, false), (10_000, true)] {
+            let (mut node, key, account) = node(&format!("stake-{limit}"), 1_000_000 * price);
+            let mut tx = Transaction::new_simple(key.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], Vec::new());
+            (tx.tx_type, tx.value, tx.gas_limit) = (TransactionType::Stake, Amount::from_nano(1_000), GasAmount(limit));
+            let tx = sign_transaction(tx, &key);
+            let (_, attestation, _) = node.produce_attested_batch(vec![tx.clone()]).unwrap();
+            assert_eq!(node.stake_of(account).0, if works { 1_000 } else { 0 });
+            let outcome = node.transaction_outcome(tx.hash()).unwrap();
+            assert_eq!(outcome.failure, (!works).then_some(FailureReason::NotCarriedOut));
+            assert!(attestation.settled_fees < 1_000 * price);
+        }
     }
 
     #[test]

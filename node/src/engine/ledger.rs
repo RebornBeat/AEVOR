@@ -613,6 +613,9 @@ chain_state! {
     time_before: u64 = 0,
     /// The base fee in nano per gas, once it has moved from the configured one.
     base_fee: Option<u64> = None,
+    /// Gas used since the base fee moved last, and when that was; covered by the state root.
+    fee_gas: u64 = 0,
+    fee_since: u64 = 0,
     /// What this node has earned.
     validator_reward: Amount = Amount::ZERO,
     min_validator_stake: Amount = Amount::ZERO,
@@ -699,7 +702,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-13";
+const LAYOUT: &[u8] = b"accounts-14";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -760,7 +763,7 @@ impl NodeEngine {
     fn settings_into(chain: &ChainState, state: &mut aevor_storage::merkle::StateTree) {
         let fee = chain.base_fee.map(u64::to_le_bytes);
         let _ = state.set(StateArea::Accounts, &setting_state_key("base-fee"), fee.as_ref().map(|b| &b[..]));
-        let time = (chain.time > 0).then(|| [chain.time.to_le_bytes(), chain.time_before.to_le_bytes()].concat());
+        let time = (chain.time > 0).then(|| [chain.time, chain.time_before, chain.fee_gas, chain.fee_since].map(u64::to_le_bytes).concat());
         let _ = state.set(StateArea::Accounts, &setting_state_key("time"), time.as_ref().map(|b| &b[..]));
         let seats = (!chain.seats.now.is_empty()).then(|| chain.seats.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::SEATS), seats.as_deref());

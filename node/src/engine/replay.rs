@@ -135,7 +135,7 @@ impl NodeEngine {
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
         let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.lane.attestation.settled_fees));
-        self.advance_by_fees(fees);
+        self.advance_by_fees(fees, self.chain.time);
         let me = self.attestation_key.public_key_bytes();
         let mut punished = std::mem::take(&mut self.somebody_barred);
         for VerifiedLane { lane, effects, .. } in &mut ordered {

@@ -271,7 +271,7 @@ fn whole_networks_on_this_machine() {
                 for (v, (engine, end)) in engines.iter().zip(ends).enumerate() {
                     let done = &done;
                     scope.spawn(move || {
-                        let timing = Timing::live(Duration::from_secs(1));
+                        let timing = Timing::live();
                         let mut driver = LaneDriver::new(end, validator(v), u32::try_from(v).unwrap(), None, timing).unwrap();
                         while !done.load(Ordering::Relaxed) {
                             driver.tick(engine).unwrap();
@@ -346,6 +346,14 @@ struct Far {
     boxes: Vec<std::sync::Mutex<Vec<(Instant, NetworkMessage)>>>,
     delay: Duration,
     bytes: std::sync::atomic::AtomicU64,
+    bells: Vec<aevor_network::gossip::Bell>,
+}
+
+impl Far {
+    fn next_arrival(&self, at: usize) -> Duration {
+        let inbox = self.boxes[at].lock().unwrap();
+        inbox.first().map_or(Duration::MAX, |(when, _)| when.saturating_duration_since(Instant::now()))
+    }
 }
 
 struct FarEnd<'a>(&'a Far, usize);
@@ -357,6 +365,7 @@ impl aevor_network::gossip::MessageTransport for FarEnd<'_> {
         for (_, others) in self.0.boxes.iter().enumerate().filter(|(n, _)| *n != self.1) {
             others.lock().unwrap().push((Instant::now() + self.0.delay, message.clone()));
         }
+        self.0.bells.iter().enumerate().filter(|(n, _)| *n != self.1).for_each(|(_, bell)| bell.ring());
     }
 
     fn drain_inbound(&self) -> Vec<NetworkMessage> {
@@ -383,8 +392,8 @@ struct Trial {
     load: usize,
 }
 
-/// Payments one after the other in a network with the ways of a running node: a look around
-/// every 20 ms, and everything it confirms on disk first.
+/// Payments one after the other in a network with the ways of a running node: woken by what
+/// arrives, and everything it confirms on disk first.
 fn try_waits(trial: Trial) {
     const PAYMENTS: usize = 8;
     let Trial { nodes, pause, step, delay, gone, load } = trial;
@@ -394,7 +403,7 @@ fn try_waits(trial: Trial) {
     let home = |account: &Ed25519KeyPair| engines.iter().position(|e| e.read().unwrap().sender_is_assigned_to_self(&address(account))).unwrap();
     let timed: Vec<_> = accounts[..200].iter().filter(|a| home(a) < nodes - gone).take(PAYMENTS).collect();
     let others: Vec<(usize, SignedTransaction)> = accounts[200..].iter().map(|a| (home(a), transfer(a, 1))).filter(|(at, _)| *at < nodes - gone).collect();
-    let far = Far { boxes: (0..nodes).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into() };
+    let far = Far { boxes: (0..nodes).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into(), bells: (0..nodes).map(|_| aevor_network::gossip::Bell::default()).collect() };
     let (done, leave) = (AtomicBool::new(false), AtomicBool::new(false));
     let (mut known, mut last) = (Vec::new(), Vec::new());
     let (mut rate, mut kilobytes) = (0.0, 0.0);
@@ -403,10 +412,12 @@ fn try_waits(trial: Trial) {
             let (done, leave, far) = (&done, &leave, &far);
             scope.spawn(move || {
                 let dir = std::env::temp_dir().join(format!("aevor-waits-{nodes}-{pause}-{step}-{delay}-{gone}-{load}-{v}-{}", std::process::id()));
-                let timing = Timing { step: Duration::from_millis(step), ..Timing::live(Duration::from_millis(pause)) };
+                let timing = Timing { guess: Duration::from_millis(step), pause: Duration::from_millis(pause), ..Timing::live() };
                 let mut driver = LaneDriver::new(FarEnd(far, v), validator(v), u32::try_from(v).unwrap(), Some(dir), timing).unwrap();
+                engine.write().unwrap().ring_with(far.bells[v].clone());
                 while !done.load(Ordering::Relaxed) && !(v >= nodes - gone && leave.load(Ordering::Relaxed)) {
-                    std::thread::sleep(Duration::from_millis(20));
+                    // What has been sent arrives later than the bell can know here.
+                    far.bells[v].wait(driver.next_look().min(far.next_arrival(v)));
                     driver.tick(engine).unwrap();
                 }
             });

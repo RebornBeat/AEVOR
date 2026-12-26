@@ -82,14 +82,18 @@ impl ValidatorNetwork {
         timing: Timing,
         dir: Option<std::path::PathBuf>,
     ) -> NodeResult<SyncHandle> {
+        // Whatever arrives, from others or from users, wakes it.
+        let bell = self.transport.bell();
+        engine.write().unwrap_or_else(std::sync::PoisonError::into_inner).ring_with(bell.clone());
         let mut driver = LaneDriver::new(self.transport, keys, lane_id, dir, timing)?;
         let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
+        let wake = bell.clone();
         let thread = std::thread::spawn(move || {
             let mut quiet_since = std::time::Instant::now();
             let mut told: Option<(String, std::time::Instant)> = None;
             while !should_stop_thread.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+                bell.wait(driver.next_look());
                 match driver.tick(&engine) {
                     Ok(Progress::Completed(outcome)) => {
                         quiet_since = std::time::Instant::now();
@@ -118,7 +122,7 @@ impl ValidatorNetwork {
                 }
             }
         });
-        Ok(SyncHandle { should_stop, thread: Some(thread) })
+        Ok(SyncHandle { should_stop, thread: Some(thread), bell: wake })
     }
 }
 
@@ -150,7 +154,8 @@ mod tests {
         // address approach doesn't work: the first listener's thread stays
         // alive and holds the port. Deriving from the process id keeps
         // concurrent test runs from colliding with each other.
-        let base_port = 40_000 + (std::process::id() % 5_000) as u16 * 2;
+        // Below the range the system gives to outgoing connections (32768 and up on Linux).
+        let base_port = 20_000 + (std::process::id() % 5_000) as u16 * 2;
         let addr_a = SocketAddr::new(lo, base_port);
         let addr_b = SocketAddr::new(lo, base_port + 1);
 

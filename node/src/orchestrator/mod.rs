@@ -522,7 +522,7 @@ impl NodeOrchestrator {
                     engine.clone(),
                     signing_key.clone(),
                     lane_id,
-                    crate::network::Timing::live(std::time::Duration::from_secs(1)),
+                    crate::network::Timing::live(),
                     Some(self.config.data_dir.join(CONSENSUS_DIR)),
                 )?)
             }
@@ -1100,7 +1100,9 @@ mod tests {
         // NodeOrchestrator::start() exactly as `aevor node start` would —
         // proving the ACTUAL production entry point wires gossip
         // correctly, not just the lower-level function it calls into.
-        let base_port = 45_000 + (std::process::id() % 10_000) as u16;
+        // Below the range the system gives to outgoing connections (32768 and up on Linux), or
+        // one of another test can hold it.
+        let base_port = 10_000 + (std::process::id() % 4_500) as u16 * 2;
         let gossip_a = format!("127.0.0.1:{base_port}");
         let gossip_b = format!("127.0.0.1:{}", base_port + 1);
 

@@ -16,7 +16,7 @@ use std::time::Duration;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
 
-use super::{
+use super::{Bell, 
     decode_message, encode_message, Inbox, MessageTransport, NetworkMessage, MAX_INBOUND_CONNECTIONS,
     MAX_MESSAGE_BYTES, MAX_QUEUED_MESSAGES,
 };
@@ -163,7 +163,7 @@ fn timeouts(stream: &TcpStream, read: Duration) -> io::Result<()> {
     stream.set_nodelay(true)
 }
 
-fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox) -> io::Result<()> {
+fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox, bell: &Bell) -> io::Result<()> {
     timeouts(&stream, Duration::from_secs(5))?;
     let Link { mut noise, peer } = handshake(&mut stream, identity, false)?;
     // An authenticated peer may stay quiet for a while.
@@ -179,6 +179,8 @@ fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox) -> io::Resul
                 queue.pop_front();
             }
             queue.push_back(message);
+            drop(queue);
+            bell.ring();
         }
     }
 }
@@ -215,6 +217,7 @@ pub struct SecureTransport {
     /// What the operator has configured; it stays whatever the state says.
     configured: (HashSet<[u8; 32]>, HashSet<SocketAddr>),
     inbox: Inbox,
+    bell: Bell,
     local_addr: SocketAddr,
 }
 
@@ -238,6 +241,8 @@ impl SecureTransport {
         let identity = Identity { keys, trusted: Arc::new(RwLock::new(trusted.clone())), network };
         let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
         let (inbound, accepting) = (Arc::clone(&inbox), identity.clone());
+        let bell = Bell::default();
+        let rings = bell.clone();
         std::thread::spawn(move || {
             let active = Arc::new(AtomicUsize::new(0));
             for stream in listener.incoming() {
@@ -247,14 +252,15 @@ impl SecureTransport {
                 }
                 active.fetch_add(1, Ordering::SeqCst);
                 let (inbox, identity, active) = (Arc::clone(&inbound), accepting.clone(), Arc::clone(&active));
+                let bell = rings.clone();
                 std::thread::spawn(move || {
-                    let _ = serve(stream, &identity, &inbox);
+                    let _ = serve(stream, &identity, &inbox, &bell);
                     active.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
         let configured = (trusted, peers.into_iter().collect());
-        let transport = Self { peers: Mutex::default(), identity, configured, inbox, local_addr };
+        let transport = Self { peers: Mutex::default(), identity, configured, inbox, bell, local_addr };
         transport.set_peers(&[], &[]);
         Ok(transport)
     }
@@ -267,6 +273,10 @@ impl SecureTransport {
 }
 
 impl MessageTransport for SecureTransport {
+    fn bell(&self) -> Bell {
+        self.bell.clone()
+    }
+
     fn broadcast(&self, message: NetworkMessage) {
         let bytes = Arc::new(encode_message(&message));
         for peer in self.peers.lock().unwrap_or_else(PoisonError::into_inner).values() {

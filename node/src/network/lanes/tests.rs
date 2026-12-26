@@ -547,7 +547,7 @@ fn a_network_goes_on_when_validators_vanish_down_to_the_last_and_takes_them_back
     // They come back, catch up and get their seats without anybody's doing.
     nodes.extend(gone);
     // As a live network does; without any pause nobody could catch up.
-    nodes.iter_mut().for_each(|node| node.driver.timing.min_interval = Duration::from_millis(60));
+    nodes.iter_mut().for_each(|node| node.driver.timing.pause = Duration::from_millis(60));
     let until = Instant::now() + Duration::from_secs(60);
     while listed(&nodes) < 4 || nodes.iter().any(|n| !n.driver.is_member()) {
         nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
@@ -570,6 +570,83 @@ fn a_network_goes_on_when_validators_vanish_down_to_the_last_and_takes_them_back
     assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(6));
 }
 
+/// With the clocks and the pace of a live network: whoever stops loses its seat after ten
+/// seconds, not after ten checkpoints, of which there are many more by then. Payments go on all
+/// the time. When it is back it catches up although nobody waits for it, and gets its seat; one
+/// absence costs no stake.
+#[test]
+fn absence_is_measured_in_time_and_who_returns_catches_up_while_work_goes_on() {
+    let mut order: Vec<u8> = (0..4).collect();
+    order.sort_by_key(|n| keys(*n).public_key_bytes());
+    let net = LocalNetwork::new();
+    let mut nodes: Vec<Node> =
+        order.iter().map(|i| Node { driver: driver(&net, *i), engine: validator("measured", *i, 4) }).collect();
+    nodes.iter_mut().for_each(|node| node.driver.timing = Timing::live());
+    let (mut paid, mut last) = (0u64, Instant::now());
+    // A payment every 20 ms, so that there is always something to cover.
+    let mut go = |nodes: &mut [Node]| {
+        if last.elapsed() >= Duration::from_millis(20) {
+            last = Instant::now();
+            if nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 1, paid + 1))) {
+                paid += 1;
+            }
+        }
+        nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+        std::thread::sleep(Duration::from_millis(1));
+        paid
+    };
+    let start = Instant::now();
+    while nodes.iter().any(|n| read_lock(&n.engine).time() < 1_000) {
+        go(&mut nodes);
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+    // One that is not home to the payer, or nothing would come in.
+    let quiet = (1..4).find(|i| *i != home(&nodes)).unwrap();
+    let gone = nodes.remove(quiet);
+    let listed = |node: &Node| read_lock(&node.engine).seats().now.len();
+    let (left, height) = (Instant::now(), read_lock(&nodes[0].engine).height());
+    while listed(&nodes[0]) == 4 {
+        go(&mut nodes);
+        assert!(left.elapsed() < Duration::from_secs(25), "{}", nodes[0].driver.describe(&nodes[0].engine));
+    }
+    let (after, checkpoints) = (left.elapsed(), read_lock(&nodes[0].engine).height() - height);
+    assert!(after > Duration::from_secs(9), "out after {after:?}");
+    assert!(checkpoints > 30, "{checkpoints} checkpoints in {after:?}");
+    nodes.push(gone);
+    let back = Instant::now();
+    while nodes.iter().any(|n| listed(n) < 4 || !n.driver.is_member()) {
+        go(&mut nodes);
+        assert!(back.elapsed() < Duration::from_secs(40), "{}\n{}", nodes[0].driver.describe(&nodes[0].engine), nodes[3].driver.describe(&nodes[3].engine));
+    }
+    let paid = go(&mut nodes);
+    nodes.iter_mut().for_each(|node| node.driver.timing.idle_interval = Duration::from_millis(50));
+    run_until_paid(&mut nodes, 5, u128::from(paid));
+    let on = run_until_quiet(&mut nodes);
+    run(&mut nodes, on + 2);
+    assert_eq!(ledgers(&nodes).len(), 1);
+    assert!(nodes.iter().all(|n| read_lock(&n.engine).slashings_for_test() == 0), "one absence is not punished");
+}
+
+/// Ten validators with clocks that measure and the pace of a live network, one of them silent
+/// from the beginning: payments arrive, and all have the same state.
+#[test]
+fn ten_validators_find_together_without_a_fixed_pause() {
+    let (_net, mut nodes) = network("ten", 10, 9);
+    nodes.iter_mut().for_each(|node| node.driver.timing = Timing { idle_interval: Duration::from_millis(200), ..Timing::live() });
+    let running = nodes.iter().any(|n| read_lock(&n.engine).sender_is_assigned_to_self(&funded().1));
+    run(&mut nodes, 2);
+    for n in 1..=5 {
+        let took = nodes.iter().any(|node| write_lock(&node.engine).submit(transfer(6, 1, n)));
+        assert_eq!(took, running);
+    }
+    if running {
+        run_until_paid(&mut nodes, 6, 5);
+    }
+    let on = run_until_quiet(&mut nodes);
+    run(&mut nodes, on + 2);
+    assert_eq!(ledgers(&nodes).len(), 1);
+}
+
 /// A validator that was away for a few heights and is back in time keeps its seat.
 #[test]
 fn a_short_absence_is_forgotten() {
@@ -580,7 +657,7 @@ fn a_short_absence_is_forgotten() {
     assert!(nodes.iter().all(|n| read_lock(&n.engine).was_missing(&away.driver.me())));
     let me = away.driver.me();
     nodes.push(away);
-    nodes.iter_mut().for_each(|node| node.driver.timing.min_interval = Duration::from_millis(60));
+    nodes.iter_mut().for_each(|node| node.driver.timing.pause = Duration::from_millis(60));
     let until = Instant::now() + Duration::from_secs(30);
     while nodes.iter().any(|n| read_lock(&n.engine).was_missing(&me)) || read_lock(&nodes[3].engine).height() < 7 {
         nodes.iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
@@ -953,6 +1030,8 @@ fn staking_does_not_give_accounts_to_someone_who_produces_no_lanes() {
     let mut tx = aevor_core::transaction::Transaction::new_simple(key.public_key_multi(), Nonce(1), &[], &[], Vec::new());
     tx.tx_type = aevor_core::transaction::TransactionType::Stake;
     tx.value = Amount::from_nano(1_000);
+    // The whole signed limit is set aside first; with the usual one nothing would be left to stake.
+    tx.gas_limit = aevor_core::primitives::GasAmount(10_000);
     let tx = aevor_crypto::agility::sign_transaction(tx, &key);
     for node in &nodes {
         let mut e = write_lock(&node.engine);
@@ -1226,7 +1305,7 @@ fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
     parts[far] = 1;
     net.split(&parts);
     for (driver, _) in &mut net.nodes {
-        driver.timing = Timing { idle_interval: Duration::ZERO, step: Duration::from_millis(5), ..driver.timing };
+        driver.timing = Timing { idle_interval: Duration::ZERO, guess: Duration::from_millis(5), ..driver.timing };
     }
     let start = net.height(far);
     net.go(&all, "alone", |n| n.height(far) > start + 60 && (0..4).all(|i| i == far || n.done(i) > start + 60));
@@ -1257,13 +1336,15 @@ fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
 /// and every payment.
 #[test]
 fn a_network_cut_at_random_never_disagrees_and_loses_nothing() {
-    for seed in 1..=4u64 {
+    // Half of them with clocks that measure, as in a live network.
+    for seed in 1..=6u64 {
         let mut dice = seed;
         let mut roll = move |sides: u64| {
             dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (dice >> 33) % sides
         };
         let mut net = Cut::new(&format!("random-{seed}"), 4);
+        net.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = seed % 2 == 0);
         let all = [0, 1, 2, 3];
         net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 1));
         let mut paid = 0;
@@ -1298,6 +1379,29 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
         assert!(a == b, "one checkpoint, two results:\n{a:?}\n{b:?}");
     }
     assert_eq!(before.len(), now.len());
+}
+
+/// How long somebody waits for a silent validator is what the network needs to answer, without
+/// a least or a most. One late answer is no reason to panic, and silence doubles the patience.
+#[test]
+fn waiting_follows_how_fast_the_network_answers() {
+    let ms = Duration::from_millis;
+    let mut answers = Answers::guess(ms(1_000));
+    assert_eq!(answers.patience(), ms(1_000), "only a guess yet");
+    [40, 44, 38, 41, 43, 40, 39, 42].into_iter().for_each(|took| answers.note(ms(took)));
+    assert!((ms(80)..ms(150)).contains(&answers.patience()), "{answers:?}");
+    let before = answers.patience();
+    answers.miss();
+    answers.miss();
+    assert_eq!(answers.patience(), before * 4);
+    answers.note(ms(700));
+    assert!(answers.patience() > ms(500), "{answers:?}");
+    (0..60).for_each(|_| answers.note(Duration::from_micros(300)));
+    assert!(answers.patience() < ms(2), "side by side: {answers:?}");
+    (0..60).for_each(|_| answers.note(Duration::from_secs(9)));
+    assert!((Duration::from_secs(18)..Duration::from_secs(20)).contains(&answers.patience()), "to the moon: {answers:?}");
+    answers.worked(Duration::from_secs(30));
+    assert_eq!(answers.patience(), Duration::from_secs(60), "a slow machine does not rush others");
 }
 
 /// The chain's time runs as fast as real time, however many checkpoints there are, and is the
@@ -1348,6 +1452,133 @@ fn the_chains_time_is_measured_and_a_false_clock_changes_nothing() {
     again.driver.timing.counts = false;
     again.driver.tick(&again.engine).unwrap();
     assert!(again.driver.enclave.sign_time(1, &[0; 32]).0 >= read_lock(&again.engine).time());
+}
+
+/// A confirmation that this validator really signs, of whatever it likes.
+fn confirmation_of(by: &Ed25519KeyPair, enclave: &Enclave, height: u64, id: Hash) -> Message {
+    let (time, signature) = enclave.sign_time(height, &id);
+    let mut c = Confirmation {
+        clock: Reading { time, enclave: enclave.lane_key(), signature },
+        height,
+        id,
+        names_enough: false,
+        voter: by.public_key_bytes(),
+        signature: by.sign(&vote_bytes(height, 0, 1, Some(id))).0 .0.to_vec(),
+        above: Vec::new(),
+        above_signature: Vec::new(),
+    };
+    c.above_signature = by.sign(&c.above_bytes()).0 .0.to_vec();
+    Message::Confirmation(c)
+}
+
+fn say(end: &LocalEndpoint, message: &Message) {
+    end.broadcast(NetworkMessage::Block(bincode::serialize(message).unwrap()));
+}
+
+/// One of four says, in messages it really signs and in some that nobody signed, that the network
+/// is far ahead. The others do not believe it and go on as before.
+#[test]
+fn one_liar_cannot_make_others_believe_they_are_behind() {
+    let (net, mut nodes) = network("liar-height", 4, 4);
+    run(&mut nodes, 3);
+    let (liar, enclave) = (net.connect(), Enclave::start().unwrap());
+    let here = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap();
+    for height in [here + 5_000, u64::MAX] {
+        say(&liar, &confirmation_of(&keys(3), &enclave, height, [9; 32]));
+        let base = nodes[0].driver.base;
+        let (round, proposer) = (vec![(keys(3).public_key_bytes(), WITHOUT_LANE)], keys(3).public_key_bytes());
+        let nobody = Checkpoint { height, base, round, keys: Vec::new(), before: Vec::new(), proposer, enclave: enclave.lane_key(), proof: Vec::new() };
+        say(&liar, &Message::Checkpoint(Box::new(nobody)));
+    }
+    nodes[..3].iter_mut().for_each(|node| drop(node.driver.tick(&node.engine).unwrap()));
+    for node in &nodes[..3] {
+        assert!(node.driver.seen_height <= read_lock(&node.engine).height() + WINDOW, "seen {}", node.driver.seen_height);
+    }
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(71, 5, 1))));
+    run_until_paid(&mut nodes, 71, 5);
+}
+
+/// One of four, whose enclave is broken, floods the others with confirmations and checkpoints of
+/// its own invention. What they keep of it stays small, and they go on; what it says truly
+/// afterwards still counts.
+#[test]
+fn one_validator_cannot_fill_the_memory_of_the_others() {
+    let (net, mut nodes) = network("flood", 4, 4);
+    run(&mut nodes, 3);
+    let flood = net.connect();
+    let height = read_lock(&nodes[0].engine).height();
+    let base = nodes[0].driver.base;
+    for n in 0..400u32 {
+        let mut id = [7; 32];
+        id[..4].copy_from_slice(&n.to_le_bytes());
+        say(&flood, &confirmation_of(&keys(3), &nodes[3].driver.enclave, height + u64::from(n % 8), id));
+        let round = vec![(id, WITHOUT_LANE)];
+        let mut c = Checkpoint { height: height + 1, base, round, keys: Vec::new(), before: Vec::new(), proposer: keys(3).public_key_bytes(), enclave: nodes[3].driver.enclave.lane_key(), proof: Vec::new() };
+        nodes[3].driver.enclave.forget_for_test();
+        c.proof = nodes[3].driver.enclave.sign_checkpoint(c.height, &c.id()).unwrap();
+        say(&flood, &Message::Checkpoint(Box::new(c)));
+    }
+    nodes[..3].iter_mut().for_each(|node| node.driver.receive(&node.engine));
+    for node in &nodes[..3] {
+        let (confirmations, checkpoints) = (node.driver.confirmations.values().map(BTreeMap::len).sum::<usize>(), node.driver.checkpoints.len());
+        assert!(confirmations < 120 && checkpoints < 60, "{confirmations} confirmations, {checkpoints} checkpoints");
+    }
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(72, 5, 1))));
+    run_until_paid(&mut nodes, 72, 5);
+}
+
+/// Strangers may announce enclaves without number, which costs them nothing. They fill no more
+/// than their share of the memory, and do not keep out whoever has stake in the state.
+#[test]
+fn strangers_cannot_fill_the_places_of_registered_newcomers() {
+    let (_net, mut nodes) = network("strangers", 4, 4);
+    run(&mut nodes, 2);
+    let node = &mut nodes[0];
+    let announce = |node: &mut Node, by: &Ed25519KeyPair| {
+        let (me, key) = (by.public_key_bytes(), Enclave::start().unwrap().lane_key());
+        let e = read_lock(&node.engine);
+        let data = aevor_client::service::answer_data(&me, &key_question(&e), &key);
+        let evidence = e.attest(&data).unwrap();
+        let signature = by.sign(&aevor_client::lane::signed_message(data.to_vec(), Some(&evidence))).0 .0.to_vec();
+        drop(e);
+        node.driver.take_key(ServiceAnswer { answer: key.to_vec(), provider: me, evidence, signature }, &node.engine);
+        node.driver.announced.contains_key(&me)
+    };
+    let stranger = |n: u8| Ed25519KeyPair::from_seed([n; 32]);
+    let taken = (100..220).filter(|n| announce(node, &stranger(*n))).count();
+    assert!((1..=80).contains(&taken), "{taken} strangers");
+    let newcomer = stranger(230);
+    let address = aevor_core::primitives::PublicKey(newcomer.public_key_bytes()).to_address();
+    let mut e = write_lock(&node.engine);
+    e.fund_all([(address, Amount::from_nano(1_000))]);
+    e.stake(address, Amount::from_nano(1_000)).unwrap();
+    drop(e);
+    assert!(announce(node, &newcomer), "whoever has stake is heard");
+}
+
+/// Asking for the same lane again and again gets no more answers than somebody who needs it
+/// would.
+#[test]
+fn small_questions_do_not_make_a_node_flood_the_network() {
+    let (net, mut nodes) = network("questions", 4, 4);
+    run(&mut nodes, 2);
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(73, 5, 1))));
+    let at = home(&nodes);
+    let node = &mut nodes[at];
+    let mut lanes = Vec::new();
+    while lanes.is_empty() {
+        node.driver.tick(&node.engine).unwrap();
+        lanes = node.driver.lanes.values().map(|held| (held.lane.digest(), held.lane.producer(), held.lane.head.number)).collect();
+    }
+    let asks = net.connect();
+    for _ in 0..200 {
+        say(&asks, &Message::WantLaneCalled(lanes[0].0));
+        say(&asks, &Message::WantLane(lanes[0].1, lanes[0].2));
+    }
+    asks.drain_inbound();
+    node.driver.receive(&node.engine);
+    let answers = asks.drain_inbound().len();
+    assert!((1..=8).contains(&answers), "{answers} answers to 400 questions");
 }
 
 /// Whoever is not on the list is not heard, and nobody can speak for another. A checkpoint
@@ -1743,8 +1974,9 @@ fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
 /// The network goes on all the same, and what was final is still there.
 #[test]
 fn all_validators_restart_at_once_and_the_network_goes_on() {
-    for n in [1u8, 4] {
-        let root = std::env::temp_dir().join(format!("aevor-all-restart-{n}-{}", std::process::id()));
+    // The last time with clocks that measure, as in a live network.
+    for (n, counts) in [(1u8, true), (4, true), (4, false)] {
+        let root = std::env::temp_dir().join(format!("aevor-all-restart-{n}-{counts}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut base = root.join("0");
         let open = |base: &std::path::Path, i: u8| {
@@ -1755,7 +1987,7 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
             engine.set_attestation_key(keys(i));
             engine.know_the_list();
             let journal = Some(base.join(format!("journal-{i}")));
-            Node { driver: LaneDriver::new(net.connect(), keys(i), u32::from(i), journal, Timing::fast()).unwrap(), engine: RwLock::new(engine) }
+            Node { driver: LaneDriver::new(net.connect(), keys(i), u32::from(i), journal, Timing { counts, ..Timing::fast() }).unwrap(), engine: RwLock::new(engine) }
         };
         let net = LocalNetwork::new();
         let mut nodes: Vec<Node> = (0..n)

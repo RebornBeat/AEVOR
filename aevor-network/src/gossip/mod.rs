@@ -42,9 +42,34 @@ pub trait MessageTransport {
     /// From now on talk to the holders of `trusted` keys, and dial `addresses`,
     /// besides those the operator has configured.
     fn set_peers(&self, trusted: &[[u8; 32]], addresses: &[SocketAddr]);
+    /// Rings whenever a message arrives.
+    fn bell(&self) -> Bell {
+        Bell::default()
+    }
 }
 
 type Inbox = Arc<Mutex<VecDeque<NetworkMessage>>>;
+
+/// Wakes whoever waits for something to do. All copies are one bell.
+#[derive(Clone, Debug, Default)]
+pub struct Bell(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl Bell {
+    /// Something has arrived.
+    pub fn ring(&self) {
+        *self.0 .0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.0 .1.notify_all();
+    }
+
+    /// Wait until it rings, or `at_most` this long. It counts too if it has rung since the last
+    /// time.
+    pub fn wait(&self, at_most: std::time::Duration) {
+        let rung = self.0 .0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut rung, _) =
+            self.0 .1.wait_timeout_while(rung, at_most, |rung| !*rung).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *rung = false;
+    }
+}
 
 /// A shared in-process network. Each connected endpoint gets its own inbox;
 /// broadcasting from one endpoint enqueues the message to every *other*
@@ -127,6 +152,7 @@ const MAX_QUEUED_MESSAGES: usize = 1024;
 pub struct TcpTransport {
     peers: Vec<std::net::SocketAddr>,
     inbox: Inbox,
+    bell: Bell,
     local_addr: std::net::SocketAddr,
 }
 
@@ -143,6 +169,8 @@ impl TcpTransport {
         let local_addr = listener.local_addr()?;
         let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
         let inbox_bg = Arc::clone(&inbox);
+        let bell = Bell::default();
+        let rings = bell.clone();
         // With peers configured, only their addresses may send to us.
         let allowed: std::collections::HashSet<std::net::IpAddr> =
             peers.iter().map(|p| p.ip().to_canonical()).collect();
@@ -161,7 +189,7 @@ impl TcpTransport {
                 }
                 // One thread each, so a slow sender delays nobody else.
                 active.fetch_add(1, Ordering::SeqCst);
-                let (inbox, active) = (Arc::clone(&inbox_bg), Arc::clone(&active));
+                let (inbox, active, bell) = (Arc::clone(&inbox_bg), Arc::clone(&active), rings.clone());
                 std::thread::spawn(move || {
                     if let Some(msg) = Self::read_message(&mut stream) {
                         let mut queue = inbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -169,12 +197,14 @@ impl TcpTransport {
                             queue.pop_front();
                         }
                         queue.push_back(msg);
+                        drop(queue);
+                        bell.ring();
                     }
                     active.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
-        Ok(Self { peers, inbox, local_addr })
+        Ok(Self { peers, inbox, bell, local_addr })
     }
 
     /// The actual bound address (useful when binding to port 0).
@@ -226,6 +256,10 @@ fn decode_message(bytes: &[u8]) -> Option<NetworkMessage> {
 }
 
 impl<T: MessageTransport + ?Sized> MessageTransport for Box<T> {
+    fn bell(&self) -> Bell {
+        (**self).bell()
+    }
+
     fn broadcast(&self, message: NetworkMessage) {
         (**self).broadcast(message);
     }
@@ -240,6 +274,10 @@ impl<T: MessageTransport + ?Sized> MessageTransport for Box<T> {
 }
 
 impl MessageTransport for TcpTransport {
+    fn bell(&self) -> Bell {
+        self.bell.clone()
+    }
+
     fn broadcast(&self, message: NetworkMessage) {
         use std::io::Write as _;
         let bytes = encode_message(&message);
@@ -267,6 +305,23 @@ impl MessageTransport for TcpTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bell_wakes_at_once_and_is_not_missed() {
+        let (bell, long) = (Bell::default(), std::time::Duration::from_secs(20));
+        let start = std::time::Instant::now();
+        bell.ring();
+        bell.wait(long);
+        let far = bell.clone();
+        let ringing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            far.ring();
+        });
+        bell.wait(long);
+        ringing.join().unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "rung before and while it waits");
+        bell.wait(std::time::Duration::from_millis(5));
+    }
 
     #[test]
     fn broadcast_reaches_peers_not_self() {
