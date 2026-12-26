@@ -54,6 +54,7 @@ pub use aevor_client::lane::{software_measurement, transactions_commitment, Exec
 mod ledger;
 mod calls;
 mod homes;
+mod payments;
 pub mod lanes;
 mod presence;
 mod replay;
@@ -264,6 +265,8 @@ pub struct NodeEngine {
     signed: Option<signed::SignedState>,
     /// While a round is committed: the objects it changes, as they were.
     replaced_objects: Option<std::collections::HashMap<ObjectId, Option<Vec<u8>>>>,
+    /// For tests: make payments one after the other, as all other transactions, to compare.
+    one_by_one: bool,
     /// How far into the ledger's notes the state tree and the store have followed.
     tree_at: ledger::Mark,
     /// What accounts said about the rules in the lane being built.
@@ -1679,6 +1682,7 @@ impl NodeEngine {
             last_included: Vec::new(),
             signed: None,
             replaced_objects: None,
+            one_by_one: false,
             tree_at: ledger::Mark::default(),
             governed: Vec::new(),
             punished_now: Vec::new(),
@@ -3381,6 +3385,8 @@ impl NodeEngine {
         stored: &[(Hash256, u64)],
         routed: &Routed,
         credits: &mut Vec<(Address, u128)>,
+        // Gas and fees of payments that are settled already.
+        settled: (u64, u128),
     ) -> (u64, Amount) {
         for (sender, amount) in set_aside {
             let whole = self.balance_of(*sender).saturating_add(Amount::from_nano(*amount));
@@ -3393,7 +3399,7 @@ impl NodeEngine {
         }
         let programs = applied.accepted_tx_gas.iter().chain(&applied.failed_tx_gas).chain(stored);
         let used = programs.filter_map(|(hash, gas)| basic.get(hash).map(|(sender, _, price)| (*sender, *gas, *price)));
-        let (mut gas, mut fees) = (0u64, Amount::ZERO);
+        let (mut gas, mut fees) = (settled.0, Amount::from_nano(settled.1));
         for (sender, used, price) in basic.values().copied().chain(used) {
             gas = gas.saturating_add(used);
             // Never above what was set aside: the limit covers both parts.
@@ -4049,7 +4055,7 @@ impl NodeEngine {
         let rejected = applied.rejected;
         // This path executes locally and ships nothing, so the validator is
         // paid here.
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &[], &Routed::default(), &mut Vec::new());
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &[], &Routed::default(), &mut Vec::new(), (0, 0));
         self.apply_credits(&[(self.attestation_address(), block_fee.0)]);
         let accepted_tx_hashes = applied.tx_hashes;
         self.persist_emitted_events(&applied.emitted_events);
@@ -4555,14 +4561,20 @@ impl NodeEngine {
         let checked = self.making.as_ref().is_some_and(|making| making.checked);
         let (txs, bad_signature) = if checked { (txs, 0) } else { correctly_signed(txs) };
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
+        // Payments of different senders depend on nothing of each other. In a lane they are
+        // made side by side; the rest of this function is for all others.
+        let (txs, paid) = if self.making.is_some() && !self.one_by_one { self.pay_side_by_side(txs) } else { (txs, payments::Paid::default()) };
         let admitted = self.admit(txs, true);
         let Admitted { txs, set_aside, nonces, insufficient_funds } = admitted;
-        let nonces: Vec<(Address, u64)> = nonces.into_iter().collect();
+        let insufficient_funds = insufficient_funds + paid.insufficient_funds;
+        let mut nonces: Vec<(Address, u64)> = nonces.into_iter().chain(paid.nonces.iter().copied()).collect();
+        nonces.sort_unstable_by_key(|(account, _)| account.0);
         let basic = txs.iter().map(|tx| (tx.hash(), (tx.sender(), tx.basic_gas(), self.price_for(tx)))).collect();
         // What has another home goes there; what came here for that reason runs here.
         let mut routed = self.route(txs);
         let txs = std::mem::take(&mut routed.here);
-        let attempted: Vec<Hash256> = txs.iter().map(SignedTransaction::hash).chain(routed.given_up.iter().map(|call| call.tx.hash())).collect();
+        let paying = paid.run.iter().map(|(hash, ..)| *hash);
+        let attempted: Vec<Hash256> = paying.chain(txs.iter().map(SignedTransaction::hash)).chain(routed.given_up.iter().map(|call| call.tx.hash())).collect();
         let notes = Self::notes_on(txs.iter().chain(routed.given_up.iter().map(|call| &call.tx)));
         // Real staking as a transaction type (§17.159) — intercepted before
         // shard/affordability filtering and VM execution, since it is a
@@ -4572,6 +4584,8 @@ impl NodeEngine {
         // Value transfers: handled here like staking, after it so a sender
         // cannot spend what it has just staked.
         let (txs, mut direct) = self.apply_transfer_transactions(txs);
+        direct.credits.extend_from_slice(&paid.credits);
+        direct.accepted.extend(paid.run.iter().filter(|(_, _, done)| *done).map(|(hash, sender, _)| (*hash, *sender)));
         if burned > Amount::ZERO {
             direct.credits.push((BURN_ADDRESS, burned.0));
         }
@@ -4652,7 +4666,7 @@ impl NodeEngine {
             }
         }
 
-        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored, &routed, &mut direct.credits);
+        let (gas_used, block_fee) = self.settle_and_advance(&set_aside, &basic, &applied, &direct.stored, &routed, &mut direct.credits, (paid.gas, paid.fees));
         self.apply_calls(&routed.changes);
         // As changes: what others pay in meanwhile must not be lost.
         let old_balances = self.ledger.balances.before(start.balances());

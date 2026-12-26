@@ -3,6 +3,32 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## A validator makes its lane (2026-12-25, midnight)
+
+**This is the speed of one validator; validators add up.** Same machine, on mains power, 56,000 accounts in the state, 5,000 in a lane, median of 7.
+
+| Payments | Make the lane, the node locked | With the signatures, a second |
+|---|---|---|
+| Signatures checked when they come in and again for the lane, as it was | 202 to 240 ms | about 15,000 (worked out from the parts) |
+| Checked once (`c0e70a2`) | 34 to 44 ms | 25,000 to 29,400 |
+| Payments of different senders side by side, by the Micro-DAG | **27 to 28 ms** | **32,100** |
+
+Programs that write, not touched by the last step: 79 to 118 ms, then 80 to 82 ms; 17,400 to 24,000 and 23,700 to 23,900 a second.
+The earlier tables timed one check of the signatures and left out the one on the way in, so what they call "made a second" (29,500) was twice as fast as a running node really was.
+
+**What more cores would give.** Checking signatures uses all cores and takes three quarters of the time. The 27 ms for the lane are mostly one core still. So a validator with very many cores is held at about 180,000 payments a second by today's code (calculated from the time for the lane alone); the "1 to 3 million" further down is not reachable with it.
+
+| What | In one lane | Check the signatures once, all cores | Let them wait | Make the lane of what waits | The same if checked again | Lanes alone, a second | With the signatures, a second | Power |
+|---|---|---|---|---|---|---|---|---|
+| Payments | 5000 | 121.6 (117.6 to 126.9) | 7.4 (5.8 to 20.5) | 26.7 (23.7 to 28.5) | 149.5 (149.5 to 149.5) | 186998 | 32120 | mains |
+| Programs that write | 5000 | 122.8 (121.2 to 125.2) | 6.8 (5.1 to 10.9) | 79.8 (78.7 to 88.4) | 201.7 (201.7 to 201.7) | 62669 | 23881 | mains |
+| What | In one lane | Check the signatures once, all cores | Let them wait | Make the lane of what waits | The same if checked again | Lanes alone, a second | With the signatures, a second | Power |
+|---|---|---|---|---|---|---|---|---|
+| Payments | 5000 | 121.1 (116.7 to 125.8) | 6.5 (5.5 to 18.9) | 27.9 (23.5 to 36.9) | 159.2 (159.2 to 159.2) | 179119 | 32166 | mains |
+| Programs that write | 5000 | 120.3 (119.6 to 130.3) | 9.5 (6.8 to 15.9) | 81.5 (67.4 to 87.0) | 193.2 (193.2 to 193.2) | 61382 | 23663 | mains |
+
+---
+
 ## Do more lanes cost something by themselves? (2026-12-25, night)
 
 Same machine, on battery. The same payments in one lane and in many, always with 56,000 accounts in the state. This is one node merging all lanes into its copy of the chain, not the speed of the validators.
@@ -161,7 +187,7 @@ Messages take no time here, and the nodes share two cores. **Why final took so l
 
 | Case | Payments a second | From |
 |---|---|---|
-| A server with 192 cores making lanes | perhaps 1 to 3 million | 12,700 on one core here, if the gain goes on; measured only up to 2 cores |
+| A server with 192 cores making lanes | ~~perhaps 1 to 3 million~~ about 180,000 with today's code, see the first section | 12,700 on one core here, if the gain goes on; measured only up to 2 cores |
 | The whole network, while every node stores everything | perhaps 50,000 to 100,000 | a processor two to three times as fast; storing does not use more cores |
 | A line of 10 Gbit/s | about 2.6 million | 481 bytes for a payment, measured |
 

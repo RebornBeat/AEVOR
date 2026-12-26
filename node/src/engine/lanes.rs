@@ -1467,6 +1467,60 @@ mod tests {
         }
     }
 
+    /// Payments side by side do exactly what they do one after the other, whatever senders try:
+    /// more than they have, a nonce twice or backwards, nothing at all, to nobody, several in a
+    /// row, and among programs and stakes of the same sender and of others.
+    #[test]
+    fn payments_side_by_side_do_what_they_do_one_after_the_other() {
+        let mut failed_ones = 0;
+        for seed in 1..=12u64 {
+            let mut net = Net::new("side", 1, seed);
+            let (deploy, contract) = net.deploy(0);
+            net.make(0, vec![deploy]);
+            net.checkpoint(0, true);
+            let mut txs = Vec::new();
+            for _ in 0..400 {
+                let from = u8::try_from(net.dice.roll(usize::from(USERS))).unwrap();
+                let to = u8::try_from(net.dice.roll(usize::from(USERS))).unwrap();
+                let nonce = &mut net.nonces[usize::from(from)];
+                match net.dice.roll(14) {
+                    0 => *nonce = nonce.saturating_sub(1),
+                    1 => *nonce += 3,
+                    _ => {}
+                }
+                let mixed = from < 3;
+                let tx = match net.dice.roll(12) {
+                    0 => net.pay(from, to, 0),
+                    1 => net.pay(from, to, 9_900_000_000),
+                    2 => net.sign(from, Some(TransactionType::Transfer), &[], &[], vec![1, 2, 3], 5),
+                    3 if mixed => net.call(from, &[contract]),
+                    4 if mixed => net.sign(from, Some(TransactionType::Stake), &[], &[], Vec::new(), 700),
+                    _ => net.pay(from, to, 1 + u128::from(seed) * 1_000_003),
+                };
+                txs.push(tx);
+            }
+            let node = &mut net.nodes[0];
+            let mut made = [false, true].map(|one_by_one| {
+                node.one_by_one = one_by_one;
+                let mut again = Enclave::start().unwrap();
+                node.chain.lane_keys.clear();
+                node.make_lane(&mut again, 0, txs.clone()).unwrap()
+            });
+            for lane in &mut made {
+                lane.lane.delta.credits.sort_unstable();
+                lane.txs.included.sort_unstable_by_key(|hash| hash.0);
+                lane.txs.failed.sort_unstable_by_key(|(hash, _)| hash.0);
+            }
+            let [side, one] = made;
+            assert_eq!(side.lane.delta, one.lane.delta, "seed {seed}");
+            assert_eq!(side.lane.attestation.settled_fees, one.lane.attestation.settled_fees);
+            assert_eq!((&side.txs.included, &side.txs.failed), (&one.txs.included, &one.txs.failed));
+            assert!(side.txs.included.len() > 50);
+            failed_ones += side.txs.failed.len();
+        }
+        assert!(failed_ones > 100, "some of them have to fail: {failed_ones}");
+    }
+
     /// Made for one network, a lane is worth nothing on another.
     #[test]
     fn a_lane_belongs_to_one_network() {

@@ -78,9 +78,11 @@ attestation.
 
 | Graph | What it connects | In the running code |
 |---|---|---|
-| **Micro-DAG** | Transactions within a lane, by the objects they declare. Independent ones run side by side, dependent ones one after the other | `DependencyAnalyzer::execution_waves`, used by `aevor-execution/src/composed`. Programs, deployed contracts included. ☐ Payments, staking and deployments run one after the other beside it, although the whitepaper says every transaction takes this path |
+| **Micro-DAG** | Transactions within a lane, by the objects they declare. Independent ones run side by side, dependent ones one after the other | `DependencyAnalyzer::execution_waves`, used by `aevor-execution/src/composed`. Programs, deployed contracts included. Payments since 2026-12-25: they depend only on their sender's account, so different senders run side by side (`node/src/engine/payments.rs`). ☐ Staking, deployments, and payments of senders who also do something else in the lane run one after the other |
 | **Execution DAG** | Which transaction called which contract, and what depended on what | Its hash (`flow_commitment`) is signed with the result. The same result by another path is not the same lane |
 | **Macro-DAG** | Lanes of all validators: each names the lane before it and the lanes whose payments and calls it uses (§1.5) | `LaneHead.previous` and `names`. `in_order` follows it, so all nodes get the same state in whatever order lanes arrive. `aevor-dag/src/macro_dag` is an earlier form and not used for it. ☐ Independent lanes are still merged one after the other |
+
+**Signatures are checked once,** by the accepted code, before a transaction is put on the waiting list; the list belongs inside the TEE like the lane key. What comes from anywhere else is checked again.
 
 **A validator and the state of the chain are two things.** A validator runs only what is at home with it and waits for nobody; more lanes do not slow it. The state of the chain is what all lanes together changed. Every node merges it, without running anything again.
 **The Uncorrupted Frontier** is the newest checkpoint with the lanes on top of it.
