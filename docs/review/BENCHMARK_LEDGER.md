@@ -3,6 +3,35 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## Whole networks, and lanes checked side by side (2026-12-26)
+
+Same machine, on mains power. All nodes run on this one laptop, so four of them share two cores. The time begins when the payments wait at their validators with their signatures checked; checking 20,000 takes this machine about half a second more.
+
+| Validators | Payments | Until everybody has all of them | A second | Until all of it is final and stored everywhere | A second | Power |
+|---|---|---|---|---|---|---|
+| 1 | 20000 | 216.5 (213.8 to 234.1) ms | 92396 | 2228.3 (2220.7 to 2236.6) ms | 8975 | mains |
+| 4 | 20000 | 1426.0 (1241.2 to 1494.7) ms | 14025 | 3075.2 (2778.1 to 4836.4) ms | 6504 | mains |
+| 1 | 20000 | 217.4 (211.7 to 241.7) ms | 91996 | 2204.5 (2192.3 to 2209.5) ms | 9072 | mains |
+| 4 | 20000 | 1236.7 (1234.4 to 1240.1) ms | 16172 | 2779.1 (2774.3 to 2820.9) ms | 7197 | mains |
+
+With one validator everybody has all payments after 0.22 seconds; before the signatures were checked only once it was 0.80. With four it is still 1.2 to 1.4: payments to accounts at home elsewhere count with the next checkpoint, which comes after a second (likely; not measured by itself).
+
+**More lanes cost nothing by themselves, with 32 either.** The 14% in the table of the day before were the machine:
+
+| Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Taken a second | Power |
+|---|---|---|---|---|---|---|---|
+| 4000 | 1 | 3.5 (3.0 to 4.3) | 3.3 (3.0 to 3.6) | 5.0 (3.6 to 7.1) | 68.2 (61.3 to 74.1) | 52321 | mains |
+| 4000 | 4 | 5.3 (4.6 to 6.5) | 2.7 (2.2 to 3.7) | 3.0 (2.9 to 3.5) | 68.2 (59.2 to 71.6) | 54193 | mains |
+| 4000 | 16 | 12.7 (11.7 to 13.6) | 4.4 (4.3 to 5.6) | 3.6 (3.0 to 5.2) | 139.3 (118.6 to 158.0) | 27132 | mains |
+| 32000 | 1 | 22.7 (22.2 to 23.7) | 21.6 (20.9 to 22.6) | 40.9 (39.0 to 41.9) | 594.0 (547.5 to 761.5) | 48749 | mains |
+| 32000 | 4 | 24.6 (23.1 to 30.3) | 14.1 (13.9 to 19.2) | 31.4 (29.4 to 33.3) | 480.6 (437.3 to 542.3) | 60831 | mains |
+| 32000 | 16 | 32.2 (29.9 to 34.2) | 16.8 (16.7 to 17.1) | 28.8 (27.2 to 32.8) | 562.3 (489.3 to 649.4) | 52639 | mains |
+| 32000 | 32 | 40.8 (39.4 to 46.0) | 19.2 (18.4 to 21.7) | 25.9 (23.2 to 28.3) | 510.0 (435.7 to 648.9) | 57645 | mains |
+
+The row with 4,000 payments in 16 lanes stands out; not repeated.
+
+---
+
 ## A validator makes its lane (2026-12-25, midnight)
 
 **This is the speed of one validator; validators add up.** Same machine, on mains power, 56,000 accounts in the state, 5,000 in a lane, median of 7.
@@ -43,7 +72,7 @@ Same machine, on battery. The same payments in one lane and in many, always with
 | 32000 | 16 | 41.5 (36.7 to 44.6) | 22.9 (21.7 to 27.2) | 31.7 (29.3 to 42.0) | 558.5 (489.7 to 743.7) | 52200 | battery |
 | 32000 | 32 | 53.6 (47.1 to 79.3) | 26.1 (24.5 to 41.1) | 36.1 (27.8 to 53.7) | 681.6 (623.7 to 706.3) | 43025 | battery |
 
-Milliseconds. **No, up to 16 lanes.** With 32 it is 14% slower. Nor is a large checkpoint slower than a small one. In the tables below the number of accounts in the state grew with the lanes (98,000 with 32); that is the likely cause there, not shown yet.
+Milliseconds. **No.** (Here 32 lanes were 14% slower; the next day they were not, see above.) Nor is a large checkpoint slower than a small one. In the tables below the number of accounts in the state grew with the lanes (98,000 with 32); that is the likely cause there, not shown yet.
 **The checkpoint takes 88 to 92% of the time,** merging lanes before it 4 to 7%. Checking lanes side by side takes half the time from 16 lanes on.
 
 ---

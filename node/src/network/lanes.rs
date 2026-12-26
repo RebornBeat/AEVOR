@@ -20,6 +20,7 @@
 //! except a new list of validators: it moves accounts to other homes, and that may happen
 //! only once.
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -583,12 +584,41 @@ impl<T: MessageTransport> LaneDriver<T> {
     }
 
     fn receive(&mut self, engine: &RwLock<NodeEngine>) {
-        for message in self.transport.drain_inbound() {
-            let NetworkMessage::Block(bytes) = message else { continue };
-            if let Ok(message) = bincode::deserialize::<Message>(&bytes) {
-                self.handle(message, engine);
+        let inbound = self.transport.drain_inbound();
+        // Lanes have nothing to do with each other here: they are read and checked side by side,
+        // and then taken in the order in which they came.
+        let read = {
+            let (e, lanes, weights) = (read_lock(engine), &self.lanes, &self.weights);
+            let e = &*e;
+            let work = |message: NetworkMessage| {
+                let NetworkMessage::Block(bytes) = message else { return None };
+                let message = bincode::deserialize::<Message>(&bytes).ok()?;
+                let checked = match &message {
+                    Message::Lane(lane) if weights.contains_key(&lane.producer()) && !lanes.contains_key(&lane.digest()) => {
+                        Self::is_wanted(e, lane).then(|| e.check_lane_alone(lane))
+                    }
+                    _ => None,
+                };
+                Some((message, checked))
+            };
+            inbound.into_par_iter().filter_map(work).collect::<Vec<_>>()
+        };
+        for (message, checked) in read {
+            match message {
+                Message::Lane(lane) => {
+                    if self.weights.contains_key(&lane.producer()) {
+                        self.hold(Arc::new(*lane), checked, engine);
+                    }
+                }
+                other => self.handle(other, engine),
             }
         }
+    }
+
+    /// Whether a lane is neither long covered nor far ahead of what this node knows.
+    fn is_wanted(engine: &NodeEngine, lane: &ChainLane) -> bool {
+        let covered = engine.covered_tip(&lane.producer()).0;
+        lane.head.number > covered.saturating_sub(MOST_UNCOVERED) && lane.head.number <= covered + 2 * MOST_UNCOVERED
     }
 
     #[allow(clippy::too_many_lines)] // one arm for each kind of message
@@ -596,7 +626,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         match message {
             Message::Lane(lane) => {
                 if self.weights.contains_key(&lane.producer()) {
-                    self.hold(Arc::new(*lane), engine);
+                    self.hold(Arc::new(*lane), None, engine);
                 }
             }
             Message::Verdict(v) => {
@@ -638,7 +668,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                     return;
                 }
                 for lane in d.lanes {
-                    self.hold(Arc::new(lane), engine);
+                    self.hold(Arc::new(lane), None, engine);
                 }
                 self.take_checkpoint(d.checkpoint, engine);
                 for confirmation in d.confirmations {
@@ -691,7 +721,8 @@ impl<T: MessageTransport> LaneDriver<T> {
     }
 
     /// Keep a lane whose signatures hold, until a final checkpoint covers it.
-    fn hold(&mut self, lane: Arc<ChainLane>, engine: &RwLock<NodeEngine>) {
+    /// `checked`: what [`NodeEngine::check_lane_alone`] says about it, if it was asked already.
+    fn hold(&mut self, lane: Arc<ChainLane>, checked: Option<NodeResult<()>>, engine: &RwLock<NodeEngine>) {
         let digest = lane.digest();
         if self.lanes.contains_key(&digest) {
             return;
@@ -699,11 +730,10 @@ impl<T: MessageTransport> LaneDriver<T> {
         let producer = lane.producer();
         let checked = {
             let e = read_lock(engine);
-            let covered = e.covered_tip(&producer).0;
-            if lane.head.number <= covered.saturating_sub(MOST_UNCOVERED) || lane.head.number > covered + 2 * MOST_UNCOVERED {
+            if !Self::is_wanted(&e, &lane) {
                 return;
             }
-            e.check_lane_alone(&lane)
+            checked.unwrap_or_else(|| e.check_lane_alone(&lane))
         };
         if let Err(error) = checked {
             tracing::warn!(validator = %hex::encode(producer), %error, "refused a lane");
@@ -848,14 +878,14 @@ impl<T: MessageTransport> LaneDriver<T> {
         let me = self.me();
         let member = self.is_member();
         let open: Vec<Arc<ChainLane>> = self.lanes.values().filter(|h| h.accepted.is_none()).map(|h| h.lane.clone()).collect();
+        // Evidence that this node has to check itself, all of it side by side.
+        let mut evidence: Vec<(Arc<ChainLane>, Option<Hash>, bool)> = Vec::new();
         for lane in open {
             let digest = lane.digest();
             let e = read_lock(engine);
             // Its own of before a split may come back from others.
             if lane.producer() == me {
-                let holds = e.check_evidence(&lane.lane).is_ok();
-                drop(e);
-                self.set_accepted(&digest, holds);
+                evidence.push((lane, None, false));
                 continue;
             }
             let Some((environment, checkers)) = self.checkers(&e, &lane) else { continue };
@@ -868,26 +898,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             // has approved.
             let nobody = checkers.group.is_empty();
             if mine || alone || nobody {
-                let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| e.environment_in(evidence));
-                let holds = e.check_evidence(&lane.lane).and_then(|()| {
-                    (shown == Some(environment)).then_some(()).ok_or_else(|| trouble("it ran in another environment than its enclave's key"))
-                });
-                drop(e);
-                if let Err(error) = &holds {
-                    tracing::warn!(validator = %hex::encode(lane.producer()), %error, "refused a lane's TEE evidence");
-                }
-                // A second lane for one number is not approved, but its evidence may hold. If the
-                // others take that one, it counts.
-                let holds = holds.is_ok();
-                if mine {
-                    let (producer, number) = (lane.producer(), lane.head.number);
-                    let (accepted, signature) = self.enclave.judge_lane(&producer, number, &digest, holds);
-                    let enclave = self.enclave.lane_key();
-                    let verdict = Verdict { producer, number, lane: digest, accepted, checker: me, enclave, signature };
-                    self.verdicts.entry(digest).or_default().insert(me, verdict.clone());
-                    self.send(&Message::Verdict(verdict));
-                }
-                self.set_accepted(&digest, holds);
+                evidence.push((lane, Some(environment), mine));
                 continue;
             }
             drop(e);
@@ -899,6 +910,35 @@ impl<T: MessageTransport> LaneDriver<T> {
                     break;
                 }
             }
+        }
+        let results: Vec<NodeResult<()>> = {
+            let e = read_lock(engine);
+            let e = &*e;
+            let check = |(lane, environment, _): &(Arc<ChainLane>, Option<Hash>, bool)| {
+                e.check_evidence(&lane.lane)?;
+                let Some(environment) = environment else { return Ok(()) };
+                let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| e.environment_in(evidence));
+                (shown == Some(*environment)).then_some(()).ok_or_else(|| trouble("it ran in another environment than its enclave's key"))
+            };
+            evidence.par_iter().map(check).collect()
+        };
+        for ((lane, _, mine), holds) in evidence.into_iter().zip(results) {
+            let digest = lane.digest();
+            if let Err(error) = &holds {
+                tracing::warn!(validator = %hex::encode(lane.producer()), %error, "refused a lane's TEE evidence");
+            }
+            // A second lane for one number is not approved, but its evidence may hold. If the
+            // others take that one, it counts.
+            let holds = holds.is_ok();
+            if mine {
+                let (producer, number) = (lane.producer(), lane.head.number);
+                let (accepted, signature) = self.enclave.judge_lane(&producer, number, &digest, holds);
+                let enclave = self.enclave.lane_key();
+                let verdict = Verdict { producer, number, lane: digest, accepted, checker: me, enclave, signature };
+                self.verdicts.entry(digest).or_default().insert(me, verdict.clone());
+                self.send(&Message::Verdict(verdict));
+            }
+            self.set_accepted(&digest, holds);
         }
     }
 
