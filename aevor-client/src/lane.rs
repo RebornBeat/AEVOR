@@ -397,8 +397,8 @@ impl ExecutionAttestation {
     ///
     /// Previously defaulted to `TeeTrustRoots::default()` internally. Since
     /// `TrustZone` and Keystone strictly require their root configured (unlike
-    /// SGX/SEV-SNP's graceful degradation), and since `apply_attested_batch`
-    /// calls this method *before* `check_measurement`, the old internal
+    /// SGX/SEV-SNP's graceful degradation), and since the engine
+    /// called this method *before* `check_measurement`, the old internal
     /// default meant those two platforms could never be accepted — rejected
     /// here, before a validator's configured roots (previously used only by
     /// `check_measurement`) ever got a chance to matter. Callers now pass

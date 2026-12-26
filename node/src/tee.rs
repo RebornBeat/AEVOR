@@ -75,7 +75,7 @@ pub fn block_outcome_digest(outcome: &BlockOutcome) -> Hash256 {
 /// concluded there was nothing left to reconcile.** `NodeTeeContext::from_config`
 /// has exactly one real call site anywhere in this workspace: its own test
 /// module. `NodeEngine`'s real block production and verification
-/// (`produce_attested_batch`/`apply_attested_batch`) never constructs one —
+/// (`produce_attested_batch`, `check_evidence`) never constructs one —
 /// it uses `ExecutionAttestation::seal`/`verify` instead, a genuinely
 /// different, already-live mechanism: `seal` calls
 /// `aevor_tee::evidence::produce()` for real hardware evidence when this

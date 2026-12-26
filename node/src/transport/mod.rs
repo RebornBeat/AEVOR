@@ -9,10 +9,10 @@
 //!
 //! 1. each validator produces its lane ([`crate::engine::NodeEngine::produce_attested_batch`]),
 //! 2. broadcasts it as a [`NetworkMessage::Lane`],
-//! 3. every validator collects the round's lanes and applies them
-//!    ([`crate::engine::NodeEngine::apply_lane_round`]) — object writes reproduce
-//!    the round root, per-lane balance deltas settle against each account,
-//! 4. all validators converge to the identical state.
+//! 3. every validator receives it.
+//!
+//! The running node does not use this: it sends [`crate::engine::lanes::ChainLane`]s over
+//! `aevor-network` ([`crate::network`]).
 //!
 //! The in-memory backend delivers synchronously and losslessly: it models the
 //! *logic* of exchange and convergence, not the wire (latency, loss, ordering,
@@ -26,8 +26,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub enum NetworkMessage {
     /// One validator's produced lane: its Proof-of-Uncorruption attestation plus
-    /// the state delta (object writes + per-account balance deltas). A verifier
-    /// feeds this into [`crate::engine::NodeEngine::apply_lane_round`].
+    /// the state delta (object writes + per-account balance deltas).
     Lane(Box<LaneBlock>),
 }
 

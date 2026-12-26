@@ -477,27 +477,8 @@ impl NodeOrchestrator {
             (server, None)
         };
 
-        // Real peer-to-peer sync (§17.154) — only when both a gossip
-        // address is configured — a peer LIST may legitimately be empty
-        // (§17.204/WU-25): `RoundConfig::expected_lanes` is
-        // `peer_addrs.len() + 1`, so a genuine solo validator with zero
-        // configured peers gets `expected_lanes == 1`, which its own
-        // single lane immediately satisfies — no waiting, no quorum
-        // question, correct for N=1 by the same formula that already
-        // handles N>1 correctly. The previous, stricter gate
-        // (`!peers.is_empty()`) meant a node run with no peers configured
-        // — the ordinary way to test or run a single-validator chain —
-        // never called `run_continuous` at all: not a quorum bug, not a
-        // staking issue, nothing ever attempted a round in the first
-        // place. Confirmed this was the actual cause of a deployed
-        // transaction's `included_at_height` staying `null` forever, by
-        // direct trace: the default config leaves `gossip_addr` at `None`,
-        // so a plain `aevor-node` invocation with no explicit peer/gossip
-        // setup never enters this branch either way, gate or no gate —
-        // an operator must still explicitly configure `gossip_addr` (even
-        // for solo use) to opt this node into producing rounds at all,
-        // which remains a deliberate, sensible bar: a pure query/light
-        // node should not spontaneously start producing blocks.
+        // Takes part in a network only with a `gossip_addr`. A list of peers may be empty: a
+        // validator by itself is a network of one. Without the address it only answers questions.
         #[allow(clippy::single_match_else)] // both cases are long
         let sync = match &self.config.gossip_addr {
             Some(gossip_addr) => {
@@ -535,25 +516,12 @@ impl NodeOrchestrator {
                         subsystem: "gossip".to_string(),
                         reason: e.to_string(),
                     })?;
-                // Lane id derived from the operator's own address — real,
-                // deterministic, but NOT collision-proof against another
-                // validator whose address happens to hash to the same
-                // value (§17.154's own doc: proper lane-id coordination
-                // across a real validator set is a further increment, not
-                // attempted here). Round timing (2s interval, 100ms poll,
-                // 50 max polls) is likewise a first, reasonable default,
-                // not yet operator-configurable.
+                // Only a number to show; the key says whose lane it is.
                 let lane_id = u32::from_le_bytes([owner.0[0], owner.0[1], owner.0[2], owner.0[3]]) % 1000;
-                let round_cfg = crate::network::RoundConfig {
-                    lane_id,
-                    producer: signing_key.clone(),
-                    expected_lanes: peer_addrs.len() + 1,
-                    poll: std::time::Duration::from_millis(100),
-                    max_polls: 50,
-                };
                 Some(network.run_continuous(
                     engine.clone(),
-                    round_cfg,
+                    signing_key.clone(),
+                    lane_id,
                     crate::network::Timing::live(std::time::Duration::from_secs(1)),
                     Some(self.config.data_dir.join(CONSENSUS_DIR)),
                 )?)

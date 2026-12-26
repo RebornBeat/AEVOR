@@ -645,11 +645,11 @@ impl NodeEngine {
             self.chain.lane_tips.insert(producer, tip);
         }
         for lane in &ordered {
-            if !self.chain.lane_keys.contains_key(&lane.producer()) {
-                self.chain.lane_keys.insert(lane.producer(), (lane.head.lane_key, None));
-                if let Some(environment) = lane.lane.attestation.tee_evidence.as_ref().and_then(|e| self.environment_in(e)) {
-                    self.chain.environments.insert(lane.head.lane_key, environment);
-                }
+            let known = self.chain.lane_keys.contains_key(&lane.producer());
+            self.chain.lane_keys.entry(lane.producer()).or_insert((lane.head.lane_key, None));
+            let shown = lane.lane.attestation.tee_evidence.as_ref().filter(|_| !known);
+            if let Some(environment) = shown.and_then(|evidence| self.environment_in(evidence)) {
+                self.chain.environments.insert(lane.head.lane_key, environment);
             }
         }
         self.turn_lane_keys(new_keys);
@@ -1344,6 +1344,60 @@ mod tests {
         net.nodes[0].add_lane(&Arc::new(lane.clone())).unwrap_err();
         net.nodes[0].set_execute_again(false);
         net.nodes[0].add_lane(&Arc::new(lane)).unwrap();
+    }
+
+    /// The enclave is broken and signs again what was changed after the lane was attested. In
+    /// whatever part it was changed, everybody notices.
+    #[test]
+    fn a_lane_does_in_every_part_what_it_attests() {
+        let mut net = Net::new("parts", 2, 9);
+        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+        let tx = net.pay(from, (from + 1) % USERS, 1_000);
+        let mut enclave = Enclave::start().unwrap();
+        let good = net.nodes[0].make_lane(&mut enclave, 0, vec![tx]).unwrap();
+        let (some, hash) = (address(from), Hash256([7; 32]));
+        let object = aevor_storage::objects::ObjectRecord::new(ObjectId(hash), some, vec![1]);
+        type Change = Box<dyn Fn(&mut ChainLane)>;
+        let changes: Vec<(&str, Change)> = vec![
+            ("balances", Box::new(move |l| l.lane.delta.balances[0].1 += 1)),
+            ("credits", Box::new(move |l| l.lane.delta.credits[0].1 += 1)),
+            ("stakes", Box::new(move |l| l.lane.delta.stakes.push((some, 5)))),
+            ("delegations", Box::new(move |l| l.lane.delta.delegations.push((some, vec![(some, 5)])))),
+            ("nonces", Box::new(move |l| l.lane.delta.nonces[0].1 += 9)),
+            ("withdrawals", Box::new(move |l| l.lane.delta.unbondings.push((some, 5, 9)))),
+            ("cuts", Box::new(move |l| l.lane.delta.unbonding_cuts.push((some, 5, 9)))),
+            ("reads", Box::new(move |l| l.lane.delta.reads.push(ObjectId(hash)))),
+            ("objects", Box::new({ let object = object.clone(); move |l| l.lane.delta.objects.push(object.clone()) })),
+            ("code", Box::new(move |l| l.lane.delta.contract_code.push(object.clone()))),
+            ("loans", Box::new(move |l| l.lane.delta.calls.lent.push((ObjectId(hash), hash)))),
+            ("requests", Box::new(move |l| l.lane.delta.requests.joining.push(some))),
+            ("transactions", Box::new(move |l| l.txs.included.clear())),
+            ("events", Box::new(move |l| l.txs.events.push((hash, 1, 1)))),
+        ];
+        for (part, change) in changes {
+            let mut lane = good.clone();
+            change(&mut lane);
+            enclave.forget_for_test();
+            lane.signature = enclave.sign_lane(lane.head.number, &lane.digest()).unwrap();
+            assert!(lane.is_signed(&net.nodes[1].chain.genesis), "{part}: the enclave did sign it");
+            let error = net.nodes[1].check_lane_alone(&lane).unwrap_err().to_string();
+            assert!(error.contains("not the ones it attests"), "{part}: {error}");
+        }
+        // The fees and the producer are part of what the validator itself signed.
+        let resign: Vec<(&str, Change)> = vec![
+            ("fees", Box::new(|l| l.lane.attestation.settled_fees += 1)),
+            ("another validator", Box::new(|l| l.lane.producer = Hash256(validator(1).public_key_bytes()))),
+            ("another validator, attested", Box::new(|l| l.lane.attestation.producer = Hash256(validator(1).public_key_bytes()))),
+            ("half a signature", Box::new(|l| l.lane.attestation.signature.truncate(32))),
+        ];
+        for (part, change) in resign {
+            let mut lane = good.clone();
+            change(&mut lane);
+            enclave.forget_for_test();
+            lane.signature = enclave.sign_lane(lane.head.number, &lane.digest()).unwrap();
+            assert!(net.nodes[1].check_lane_alone(&lane).is_err(), "{part}");
+        }
+        assert!(net.nodes[1].check_lane_alone(&good).is_ok());
     }
 
     /// Made for one network, a lane is worth nothing on another.

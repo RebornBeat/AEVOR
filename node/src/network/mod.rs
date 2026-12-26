@@ -1,148 +1,19 @@
-//! Live macro-DAG round over the network.
+//! A validator's part in the network, over real connections.
 //!
-//! **Production is the default.** A live validator runs
-//! [`ValidatorNetwork::bind`], which binds a real `TcpTransport` and gossips with
-//! peers across machines — this is the norm. [`run_round`] is the generic engine
-//! underneath (it works over any [`aevor_network::gossip::MessageTransport`]); the
-//! in-process [`aevor_network::gossip::LocalNetwork`] is a **test-only** injection
-//! used to exercise the round logic on one machine. The flow is identical whether
-//! a message crosses a process (tests) or the globe (production):
-//!
-//! 1. produce this validator's lane from its transactions (execute + settle +
-//!    attest) — this applies the lane to the validator's own state;
-//! 2. broadcast the lane to peers;
-//! 3. collect the round's other lanes until quorum (or the poll budget elapses);
-//! 4. apply the collected foreign lanes on top of our own
-//!    ([`NodeEngine::apply_foreign_lanes`]) — verified, conflict-checked
-//!    (double-spend defenses), and settled — and converge.
-//!
-//! Lanes cross the wire as bincode-serialized [`LaneBlock`]s inside
-//! `NetworkMessage::Block` payloads (transport-agnostic bytes). Production round
-//! coordination (round numbers, equivocation handling, view changes) layers on
-//! top of this exchange primitive; convergence, settlement, and the cross-lane
-//! double-spend defenses are already enforced by `apply_foreign_lanes`.
+//! [`ValidatorNetwork::bind_secure`] opens the connections and
+//! [`ValidatorNetwork::run_continuous`] runs a [`LaneDriver`] over them: independent lanes,
+//! and checkpoints that wait for nobody (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.5
+//! to §1.8). In tests the same driver runs over
+//! [`aevor_network::gossip::LocalNetwork`], within one program.
 
-use aevor_core::transaction::SignedTransaction;
-use aevor_network::gossip::{MessageTransport, NetworkMessage};
-
-use crate::engine::{LaneBlock, LaneRoundOutcome, NodeEngine};
+use crate::engine::NodeEngine;
 use crate::{NodeError, NodeResult};
 
 pub mod lanes;
 pub use lanes::{keep_signatures, LaneDriver, Progress, SyncHandle, Timing, RESYNC_MARKER};
 
-/// Serialize a lane for the wire.
-#[must_use]
-pub fn encode_lane(lane: &LaneBlock) -> Vec<u8> {
-    bincode::serialize(lane).unwrap_or_default()
-}
-
-/// Deserialize a lane from the wire, or `None` if the bytes are malformed.
-#[must_use]
-pub fn decode_lane(bytes: &[u8]) -> Option<LaneBlock> {
-    bincode::deserialize(bytes).ok()
-}
-
-/// How this validator participates in one macro-DAG round.
-pub struct RoundConfig {
-    /// This validator's lane id for the round.
-    pub lane_id: u32,
-    /// This validator's attestation **keypair** — the producer of its lane
-    /// (D-9). `ExecutionAttestation::seal` derives the producer id from the
-    /// key that signs the body, so configuring an identity here now requires
-    /// holding the key for it, not merely naming it.
-    pub producer: aevor_crypto::signatures::Ed25519KeyPair,
-    /// Total lanes expected in the round (this validator + peers).
-    pub expected_lanes: usize,
-    /// Delay between empty inbox polls while waiting for peers' lanes.
-    pub poll: std::time::Duration,
-    /// Maximum number of empty polls before the round is abandoned.
-    pub max_polls: usize,
-}
-
-/// Run one macro-DAG round over `transport`. See the module docs for the flow.
-///
-/// # Errors
-/// Propagates production/apply errors, and returns an error if fewer than
-/// `cfg.expected_lanes` lanes are gathered within the poll budget (no quorum).
-pub fn run_round<T: MessageTransport>(
-    engine: &mut NodeEngine,
-    transport: &T,
-    cfg: &RoundConfig,
-    my_txs: Vec<SignedTransaction>,
-) -> NodeResult<LaneRoundOutcome> {
-    // Record the round base BEFORE producing — the common fork point every lane
-    // in the round shares.
-    let round_base = engine.object_root();
-
-    // 1. Produce our lane (applies it to our own state) and 2. broadcast it.
-    //    The configured identity is what this validator ATTESTS as, so the lane's
-    //    producer comes from the signed attestation rather than being carried
-    //    alongside it as mutable metadata.
-    engine.set_attestation_key(cfg.producer.clone());
-    let (_out, attestation, delta) = engine.produce_attested_batch(my_txs)?;
-    let own = LaneBlock { lane_id: cfg.lane_id, producer: attestation.producer, attestation, delta };
-    transport.broadcast(NetworkMessage::Block(encode_lane(&own)));
-
-    // 3. Collect foreign lanes until quorum (dedup by tx_commitment; ignore echoes
-    //    of our own lane — by producer identity, not content).
-    let mut foreign: std::collections::HashMap<[u8; 32], LaneBlock> =
-        std::collections::HashMap::new();
-    let mut polls = 0usize;
-    while foreign.len() + 1 < cfg.expected_lanes && polls < cfg.max_polls {
-        let mut progressed = false;
-        for msg in transport.drain_inbound() {
-            let NetworkMessage::Block(bytes) = msg else { continue };
-            let Some(lane) = decode_lane(&bytes) else { continue };
-            // Echo suppression by producer identity (D-4), not by
-            // `tx_commitment`. The prior comparison silently discarded a
-            // genuine peer lane whenever two validators happened to hold
-            // identical mempools — a permanent, no-attacker-needed fork,
-            // since `foreign` would then never reach quorum. Comparing
-            // producers is sound only because `attestation.producer` is now
-            // derived from the signing key and verified against it (D-9),
-            // so it cannot be spoofed to impersonate our own echo. Two
-            // lanes with identical content but different producers are two
-            // real lanes; only our own id means our own broadcast.
-            // Filed by producer: idle validators all carry the same
-            // `tx_commitment`, and a round takes one lane per producer.
-            if lane.attestation.producer != own.attestation.producer {
-                if let std::collections::hash_map::Entry::Vacant(slot) =
-                    foreign.entry(lane.attestation.producer.0)
-                {
-                    slot.insert(lane);
-                    progressed = true;
-                }
-            }
-        }
-        if !progressed {
-            std::thread::sleep(cfg.poll);
-            polls += 1;
-        }
-    }
-    if foreign.len() + 1 < cfg.expected_lanes {
-        return Err(NodeError::SubsystemCrash {
-            subsystem: "macro_dag".to_string(),
-            reason: format!(
-                "round gathered {} of {} expected lanes before timeout",
-                foreign.len() + 1,
-                cfg.expected_lanes
-            ),
-        });
-    }
-
-    // 4. Apply the foreign lanes on top of our own and converge.
-    let foreign_vec: Vec<LaneBlock> = foreign.into_values().collect();
-    engine.apply_foreign_lanes(round_base, &own, &foreign_vec)
-}
-
-/// Production validator networking: bind real TCP transport and run rounds.
-///
-/// This is the default path for a live validator — it owns a real
-/// [`aevor_network::gossip::TcpTransport`] bound to this validator's address and
-/// connected to the peer set. Tests that run on one machine construct a
-/// [`aevor_network::gossip::LocalNetwork`] and call [`run_round`] directly with an
-/// endpoint instead; production uses this.
+/// This validator's connections to the others: a [`aevor_network::gossip::TcpTransport`] or,
+/// for a node, a [`aevor_network::gossip::SecureTransport`].
 pub struct ValidatorNetwork {
     transport: Box<dyn aevor_network::gossip::MessageTransport + Send>,
     local_addr: std::net::SocketAddr,
@@ -197,32 +68,21 @@ impl ValidatorNetwork {
         self.local_addr
     }
 
-    /// Run one macro-DAG round over the real network.
-    ///
-    /// # Errors
-    /// Propagates production/apply errors and quorum-timeout from [`run_round`].
-    pub fn run_round(
-        &self,
-        engine: &mut NodeEngine,
-        cfg: &RoundConfig,
-        my_txs: Vec<SignedTransaction>,
-    ) -> NodeResult<LaneRoundOutcome> {
-        run_round(engine, &self.transport, cfg, my_txs)
-    }
-
     /// Take part in the network in a background thread with a [`LaneDriver`], among the
-    /// validators the state names. `dir` holds what must survive a restart.
+    /// validators the state names. `keys` are the validator's own, `lane_id` a number to show
+    /// for its lanes, and `dir` holds what must survive a restart.
     ///
     /// # Errors
     /// The enclave cannot start, or the journal is damaged.
     pub fn run_continuous(
         self,
         engine: std::sync::Arc<std::sync::RwLock<NodeEngine>>,
-        cfg: RoundConfig,
+        keys: aevor_crypto::signatures::Ed25519KeyPair,
+        lane_id: u32,
         timing: Timing,
         dir: Option<std::path::PathBuf>,
     ) -> NodeResult<SyncHandle> {
-        let mut driver = LaneDriver::new(self.transport, cfg.producer, cfg.lane_id, dir, timing)?;
+        let mut driver = LaneDriver::new(self.transport, keys, lane_id, dir, timing)?;
         let should_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let should_stop_thread = should_stop.clone();
         let thread = std::thread::spawn(move || {
@@ -265,40 +125,6 @@ impl ValidatorNetwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{ExecutionAttestation, StateDelta};
-
-    #[test]
-    fn lane_wire_round_trip() {
-        let signer = aevor_crypto::signatures::Ed25519KeyPair::from_seed([9u8; 32]);
-        let attestation = ExecutionAttestation::seal(
-            &signer,
-            [1u8; 32],
-            [2u8; 32],
-            [3u8; 32],
-            [4u8; 32],
-            [5u8; 32],
-            [6u8; 32],
-            [8u8; 32],
-            [9u8; 32],
-            [7u8; 32],
-            [0u8; 32],
-            0,
-            0,
-            [0u8; 32],
-        );
-        let lane = LaneBlock {
-            lane_id: 7,
-            producer: attestation.producer,
-            attestation,
-            delta: StateDelta::default(),
-        };
-        let bytes = encode_lane(&lane);
-        let back = decode_lane(&bytes).expect("decodes");
-        assert_eq!(back.lane_id, lane.lane_id);
-        assert_eq!(back.attestation, lane.attestation);
-        assert_eq!(back.delta, lane.delta);
-        assert!(decode_lane(&[0xFF, 0x00, 0x01]).is_none() || decode_lane(&[]).is_none());
-    }
 
     // ===== §17.154 — real continuous peer-to-peer sync, over real TCP =====
 
@@ -342,24 +168,11 @@ mod tests {
         engine_b.write().unwrap().fund(addr, aevor_core::primitives::Amount::from_nano(crate::engine::FEES));
 
         let timing = Timing { idle_interval: std::time::Duration::from_millis(50), ..Timing::fast() };
-        let cfg_a = RoundConfig {
-            lane_id: 0,
-            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([0xAA; 32]),
-            expected_lanes: 2,
-            poll: std::time::Duration::from_millis(30),
-            max_polls: 20,
-        };
-        let cfg_b = RoundConfig {
-            lane_id: 1,
-            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([0xBB; 32]),
-            expected_lanes: cfg_a.expected_lanes,
-            poll: cfg_a.poll,
-            max_polls: cfg_a.max_polls,
-        };
+        let keys = [0xAA, 0xBB].map(|seed| aevor_crypto::signatures::Ed25519KeyPair::from_seed([seed; 32]));
 
         for engine in [&engine_a, &engine_b] {
             let mut engine = engine.write().unwrap();
-            let seats = engine.seats_for([cfg_a.producer.public_key_bytes(), cfg_b.producer.public_key_bytes()]);
+            let seats = engine.seats_for(keys.iter().map(aevor_crypto::signatures::Ed25519KeyPair::public_key_bytes));
             engine.begin_with(seats).unwrap();
         }
 
@@ -378,8 +191,9 @@ mod tests {
         };
         assert!(engine_a.write().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
 
-        let handle_a = net_a.run_continuous(engine_a.clone(), cfg_a, timing, None).unwrap();
-        let handle_b = net_b.run_continuous(engine_b.clone(), cfg_b, timing, None).unwrap();
+        let [keys_a, keys_b] = keys;
+        let handle_a = net_a.run_continuous(engine_a.clone(), keys_a, 0, timing, None).unwrap();
+        let handle_b = net_b.run_continuous(engine_b.clone(), keys_b, 1, timing, None).unwrap();
 
         // Compared while both run: whoever is stopped last rightly goes on alone.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -398,47 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn idle_validators_complete_every_round() {
-        let net = aevor_network::gossip::LocalNetwork::new();
-        let endpoints = [net.connect(), net.connect(), net.connect()];
-        let workers: Vec<_> = endpoints
-            .into_iter()
-            .enumerate()
-            .map(|(i, endpoint)| {
-                std::thread::spawn(move || {
-                    let mut engine = temp_engine(&format!("idle-{i}"));
-                    let cfg = RoundConfig {
-                        lane_id: u32::try_from(i).unwrap(),
-                        producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([40 + u8::try_from(i).unwrap(); 32]),
-                        expected_lanes: 3,
-                        poll: std::time::Duration::from_millis(20),
-                        max_polls: 100,
-                    };
-                    run_round(&mut engine, &endpoint, &cfg, Vec::new())
-                        .expect("a round with no transactions must still converge")
-                        .lanes_applied
-                })
-            })
-            .collect();
-        for worker in workers {
-            assert_eq!(worker.join().unwrap(), 3);
-        }
-    }
-
-    #[test]
     fn shutdown_of_a_continuous_sync_handle_genuinely_stops_the_loop() {
         use std::net::{IpAddr, Ipv4Addr, SocketAddr};
         let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let net = ValidatorNetwork::bind(SocketAddr::new(lo, 0), vec![]).unwrap();
         let engine = std::sync::Arc::new(std::sync::RwLock::new(temp_engine("shutdown-proof")));
-        let cfg = RoundConfig {
-            lane_id: 0,
-            producer: aevor_crypto::signatures::Ed25519KeyPair::from_seed([1u8; 32]),
-            expected_lanes: 1, // just this validator — always "converges" alone
-            poll: std::time::Duration::from_millis(10),
-            max_polls: 3,
-        };
-        let handle = net.run_continuous(engine.clone(), cfg, Timing::fast(), None).unwrap();
+        let keys = aevor_crypto::signatures::Ed25519KeyPair::from_seed([1u8; 32]);
+        let handle = net.run_continuous(engine.clone(), keys, 0, Timing::fast(), None).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         let height_before_shutdown = engine.write().unwrap().height();
         handle.shutdown(); // joins — genuinely waits for the loop to exit

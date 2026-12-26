@@ -86,15 +86,6 @@ impl NodeEngine {
         self.homes.of(account).copied()
     }
 
-    /// Refuse a lane that changes an account whose home is another validator. Every node checks
-    /// this for every lane, so that even a broken TEE reaches only the accounts at home with it.
-    /// Payments to others are additions and allowed everywhere. A validator's own account may
-    /// speak in its own lane: it reports misbehaviour and says what it thinks about the rules.
-    /// Stake taken as a punishment is elsewhere too; such lanes every node runs itself.
-    pub(crate) fn check_homes(&self, lane: &LaneBlock) -> NodeResult<()> {
-        self.check_homes_at(lane, self.chain.height, false)
-    }
-
     /// As [`Self::check_homes`], for a lane that builds on the checkpoint at height `base`.
     /// `stakes_too`: it may not touch the stake of others either.
     pub(crate) fn check_homes_at(&self, lane: &LaneBlock, base: u64, stakes_too: bool) -> NodeResult<()> {

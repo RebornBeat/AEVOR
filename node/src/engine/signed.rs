@@ -649,6 +649,28 @@ impl NodeEngine {
         Ok(outcome)
     }
 
+    /// Check lanes of others as every node does, and commit a checkpoint of them that nobody has
+    /// confirmed. For an engine without a network, as in tests.
+    ///
+    /// # Errors
+    /// One is false or its evidence is not accepted. Nothing of any of them stays then.
+    pub fn take_unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> NodeResult<LaneRoundOutcome> {
+        for lane in lanes {
+            let holds = self.check_lane_alone(lane).and_then(|()| self.check_evidence(&lane.lane));
+            let taken = holds.and_then(|()| {
+                self.add_lane(lane).map_err(|trouble| match trouble {
+                    super::lanes::LaneTrouble::Wrong(error) => error,
+                    other => failed(format!("{other:?}")),
+                })
+            });
+            if let Err(error) = taken {
+                self.back_to_checkpoint();
+                return Err(error);
+            }
+        }
+        self.commit_unconfirmed(lanes)
+    }
+
     /// Commit a checkpoint of these lanes that nobody has confirmed, so clients cannot check what
     /// it says. For an engine without a network, as in tests.
     ///

@@ -646,298 +646,93 @@ fn pou_verify_by_attestation_reproduces_state_without_reexecuting() {
     let dir_p = temp_dir("pou-p");
     let mut producer = open_node(&dir_p);
     let txs: Vec<_> = (0..40u8).map(|i| signed_tx(&wallet, i, &[], &[i], prog.clone())).collect();
-    let (outcome, attestation, delta) = producer.produce_attested_batch(txs).unwrap();
-    assert_eq!(outcome.accepted, 40);
+    let lane = lane_of(&mut producer, txs);
+    producer.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    assert_eq!(lane.txs.included.len(), 40);
 
-    // Verifier reproduces state from the attestation + delta (no VM execution).
-    let dir_v = temp_dir("pou-v");
-    let mut verifier = open_node(&dir_v);
-    verifier.apply_attested_batch(&attestation, &delta).unwrap();
-    assert_eq!(
-        verifier.object_root(),
-        producer.object_root(),
-        "verifier reproduced the producer's state via attestation, without re-executing"
-    );
+    // Verifier reproduces state from the lane and its evidence (no VM execution).
+    let mut verifier = open_node(&temp_dir("pou-v"));
+    verifier.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    assert_eq!(verifier.state_root(), producer.state_root(), "the same state without running anything");
 
-    // A corrupted object delta does not reproduce the attested new root → rejected.
-    let dir_v2 = temp_dir("pou-v2");
-    let mut v2 = open_node(&dir_v2);
-    let mut bad = delta.clone();
-    bad.objects[0].data = vec![0xFFu8; 8];
-    assert!(v2.apply_attested_batch(&attestation, &bad).is_err(), "corrupted delta rejected");
-
-    // Nor does one that only gives an object to somebody else.
-    let mut stolen = delta.clone();
-    stolen.objects[0] = stolen.objects[0].clone().changed(|r| r.metadata.owner = Address([0xEE; 32]));
-    let mut v3 = open_node(&temp_dir("pou-v3"));
-    assert!(v3.apply_attested_batch(&attestation, &stolen).is_err(), "a false owner is rejected");
-
-    // A tampered BALANCE delta does not match the attested balance commitment → rejected.
-    let dir_vb = temp_dir("pou-vb");
-    let mut vb = open_node(&dir_vb);
-    let mut bad_bal = delta.clone();
-    if bad_bal.balances.is_empty() {
-        bad_bal.balances.push((Address::ZERO, 12_345));
-    } else {
-        bad_bal.balances[0].1 = bad_bal.balances[0].1.wrapping_add(1);
-    }
-    assert!(
-        vb.apply_attested_batch(&attestation, &bad_bal).is_err(),
-        "tampered balance delta rejected by balance commitment"
-    );
-
-    // A forged attestation is rejected.
-    let dir_v3 = temp_dir("pou-v3");
-    let mut v3 = open_node(&dir_v3);
-    let mut forged = attestation.clone();
-    forged.signature = vec![0u8; 64];
-    assert!(v3.apply_attested_batch(&forged, &delta).is_err(), "forged attestation rejected");
-
-    for d in [dir_p, dir_v, dir_v2, dir_v3] {
-        let _ = std::fs::remove_file(d.join("state.log"));
+    // Another content, another owner, another balance, or no signature: refused, and nothing stays.
+    let changes: [(&str, fn(&mut node::engine::lanes::ChainLane)); 4] = [
+        ("content", |lane| lane.lane.delta.objects[0].data = vec![0xFFu8; 8]),
+        ("owner", |lane| {
+            let stolen = lane.lane.delta.objects[0].clone();
+            lane.lane.delta.objects[0] = stolen.changed(|record| record.metadata.owner = Address([0xEE; 32]));
+        }),
+        ("balance", |lane| lane.lane.delta.balances.push((Address::ZERO, 12_345))),
+        ("signature", |lane| lane.lane.attestation.signature = vec![0u8; 64]),
+    ];
+    for (part, change) in changes {
+        let mut other = open_node(&temp_dir("pou-forged"));
+        let before = other.state_root();
+        let mut forged = lane.as_ref().clone();
+        change(&mut forged);
+        assert!(other.take_unconfirmed(&[std::sync::Arc::new(forged)]).is_err(), "a false {part} is refused");
+        assert_eq!(other.state_root(), before);
+        other.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
     }
 }
 
 #[test]
-fn multi_lane_round_deterministic_ordering_consistent_state() {
-    // F-A1: the node-side macro-DAG multi-lane path. Several validators produce
-    // blocks CONCURRENTLY (disjoint object ranges); the node orders them
-    // deterministically (leaderless) and applies them. Every validator reaches
-    // the SAME state root regardless of the order lanes arrived — consensus on
-    // ordering with no single producer bottleneck.
+fn lanes_of_several_validators_give_one_state_in_whatever_order_they_arrive() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-
-    fn make_lane(prog: &[u8], lane_id: u32, obj_base: u8) -> LaneBlock {
-        let dir = temp_dir(&format!("lane-src-{lane_id}"));
-        let mut eng = open_node(&dir);
-        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
-        // Sender-sharded: each lane uses a distinct funded sender (no cross-lane
-        // account contention). Verifiers need no funding — absolute balance deltas
-        // overwrite.
-        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
-        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-        let txs: Vec<_> = (0..10u8)
-            .map(|i| signed_tx(&sender_wallet, i, &[], &[obj_base + i], prog.to_vec()))
-            .collect();
-        let (_out, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-        let _ = std::fs::remove_file(dir.join("state.log"));
-        LaneBlock { lane_id, producer: attestation.producer, attestation, delta }
-    }
-
-    // Three concurrent lanes on disjoint object ranges.
-    let lane_a = make_lane(&prog, 1, 0); // objects 0..9
-    let lane_b = make_lane(&prog, 2, 50); // objects 50..59
-    let lane_c = make_lane(&prog, 3, 100); // objects 100..109
-
-    // C-37: `fund()` is engine-local, so every engine that APPLIES a lane
-    // must share the sender's pre-state or rc4's conservation check
-    // correctly rejects the batch (the verifier's prior for a sender it
-    // never saw is 0). The old comment here — "verifiers need no funding,
-    // absolute balance deltas overwrite" — described the pre-rc4
-    // set-based apply, and was precisely the divergence-masking the
-    // conservation check now exists to catch. Real networks share genesis
-    // state; the harness must too.
-    let lane_senders: Vec<_> = [1u32, 2, 3]
-        .iter()
-        .map(|&lane_id| {
-            aevor_crypto::agility::derive_address(
-                &Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32])
-                    .public_key_multi(),
-            )
-        })
-        .collect();
-    let fund_on = |node: &mut NodeEngine, senders: &[_]| {
-        for s in senders {
-            assert!(node.fund(*s, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-        }
+    let lanes: Vec<Lane> = (1..=4u8).map(|v| lane_by(v, &prog, v * 40, 10)).collect();
+    let taken = |order: &[usize]| {
+        let mut node = open_node(&temp_dir("lane-order"));
+        fund_lane_senders(&mut node, 6);
+        let lanes: Vec<_> = order.iter().map(|n| lanes[*n].clone()).collect();
+        let outcome = node.take_unconfirmed(&lanes).unwrap();
+        assert_eq!((outcome.lanes_applied, outcome.objects_applied), (order.len(), 10 * order.len()));
+        (node.state_root(), outcome.ordered_lanes)
     };
+    let all = taken(&[0, 1, 2, 3]);
+    assert_eq!(taken(&[2, 0, 3, 1]), all);
+    // One that comes later and takes them all afterwards has the same.
+    assert_eq!(taken(&[3, 2, 1, 0]), all);
+    assert_ne!(taken(&[0]).0, all.0, "one lane is not four");
 
-    // Node 1 receives lanes in arrival order [A, B, C].
-    let dir1 = temp_dir("mlr-1");
-    let mut node1 = open_node(&dir1);
-    fund_on(&mut node1, &lane_senders);
-    let out1 = node1
-        .apply_lane_round(vec![lane_a.clone(), lane_b.clone(), lane_c.clone()])
-        .unwrap();
-
-    // Node 2 receives the SAME lanes in a DIFFERENT arrival order [C, A, B].
-    let dir2 = temp_dir("mlr-2");
-    let mut node2 = open_node(&dir2);
-    fund_on(&mut node2, &lane_senders);
-    let out2 = node2
-        .apply_lane_round(vec![lane_c.clone(), lane_a.clone(), lane_b.clone()])
-        .unwrap();
-
-    assert_eq!(
-        node1.state_root(),
-        node2.state_root(),
-        "identical state root regardless of the order lanes arrived (leaderless ordering)"
-    );
-    assert_eq!(
-        out1.ordered_lanes, out2.ordered_lanes,
-        "deterministic lane order, independent of arrival order"
-    );
-    assert_eq!(out1.lanes_applied, 3);
-    assert_eq!(
-        out1.objects_applied, 30,
-        "three lanes x 10 objects each = 30 objects of aggregate work in one round"
-    );
-
-    // A node that applied only ONE lane must NOT match the three-lane root —
-    // the round genuinely aggregated three lanes, it isn't trivially equal.
-    let dir_one = temp_dir("mlr-one");
-    let mut node_one = open_node(&dir_one);
-    fund_on(&mut node_one, &lane_senders);
-    node_one.apply_lane_round(vec![lane_a.clone()]).unwrap();
-    assert_ne!(
-        node_one.state_root(),
-        node1.state_root(),
-        "one lane != three lanes (the round aggregated real work)"
-    );
-
-    // Rejection: a forged lane attestation.
-    let dir3 = temp_dir("mlr-3");
-    let mut node3 = open_node(&dir3);
-    fund_on(&mut node3, &lane_senders);
-    let mut forged = lane_a.clone();
-    forged.attestation.signature = vec![0u8; 64];
-    assert!(
-        node3.apply_lane_round(vec![forged]).is_err(),
-        "forged lane attestation rejected"
-    );
-
-    // Rejection: two lanes claiming the same transaction set.
-    let dir4 = temp_dir("mlr-4");
-    let mut node4 = open_node(&dir4);
-    fund_on(&mut node4, &lane_senders);
-    assert!(
-        node4.apply_lane_round(vec![lane_a.clone(), lane_a.clone()]).is_err(),
-        "two lanes with the same tx set rejected (cross-lane conflict)"
-    );
-
-    for d in [dir1, dir2, dir_one, dir3, dir4] {
-        let _ = std::fs::remove_file(d.join("state.log"));
-    }
+    let mut node = open_node(&temp_dir("lane-twice"));
+    fund_lane_senders(&mut node, 6);
+    assert!(node.take_unconfirmed(&[lanes[0].clone(), lanes[0].clone()]).is_err(), "nor does one count twice");
+    let before = node.state_root();
+    let mut forged = lanes[1].as_ref().clone();
+    forged.lane.attestation.signature = vec![0u8; 64];
+    assert!(node.take_unconfirmed(&[lanes[0].clone(), std::sync::Arc::new(forged)]).is_err());
+    assert_eq!(node.state_root(), before, "nothing of either stays");
 }
 
 #[test]
-fn sharded_verification_bounded_slice_full_coverage() {
-    // F-A2: sharded verification. Each lane is deterministically assigned a
-    // verifying quorum; each validator processes only its assigned slice. Across
-    // the set every lane is still covered by a quorum, but no validator carries
-    // every lane — so per-validator load is bounded and the aggregate scales
-    // with the validator count (the uncapped regime).
+fn every_lane_has_its_quorum_and_its_certificate_counts_for_that_lane_only() {
     use aevor_dag::macro_dag::LaneAssignment;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-
-    fn mk(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
-        let dir = temp_dir(&format!("shard-src-{lane_id}"));
-        let mut eng = open_node(&dir);
-        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
-        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
-        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-        let txs: Vec<_> = (0..4u8)
-            .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
-            .collect();
-        let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-        let _ = std::fs::remove_file(dir.join("state.log"));
-        LaneBlock { lane_id, producer: attestation.producer, attestation, delta }
-    }
-
-    let m = 12u32;
-    let validator_count = 6usize;
-    let quorum = 2usize;
-    // Disjoint object ranges: lane i -> objects [i*4, i*4+4).
-    let lanes: Vec<LaneBlock> = (0..m).map(|i| mk(&prog, i, (i as u8) * 4)).collect();
-
-    // Every lane is covered by exactly `quorum` validators (deterministically).
-    for lane in &lanes {
-        let q = LaneAssignment::quorum_for_lane(
-            &aevor_core::primitives::Hash256(lane.attestation.tx_commitment),
-            validator_count,
-            quorum,
-        );
-        assert_eq!(q.len(), quorum, "each lane covered by a quorum of validators");
-    }
-
-    // Build sh1c certificates: for every lane, the assigned quorum signs a
-    // positive verdict, so an unassigned validator can apply the lane on
-    // certificate trust without re-verifying the hardware attestation.
-    let lane_set_commitment = {
-        let mut commitments: Vec<[u8; 32]> = lanes.iter().map(|l| l.attestation.tx_commitment).collect();
-        commitments.sort_unstable();
-        let mut h = aevor_crypto::hash::Blake3Hasher::new();
-        for c in &commitments { h.update(c); }
-        h.finalize().0 .0
-    };
-    let mut certificates: Vec<node::sharding::LaneVerificationCertificate> = Vec::new();
-    for lane in &lanes {
-        let mut c = node::sharding::LaneVerificationCertificate {
-            lane_set_commitment,
+    let (validators, quorum) = (6usize, 2usize);
+    let lanes: Vec<Lane> = (0..12u8).map(|v| lane_by(v, &prog, v * 4, 4)).collect();
+    let blocks: Vec<LaneBlock> = lanes.iter().map(|lane| lane.lane.clone()).collect();
+    let together = NodeEngine::lane_set_commitment(&blocks);
+    let mut work = vec![0usize; validators];
+    for lane in &blocks {
+        let who = LaneAssignment::quorum_for_lane(&Hash256(lane.attestation.tx_commitment), validators, quorum);
+        assert_eq!(who.len(), quorum, "each lane is covered by a quorum of validators");
+        let mut certificate = node::sharding::LaneVerificationCertificate {
+            lane_set_commitment: together,
             lane_id: lane.lane_id,
             tx_commitment: lane.attestation.tx_commitment,
             platform: aevor_core::tee::TeePlatform::Simulation,
             verdicts: Vec::new(),
         };
-        for vi in LaneAssignment::quorum_for_lane(
-            &aevor_core::primitives::Hash256(lane.attestation.tx_commitment),
-            validator_count,
-            quorum,
-        ) {
-            let key = Ed25519KeyPair::from_seed([vi as u8; 32]);
-            c.record_verdict(&key, true);
+        for index in who {
+            work[index] += 1;
+            assert!(!certificate.is_valid_for(lane.attestation.tx_commitment, together, quorum));
+            certificate.record_verdict(&Ed25519KeyPair::from_seed([index as u8; 32]), true);
         }
-        certificates.push(c);
+        assert!(certificate.is_valid_for(lane.attestation.tx_commitment, together, quorum));
+        assert!(!certificate.is_valid_for([9; 32], together, quorum) && !certificate.is_valid_for(lane.attestation.tx_commitment, [9; 32], quorum));
     }
-
-    // Each validator processes ONLY its assigned slice.
-    let mut covered = std::collections::HashSet::new();
-    let mut max_slice = 0usize;
-    let mut total_processed = 0usize;
-    for v in 0..validator_count {
-        let dir = temp_dir(&format!("shard-v{v}"));
-        let mut node = open_node(&dir);
-        // C-37: every validator mirror-funds every lane sender — applying a
-        // lane without its sender's pre-state is exactly what rc4's
-        // conservation check exists to reject.
-        for i in 0..m {
-            let w = Ed25519KeyPair::from_seed([(i as u8).wrapping_add(1); 32]);
-            assert!(node.fund(
-                aevor_crypto::agility::derive_address(&w.public_key_multi()),
-                aevor_core::primitives::Amount::from_nano(10_000_000_000_000)
-            ));
-        }
-        let out = node
-            .apply_lane_round_sharded(lanes.clone(), v, validator_count, quorum, &certificates, lane_set_commitment)
-            .unwrap();
-        max_slice = max_slice.max(out.lanes_applied);
-        total_processed += out.lanes_applied;
-        for id in &out.ordered_lanes {
-            covered.insert(*id);
-        }
-        let _ = std::fs::remove_file(dir.join("state.log"));
-    }
-
-    assert_eq!(covered.len(), m as usize, "every lane covered by the validator set");
-    // Under Monolithic sharding (the default `open_node` uses), ownership is
-    // unconditionally true, so sh1's fix means every validator applies every
-    // lane — the prior assertions here (`max_slice < m`, `total_processed ==
-    // m*quorum`) encoded the *bug* (application bounded by verification
-    // assignment) as the requirement. The bounded-quorum property proved in
-    // the loop above is real and unchanged — it is about VERIFICATION
-    // coverage, a genuinely separate question from APPLICATION coverage,
-    // which apply_lane_round_sharded no longer conflates the two of.
-    assert_eq!(
-        max_slice, m as usize,
-        "a monolithic validator owns all state and must therefore apply every lane"
-    );
-    assert_eq!(
-        total_processed,
-        m as usize * validator_count,
-        "every validator applies every lane under monolithic ownership (sh1)"
-    );
+    assert_eq!(work.iter().sum::<usize>(), blocks.len() * quorum);
+    assert!(work.iter().all(|lanes| *lanes < blocks.len()), "nobody checks all of them");
 }
 
 #[test]
@@ -1383,14 +1178,15 @@ fn verifier_stays_balance_consistent_on_fast_path() {
 
     let txs: Vec<_> = (0..5u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
     let before = producer.balance_of(ed_addr).as_nano();
-    let (out, att, delta) = producer.produce_attested_batch(txs).unwrap();
-    assert!(out.fee_charged.as_nano() > 0, "fees settled");
+    let lane = lane_of(&mut producer, txs);
+    producer.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    assert!(lane.lane.attestation.settled_fees > 0, "fees settled");
     let after = producer.balance_of(ed_addr).as_nano();
     assert!(after < before, "producer debited the sender");
-    assert!(!delta.balances.is_empty(), "balance delta actually shipped");
+    assert!(!lane.lane.delta.balances.is_empty(), "balance delta actually shipped");
 
     // Verifier applies the delta with NO re-execution.
-    verifier.apply_attested_batch(&att, &delta).unwrap();
+    verifier.take_unconfirmed(&[lane]).unwrap();
     assert_eq!(
         verifier.balance_of(ed_addr).as_nano(),
         after,
@@ -1410,10 +1206,9 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
     // The finalized multi-lane balance model for the fee-only economy: concurrent
     // lanes touch DISJOINT accounts (sender-sharded routing — each account's txs go
     // to one lane, and each lane credits only its own validator). Under that, the
-    // per-lane ABSOLUTE balance deltas applied by apply_lane_round settle correctly
+    // lanes' balance changes settle correctly
     // with no cross-lane contention and no double-spend. This test proves it: two
     // lanes with two distinct senders, both debits reflected after the round.
-    use node::engine::LaneBlock;
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
@@ -1439,104 +1234,26 @@ fn multi_lane_settlement_correct_under_sender_sharding() {
         e
     };
 
-    // Lane 0: sender_a on objects [0], from a fresh (empty round-base) producer.
-    let mut p0 = open_fee("shard-p0", &[(sender_a, start)]);
-    let (_o0, att0, delta0) =
-        p0.produce_attested_batch(vec![signed_tx(&sender_a_wallet, 0, &[], &[0], prog.to_vec())]).unwrap();
+    let mut p0 = open_fee("shard-p0", &[(sender_a, start), (sender_b, start)]);
+    p0.set_attestation_key(Ed25519KeyPair::from_seed([1; 32]));
+    let first = lane_of(&mut p0, vec![signed_tx(&sender_a_wallet, 0, &[], &[0], prog.to_vec())]);
+    p0.take_unconfirmed(std::slice::from_ref(&first)).unwrap();
     let a_after = p0.balance_of(sender_a).as_nano();
 
-    // Lane 1: sender_b on DISJOINT objects [2], from another fresh producer.
-    let mut p1 = open_fee("shard-p1", &[(sender_b, start)]);
-    let (_o1, att1, delta1) =
-        p1.produce_attested_batch(vec![signed_tx(&sender_b_wallet, 1, &[], &[2], prog.to_vec())]).unwrap();
+    let mut p1 = open_fee("shard-p1", &[(sender_a, start), (sender_b, start)]);
+    p1.set_attestation_key(Ed25519KeyPair::from_seed([2; 32]));
+    let second = lane_of(&mut p1, vec![signed_tx(&sender_b_wallet, 1, &[], &[2], prog.to_vec())]);
+    p1.take_unconfirmed(std::slice::from_ref(&second)).unwrap();
     let b_after = p1.balance_of(sender_b).as_nano();
-
     assert!(a_after < start.as_nano() && b_after < start.as_nano(), "both senders paid fees");
-    assert!(!delta0.balances.is_empty() && !delta1.balances.is_empty(), "both lanes ship balance deltas");
 
-    // A verifier with the same genesis (both senders funded) applies the round.
     let mut v = open_fee("shard-v", &[(sender_a, start), (sender_b, start)]);
-    let lanes = vec![
-        LaneBlock { lane_id: 0, producer: att0.producer, attestation: att0, delta: delta0 },
-        LaneBlock { lane_id: 1, producer: att1.producer, attestation: att1, delta: delta1 },
-    ];
-    let out = v.apply_lane_round(lanes).unwrap();
+    let out = v.take_unconfirmed(&[first, second]).unwrap();
     assert_eq!(out.lanes_applied, 2);
 
     // Both lanes' debits are reflected — disjoint accounts, no contention.
     assert_eq!(v.balance_of(sender_a).as_nano(), a_after, "lane 0 (sender_a) debit applied");
     assert_eq!(v.balance_of(sender_b).as_nano(), b_after, "lane 1 (sender_b) debit applied");
-}
-
-#[test]
-#[allow(clippy::cast_possible_truncation)]
-fn multi_node_round_over_transport_converges_with_settlement() {
-    // End-to-end multi-node macro-DAG round over the transport seam, in-process:
-    // several validators each produce a lane on disjoint accounts/objects, broadcast
-    // it, and every validator applies the collected round -> identical state root AND
-    // consistent settled balances. Validates the network LOGIC (lane exchange +
-    // apply_lane_round + balance-delta settlement) single-core; the real gossip wire
-    // (aevor-network) plugs in behind the same Transport trait.
-    use node::engine::LaneBlock;
-    use node::subnet::SubnetPolicy;
-    use node::transport::{InMemoryNet, NetworkMessage, Transport};
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
-    let sender_wallets = [Ed25519KeyPair::from_seed([0xA1; 32]), Ed25519KeyPair::from_seed([0xA2; 32]), Ed25519KeyPair::from_seed([0xA3; 32])];
-
-    let senders: Vec<Address> = sender_wallets.iter()
-
-        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
-
-        .collect();
-    let open_fee = |tag: &str, funded: &[(Address, aevor_core::primitives::Amount)]| -> NodeEngine {
-        let mut e = NodeEngine::open_on_subnet(
-            temp_dir(tag),
-            Address::from_bytes([1u8; 32]),
-            SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100),
-            PrivacyLevel::Public,
-            SecurityLevel::Minimal,
-        )
-        .unwrap();
-        for (a, amt) in funded {
-            assert!(e.fund(*a, *amt));
-        }
-        e
-    };
-
-    // Network of 5: nodes 0..3 produce lanes, nodes 3..5 verify.
-    let net = InMemoryNet::new(5);
-
-    // Each producer (sender-sharded, disjoint objects) produces and broadcasts.
-    let mut expected: Vec<(Address, u128)> = Vec::new();
-    for (i, &sender) in senders.iter().enumerate() {
-        let mut p = open_fee(&format!("mn-p{i}"), &[(sender, start)]);
-        let (_o, att, delta) = p
-            .produce_attested_batch(vec![signed_tx(&sender_wallets[i], i as u8, &[], &[(i as u8) * 2], prog.to_vec())])
-            .unwrap();
-        expected.push((sender, p.balance_of(sender).as_nano()));
-        let lane = LaneBlock { lane_id: i as u32, producer: att.producer, attestation: att, delta };
-        net.handle(i).broadcast(NetworkMessage::Lane(Box::new(lane)));
-    }
-
-    // Two verifiers (fresh, funded for ALL senders = shared genesis) collect and apply.
-    let mut roots: Vec<[u8; 32]> = Vec::new();
-    let all_funded: Vec<(Address, aevor_core::primitives::Amount)> =
-        senders.iter().map(|s| (*s, start)).collect();
-    for vi in 3..5usize {
-        let mut v = open_fee(&format!("mn-v{vi}"), &all_funded);
-        let msgs = net.handle(vi).drain();
-        assert_eq!(msgs.len(), 3, "verifier received all three lanes over transport");
-        let lanes: Vec<LaneBlock> =
-            msgs.into_iter().map(|m| match m { NetworkMessage::Lane(l) => *l }).collect();
-        let out = v.apply_lane_round(lanes).unwrap();
-        assert_eq!(out.lanes_applied, 3);
-        for (sender, bal) in &expected {
-            assert_eq!(v.balance_of(*sender).as_nano(), *bal, "settled balance matches producer");
-        }
-        roots.push(out.state_root.0 .0);
-    }
-    assert_eq!(roots[0], roots[1], "all validators converge to one state root over the transport");
 }
 
 // ---- Attack-surface tests for the multi-lane macro-DAG round ----
@@ -1559,295 +1276,45 @@ fn attack_engine(tag: &str, funded: &[Address]) -> NodeEngine {
 }
 
 #[test]
-fn cross_lane_object_double_spend_is_rejected() {
-    // Two lanes that both WRITE THE SAME OBJECT (distinct txs, distinct senders) are
-    // a double-spend: the round must be rejected, not silently last-write-wins.
-    use node::engine::LaneBlock;
+fn a_transaction_runs_once_however_many_lanes_carry_it() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sa_wallet = Ed25519KeyPair::from_seed([0xC1; 32]);
-    let sb_wallet = Ed25519KeyPair::from_seed([0xC2; 32]);
-    let (sa, sb) = (
-        aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi()),
-        aevor_crypto::agility::derive_address(&sb_wallet.public_key_multi()),
-    );
-
-    let mut p0 = attack_engine("ds-p0", &[sa]);
-    let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[5], prog.to_vec())])
-        .unwrap();
-    let mut p1 = attack_engine("ds-p1", &[sb]);
-    let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx(&sb_wallet, 1, &[], &[5], prog.to_vec())])
-        .unwrap();
-    assert_ne!(att0.tx_commitment, att1.tx_commitment, "distinct tx sets (not the trivial dup case)");
-
-    let mut v = attack_engine("ds-v", &[sa, sb]);
-    let lanes = vec![
-        LaneBlock { lane_id: 0, producer: att0.producer, attestation: att0, delta: d0 },
-        LaneBlock { lane_id: 1, producer: att1.producer, attestation: att1, delta: d1 },
-    ];
-    assert!(v.apply_lane_round(lanes).is_err(), "cross-lane object double-spend must be rejected");
-}
-
-#[test]
-fn duplicate_transaction_set_across_lanes_is_rejected() {
-    // Two lanes claiming the IDENTICAL tx set (same tx_commitment) are rejected.
-    use node::engine::LaneBlock;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sa_wallet = Ed25519KeyPair::from_seed([0xC3; 32]);
-
-    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
-
-    // The same transaction produced from two identical fresh engines → same commitment.
-    let mut p0 = attack_engine("dup-p0", &[sa]);
-    let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[6], prog.to_vec())])
-        .unwrap();
-    let mut p1 = attack_engine("dup-p1", &[sa]);
-    let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[6], prog.to_vec())])
-        .unwrap();
-    assert_eq!(att0.tx_commitment, att1.tx_commitment, "identical tx set");
-
-    let mut v = attack_engine("dup-v", &[sa]);
-    let lanes = vec![
-        LaneBlock { lane_id: 0, producer: att0.producer, attestation: att0, delta: d0 },
-        LaneBlock { lane_id: 1, producer: att1.producer, attestation: att1, delta: d1 },
-    ];
-    assert!(v.apply_lane_round(lanes).is_err(), "duplicate tx set across lanes must be rejected");
-}
-
-#[test]
-fn lane_not_forking_from_round_base_is_rejected() {
-    // A lane whose attestation forked from a DIFFERENT prior state (stale/forged
-    // fork) is rejected — you cannot splice in a lane built on another history.
-    use node::engine::LaneBlock;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sa_wallet = Ed25519KeyPair::from_seed([0xC4; 32]);
-
-    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
-
-    // Advance a producer, then produce a lane from its NON-empty state.
-    let mut p = attack_engine("pr-p", &[sa]);
-    p.process_block(vec![signed_tx(&sa_wallet, 0, &[], &[7], prog.to_vec())]).unwrap();
-    let (_o, att, d) = p
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 1, &[], &[8], prog.to_vec())])
-        .unwrap();
-    assert_ne!(att.prior_root, [0u8; 32], "lane forked from a non-empty (advanced) state");
-
-    // A fresh verifier at the empty round base must reject it.
-    let mut v = attack_engine("pr-v", &[sa]);
-    let lanes = vec![LaneBlock { lane_id: 0, producer: att.producer, attestation: att, delta: d }];
-    assert!(v.apply_lane_round(lanes).is_err(), "lane not forking from round base must be rejected");
-}
-
-#[test]
-fn tampered_lane_balance_delta_is_rejected() {
-    // Tampering a lane's balance delta (without matching commitment) is rejected by
-    // the per-lane balance-commitment check in apply_lane_round.
-    use node::engine::LaneBlock;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sa_wallet = Ed25519KeyPair::from_seed([0xC5; 32]);
-
-    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
-
-    let mut p = attack_engine("bt-p", &[sa]);
-    let (_o, att, mut d) = p
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[9], prog.to_vec())])
-        .unwrap();
-    assert!(!d.balances.is_empty());
-    d.balances[0].1 = d.balances[0].1.wrapping_add(1_000_000); // forge a bigger balance
-
-    let mut v = attack_engine("bt-v", &[sa]);
-    let lanes = vec![LaneBlock { lane_id: 0, producer: att.producer, attestation: att, delta: d }];
-    assert!(v.apply_lane_round(lanes).is_err(), "tampered lane balance delta must be rejected");
-}
-
-#[test]
-fn cross_lane_same_account_settlement_is_rejected() {
-    // Two lanes settling the SAME account (same sender), even on disjoint objects,
-    // is a cross-lane balance conflict — rejected. Sender-sharding prevents it
-    // upstream; this is the defensive check that makes it a tested rejection.
-    use node::engine::LaneBlock;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sa_wallet = Ed25519KeyPair::from_seed([0xC6; 32]);
-
-    let sa = aevor_crypto::agility::derive_address(&sa_wallet.public_key_multi());
-
-    let mut p0 = attack_engine("acc-p0", &[sa]);
-    let (_o0, att0, d0) = p0
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 0, &[], &[10], prog.to_vec())])
-        .unwrap();
-    let mut p1 = attack_engine("acc-p1", &[sa]);
-    let (_o1, att1, d1) = p1
-        .produce_attested_batch(vec![signed_tx(&sa_wallet, 1, &[], &[11], prog.to_vec())])
-        .unwrap();
-    assert_ne!(att0.tx_commitment, att1.tx_commitment, "distinct tx sets, disjoint objects");
-
-    let mut v = attack_engine("acc-v", &[sa]);
-    let lanes = vec![
-        LaneBlock { lane_id: 0, producer: att0.producer, attestation: att0, delta: d0 },
-        LaneBlock { lane_id: 1, producer: att1.producer, attestation: att1, delta: d1 },
-    ];
-    assert!(v.apply_lane_round(lanes).is_err(), "cross-lane same-account settlement must be rejected");
-}
-
-#[test]
-fn apply_foreign_lanes_producer_flow_converges() {
-    // The live-round producer flow: a validator produces its OWN lane (mutating its
-    // state), then applies the OTHER validators' lanes on top via apply_foreign_lanes.
-    // It must reach the SAME state root as a fresh verifier that applied the whole
-    // round with apply_lane_round — i.e. producers and verifiers converge.
-    use node::engine::LaneBlock;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sender_wallets = [Ed25519KeyPair::from_seed([0xF1; 32]), Ed25519KeyPair::from_seed([0xF2; 32]), Ed25519KeyPair::from_seed([0xF3; 32])];
-
-    let senders: Vec<Address> = sender_wallets.iter()
-
-        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
-
-        .collect();
-    // Produce three lanes on disjoint senders/objects, each from a fresh (genesis) base.
-    let mut lanes = Vec::new();
-    let mut producer_a: Option<NodeEngine> = None;
-    for (i, &_s) in senders.iter().enumerate() {
-        // C-37: validator A (engine 0) applies ALL lanes, so it must hold
-        // every sender's pre-state, not only its own lane's sender.
-        let mut e = attack_engine(&format!("afl-{i}"), &senders);
-        let (_o, att, delta) = e
-            .produce_attested_batch(vec![signed_tx(&sender_wallets[i], i as u8, &[], &[(i as u8) * 2], prog.to_vec())])
-            .unwrap();
-        lanes.push(LaneBlock { lane_id: i as u32, producer: att.producer, attestation: att, delta });
-        if i == 0 {
-            producer_a = Some(e); // keep validator A (it already has its own lane applied)
-        }
-    }
-
-    // Validator A applies the OTHER two lanes on top of its own (round base = genesis).
-    let mut a = producer_a.unwrap();
-    let own = lanes[0].clone();
-    let foreign = vec![lanes[1].clone(), lanes[2].clone()];
-    let base = own.attestation.prior_root;
-    let out_a = a.apply_foreign_lanes(base, &own, &foreign).unwrap();
-    assert_eq!(out_a.lanes_applied, 3);
-
-    // A fresh verifier applies the whole round from genesis.
-    let mut v = attack_engine("afl-v", &senders);
-    let out_v = v.apply_lane_round(lanes.clone()).unwrap();
-
-    // Both hold the same objects. (The base fee is moved by the live path only.)
-    assert_eq!(a.object_root(), v.object_root(), "producer and verifier converge");
-    // And settled balances agree for every sender.
-    for &s in &senders {
-        assert_eq!(a.balance_of(s).as_nano(), v.balance_of(s).as_nano(), "settled balance agrees");
-    }
-    // The canonical ordered lane list is identical (deterministic macro-DAG order).
-    assert_eq!(out_a.ordered_lanes, out_v.ordered_lanes, "same deterministic ordering");
-}
-
-#[test]
-fn run_round_over_real_transport_converges() {
-    // The live macro-DAG round over aevor-network's transport: 3 validators, each on
-    // its own thread, run `run_round` concurrently over a shared LocalNetwork (the
-    // same MessageTransport trait the real TcpTransport implements). Each produces a
-    // lane on disjoint senders/objects, gossips it, collects the round, and applies
-    // the foreign lanes — all three converge to one state root.
-    use aevor_network::gossip::LocalNetwork;
-    use node::network::{run_round, RoundConfig};
-    use std::time::Duration;
-
-    let net = LocalNetwork::new();
-    // Connect all endpoints first so every broadcast reaches every peer.
-    let endpoints: Vec<_> = (0..3usize).map(|_| net.connect()).collect();
-    let sender_wallets = [Ed25519KeyPair::from_seed([0x51; 32]), Ed25519KeyPair::from_seed([0x52; 32]), Ed25519KeyPair::from_seed([0x53; 32])];
-
-    let senders: Vec<Address> = sender_wallets.iter()
-
-        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
-
-        .collect();
-    // Raw seed bytes (Copy), not the keypairs themselves (not Clone, and
-    // deliberately so — reconstructing from the same seed inside each
-    // spawned thread is simple and avoids moving signing-key material
-    // across threads unnecessarily).
-    let sender_seeds = [0x51u8, 0x52, 0x53];
-    let handles: Vec<_> = endpoints
-        .into_iter()
-        .enumerate()
-        .map(|(i, endpoint)| {
-            let _sender = senders[i];
-            let seed = sender_seeds[i];
-            // C-37: this engine applies ALL three lanes via run_round, so it
-            // needs every sender's pre-state, not just its own.
-            let all_senders = senders.clone();
-            std::thread::spawn(move || {
-                let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-                let wallet = Ed25519KeyPair::from_seed([seed; 32]);
-                let mut e = attack_engine(&format!("rr-{i}"), &all_senders);
-                let txs = vec![signed_tx(&wallet, i as u8, &[], &[(i as u8) * 2], prog)];
-                let cfg = RoundConfig {
-                    lane_id: i as u32,
-                    producer: Ed25519KeyPair::from_seed([i as u8; 32]),
-                    expected_lanes: 3,
-                    poll: Duration::from_millis(2),
-                    max_polls: 1000,
-                };
-                let out = run_round(&mut e, &endpoint, &cfg, txs).unwrap();
-                out.state_root.0 .0
-            })
-        })
-        .collect();
-    let roots: Vec<[u8; 32]> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    assert_eq!(roots.len(), 3);
-    assert!(roots.iter().all(|r| *r == roots[0]), "all validators converge over the transport");
+    let wallet = Ed25519KeyPair::from_seed([0xC3; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    let lanes = [1u8, 2].map(|v| {
+        let mut producer = attack_engine(&format!("dup-p{v}"), &[sender]);
+        producer.set_attestation_key(Ed25519KeyPair::from_seed([v; 32]));
+        lane_of(&mut producer, vec![signed_tx(&wallet, 0, &[], &[6], prog.to_vec())])
+    });
+    assert_eq!(lanes[0].lane.attestation.tx_commitment, lanes[1].lane.attestation.tx_commitment, "identical tx set");
+    let mut node = attack_engine("dup-v", &[sender]);
+    let error = node.take_unconfirmed(&lanes).unwrap_err().to_string();
+    assert!(error.contains("nonce"), "{error}");
+    node.take_unconfirmed(&lanes[..1]).unwrap();
 }
 
 #[test]
 fn sharded_mode_partitions_state_across_validators() {
-    // State sharding (opt-in): monolithic holds the whole round's state; two
-    // validators each owning one shard of two hold DISJOINT subsets that together
-    // cover all of it. objects 0..3 map even->shard 0, odd->shard 1 (total=2).
-    use node::engine::LaneBlock;
-    use node::sharding::ShardingMode;
+    // State sharding (opt-in): monolithic holds the whole state; two validators each owning
+    // one shard of two hold disjoint parts that together cover all of it, from the same lanes.
+    use node::sharding::{ShardAssignment, ShardingMode};
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let sender_wallets = [Ed25519KeyPair::from_seed([0xD1; 32]), Ed25519KeyPair::from_seed([0xD2; 32]), Ed25519KeyPair::from_seed([0xD3; 32]), Ed25519KeyPair::from_seed([0xD4; 32])];
-
-    let senders: Vec<Address> = sender_wallets.iter()
-
-        .map(|w| aevor_crypto::agility::derive_address(&w.public_key_multi()))
-
-        .collect();
-    let mut lanes = Vec::new();
-    for i in 0..4u8 {
-        let mut e = attack_engine(&format!("shard-round-{i}"), &[senders[i as usize]]);
-        let (_o, att, delta) = e
-            .produce_attested_batch(vec![signed_tx(&sender_wallets[i as usize], i, &[], &[i], prog.to_vec())])
-            .unwrap();
-        lanes.push(LaneBlock { lane_id: u32::from(i), producer: att.producer, attestation: att, delta });
+    let lanes: Vec<Lane> = (0..4u8).map(|v| lane_by(v, &prog, v * 4, 4)).collect();
+    let holds = |mode: Option<ShardingMode>| {
+        let mut node = open_node(&temp_dir("shard-state"));
+        fund_lane_senders(&mut node, 4);
+        if let Some(mode) = mode {
+            node.set_sharding(mode);
+        }
+        node.take_unconfirmed(&lanes).unwrap();
+        (0..16u8).filter(|n| node.prove_object(&obj(*n)).is_ok_and(|proof| proof.is_inclusion)).collect::<Vec<u8>>()
+    };
+    assert_eq!(holds(None), (0..16).collect::<Vec<u8>>());
+    let parts = [0, 1].map(|shard| holds(Some(ShardingMode::sharded(shard, 2))));
+    for (shard, part) in (0u32..).zip(&parts) {
+        let theirs = |n: &u8| ShardAssignment::new(2).shard_of_object(&obj(*n)) == shard;
+        assert_eq!(*part, (0..16).filter(theirs).collect::<Vec<u8>>());
+        assert!(!part.is_empty() && part.len() < 16, "a strict part");
     }
-
-    // Monolithic verifier holds all four objects.
-    let mut mono = attack_engine("shard-mono", &senders);
-    assert!(!mono.sharding_mode().is_sharded());
-    let out_mono = mono.apply_lane_round(lanes.clone()).unwrap();
-    assert_eq!(out_mono.objects_applied, 4);
-
-    // Shard 0 of 2 stores only even-indexed objects; shard 1 only odd.
-    let mut s0 = attack_engine("shard-0", &senders);
-    s0.set_sharding(ShardingMode::sharded(0, 2));
-    let out0 = s0.apply_lane_round(lanes.clone()).unwrap();
-
-    let mut s1 = attack_engine("shard-1", &senders);
-    s1.set_sharding(ShardingMode::sharded(1, 2));
-    let out1 = s1.apply_lane_round(lanes.clone()).unwrap();
-
-    assert!(out0.objects_applied >= 1 && out0.objects_applied < 4, "shard 0 holds a strict subset");
-    assert!(out1.objects_applied >= 1 && out1.objects_applied < 4, "shard 1 holds a strict subset");
-    assert_eq!(
-        out0.objects_applied + out1.objects_applied,
-        out_mono.objects_applied,
-        "the two shards partition the state exactly"
-    );
 }
 
 #[test]
@@ -1941,7 +1408,6 @@ fn lane_cannot_be_attributed_to_a_victim_validator() {
     // validator id — otherwise a deliberately-invalid lane could get an innocent
     // validator slashed. Both the round-apply path and the slashing attribution
     // must use the ATTESTED producer, never the claimed field.
-    use node::engine::LaneBlock;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let sender_wallet = Ed25519KeyPair::from_seed([0xF9; 32]);
 
@@ -1950,16 +1416,17 @@ fn lane_cannot_be_attributed_to_a_victim_validator() {
 
     let mut p = attack_engine("frame-p", &[sender]);
     let honest_id = p.validator_id();
-    let (_o, att, delta) = p
-        .produce_attested_batch(vec![signed_tx(&sender_wallet, 0, &[], &[3], prog.to_vec())])
-        .unwrap();
+    let lane = lane_of(&mut p, vec![signed_tx(&sender_wallet, 0, &[], &[3], prog.to_vec())]);
+    let att = lane.lane.attestation.clone();
     assert_eq!(att.producer, honest_id, "attestation binds the real producer");
 
     // The attacker re-labels the lane as the victim's.
-    let framed = LaneBlock { lane_id: 0, producer: victim, attestation: att.clone(), delta };
+    let mut relabelled = lane.as_ref().clone();
+    relabelled.lane.producer = victim;
+    let framed = relabelled.lane.clone();
     let mut v = attack_engine("frame-v", &[sender]);
     assert!(
-        v.apply_lane_round(vec![framed.clone()]).is_err(),
+        v.take_unconfirmed(&[std::sync::Arc::new(relabelled)]).is_err(),
         "a lane whose claimed producer is not the attested one must be rejected"
     );
 
@@ -2014,37 +1481,10 @@ fn shard_local_conflict_checking_requires_full_coverage() {
     assert_eq!(certs.len(), total as usize);
     assert!(ShardConflictCertificate::covers_all_shards(&certs, total, commitment));
 
-    // A validator on shard 0 with the OTHER shards' certificates applies the round.
-    let mut v = attack_engine("cert-v", &senders);
-    v.set_sharding(ShardingMode::sharded(0, total));
-    let others: Vec<_> = certs.iter().filter(|c| c.shard_id != 0).cloned().collect();
-    assert_eq!(others.len(), 3);
-    let out = v.apply_lane_round_certified(lanes.clone(), &others).expect("full coverage applies");
-    assert_eq!(out.lanes_applied, 2);
-
-    // MISSING a shard's certificate must be rejected — not silently applied.
-    let mut v2 = attack_engine("cert-v2", &senders);
-    v2.set_sharding(ShardingMode::sharded(0, total));
-    let partial: Vec<_> = others.iter().take(1).cloned().collect();
-    assert!(
-        v2.apply_lane_round_certified(lanes.clone(), &partial).is_err(),
-        "incomplete shard coverage must reject the round"
-    );
-
-    // A certificate for a DIFFERENT lane set must not count as coverage (replay).
-    let mut v3 = attack_engine("cert-v3", &senders);
-    v3.set_sharding(ShardingMode::sharded(0, total));
-    let replayed: Vec<_> = others
-        .iter()
-        .map(|c| ShardConflictCertificate {
-            lane_set_commitment: [0xAA; 32], // some other round
-            ..c.clone()
-        })
-        .collect();
-    assert!(
-        v3.apply_lane_round_certified(lanes, &replayed).is_err(),
-        "certificates from another round must not satisfy coverage"
-    );
+    // One shard missing, or certificates for another set of lanes: not covered.
+    assert!(!ShardConflictCertificate::covers_all_shards(&certs[1..], total, commitment));
+    let replayed: Vec<_> = certs.iter().map(|c| ShardConflictCertificate { lane_set_commitment: [0xAA; 32], ..c.clone() }).collect();
+    assert!(!ShardConflictCertificate::covers_all_shards(&replayed, total, commitment));
 }
 
 #[test]
@@ -2123,27 +1563,17 @@ fn conflict_certification_degenerates_correctly_for_monolithic() {
     }
 
     // Monolithic: one shard of one, so it is complete coverage by itself.
-    let mut mono = attack_engine("mono-cert-v", &senders);
+    let mono = attack_engine("mono-cert-v", &senders);
     assert!(!mono.sharding_mode().is_sharded());
     let cert = mono.certify_shard_conflicts(&lanes).expect("clean round");
     assert_eq!((cert.shard_id, cert.total_shards), (0, 1), "monolithic is shard 0 of 1");
-    let out = mono.apply_lane_round_certified(lanes.clone(), &[]).expect("no peer certs needed");
-    assert_eq!(out.lanes_applied, 2);
-
-    // The default inline path is untouched and reaches the identical state.
-    let mut plain = attack_engine("mono-cert-plain", &senders);
-    let out_plain = plain.apply_lane_round(lanes.clone()).unwrap();
-    assert_eq!(out.state_root.0 .0, out_plain.state_root.0 .0, "same root either way");
-    for s in &senders {
-        assert_eq!(mono.balance_of(*s).as_nano(), plain.balance_of(*s).as_nano());
-    }
+    let commitment = NodeEngine::lane_set_commitment(&lanes);
+    assert!(node::sharding::ShardConflictCertificate::covers_all_shards(&[cert], 1, commitment), "its own is enough");
 
     // And monolithic still catches a double-spend the full inline check would catch.
     let mut dup = lanes.clone();
     dup[1] = LaneBlock { lane_id: 1, ..lanes[0].clone() };
-    let mut m2 = attack_engine("mono-cert-ds", &senders);
-    assert!(m2.certify_shard_conflicts(&dup).is_err(), "monolithic catches it");
-    assert!(m2.apply_lane_round_certified(dup, &[]).is_err(), "and the certified path rejects");
+    assert!(mono.certify_shard_conflicts(&dup).is_err(), "monolithic catches it");
 }
 
 #[test]
@@ -2417,7 +1847,7 @@ fn a_genuine_multi_hop_cross_contract_chain_succeeds_through_the_real_node() {
 #[test]
 fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_the_attested_batch() {
     // The real bug found and fixed at §17.182: apply_owned_delta/
-    // apply_attested_batch previously never wrote a deployed contract's
+    // the applying path previously never wrote a deployed contract's
     // code into the applying validator's own executor, only into its state
     // tree — meaning a validator that did not itself process a Deploy
     // transaction could never locally execute CallContract into that
@@ -2445,7 +1875,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
 
     // Producer deploys and produces the attestation + delta.
-    let (_outcome, attestation, delta) = producer.produce_attested_batch(vec![deploy_tx]).expect("producer's batch must apply");
+    let lane = lane_of(&mut producer, vec![deploy_tx]);
 
     // A completely separate, fresh NodeEngine — never ran the Deploy
     // transaction, never called ComposedExecutor::deploy_contract_code
@@ -2454,7 +1884,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
     let verifier_dir = temp_dir("cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
     // Fund BEFORE applying the attested batch — fund() only works at
-    // height 0 (genesis-only), and apply_attested_batch advances height to
+    // height 0 (genesis-only), and taking the lane advances height to
     // 1. Funding after it is a silent no-op (fund() returns false, unchecked
     // here originally), which is exactly what caused this test's first,
     // diagnosed failure: the sender's balance stayed at zero on the
@@ -2466,7 +1896,7 @@ fn a_validator_that_never_deployed_a_contract_can_still_call_it_after_applying_t
         verifier.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)),
         "fund() must succeed before any batch has been applied"
     );
-    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+    verifier.take_unconfirmed(&[lane]).expect("verifier must accept the producer's lane");
 
     let callee = deployed_address(sender, deploy_nonce);
     let code_id = aevor_vm::cross_contract::contract_code_object_id(&callee);
@@ -2554,13 +1984,18 @@ fn a_contract_takes_arguments_and_only_it_can_change_its_storage() {
         word_in(&proof)
     };
 
-    let (outcome, attestation, delta) = first.produce_attested_batch(vec![deploy, add(2, 5)]).unwrap();
-    assert_eq!(outcome.rejected, 0, "{outcome:?}");
-    second.apply_attested_batch(&attestation, &delta).unwrap();
+    second.set_attestation_key(Ed25519KeyPair::from_seed([222; 32]));
+    let lane = lane_of(&mut first, vec![deploy, add(2, 5)]);
+    assert_eq!(lane.txs.failed, []);
+    for node in [&mut first, &mut second] {
+        node.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    }
     assert_eq!((total(&first), total(&second)), (5, 5));
-    let (outcome, attestation, delta) = second.produce_attested_batch(vec![add(3, 7)]).unwrap();
-    assert_eq!(outcome.rejected, 0, "{outcome:?}");
-    first.apply_attested_batch(&attestation, &delta).unwrap();
+    let lane = lane_of(&mut second, vec![add(3, 7)]);
+    assert_eq!(lane.txs.failed, []);
+    for node in [&mut first, &mut second] {
+        node.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    }
     assert_eq!((total(&first), total(&second)), (12, 12));
 
     // The outsider writes the slot directly, then by only declaring the write;
@@ -2737,14 +2172,14 @@ fn the_real_owner_can_upgrade_a_contract_on_a_validator_that_only_ever_applied_t
     );
     deploy_tx.tx_type = aevor_core::transaction::TransactionType::Deploy;
     let deploy_tx = aevor_crypto::agility::sign_transaction(deploy_tx, &wallet);
-    let (_outcome, attestation, delta) = producer.produce_attested_batch(vec![deploy_tx]).expect("producer's deploy must apply");
+    let lane = lane_of(&mut producer, vec![deploy_tx]);
     let address = deployed_address(owner, deploy_nonce);
 
     // A completely separate, fresh verifier -- never ran the Deploy itself.
     let verifier_dir = temp_dir("upgrade-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
     assert!(verifier.fund(owner, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)), "fund must succeed before any batch has been applied");
-    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+    verifier.take_unconfirmed(&[lane]).expect("verifier must accept the producer's lane");
 
     // The REAL owner now submits a genuine upgrade -- to the VERIFIER,
     // which only ever applied the attestation, never ran Deploy itself.
@@ -2815,14 +2250,14 @@ fn a_regular_object_written_by_one_validator_is_readable_by_another_that_only_ap
         BytecodeCodec::encode(&write_program),
     );
     let write_tx = aevor_crypto::agility::sign_transaction(write_tx, &wallet);
-    let (outcome, attestation, delta) = producer.produce_attested_batch(vec![write_tx]).expect("producer's write must apply");
-    assert_eq!(outcome.rejected, 0);
+    let lane = lane_of(&mut producer, vec![write_tx]);
+    assert_eq!((lane.txs.included.len(), lane.txs.failed.len()), (1, 0));
 
     // A completely separate, fresh verifier -- never ran this write itself.
     let verifier_dir = temp_dir("regular-object-cross-validator-verifier");
     let mut verifier = open_node(&verifier_dir);
     assert!(verifier.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-    verifier.apply_attested_batch(&attestation, &delta).expect("verifier must accept the producer's real attestation");
+    verifier.take_unconfirmed(&[lane]).expect("verifier must accept the producer's lane");
 
     // The verifier now submits ITS OWN transaction that reads that same
     // object via a regular ObjRead and stores the result -- this is the
@@ -2889,23 +2324,9 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
     program.extend(to_board([shard1_n; 32]));
     let cross_shard_tx = signed_tx(&wallet, 1, &[], &[shard0_n, shard1_n], BytecodeCodec::encode(&program));
 
-    let (outcome, attestation, delta) = shard0_engine.produce_attested_batch(vec![cross_shard_tx]).expect("shard 0 must coordinate and execute this");
-    assert_eq!(outcome.accepted, 1, "the cross-shard transaction must be genuinely accepted by its coordinating shard: {outcome:?}");
-
-    // Shard 1 applies the round shard 0 produced. apply_lane_round, not
-    // apply_attested_batch: the latter checks that re-applying reproduces
-    // the exact same global state root, which is the wrong check for a
-    // genuinely sharded validator whose own state tree only ever holds a
-    // subset of the coordinator's -- their roots are expected to differ
-    // by design, not by bug. apply_lane_round verifies the attestation
-    // itself instead, the correct mechanism for this real scenario.
-    let lane = node::engine::LaneBlock {
-        lane_id: 0,
-        producer: attestation.producer,
-        attestation,
-        delta,
-    };
-    shard1_engine.apply_lane_round(vec![lane]).expect("shard 1 must accept shard 0's real attestation via the lane-round path");
+    let lane = lane_of(&mut shard0_engine, vec![cross_shard_tx]);
+    assert_eq!((lane.txs.included.len(), lane.txs.failed.len()), (1, 0), "its coordinating shard runs it");
+    shard1_engine.take_unconfirmed(&[lane]).expect("shard 1 takes what is its own from the lane");
 
     // The real proof: shard 1 now submits its OWN transaction reading the
     // object it owns (shard1_obj) and storing the result -- this only
@@ -2936,19 +2357,6 @@ fn a_non_coordinating_shard_can_genuinely_use_its_own_portion_of_a_cross_shard_d
 // rc1′ step 4 (commutativity) and step 5 (late-arrival convergence)
 // ============================================================
 
-fn make_test_lane(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
-    let dir = temp_dir(&format!("test-lane-{lane_id}-{}", std::process::id()));
-    let mut eng = open_node(&dir);
-    eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
-    let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
-    let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-    assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-    let txs: Vec<_> = (0..4u8).map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec())).collect();
-    let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-    let _ = std::fs::remove_file(dir.join("state.log"));
-    LaneBlock { lane_id, producer: attestation.producer, attestation, delta }
-}
-
 fn fund_lane_senders(node: &mut NodeEngine, count: u32) {
     for i in 0..count {
         let w = Ed25519KeyPair::from_seed([(i as u8).wrapping_add(1); 32]);
@@ -2957,40 +2365,21 @@ fn fund_lane_senders(node: &mut NodeEngine, count: u32) {
     }
 }
 
-#[test]
-fn lanes_apply_commutatively_same_lanes_different_orders_same_root() {
-    let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
-    let m = 4usize;
-    let lanes: Vec<LaneBlock> = (0..m).map(|i| make_test_lane(&prog, i as u32, (i as u8) * 4)).collect();
-    let dir1 = temp_dir("commut-fwd");
-    let mut n1 = open_node(&dir1);
-    fund_lane_senders(&mut n1, m as u32);
-    let out1 = n1.apply_lane_round(lanes.clone()).unwrap();
-    let dir2 = temp_dir("commut-rev");
-    let mut n2 = open_node(&dir2);
-    fund_lane_senders(&mut n2, m as u32);
-    let mut rev = lanes.clone();
-    rev.reverse();
-    let out2 = n2.apply_lane_round(rev).unwrap();
-    assert_eq!(out1.state_root, out2.state_root,
-        "rc1' step 4: forward and reverse orders must produce identical roots");
-    assert_eq!(out1.objects_applied, out2.objects_applied);
+type Lane = std::sync::Arc<node::engine::lanes::ChainLane>;
+
+/// A lane of `node` with these transactions, by a new enclave.
+fn lane_of(node: &mut NodeEngine, txs: Vec<aevor_core::transaction::SignedTransaction>) -> Lane {
+    let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
+    std::sync::Arc::new(node.make_lane(&mut enclave, 0, txs).unwrap())
 }
 
-#[test]
-fn late_arriving_validator_converges_by_applying_the_round_afterwards() {
-    let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
-    let lanes: Vec<LaneBlock> = (0..4u32).map(|i| make_test_lane(&prog, i, (i as u8) * 4)).collect();
-    let dir_online = temp_dir("late-online");
-    let mut online = open_node(&dir_online);
-    fund_lane_senders(&mut online, 4);
-    let expected = online.apply_lane_round(lanes.clone()).unwrap();
-    let dir_late = temp_dir("late-catchup");
-    let mut late = open_node(&dir_late);
-    fund_lane_senders(&mut late, 4);
-    let actual = late.apply_lane_round(lanes.clone()).unwrap();
-    assert_eq!(expected.state_root, actual.state_root,
-        "rc1' step 5: the late-arriving validator must converge to the same root");
-    assert_eq!(expected.objects_applied, actual.objects_applied);
+/// The lane of validator `v`, whose sender writes `count` objects from `first` on.
+fn lane_by(v: u8, program: &[u8], first: u8, count: u8) -> Lane {
+    let mut producer = open_node(&temp_dir(&format!("lane-by-{v}")));
+    fund_lane_senders(&mut producer, 12);
+    producer.set_attestation_key(Ed25519KeyPair::from_seed([v.wrapping_add(100); 32]));
+    let wallet = Ed25519KeyPair::from_seed([v.wrapping_add(1); 32]);
+    let txs = (0..count).map(|i| signed_tx(&wallet, i, &[], &[first + i], program.to_vec())).collect();
+    let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
+    std::sync::Arc::new(producer.make_lane(&mut enclave, u32::from(v), txs).unwrap())
 }
-

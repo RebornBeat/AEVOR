@@ -63,7 +63,7 @@ pub struct TeeAttestationConfig {
     /// field at all — has exactly one real call site in the entire
     /// workspace: its own test module. The real, live block-production and
     /// verification path (`NodeEngine::produce_attested_batch` /
-    /// `apply_attested_batch`, via `ExecutionAttestation::seal`/`verify`)
+    /// `check_evidence`, via `ExecutionAttestation::seal`/`verify`)
     /// uses a genuinely different mechanism — real hardware evidence via
     /// `aevor_tee::evidence::produce()` when present, falling back to a
     /// simulation signature (`sim_sign`) when it isn't — and that

@@ -58,7 +58,7 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | Software TEE like hardware (R-135) | Own report, checked from a root down; version; one check for all platforms; the TEE a validator registered decides | A run with real nodes |
 | 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects | Reads elsewhere; declaring a whole contract |
 | 4, 5, 6 | Built for the software TEE and running in the node: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
-| 7 | Node switched over; vote, its journal, messages and tests deleted; what its tests protected is tested on the new network (T-1) | The old functions that apply lanes in one step, used by tests only (R-47): compare and show the owner first |
+| 7 | Node switched over; vote, its journal, messages and tests deleted; what its tests protected is tested on the new network (T-1) | Four real nodes |
 | 10 | Nothing | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | The multipliers on one laptop, twice (`BENCHMARK_LEDGER`) | Between machines; live, against Sui and others |
@@ -593,14 +593,22 @@ A second pass found three faults in the new text itself, also corrected: checker
   - Contradict each other: `MAX_PRIVACY_LEVELS` is 4 in one test, there are 5 levels in another.
   - Miss the attack: key change tests never let the *old* key act first (R-112); batch signature tests have no small-order keys (R-110).
   - Prove nothing: most of the 306 tests in `governance`, `move`, `bridge`, `ns`, `security` and `metrics` store a value and read it back. The workspace's 2,438 tests are therefore no measure of how finished it is.
-- ☐ **R-47 Three separate functions apply a lane** (`apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`) besides the live path.
-  Checks were once added to two and missed in the third (archive §17.222). Remove them with P-3 and move their tests to the one live path.
-  **Compared again after the vote was deleted (2026-12-25):** no running node calls them, only tests and each other. What hangs on them and must not go with them: sharding (`node/src/sharding`: which shard
-  owns what, verdicts per shard, merging them), and pipelining (`node/src/pipeline`).
-  `run_round` and `RoundConfig` in `node/src/network/mod.rs` belong to the same old path: every validator waits for the lanes of all others, as was brought in in July. Nothing removed; the owner decides.
-  `process_block` is a fourth path: it skips nonces, staking, transfers and deployments, yet 35 end-to-end calls and 12 benchmark calls use it. The older
-  sharded path (`apply_round_sharded`, `certify_assigned_lanes`, `apply_lane_round_certified`, `apply_lane_round_sharded`) goes too; `merge_lane_certificates`
-  keeps the first verdict per key without checking its signature.
+- ☑ **R-47 One way to apply a lane** (2026-12-25, go of the owner). The functions that applied whole rounds, in which every validator waits for all others, are deleted, about 3,300 lines: `run_round`, `RoundConfig`, `apply_attested_batch`, `apply_lane_round`, `apply_foreign_lanes`, their sharded and
+  certified variants, `certify_assigned_lanes`, `verify_lane_verdicts`, `merge_lane_certificates`, and ten benchmarks on them. No running node used them. `NodeEngine::take_unconfirmed` checks and applies lanes as every node does, for tests and engines without a network. Every test was read; the table says where each went.
+  **Kept (owner):** the `sharding` module with both kinds of certificates, `ShardingMode` (tested on the new lanes), `certify_shard_conflicts`, `pipeline`, the draws by platform. ☐ **Still there, used by tests only or by nothing that runs in a network:** `node/src/transport` (an exchange in memory from before `aevor-network`), `lane_assigned_to_self`
+  and `quorum_for_lane_from_capable` (replaced by `checkers`), `process_block` (used by `ValidatorNode` and `FullNode`, which no program starts; it skips nonces, staking, transfers and deployments). Compare and ask before removing any of it.
+
+  | Test that is gone | What it protected is tested in |
+  |---|---|
+  | Tampered balances, stakes, delegations, nonces, code, withdrawals; false producer; broken signature (`a_tampered_…`, `tampered_lane_balance_delta…`, `sh5_…`, `signatures_checked_together…`) | `a_lane_does_in_every_part_what_it_attests`, `false_lanes_are_refused_by_everybody` |
+  | Two lanes change one object, account, delegation or nonce (`cross_lane_…`, `sh1c_own_conflicts…`) | One home each: `a_lane_cannot_touch_calls_or_objects_of_another_home`, `false_lanes…`; per shard: `shard_local_conflict_check…` |
+  | One transaction in two lanes | `a_transaction_runs_once_however_many_lanes_carry_it`, `a_replayed_nonce_is_rejected…` |
+  | Lane from another starting state | `false_lanes…` ("does not follow", "Old"); that all start from the same state is gone on purpose |
+  | Producers and checkers agree, any order, late ones too (`apply_foreign_lanes_producer_flow…`, `lanes_apply_commutatively…`, `late_arriving…`, `multi_node_round…`, `run_round_over_real_transport…`, `idle_validators…`) | `lanes_of_several_validators_give_one_state_in_whatever_order_they_arrive`, `nodes_agree_in_whatever_order_lanes_arrive`, the network tests in `node/src/network/lanes/tests.rs` |
+  | Verdict and application agree (`sh1c_verdicts_match…`, `sh1c_verdict_pass…`) | There is one check; `a_lane_is_judged_only_by…`, `a_certificate_replaces…` |
+  | Slashing reaches the others (`a_slash_transaction_converges…`, `the_stake_effect_converges…`) | `two_lanes_for_one_number_cost_stake_and_seat`, `signing_twice_is_punished_and_a_restart_is_not`: every node punishes at the checkpoint |
+  | A validator by itself | `all_validators_restart_at_once_and_the_network_goes_on`, which runs with one validator too |
+  | Lane survives the wire | Every network test sends real lanes |
 - ☐ **T-1–T-5 Tests that enforce the old design** (Part D). T-1 votes. T-2 one shared starting state (`lane_not_forking_from_round_base_is_rejected`
   becomes "a stale read is refused"). T-3 security levels as a rule. T-4 single-process tests, good for execution but no proof of consensus.
   **T-5 missing tests, written first:** a slow validator does not slow others; any order gives one state; a second enclave with the same operator key
@@ -1448,8 +1456,8 @@ and `calls.rs`, partly under other names. The table is the decision of 2026-12-2
 | `the_software_tee_is_checked_like_any_other_platform` | Keep; only the setup (`run` waits for a height) changes |
 | `a_lane_that_says_more_than_its_transactions_is_refused` | Keep; only the setup (`run` waits for a height) changes |
 
-**T-2 One shared starting state** (`node/tests/end_to_end.rs` and `node/src/engine/mod.rs`). All of these call `apply_lane_round`, `apply_foreign_lanes` or
-`apply_attested_batch`, which no running node uses (R-47). They pass while the network could still be wrong.
+**T-2 One shared starting state: done (2026-12-25), see R-47 for where each test went.** (`node/tests/end_to_end.rs` and `node/src/engine/mod.rs`). All of these called `apply_lane_round`, `apply_foreign_lanes` or
+`apply_attested_batch`, which no running node used (R-47). They pass while the network could still be wrong.
 
 | Test | Decision |
 |---|---|
