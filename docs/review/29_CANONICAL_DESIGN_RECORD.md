@@ -292,7 +292,7 @@ that no money is created; that the changes match the signed commitments; that pr
 **The network's clock.** With independent lanes there is no common block height. Contracts, waiting periods for stake, penalties and prices that need a time use the number and time of the newest checkpoint the lane
 names, which never goes backwards within a lane. `CurrentHeight` means that number, `BlockHashAt` the checkpoint's hash. A person sees a transaction by its lane and position, and which checkpoint covers it.
 
-**How often:** the next begins at least 1 second after the last, at once if lanes wait for it. Each names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
+**How often:** the next begins at least 1 second after the last; 5 seconds if nothing happens. **☐ Open (owner, 2026-12-26):** the pause is not what makes final safe (two in a row do), and it is nearly all of the 2 seconds a payment takes to become final: measured 0.4 to 0.7 without it or with a quarter of a second. But epochs, bound stake, notice periods, absence and loans count checkpoints as if each took a second. That is not true today either: in a quiet network a "day" lasts five. The pause can only become shorter once these go by time. Each names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
 - **Who votes** is part of the state: each validator's key, address and stake. Votes count by stake. Validators change with the epoch, which is a day (86,400 checkpoints; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
 - **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Clients prove them like anything else. They change as the rules do: next point.
@@ -462,7 +462,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | Time is the checkpoint the lane names (§1.8) | `CurrentHeight`, `BlockRound` and `BlockHashAt` go by `LaneHead.base` | ☑ |
 | A call that comes from another home sees its sender's balance from there | It brings it along | ☑ |
 | The path is signed, not only the result | Execution DAG (§1.3a) | ☑ |
-| Randomness | `Entropy` is a hash of the lane's own transactions. **Its producer can choose it** by adding a transaction of its own. Good for spreading things, not for lotteries | ☐ mix in the checkpoint's random value (§1.7, R-43) |
+| Randomness | `Entropy` is a hash of the lane's own transactions. **Its producer can choose it** by adding a transaction of its own. Good for spreading things, not for lotteries | ☐ open (owner): only the random value (§1.7) of a **later** checkpoint than the bet helps; that of the lane's own checkpoint its producer knows |
 | Money (§5.2) | `SelfBalance` is the sender's, not the contract's; a value in a call is refused | ☐ step 8 |
 | A whole contract declared; looking at objects elsewhere (§1.5) | Built 2026-12-26, and tried on random networks with lanes in any order | ☑ |
 | The enclave was given the true state (§1.5) | The gate notes the version of every object it takes from the store, failed programs included; every node compares | ☑ |
@@ -538,7 +538,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 
 **Share of work (P-10):** partitions move at checkpoints towards validators that got more work certified, a little at a time. No validator holds more than 5% of the partitions, or twice an equal
-share in a small network. **☐ Open since 2026-12-26 (owner):** simulated (`models/share_of_work.py`), this rule reaches 85 to 89% of the work the machines could do, because a popular account looks like a fast machine, and whoever sends itself transactions doubles its share. Moving partitions from whoever has work left over to whoever has none reaches 94 to 100% (89% with a pretender under overload), and pretending gains nothing. Partitions whose contracts call each other often are put together.
+share in a small network. **☐ Open (owner, 2026-12-26):** the rule as written was simulated before building it (`models/share_of_work.py`, second version). It takes popular accounts for fast machines and reaches 83 to 98% of the work the machines could do. Moving partitions from whoever has work left over to whoever has none, but to nobody more than the work it ever proved justifies, reaches 97 to 100%; hiding waiting work then gains no more than an equal share. Nothing is built. Partitions whose contracts call each other often are put together.
 
 ---
 

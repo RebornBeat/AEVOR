@@ -3,6 +3,27 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## What the pause between checkpoints costs (2026-12-26, late)
+
+Same machine, **on battery**. Four nodes in one program, but with the ways of a running node: a look around every 20 ms, and what a validator confirms is on disk before it is sent. Messages take 1 ms, or 60 ms as between continents. One payment after the other, seven for each row, median (least to most).
+
+| Pause between checkpoints | A message takes | Every node knows the payment | Final and handed to the disk on every node | Checkpoints a second | Kilobytes sent for each | Power |
+|---|---|---|---|---|---|---|
+| 1000 ms | 1 ms | 26.4 (13.3 to 39.0) ms | 2025.3 (1886.0 to 2235.3) ms | 0.9 | 94 | battery |
+| 500 ms | 1 ms | 37.7 (23.4 to 49.7) ms | 1051.0 (865.1 to 1172.1) ms | 1.7 | 78 | battery |
+| 250 ms | 1 ms | 39.6 (27.4 to 44.2) ms | 539.1 (403.0 to 613.3) ms | 3.0 | 57 | battery |
+| 100 ms | 1 ms | 33.8 (29.7 to 41.7) ms | 385.2 (291.3 to 2512.9) ms | 2.3 | 40 | battery |
+| 0 ms | 1 ms | 44.1 (29.2 to 49.1) ms | 395.3 (344.8 to 634.8) ms | 4.9 | 23 | battery |
+| 1000 ms | 60 ms | 94.0 (79.8 to 110.4) ms | 2115.1 (2057.6 to 2333.6) ms | 0.9 | 111 | battery |
+| 500 ms | 60 ms | 93.9 (71.4 to 98.6) ms | 1186.7 (992.7 to 1365.9) ms | 1.5 | 92 | battery |
+| 250 ms | 60 ms | 94.1 (79.9 to 102.4) ms | 697.1 (568.1 to 834.2) ms | 2.3 | 67 | battery |
+| 100 ms | 60 ms | 93.8 (79.1 to 169.6) ms | 652.4 (503.0 to 876.0) ms | 2.4 | 63 | battery |
+| 0 ms | 60 ms | 97.9 (84.1 to 112.2) ms | 434.1 (373.5 to 485.9) ms | 4.9 | 31 | battery |
+
+**A payment is known and proven everywhere after 26 to 98 ms, whatever the pause.** Only being final waits for it. Below 250 ms little is gained: then the network, the disk and the 20 ms set the pace. Once (100 ms, 1 ms) final took 2.5 seconds; not explained. The older networks in this ledger looked around every millisecond and had no journal on disk.
+
+---
+
 ## After every node checks what a lane saw (2026-12-26, night)
 
 Same machine, on mains power, commit `23d5b0e`. A lane with programs now names the version of every object they took. Making it took 91 ms (74 to 117) instead of 80 to 82, but the signatures, which were not touched, were also about a tenth slower in this run: no difference that can be told from the machine. What the check costs those who take the lane in was not measured by itself.

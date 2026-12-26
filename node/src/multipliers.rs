@@ -22,6 +22,7 @@ use aevor_core::privacy::PrivacyLevel;
 use aevor_core::transaction::{SignedTransaction, Transaction, TransactionType};
 use aevor_crypto::agility::{derive_address, sign_transaction, sign_without_program, Signer};
 use aevor_crypto::signatures::Ed25519KeyPair;
+use aevor_network::gossip::NetworkMessage;
 use aevor_tee::enclave::Enclave;
 use aevor_vm::instructions::Instruction as I;
 
@@ -337,6 +338,102 @@ fn storing_a_checkpoint() {
             assert_eq!(maker.state_root(), other.state_root());
         }
         println!("{name}: {} ms, power {}", spread(&mut times), power());
+    }
+}
+
+/// A network in which every message takes `delay` to arrive, and which counts what is sent.
+struct Far {
+    boxes: Vec<std::sync::Mutex<Vec<(Instant, NetworkMessage)>>>,
+    delay: Duration,
+    bytes: std::sync::atomic::AtomicU64,
+}
+
+struct FarEnd<'a>(&'a Far, usize);
+
+impl aevor_network::gossip::MessageTransport for FarEnd<'_> {
+    fn broadcast(&self, message: NetworkMessage) {
+        let size = bincode::serialized_size(&message).unwrap_or(0) * (self.0.boxes.len() as u64 - 1);
+        self.0.bytes.fetch_add(size, Ordering::Relaxed);
+        for (_, others) in self.0.boxes.iter().enumerate().filter(|(n, _)| *n != self.1) {
+            others.lock().unwrap().push((Instant::now() + self.0.delay, message.clone()));
+        }
+    }
+
+    fn drain_inbound(&self) -> Vec<NetworkMessage> {
+        let mut inbox = self.0.boxes[self.1].lock().unwrap();
+        let arrived = inbox.iter().take_while(|(when, _)| *when <= Instant::now()).count();
+        inbox.drain(..arrived).map(|(_, message)| message).collect()
+    }
+
+    fn set_peers(&self, _: &[[u8; 32]], _: &[std::net::SocketAddr]) {}
+}
+
+/// What the pause between checkpoints is good for (`29` §1.8): four nodes with the pauses of a
+/// running node (a look around every 20 ms, everything they confirm on disk first), messages
+/// that take their time, and one payment after the other.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn the_pause_between_checkpoints() {
+    const NODES: usize = 4;
+    const PAYMENTS: u64 = 7;
+    machine();
+    println!("| Pause between checkpoints | A message takes | Every node knows the payment | Final and handed to the disk on every node | Checkpoints a second | Kilobytes sent for each | Power |");
+    println!("|---|---|---|---|---|---|---|");
+    for delay in [1u64, 60] {
+        for pause in [1_000u64, 500, 250, 100, 0] {
+            let accounts: Vec<_> = (0..200).map(key).collect();
+            let engines: Vec<_> = (0..NODES).map(|v| RwLock::new(engine("pause", v, NODES, &accounts))).collect();
+            let far = Far { boxes: (0..NODES).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into() };
+            let done = AtomicBool::new(false);
+            let (mut known, mut last) = (Vec::new(), Vec::new());
+            let mut rate = (0.0, 0.0);
+            std::thread::scope(|scope| {
+                for (v, engine) in engines.iter().enumerate() {
+                    let (done, far) = (&done, &far);
+                    scope.spawn(move || {
+                        let dir = std::env::temp_dir().join(format!("aevor-pause-{delay}-{pause}-{v}-{}", std::process::id()));
+                        let timing = Timing::live(Duration::from_millis(pause));
+                        let mut driver = LaneDriver::new(FarEnd(far, v), validator(v), u32::try_from(v).unwrap(), Some(dir), timing).unwrap();
+                        while !done.load(Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(20));
+                            driver.tick(engine).unwrap();
+                        }
+                    });
+                }
+                let until = |what: &dyn Fn(&NodeEngine) -> bool| {
+                    let at = Instant::now();
+                    while !engines.iter().all(|engine| what(&engine.read().unwrap())) {
+                        assert!(at.elapsed() < Duration::from_secs(60), "it does not happen");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                };
+                // The enclaves are known, and the network runs evenly.
+                until(&|engine| engine.height() >= 4);
+                let (from, sent, at) = (engines[0].read().unwrap().height(), far.bytes.load(Ordering::Relaxed), Instant::now());
+                for n in 1..=PAYMENTS {
+                    // Not always at the same moment between two checkpoints.
+                    std::thread::sleep(Duration::from_millis(n * 137 % 400));
+                    let tx = transfer(&accounts[usize::try_from(n).unwrap()], 1);
+                    let (hash, to) = (tx.hash(), paid_by(&address(&accounts[usize::try_from(n).unwrap()])));
+                    let start = Instant::now();
+                    for engine in &engines {
+                        let _ = engine.write().unwrap().submit(tx.clone());
+                    }
+                    let has = |engine: &NodeEngine| engine.balance_of(to) > Amount::ZERO || engine.lanes_ahead().iter().any(|lane| lane.txs.included.contains(&hash));
+                    until(&has);
+                    known.push(ms(start));
+                    until(&|engine| {
+                        let in_checkpoint = engine.transaction_outcome(hash).map(|outcome| outcome.height);
+                        in_checkpoint.is_some_and(|height| engine.height() - engine.open_checkpoints() as u64 >= height)
+                    });
+                    last.push(ms(start));
+                }
+                let (count, took) = (engines[0].read().unwrap().height() - from, at.elapsed().as_secs_f64());
+                rate = (count as f64 / took, (far.bytes.load(Ordering::Relaxed) - sent) as f64 / 1_000.0 / count.max(1) as f64);
+                done.store(true, Ordering::Relaxed);
+            });
+            println!("| {pause} ms | {delay} ms | {} ms | {} ms | {:.1} | {:.0} | {} |", spread(&mut known), spread(&mut last), rate.0, rate.1, power());
+        }
     }
 }
 

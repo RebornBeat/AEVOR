@@ -1179,6 +1179,57 @@ mod tests {
         }
     }
 
+    /// An open weakness, shown (`29` §1.14): the operator works out beforehand what `Entropy` will
+    /// be and adds a transaction of its own until its user wins one in a hundred. Its enclave
+    /// signs the lane only once, and nothing about it is false.
+    #[test]
+    fn open_weakness_the_maker_of_a_lane_can_choose_its_random_value() {
+        let mut net = Net::new("choose", 1, 3);
+        // Tells the last word of the random value.
+        let program = [I::Entropy, I::Ld(1), I::Swap, I::Emit, I::Pop, I::Pop, I::Pop];
+        let play = net.sign(0, None, &[], &[], aevor_vm::bytecode::BytecodeCodec::encode(&program), 0);
+        let height = net.nodes[0].height();
+        let nonce = net.nonces[1];
+        let (tries, chosen) = (0u64..)
+            .find_map(|n| {
+                net.nonces[1] = nonce;
+                let own = net.sign(1, None, &[], &[], aevor_vm::bytecode::BytecodeCodec::encode(&[I::Ld(n)]), 0);
+                let mut hasher = Blake3Hasher::new();
+                hasher.update(&height.to_le_bytes());
+                [&play, &own].into_iter().for_each(|tx| hasher.update(&tx.hash().0));
+                let word = u64::from_be_bytes(hasher.finalize().0 .0[24..].try_into().unwrap());
+                (word % 100 == 0).then_some((n + 1, own))
+            })
+            .unwrap();
+        let lane = net.make(0, vec![play.clone(), chosen]);
+        let (hash, _, word) = lane.txs.events[0];
+        assert_eq!((hash, word % 100), (play.hash(), 0), "it wins, after {tries} tries");
+    }
+
+    /// An open weakness, shown (`29` §2.6, P-10): whoever makes the lane gets the whole fee, so work
+    /// that a validator gives itself costs it nothing. Work done alone cannot tell who is fast.
+    #[test]
+    fn open_weakness_a_validator_pays_itself_for_its_own_transactions() {
+        let mut net = Net::new("itself", 1, 3);
+        let own = account_of(&validator(0).public_key_bytes());
+        net.nodes[0].fund(own, Amount::from_nano(1_000_000_000));
+        net.money = net.nodes[0].all_money();
+        let before = net.nodes[0].balance_of(own);
+        let key = validator(0);
+        let txs = (1..=50).map(|nonce| {
+            let mut tx = Transaction::new_simple(key.public_key_multi(), Nonce(nonce), &[], &[], own.0.to_vec());
+            (tx.tx_type, tx.value) = (TransactionType::Transfer, Amount::from_nano(1));
+            tx.chain_id = net.nodes[0].chain_id();
+            aevor_crypto::agility::sign_without_program(tx, &key)
+        });
+        let lane = net.make(0, txs.collect());
+        assert_eq!(lane.txs.included.len(), 50);
+        let fees = lane.lane.attestation.settled_fees;
+        net.checkpoint(0, true);
+        assert!(fees > 0, "there are fees");
+        assert_eq!(net.nodes[0].balance_of(own), before, "and all of them came back");
+    }
+
     /// The operator gives its enclave an old state from its own disk, or claims to have seen
     /// what nobody has: every node notices. What was only looked at elsewhere may be old.
     #[test]
