@@ -277,8 +277,7 @@ small platform. This closes the weakness of small groups, which stake alone cann
 
 **If a TEE vendor is broken,** checkers of the same platform are of no use. So a random 1% of the lanes is run again in enclaves of **another** platform (starting value; accepted by the owner, 2026-12-25). The draw is not known before the lane is signed. Another result is proof (§1.11); the platform can then be removed at once (§7). Built with P-9.
 
-**The draw** uses the last checkpoint, the producer and the position. Each checkpoint's random value comes from its proposer's enclave and the value before it, so nobody can choose it;
-a proposer can only give up its turn.
+**The draw** uses the last checkpoint, the producer and the position, and the random value of §1.7a, so nobody can influence it. (☐ Until that is built it goes by the hash of the last block, which whoever publishes it can influence, R-43.)
 
 **A platform takes part** when a checkpoint has admitted it: at least 4 validators on mainnet, so that one may be away; test networks set their own minimum, 1 included. One rule for
 every size: a single validator is a group of one. There is no upper limit on validators.
@@ -286,13 +285,47 @@ every size: a single validator is a group of one. There is no upper limit on val
 **What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions, apart from payments added elsewhere; that old versions match;
 that no money is created; that the changes match the signed commitments; that price and fees are right.
 
+### 1.7a Random values that nobody chooses and nobody knows beforehand
+**Accepted by the owner, 2026-12-26** (the idea of fixing them in advance inside the shared environment is the owner's). Replaces "from the proposer's enclave", where whoever publishes could give up its turn if the value did not suit it.
+
+1. **Made together.** When a list of validators begins, their approved enclaves make one secret together. Each holds only its parts, by its stake. The whole exists nowhere, not even inside an enclave.
+2. **Fixed in advance.** With the secret, the value of every later checkpoint is fixed. Nobody knows it yet, and nobody assigns it.
+3. **Shown when it is time.** An enclave gives its part for a checkpoint only once it has seen that enough have confirmed that checkpoint. Any parts of more than half give **the same** value. Whoever stays silent or gives up its turn changes nothing.
+4. **Anyone can check it** from the public key of that secret, which stands in the state. That is mathematics and does not rest on hardware; the hardware keeps the parts from being used too early.
+5. **A new list makes a new secret.** Parts of the old one are deleted.
+
+**Why not one secret in every enclave?** It would be simpler, and Secret Network did it: in 2022 researchers took it out of a single machine (sgx.fail). Here more than half of the parts would have to be broken, and even then the values could be foreseen, not chosen.
+**If fewer than half are there,** there is no new value until enough are back. Payments, lanes and contracts that do not ask for one go on. **With the software TEE** the operators can read their own parts, so there it rests on more than half not working together.
+
+**What a contract must do, whatever the source.** Two attacks work against any random value:
+- *Undoing a loss:* a program sees that it has lost, fails on purpose, pays only its gas and tries again. So the bet has to be fixed before the value exists.
+- *Backdating:* a lane may build on an older checkpoint, so somebody could see the value and then slip in an "earlier" bet.
+
+Therefore a contract does not ask for "a random number now". It asks for the value that belongs to an object, such as the stored bet: that of the first checkpoint **after** the one that covers the object's last change. If it does not exist yet, the answer is "not yet". `Entropy` stays for what has no prize: spreading and shuffling.
+
+**Used for:** the draw of checkers (§1.7), the 1% run again on another platform (§1.7), whose turn it is to publish, and contracts. ☐ To be built after the clock and the pace.
+
 ### 1.8 Checkpoints, and why the Tendermint voting goes
 **A checkpoint records:** how far each lane has got, the state root, validators with their stake and lane keys, the partition table, accepted code and settings, slashing, and the random value.
 
-**The network's clock.** With independent lanes there is no common block height. Contracts, waiting periods for stake, penalties and prices that need a time use the number and time of the newest checkpoint the lane
-names, which never goes backwards within a lane. `CurrentHeight` means that number, `BlockHashAt` the checkpoint's hash. A person sees a transaction by its lane and position, and which checkpoint covers it.
+**The network's clock (accepted by the owner, 2026-12-26).** Three things that were one before, when everything was counted in checkpoints:
 
-**How often:** the next begins at least 1 second after the last; 5 seconds if nothing happens. **☐ Open (owner, 2026-12-26):** the pause is not what makes final safe (two in a row do), and it is nearly all of the 2 seconds a payment takes to become final: measured 0.4 to 0.7 without it or with a quarter of a second. But epochs, bound stake, notice periods, absence and loans count checkpoints as if each took a second. That is not true today either: in a quiet network a "day" lasts five. The pause can only become shorter once these go by time. Each names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
+| | By what | |
+|---|---|---|
+| **Order** | The number of the checkpoint. Always, and nothing else | "Height" in the code and the API is this number; `CurrentHeight` the newest one a lane names, `BlockHashAt` its hash |
+| **How long something takes** | The chain's own time. Each validator's enclave measures with its processor how much time has passed since it learned the chain's time, and signs that with its confirmation | Epochs, bound stake, notice, absence, loans, deadlines in contracts |
+| **The date** | UTC, worked out from the chain's time and its start | Only shown to people. No outside clock decides anything (whitepaper of June 2025: time comes from the chain) |
+
+- **What counts:** a checkpoint carries the readings of more than half of the list. The chain's time becomes the latest that validators with **more than a third of the whole stake** have reached. It never goes back. One of them at least is honest, so time can be late, never early. The middle reading would not do: whoever publishes a checkpoint chooses which readings it carries. Simulated (`models/chain_clock.py`, 60 validators): with 30% liars the middle puts the chain a year ahead, this rule less than a second. With clocks set from outside it could be 34 minutes ahead.
+- **The chips differ.** AMD SEV-SNP can keep its timer from the operator (Secure TSC), ARM TrustZone has a secure one, Intel SGX has had none since 2020; AWS Nitro and RISC-V Keystone are to be checked when there are machines. So the rule above holds for all, and a chip's own timer makes lying harder where there is one.
+- **While nothing becomes final, time stands still.** Then stake is bound longer, never shorter.
+- **A lane may build on an older checkpoint** (up to a day, for networks that were split). So the time a lane claims is no proof of when it was made. What must not be backdated, a bid or a bet, goes by the checkpoint that **covers** it. A contract can ask which one that was for an object, and its time.
+- Today an epoch is 86,400 checkpoints. That is a day only if one comes every second; in a quiet network it lasts five. ☐ Built first of all, because without it a faster pace would free stake after three days instead of 14.
+
+A person sees a transaction by its lane and position, and which checkpoint covers it.
+
+**How often (accepted by the owner, 2026-12-26; replaces "at least 1 second apart"):** no fixed wait, as rule 3 below says. The next begins as soon as more than half have confirmed the last and there is something to cover. The network sets the pace: what arrives while one checkpoint is under way goes into the next. If the validator whose turn it is stays silent, the next one takes over after a time that follows how fast the network has been answering, not after a fixed 2 seconds. Only where nothing happens a checkpoint notes every 5 seconds who is there. ☐ To be built, **after** the clock below.
+Each names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
 - **Who votes** is part of the state: each validator's key, address and stake. Votes count by stake. Validators change with the epoch, which is a day (86,400 checkpoints; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
 - **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Clients prove them like anything else. They change as the rules do: next point.
@@ -462,11 +495,20 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | Time is the checkpoint the lane names (§1.8) | `CurrentHeight`, `BlockRound` and `BlockHashAt` go by `LaneHead.base` | ☑ |
 | A call that comes from another home sees its sender's balance from there | It brings it along | ☑ |
 | The path is signed, not only the result | Execution DAG (§1.3a) | ☑ |
-| Randomness | `Entropy` is a hash of the lane's own transactions. **Its producer can choose it** by adding a transaction of its own. Good for spreading things, not for lotteries | ☐ open (owner): only the random value (§1.7) of a **later** checkpoint than the bet helps; that of the lane's own checkpoint its producer knows |
+| Randomness | `Entropy` is a hash of the lane's own transactions (shown: `open_weakness_the_maker_of_a_lane_can_choose_its_random_value`). **Its producer can choose it** by adding a transaction of its own. Good for spreading things, not for lotteries | ☐ §1.7a: an instruction for the value that belongs to an object |
 | Money (§5.2) | `SelfBalance` is the sender's, not the contract's; a value in a call is refused | ☐ step 8 |
 | A whole contract declared; looking at objects elsewhere (§1.5) | Built 2026-12-26, and tried on random networks with lanes in any order | ☑ |
 | The enclave was given the true state (§1.5) | The gate notes the version of every object it takes from the store, failed programs included; every node compares | ☑ |
-| `TeeEnter`, `TeeExit`, `TeeAttest` | Only set a flag. The whole lane runs in the TEE anyway; they prove nothing of their own and must not be described as if they did | ☐ meaning to be settled with §6 |
+| `TeeEnter`, `TeeExit`, `TeeAttest` | Only set a flag. **They stay (owner, 2026-12-26), but a program that uses them is refused until each does what it says:** see below | ☐ |
+
+**What the TEE instructions are for.** The design of June 2025 says that contracts can ask for secure environments themselves. The whole lane runs in the TEE already, so these are four different abilities:
+
+| Ability | Where it belongs |
+|---|---|
+| Keep a part of a contract secret (`TeeEnter`, `TeeExit`) | The level of each object decides (§6.2), not a statement of the program. They come with step 8b, as the part of a program that may touch such objects |
+| Prove a result to outsiders | The evidence of the lane does (§1.13) |
+| Use a service in another enclave | Requests and signed answers (§7, P-18) |
+| **Know in which approved environment it runs,** for example to work only on real hardware (`TeeAttest`) | New here; stood in no plan. Answered from the state, which names the environment behind the producer's key, so everybody who checks gets the same answer |
 
 `aevor-execution/src/enclave` is an earlier way of making evidence, used by tests only; the node makes it for the whole lane. What else has no users in these crates is in R-78, R-95 and R-103, and is not removed without the owner's go.
 
@@ -537,8 +579,9 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Each validator checks only some lanes | Live by platform group |
 | Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 
-**Share of work (P-10):** partitions move at checkpoints towards validators that got more work certified, a little at a time. No validator holds more than 5% of the partitions, or twice an equal
-share in a small network. **☐ Open (owner, 2026-12-26):** the rule as written was simulated before building it (`models/share_of_work.py`, second version). It takes popular accounts for fast machines and reaches 83 to 98% of the work the machines could do. Moving partitions from whoever has work left over to whoever has none, but to nobody more than the work it ever proved justifies, reaches 97 to 100%; hiding waiting work then gains no more than an equal share. Nothing is built. Partitions whose contracts call each other often are put together.
+**Share of work (P-10; accepted by the owner, 2026-12-26; replaces "towards validators that got more work certified"):** every lane states, counted by its enclave, how much work still waits at its home. At a checkpoint a few partitions, 1% at most, move from whoever has work left over to whoever has none and did most for its share.
+Nobody is given more than one and a half times the share that its best proven work of the last epoch justifies, nor more than 5% of the partitions, or twice an equal share in a small network. Simulated (`models/share_of_work.py`): 97 to 100% of what the machines could do, against 72 to 86% with equal shares and 83 to 98% with the rule before, which took popular accounts for fast machines. The evidence shows only work that was really done, so work a validator gives itself lifts it no higher than its true speed. Whoever hides waiting work keeps an equal share at most;
+the enclave cannot count what its operator never gives it, so holding back also costs the partition (§1.5, O-1). ☐ To be tried before building: flooding a rival with work, one machine posing as many validators, several cheats together. Partitions whose contracts call each other often are put together.
 
 ---
 
@@ -746,6 +789,7 @@ Five levels for the user need only **three mechanisms**:
 - **A private transaction stays encrypted after it has run.** Published are its sender, fee, whether it succeeded, the objects it names, and the encrypted changes. **+** For Confidential, the fee and sizes are rounded up, since the exact gas used can betray what was inside.
 - **+ Private balances.** Every node must still see that no money was made (§1.7). The amount is hidden behind a commitment whose sums can be checked, with the existing range proof. ☐ Open (O-13): these commitments are not safe against quantum computers, which could forge an amount, though not read it.
 - **Keys.** Each partition has a key that only its home enclave holds; each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
+- **One way of holding secrets together.** The secret of §1.7a and the keys below use the same mechanism: made or split inside approved enclaves, sent only over connections in which both enclaves have proven what they are, never whole outside, renewed when the holders change. What differs is only who holds the parts and when they are given out.
 - **If the home is lost.** The partition key is split among 16 enclaves on at least two platforms, 11 needed. They give their parts only to the lane key a checkpoint names as the new home, which makes a new partition key. Rejected: one key for the whole network, because one broken enclave would open everything.
 - **Limits, stated openly.** Encrypted data is public for ever: whoever breaks an enclave can read what its partitions held. Confidential does not hide that something happened. The software TEE protects nothing: levels can be tried there on test networks, and the API says so.
 
@@ -842,7 +886,11 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
 | F-12 Validators' income | Fees and a fixed reserve, no new coins (§5.3) | Inflation: against `Tokenomics` |
 | F-13 Splitting the state | Later, by partition (§2.2) | The sharded mode was to go; it stays (owner, 2026-12-25) |
-| F-14 Time | The checkpoint is the clock (§1.8) | A block height, which needs all lanes in step |
+| F-14 Time | Order by the number of the checkpoint; durations by the chain's own time, measured in the enclaves; UTC only for showing (§1.8; owner, 2026-12-26) | A block height, which needs all lanes in step. Counting checkpoints as seconds: a "day" lasted one to five. Clocks set from outside: against the design of June 2025. The middle reading: the publisher chooses whose count |
+| F-15 Pace | No fixed wait between checkpoints (§1.8; owner, 2026-12-26) | A second, or a quarter: fixed waits hold up what is ready and protect nothing |
+| F-16 Random values | Made by the enclaves together, fixed in advance, shown in time (§1.7a; owner, 2026-12-26) | From the publisher's enclave: it can give up its turn. From everybody's contributions: the publisher chooses whose. One secret in all enclaves: a single broken machine gives it away |
+| F-17 Work for faster machines | From whoever has work left over to whoever has none, up to what proven work justifies (§2.6; owner, 2026-12-26) | By certified work alone: rewards popular accounts. By waiting work alone: a slow machine can hide it |
+| F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
@@ -873,7 +921,7 @@ Found 2026-12-23. The earlier text is to be weighed against this one **before** 
 | Privacy | Five levels per object and per transaction, mixed; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b) | Changed what three levels mean, left out mixing and prices, and put it last (§6) | ☑ Levels and mixing restored; ☐ the additions marked + wait for the owner (§6) |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
-**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1 second, 1 minute, 30 days, 10 validators, 5%, 90/10, four years. They are to be
+**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1% and one and a half times (§2.6), 1 minute, 30 days, 10 validators, 5%, 90/10, four years. They are to be
 tested at step 11, not defended.
 
 **What is not shown yet:** the rules passed small models and tests with the real code in many random orders of arrival, inside one program. That is not a proof, and not a network of separate machines. An outside expert should read §1.5 to §1.8 before mainnet.

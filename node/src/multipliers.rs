@@ -368,72 +368,135 @@ impl aevor_network::gossip::MessageTransport for FarEnd<'_> {
     fn set_peers(&self, _: &[[u8; 32]], _: &[std::net::SocketAddr]) {}
 }
 
-/// What the pause between checkpoints is good for (`29` §1.8): four nodes with the pauses of a
-/// running node (a look around every 20 ms, everything they confirm on disk first), messages
-/// that take their time, and one payment after the other.
+/// A network to try waits with.
+#[derive(Clone, Copy)]
+struct Trial {
+    nodes: usize,
+    /// Pause between checkpoints, and how long to wait for whoever is due, in milliseconds.
+    pause: u64,
+    step: u64,
+    /// How long a message takes.
+    delay: u64,
+    /// Validators that stop once the network runs.
+    gone: usize,
+    /// Payments that come in every 100 ms besides those that are timed.
+    load: usize,
+}
+
+/// Payments one after the other in a network with the ways of a running node: a look around
+/// every 20 ms, and everything it confirms on disk first.
+fn try_waits(trial: Trial) {
+    const PAYMENTS: usize = 8;
+    let Trial { nodes, pause, step, delay, gone, load } = trial;
+    let accounts: Vec<_> = (0..200 + load * 200).map(key).collect();
+    let engines: Vec<_> = (0..nodes).map(|v| RwLock::new(engine("waits", v, nodes, &accounts))).collect();
+    engines.iter().for_each(|engine| engine.write().unwrap().set_waiting_limit(accounts.len()));
+    let home = |account: &Ed25519KeyPair| engines.iter().position(|e| e.read().unwrap().sender_is_assigned_to_self(&address(account))).unwrap();
+    let timed: Vec<_> = accounts[..200].iter().filter(|a| home(a) < nodes - gone).take(PAYMENTS).collect();
+    let others: Vec<(usize, SignedTransaction)> = accounts[200..].iter().map(|a| (home(a), transfer(a, 1))).filter(|(at, _)| *at < nodes - gone).collect();
+    let far = Far { boxes: (0..nodes).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into() };
+    let (done, leave) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (mut known, mut last) = (Vec::new(), Vec::new());
+    let (mut rate, mut kilobytes) = (0.0, 0.0);
+    std::thread::scope(|scope| {
+        for (v, engine) in engines.iter().enumerate() {
+            let (done, leave, far) = (&done, &leave, &far);
+            scope.spawn(move || {
+                let dir = std::env::temp_dir().join(format!("aevor-waits-{nodes}-{pause}-{step}-{delay}-{gone}-{load}-{v}-{}", std::process::id()));
+                let timing = Timing { step: Duration::from_millis(step), ..Timing::live(Duration::from_millis(pause)) };
+                let mut driver = LaneDriver::new(FarEnd(far, v), validator(v), u32::try_from(v).unwrap(), Some(dir), timing).unwrap();
+                while !done.load(Ordering::Relaxed) && !(v >= nodes - gone && leave.load(Ordering::Relaxed)) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    driver.tick(engine).unwrap();
+                }
+            });
+        }
+        let here = &engines[..nodes - gone];
+        let until = |what: &dyn Fn(&NodeEngine) -> bool| {
+            let at = Instant::now();
+            while !here.iter().all(|engine| what(&engine.read().unwrap())) {
+                assert!(at.elapsed() < Duration::from_secs(60), "it does not happen");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        // The enclaves are known, and the network runs evenly.
+        until(&|engine| engine.height() >= 4);
+        leave.store(true, Ordering::Relaxed);
+        if load > 0 {
+            let (engines, done, others) = (&engines, &done, &others);
+            scope.spawn(move || {
+                for some in others.chunks(load) {
+                    if done.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let next = Instant::now() + Duration::from_millis(100);
+                    for (at, tx) in some {
+                        let _ = engines[*at].write().unwrap().submit_checked(tx.clone());
+                    }
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            });
+        }
+        let (from, sent, at) = (engines[0].read().unwrap().height(), far.bytes.load(Ordering::Relaxed), Instant::now());
+        for (n, account) in timed.iter().enumerate() {
+            // Not always at the same moment between two checkpoints.
+            std::thread::sleep(Duration::from_millis((n as u64 + 1) * 137 % 400));
+            let tx = transfer(account, 1);
+            let (hash, to) = (tx.hash(), paid_by(&address(account)));
+            let start = Instant::now();
+            assert!(engines[home(account)].write().unwrap().submit(tx));
+            until(&|engine| engine.balance_of(to) > Amount::ZERO || engine.lanes_ahead().iter().any(|lane| lane.txs.included.contains(&hash)));
+            known.push(ms(start));
+            until(&|engine| {
+                let in_checkpoint = engine.transaction_outcome(hash).map(|outcome| outcome.height);
+                in_checkpoint.is_some_and(|height| engine.height() - engine.open_checkpoints() as u64 >= height)
+            });
+            last.push(ms(start));
+        }
+        let (count, took) = (engines[0].read().unwrap().height() - from, at.elapsed().as_secs_f64());
+        (rate, kilobytes) = (count as f64 / took, (far.bytes.load(Ordering::Relaxed) - sent) as f64 / 1_000.0 / took);
+        done.store(true, Ordering::Relaxed);
+    });
+    println!(
+        "| {nodes} | {gone} | {} | {pause} ms | {step} ms | {delay} ms | {} ms | {} ms | {rate:.1} | {kilobytes:.0} | {} |",
+        load * 10, spread(&mut known), spread(&mut last), power()
+    );
+}
+
+fn head_of_trials() {
+    machine();
+    println!("| Validators | Gone | Other payments a second | Pause | Wait for whoever is due | A message takes | Every node knows the payment | Final and handed to the disk on every node | Checkpoints a second | Kilobytes a second, all together | Power |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|");
+}
+
+/// What the pause between checkpoints is good for (`29` §1.8): one payment after the other, with
+/// validators next to each other and as far apart as continents.
 #[test]
 #[ignore = "a benchmark; see the top of this file"]
 fn the_pause_between_checkpoints() {
-    const NODES: usize = 4;
-    const PAYMENTS: u64 = 7;
-    machine();
-    println!("| Pause between checkpoints | A message takes | Every node knows the payment | Final and handed to the disk on every node | Checkpoints a second | Kilobytes sent for each | Power |");
-    println!("|---|---|---|---|---|---|---|");
-    for delay in [1u64, 60] {
-        for pause in [1_000u64, 500, 250, 100, 0] {
-            let accounts: Vec<_> = (0..200).map(key).collect();
-            let engines: Vec<_> = (0..NODES).map(|v| RwLock::new(engine("pause", v, NODES, &accounts))).collect();
-            let far = Far { boxes: (0..NODES).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into() };
-            let done = AtomicBool::new(false);
-            let (mut known, mut last) = (Vec::new(), Vec::new());
-            let mut rate = (0.0, 0.0);
-            std::thread::scope(|scope| {
-                for (v, engine) in engines.iter().enumerate() {
-                    let (done, far) = (&done, &far);
-                    scope.spawn(move || {
-                        let dir = std::env::temp_dir().join(format!("aevor-pause-{delay}-{pause}-{v}-{}", std::process::id()));
-                        let timing = Timing::live(Duration::from_millis(pause));
-                        let mut driver = LaneDriver::new(FarEnd(far, v), validator(v), u32::try_from(v).unwrap(), Some(dir), timing).unwrap();
-                        while !done.load(Ordering::Relaxed) {
-                            std::thread::sleep(Duration::from_millis(20));
-                            driver.tick(engine).unwrap();
-                        }
-                    });
-                }
-                let until = |what: &dyn Fn(&NodeEngine) -> bool| {
-                    let at = Instant::now();
-                    while !engines.iter().all(|engine| what(&engine.read().unwrap())) {
-                        assert!(at.elapsed() < Duration::from_secs(60), "it does not happen");
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                };
-                // The enclaves are known, and the network runs evenly.
-                until(&|engine| engine.height() >= 4);
-                let (from, sent, at) = (engines[0].read().unwrap().height(), far.bytes.load(Ordering::Relaxed), Instant::now());
-                for n in 1..=PAYMENTS {
-                    // Not always at the same moment between two checkpoints.
-                    std::thread::sleep(Duration::from_millis(n * 137 % 400));
-                    let tx = transfer(&accounts[usize::try_from(n).unwrap()], 1);
-                    let (hash, to) = (tx.hash(), paid_by(&address(&accounts[usize::try_from(n).unwrap()])));
-                    let start = Instant::now();
-                    for engine in &engines {
-                        let _ = engine.write().unwrap().submit(tx.clone());
-                    }
-                    let has = |engine: &NodeEngine| engine.balance_of(to) > Amount::ZERO || engine.lanes_ahead().iter().any(|lane| lane.txs.included.contains(&hash));
-                    until(&has);
-                    known.push(ms(start));
-                    until(&|engine| {
-                        let in_checkpoint = engine.transaction_outcome(hash).map(|outcome| outcome.height);
-                        in_checkpoint.is_some_and(|height| engine.height() - engine.open_checkpoints() as u64 >= height)
-                    });
-                    last.push(ms(start));
-                }
-                let (count, took) = (engines[0].read().unwrap().height() - from, at.elapsed().as_secs_f64());
-                rate = (count as f64 / took, (far.bytes.load(Ordering::Relaxed) - sent) as f64 / 1_000.0 / count.max(1) as f64);
-                done.store(true, Ordering::Relaxed);
-            });
-            println!("| {pause} ms | {delay} ms | {} ms | {} ms | {:.1} | {:.0} | {} |", spread(&mut known), spread(&mut last), rate.0, rate.1, power());
+    head_of_trials();
+    for delay in [1, 60] {
+        for pause in [1_000, 500, 250, 100, 0] {
+            try_waits(Trial { nodes: 4, pause, step: 2_000, delay, gone: 0, load: 0 });
         }
+    }
+}
+
+/// What the fixed waits (`29` §1.8) cost: alone, with work coming in, with more validators, and
+/// when one of them is gone.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn the_waits_under_load_and_with_one_gone() {
+    head_of_trials();
+    let usual = Trial { nodes: 4, pause: 1_000, step: 2_000, delay: 30, gone: 0, load: 0 };
+    for (pause, step) in [(1_000, 2_000), (250, 2_000), (0, 2_000), (0, 300)] {
+        try_waits(Trial { pause, step, ..usual });
+        try_waits(Trial { pause, step, gone: 1, ..usual });
+        try_waits(Trial { pause, step, load: 200, ..usual });
+    }
+    for nodes in [8, 16] {
+        try_waits(Trial { nodes, ..usual });
+        try_waits(Trial { nodes, pause: 0, ..usual });
     }
 }
 

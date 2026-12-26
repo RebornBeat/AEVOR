@@ -499,6 +499,14 @@ The sequence that follows from the above is straightforward:
 
 Each step is accompanied by the same discipline that produced the current core: read before changing, comprehensive tests, and no capability quietly dropped along the way.
 
+### 13.3a Time, pace and chance (designed, not built yet)
+
+**Time comes from the chain.** What came first is told by the number of the checkpoint. How long something takes is measured by the validators' own processors, inside their sealed areas, and counts only once validators with more than a third of the stake have reached it. So nobody can turn the clock forward, and no outside time server decides anything. Dates are shown in UTC for people.
+
+**No fixed waits.** A checkpoint begins as soon as the last one is confirmed. On one laptop a payment is known and proven at every node after less than a tenth of a second; what makes it wait two seconds to be final today is a fixed pause, which goes.
+
+**Random values nobody chooses.** The validators' sealed environments make a secret together, of which each holds only a part. It fixes the value of every future checkpoint in advance, but nobody can know a value before its checkpoint is confirmed, and nobody can change it by staying silent. Anyone can check it.
+
 ### 13.4 Our philosophy
 
 The engineering approach behind AEVOR has been review-first and correctness-obsessed: a complete, component-by-component audit of the entire codebase, tracing exactly what is connected to what, comparing every apparent duplicate to be sure no capability is lost when things are consolidated, and refusing to treat "not yet connected" as "not needed." That same discipline is why this section exists. We would rather tell an investor precisely where the system stands than describe a finished product that isn't there yet. In a market that has repeatedly punished the gap between promise and reality, candor is not a weakness — it is the strategy.
