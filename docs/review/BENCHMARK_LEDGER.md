@@ -3,6 +3,62 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## Storing made faster (2026-12-25, evening)
+
+Same machine and tool as below, commit `55068d7`. **Not all of the gain is the code:** fewer programs were open than for the first table. The same programs run in turns, minutes apart, give the gain of the code alone:
+
+| Storing a checkpoint with 5,000 | Before | State root once, all cores (`125fc23`) | Lanes not copied (`55068d7`) |
+|---|---|---|---|
+| Payments | 100 ms | 72 ms | another 10% (78.7 to 72.1) |
+| Programs that write | 125 ms | 97 ms | another 12 to 16% (101.5 to 85.8 and 89.4) |
+
+| Taken by one node, payments a second | Before | After |
+|---|---|---|
+| 1 to 8 lanes at once | 33,500 to 35,700 | 53,100 to 62,600 |
+| 16 lanes | 27,700 | 42,900 |
+| 32 lanes | 22,100 | 34,100 |
+
+Storing now takes 76 to 90% of the time for a lane of others; all together, checking is 2.0 to 4.5 times cheaper than running again. It is still what limits a node, and more lanes still do not add up. ☐ From 16 lanes on it gets slower; not looked into.
+
+**Final, corrected.** The first tables of this evening waited for one checkpoint more than needed, and that one came only after the pause of a quiet network. A payment is final about two seconds after it was sent (checkpoints at least one second apart, final with the second). Measured again until the last checkpoint that covers any of 20,000 payments is on disk on every node:
+
+| Validators, all on this machine | Payments | Until everybody has all of them | A second | Until all of it is final and stored everywhere | A second | Power |
+|---|---|---|---|---|---|---|
+| 1 | 20000 | 801.9 (769.3 to 808.7) ms | 24940 | 2508.1 (2386.2 to 2534.6) ms | 7974 | mains |
+| 4 | 20000 | 1274.9 (1255.5 to 1294.8) ms | 15687 | 4053.5 (3589.3 to 4354.9) ms | 4934 | mains |
+| 1 | 20000 | 788.2 (787.9 to 831.1) ms | 25373 | 2401.5 (2320.1 to 2428.0) ms | 8328 | mains |
+| 4 | 20000 | 1267.6 (1242.4 to 1270.8) ms | 15777 | 3598.4 (3586.2 to 3986.4) ms | 5558 | mains |
+
+### One lane
+
+| What | In one lane | Threads | Run and prove | Check the proof | Check all of the lane | Apply | Store | Run it again | Made a second | Taken a second by others | The same without the proof | Proof against running again | All together | Power |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Payments | 1000 | 4 | 32.5 (31.3 to 35.9) | 0.42 | 1.1 (1.1 to 1.2) | 0.9 (0.8 to 1.0) | 17.3 (13.8 to 23.7) | 30.5 (29.4 to 33.3) | 30733 | 50572 | 20498 | 73 times | 2.5 times | mains |
+| Payments | 5000 | 1 | 340.6 (337.5 to 349.0) | 0.41 | 5.2 (4.5 to 6.0) | 3.9 (3.6 to 6.1) | 82.1 (72.4 to 110.3) | 327.0 (309.5 to 330.4) | 14681 | 54601 | 12108 | 794 times | 4.5 times | mains |
+| Payments | 5000 | 2 | 210.7 (196.1 to 238.3) | 0.39 | 4.6 (4.5 to 6.1) | 3.9 (3.5 to 6.3) | 74.8 (64.4 to 101.5) | 195.6 (181.4 to 215.7) | 23734 | 59766 | 18228 | 498 times | 3.3 times | mains |
+| Payments | 5000 | 4 | 169.2 (153.7 to 186.4) | 0.45 | 4.8 (4.6 to 5.9) | 4.6 (3.6 to 7.0) | 68.3 (63.8 to 84.1) | 158.4 (153.7 to 162.0) | 29547 | 63898 | 21606 | 351 times | 3.0 times | mains |
+| Payments | 10000 | 4 | 477.6 (370.5 to 567.4) | 0.54 | 14.1 (10.5 to 16.0) | 14.8 (13.7 to 16.4) | 226.1 (135.8 to 616.7) | 458.3 (336.6 to 630.8) | 20939 | 39121 | 14302 | 846 times | 2.7 times | mains |
+| Payments | 25000 | 4 | 1089.8 (899.3 to 1661.7) | 0.45 | 25.7 (23.6 to 31.6) | 31.7 (26.1 to 36.7) | 458.6 (373.9 to 2026.3) | 1037.4 (930.8 to 1554.6) | 22940 | 48405 | 16365 | 2294 times | 3.0 times | mains |
+| Programs that write | 1000 | 4 | 41.2 (39.9 to 42.6) | 0.43 | 2.3 (2.3 to 3.1) | 2.8 (2.6 to 3.1) | 20.0 (18.4 to 22.3) | 40.1 (39.1 to 46.9) | 24278 | 39152 | 15899 | 93 times | 2.5 times | mains |
+| Programs that write | 5000 | 1 | 396.9 (394.5 to 516.3) | 0.40 | 13.0 (11.9 to 20.0) | 20.4 (11.8 to 46.8) | 109.5 (94.6 to 150.4) | 412.1 (381.3 to 717.0) | 12598 | 34902 | 9225 | 1036 times | 3.8 times | mains |
+| Programs that write | 5000 | 2 | 343.5 (263.4 to 459.2) | 0.64 | 13.6 (12.7 to 23.7) | 18.9 (17.6 to 36.6) | 129.9 (86.0 to 136.3) | 368.2 (325.1 to 390.3) | 14556 | 30688 | 9672 | 572 times | 3.2 times | mains |
+| Programs that write | 5000 | 4 | 302.2 (235.4 to 439.4) | 0.49 | 15.4 (13.0 to 25.3) | 21.4 (13.7 to 36.6) | 211.5 (119.9 to 679.7) | 272.4 (237.3 to 416.8) | 16543 | 20096 | 9895 | 555 times | 2.0 times | mains |
+| Programs that write | 10000 | 4 | 487.4 (433.7 to 517.9) | 0.42 | 23.4 (21.9 to 25.2) | 30.6 (23.3 to 32.1) | 252.0 (151.6 to 353.7) | 474.1 (441.3 to 508.6) | 20518 | 32627 | 13214 | 1123 times | 2.5 times | mains |
+| Programs that write | 25000 | 4 | 1197.7 (1152.5 to 1233.5) | 0.46 | 67.6 (58.1 to 94.6) | 79.5 (71.6 to 144.5) | 457.0 (379.5 to 630.1) | 1188.5 (1131.7 to 1250.5) | 20874 | 41351 | 14493 | 2596 times | 2.9 times | mains |
+
+### Many lanes at one node
+
+| Lanes | Payments | Made a second in each lane | Together, if each validator has a machine like this (calculated) | Taken by one node | Taken a second (measured) | Bytes for a payment | Power |
+|---|---|---|---|---|---|---|---|
+| 1 | 2000 | 31773 | 31773 | 37.7 ms | 53109 | 481 | mains |
+| 2 | 4000 | 30894 | 61787 | 66.4 ms | 60239 | 481 | mains |
+| 4 | 8000 | 29321 | 117282 | 127.8 ms | 62616 | 481 | mains |
+| 8 | 16000 | 27068 | 216547 | 270.6 ms | 59136 | 481 | mains |
+| 16 | 32000 | 26036 | 416574 | 745.2 ms | 42939 | 481 | mains |
+| 32 | 64000 | 25005 | 800154 | 1878.8 ms | 34064 | 481 | mains |
+
+---
+
 ## The multipliers, measured on the new network (2026-12-25)
 
 **Machine:** Intel Core i5-7200U (2 cores, 4 threads, a laptop processor of 2016), on mains power, power-saving mode, other programs open. Software TEE, whose proof is one signature; hardware evidence takes longer to check.
@@ -62,7 +118,7 @@ Messages take no time here, and the nodes share two cores. **Why final took so l
 | 1 | 6,538 ms | 3,585 ms (3,491 to 4,876) | 862 ms | 1,235 ms (1,099 to 1,623) |
 | 4 | 11,564 ms | 7,830 ms (7,620 to 7,878) | 1,326 ms | 1,495 ms (1,416 to 1,523) |
 
-☐ Why four validators still take 7.8 seconds is not looked into. ☐ Whether the correction costs a little until everybody has the payments, or that is noise, is not known.
+**These waited for one checkpoint too many; see the section above.** ☐ Whether the correction costs a little until everybody has the payments, or that is noise, is not known.
 
 ### What better hardware could do: calculated, not measured
 

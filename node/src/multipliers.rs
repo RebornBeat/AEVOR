@@ -287,13 +287,19 @@ fn whole_networks_on_this_machine() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 runs.push(ms(at));
-                // The next checkpoint covers what is there now. Final is written to disk.
-                let all_final = |engine: &RwLock<NodeEngine>, height: u64| {
-                    let engine = engine.read().unwrap();
-                    engine.height() - engine.open_checkpoints() as u64 > height
+                // Final once the last checkpoint that covers any of it is on disk everywhere.
+                let mut covered: Vec<Option<u64>> = vec![None; engines.len()];
+                let mut all_final = || {
+                    let done = engines.iter().zip(&mut covered).map(|(engine, covered)| {
+                        let engine = engine.read().unwrap();
+                        if covered.is_none() && engine.lanes_ahead().is_empty() {
+                            *covered = Some(engine.height());
+                        }
+                        covered.is_some_and(|height| engine.height() - engine.open_checkpoints() as u64 >= height)
+                    });
+                    done.fold(true, |all, one| all & one)
                 };
-                let next = engines.iter().map(|engine| engine.read().unwrap().height()).max().unwrap();
-                while !engines.iter().all(|engine| all_final(engine, next)) {
+                while !all_final() {
                     assert!(at.elapsed() < Duration::from_mins(3), "it does not become final");
                     std::thread::sleep(Duration::from_millis(5));
                 }

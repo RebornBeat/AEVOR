@@ -44,7 +44,7 @@ attestation and checking its enclave **code measurement** against a network-agre
 registry. This is O(1) per block and requires no re-execution.
 
 **Evidence** (measured 2026-12-25 on one laptop, `BENCHMARK_LEDGER.md`). Checking the proof of a lane takes half a millisecond, running it again 45 to 1,300. The whole check of a lane, applying it included, is 35 times cheaper
-than running it again on one core. With storing it is 1.8 to 3.3 times, because storing takes 77 to 95% of the time (R-136). Using re-execution as the mechanism would
+than running it again on one core. With storing it is 2.0 to 4.5 times, because storing takes 76 to 90% of the time (R-136). Using re-execution as the mechanism would
 reintroduce the O(N) execution cost Proof-of-Uncorruption exists to remove.
 
 **Supersedes.** Any text implying validators re-execute to detect corruption. A
@@ -470,7 +470,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 
 | Other lever | Today |
 |---|---|
-| Many lanes at once | Built. Measured: 1 to 32 lanes, one node takes 22,000 to 36,000 payments a second, however many come. Storing is the limit (R-136), then §2.2 |
+| Many lanes at once | Built. Measured: 1 to 32 lanes, one node takes 34,000 to 63,000 payments a second on a laptop, not more with more lanes. Storing is the limit (R-136), then §2.2 |
 | Evidence instead of execution | Live, except for lanes with staking or slashing |
 | Next lane before the last is certified | Live: a validator's lanes follow each other without waiting. `node/src/pipeline` is the earlier form, kept (owner, 2026-12-25) |
 | Each validator checks only some lanes | Live by platform group |
