@@ -3012,11 +3012,10 @@ impl NodeEngine {
             reason: format!("cannot store an object of another lane: {e}"),
         };
         if let Some(replaced) = &mut self.replaced_objects {
-            for record in records {
-                if let std::collections::hash_map::Entry::Vacant(entry) = replaced.entry(record.metadata.id) {
-                    entry.insert(self.executor.stored_object(&record.metadata.id).map_err(failed)?);
-                }
-            }
+            let executor = &self.executor;
+            let missing: Vec<ObjectId> = records.iter().map(|r| r.metadata.id).filter(|id| !replaced.contains_key(id)).collect();
+            let read = |id: &ObjectId| Ok((*id, executor.stored_object(id).map_err(failed)?));
+            replaced.extend(missing.par_iter().with_min_len(64).map(read).collect::<NodeResult<Vec<_>>>()?);
         }
         // The state root and the store take the same form of it.
         let ready: Vec<_> = records

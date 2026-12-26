@@ -191,8 +191,9 @@ impl Ledger {
 
     /// The accounts changed since `mark`, as they were then.
     pub fn before(&self, mark: Mark) -> HashMap<Address, AccountRecord> {
-        let (balances, stakes) = (self.balances.before(mark.0[0]), self.stakes.before(mark.0[1]));
-        let (delegations, nonces) = (self.delegations.before(mark.0[2]), self.tx_nonces.before(mark.0[3]));
+        // Mostly balances and nonces change.
+        let (balances, nonces) = rayon::join(|| self.balances.before(mark.0[0]), || self.tx_nonces.before(mark.0[3]));
+        let (stakes, delegations) = (self.stakes.before(mark.0[1]), self.delegations.before(mark.0[2]));
         let (unbonding, commitments) = (self.unbonding.before(mark.0[4]), self.commitments.before(mark.0[5]));
         let (waiting, lent) = (self.waiting.before(mark.0[6]), self.lent.before(mark.0[7]));
         let changed: HashSet<Address> = balances

@@ -66,25 +66,28 @@ pub(super) struct SignedState {
 /// A lane kept for those who want to check what it did.
 struct Applied {
     fresh: FreshLane,
-    changed: Vec<aevor_storage::objects::ObjectRecord>,
-    txs: super::LaneTxs,
+    lane: std::sync::Arc<super::lanes::ChainLane>,
     /// The objects after this lane alone, worked out when first asked for.
     after: std::sync::OnceLock<StateTree>,
 }
 
 impl Applied {
-    fn new(lane: &super::LaneBlock, txs: &super::LaneTxs, round: &aevor_client::trust::RoundLanes) -> Self {
+    fn new(lane: &std::sync::Arc<super::lanes::ChainLane>, round: &aevor_client::trust::RoundLanes) -> Self {
         Self {
             fresh: FreshLane {
-                lane_id: lane.lane_id,
-                attestation: lane.attestation.clone(),
+                lane_id: lane.lane.lane_id,
+                attestation: lane.lane.attestation.clone(),
                 delta_hash: lane.delta_hash(),
                 round: round.clone(),
             },
-            changed: lane.delta.objects.iter().chain(&lane.delta.contract_code).cloned().collect(),
-            txs: txs.clone(),
+            lane: lane.clone(),
             after: std::sync::OnceLock::new(),
         }
+    }
+
+    fn changed(&self) -> impl DoubleEndedIterator<Item = &aevor_storage::objects::ObjectRecord> {
+        let delta = &self.lane.lane.delta;
+        delta.objects.iter().chain(&delta.contract_code)
     }
 
     /// The object as this lane left it, if it changed it, provable from the lane's
@@ -93,10 +96,10 @@ impl Applied {
         &self,
         id: &aevor_core::primitives::ObjectId,
     ) -> Option<NodeResult<(FreshLane, aevor_core::storage::MerkleProof)>> {
-        let record = self.changed.iter().rev().find(|record| record.metadata.id == *id)?;
+        let record = self.changed().rev().find(|record| record.metadata.id == *id)?;
         let after = self.after.get_or_init(|| {
             let mut tree = StateTree::new();
-            self.changed.iter().for_each(|record| NodeEngine::object_into(&mut tree, record));
+            self.changed().for_each(|record| NodeEngine::object_into(&mut tree, record));
             tree.settle();
             tree
         });
@@ -639,7 +642,7 @@ impl NodeEngine {
         root: SignedRoot,
     ) -> NodeResult<LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
-        let applied = ordered.iter().map(|l| Applied::new(&l.lane, &l.txs, round)).collect();
+        let applied = ordered.iter().map(|l| Applied::new(l, round)).collect();
         let certified = root.round == 1;
         let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified))?;
         self.know_the_list();
@@ -844,16 +847,16 @@ impl NodeEngine {
     #[must_use]
     pub fn fresh_outcome(&self, hash: Hash256) -> Option<FreshOutcome> {
         let (_, signed) = self.final_state()?;
-        let of = |lane: &&Applied| lane.txs.included.contains(&hash) || lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
+        let of = |lane: &&Applied| lane.lane.txs.included.contains(&hash) || lane.lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
         let lane = signed.lanes.iter().find(of)?;
-        let transaction = lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
+        let transaction = lane.lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
         Some(FreshOutcome {
             root: signed.root.clone(),
             lane: lane.fresh.clone(),
             transaction,
-            included: lane.txs.included.clone(),
-            failed: lane.txs.failed.clone(),
-            events: lane.txs.events.clone(),
+            included: lane.lane.txs.included.clone(),
+            failed: lane.lane.txs.failed.clone(),
+            events: lane.lane.txs.events.clone(),
         })
     }
 

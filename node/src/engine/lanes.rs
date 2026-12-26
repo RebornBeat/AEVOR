@@ -54,6 +54,17 @@ impl LaneHead {
     }
 }
 
+/// The hash of a lane's changes and its digest, once somebody asked. A copy works them out for
+/// itself, so one that is changed never has those of another.
+#[derive(Debug, Default)]
+struct Fingerprint(std::sync::OnceLock<(Hash, Hash)>);
+
+impl Clone for Fingerprint {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 /// A lane as its validator sends it out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChainLane {
@@ -62,6 +73,8 @@ pub struct ChainLane {
     /// By the enclave. It signs each number once.
     pub signature: Vec<u8>,
     pub txs: LaneTxs,
+    #[serde(skip)]
+    known: Fingerprint,
 }
 
 impl ChainLane {
@@ -72,7 +85,20 @@ impl ChainLane {
 
     #[must_use]
     pub fn digest(&self) -> Hash {
-        self.lane.digest()
+        self.fingerprint().1
+    }
+
+    /// The hash of its changes alone.
+    #[must_use]
+    pub fn delta_hash(&self) -> Hash {
+        self.fingerprint().0
+    }
+
+    fn fingerprint(&self) -> &(Hash, Hash) {
+        self.known.0.get_or_init(|| {
+            let changes = self.lane.delta_hash();
+            (changes, aevor_client::lane::lane_digest(self.lane.lane_id, &self.lane.attestation, &changes))
+        })
     }
 
     /// Whether the enclave and the validator signed it, for this network.
@@ -93,7 +119,7 @@ impl ChainLane {
             head: self.head.clone(),
             lane_id: self.lane.lane_id,
             attestation: self.lane.attestation.clone(),
-            delta_hash: self.lane.delta_hash(),
+            delta_hash: self.delta_hash(),
             signature: self.signature.clone(),
         }
     }
@@ -338,7 +364,7 @@ impl NodeEngine {
             subsystem: "attestation".to_string(),
             reason: e.to_string(),
         })?;
-        Ok(ChainLane { head, lane, signature, txs })
+        Ok(ChainLane { head, lane, signature, txs, known: Fingerprint::default() })
     }
 
     /// Whether a lane holds in itself: signatures, and that it is what its attestation says.

@@ -48,16 +48,14 @@ pub struct LaneTxs {
 /// A lane this node has checked.
 #[derive(Clone, Debug)]
 pub struct VerifiedLane {
-    /// The lane as its producer signed it.
-    pub lane: LaneBlock,
-    /// The transactions that produce it.
-    pub txs: LaneTxs,
+    /// The lane as its producer signed it, with the transactions that produce it.
+    pub lane: std::sync::Arc<super::lanes::ChainLane>,
     effects: LaneEffects,
 }
 
 impl VerifiedLane {
     /// A lane that a checkpoint covers. All it does besides its changes it says itself.
-    pub(super) fn covered(lane: &super::lanes::ChainLane, called: Vec<SignedTransaction>) -> Self {
+    pub(super) fn covered(lane: &std::sync::Arc<super::lanes::ChainLane>, called: Vec<SignedTransaction>) -> Self {
         let senders: std::collections::HashMap<Hash256, Address> =
             lane.txs.all.iter().chain(&called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
         let requests = &lane.lane.delta.requests;
@@ -70,7 +68,7 @@ impl VerifiedLane {
             called,
             ..LaneEffects::default()
         };
-        Self { lane: lane.lane.clone(), txs: lane.txs.clone(), effects }
+        Self { lane: lane.clone(), effects }
     }
 }
 
@@ -109,12 +107,12 @@ impl NodeEngine {
     pub(super) fn finish_height(&mut self, mut ordered: Vec<VerifiedLane>, outcome: &mut LaneRoundOutcome, certified: bool) {
         // Every lane signs the fees it settled at the base fee all validators
         // share, so all of them work out the same gas for the round.
-        let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.attestation.settled_fees));
+        let fees = ordered.iter().fold(0u128, |sum, v| sum.saturating_add(v.lane.lane.attestation.settled_fees));
         self.advance_by_fees(fees);
         let me = self.attestation_key.public_key_bytes();
         let mut punished = std::mem::take(&mut self.somebody_barred);
         for VerifiedLane { lane, effects, .. } in &mut ordered {
-            if lane.producer.0 == me {
+            if lane.producer() == me {
                 self.chain.validator_reward = self.chain.validator_reward.saturating_add(Amount::from_nano(effects.reward));
             }
             self.chain.validator_registry.extend(std::mem::take(&mut effects.new_validators));
@@ -139,14 +137,14 @@ impl NodeEngine {
         outcome.state_root = self.root_now();
         let mut transactions = Vec::new();
         for lane in &ordered {
-            let senders: std::collections::HashMap<_, _> = lane.txs.all.iter().chain(&lane.effects.called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
-            let notes = Self::notes_on(lane.txs.all.iter().chain(&lane.effects.called));
+            let senders: std::collections::HashMap<_, _> = lane.lane.txs.all.iter().chain(&lane.effects.called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
+            let notes = Self::notes_on(lane.lane.txs.all.iter().chain(&lane.effects.called));
             let mut events = std::collections::HashMap::<Hash256, Vec<(u64, u64)>>::new();
-            for (tx, topic, data) in &lane.txs.events {
+            for (tx, topic, data) in &lane.lane.txs.events {
                 events.entry(*tx).or_default().push((*topic, *data));
             }
-            let done = lane.txs.included.iter().map(|h| (*h, None));
-            let all: Vec<_> = done.chain(lane.txs.failed.iter().map(|(h, reason)| (*h, Some(*reason)))).collect();
+            let done = lane.lane.txs.included.iter().map(|h| (*h, None));
+            let all: Vec<_> = done.chain(lane.lane.txs.failed.iter().map(|(h, reason)| (*h, Some(*reason)))).collect();
             transactions.extend(all.iter().filter_map(|(hash, failure)| {
                 let note = notes.get(hash).map(Vec::as_slice).unwrap_or_default();
                 let events = events.get(hash).map(Vec::as_slice).unwrap_or_default();
@@ -154,7 +152,7 @@ impl NodeEngine {
                 let succeeded = failure.is_none();
                 senders.get(hash).map(|s| BlockTransaction { hash: *hash, sender: *s, succeeded, details })
             }));
-            self.persist_emitted_events(&lane.txs.events);
+            self.persist_emitted_events(&lane.lane.txs.events);
             self.record_outcomes(all, &notes);
         }
         // Each block names the one before, so the newest stands for all of them.
