@@ -18,7 +18,7 @@ Same machine, on battery. The same payments in one lane and in many, always with
 | 32000 | 32 | 53.6 (47.1 to 79.3) | 26.1 (24.5 to 41.1) | 36.1 (27.8 to 53.7) | 681.6 (623.7 to 706.3) | 43025 | battery |
 
 Milliseconds. **No, up to 16 lanes.** With 32 it is 14% slower. Nor is a large checkpoint slower than a small one. In the tables below the number of accounts in the state grew with the lanes (98,000 with 32); that is the likely cause there, not shown yet.
-**The checkpoint takes 86 to 90% of the time,** merging lanes before it 3 to 7%. Checking lanes side by side takes half the time from 16 lanes on.
+**The checkpoint takes 88 to 92% of the time,** merging lanes before it 4 to 7%. Checking lanes side by side takes half the time from 16 lanes on.
 
 ---
 
