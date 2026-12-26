@@ -133,6 +133,11 @@ pub enum IrNode {
     ObjectWriteAt { id: IrObjectId, index: Box<IrNode>, value: Box<IrNode> },
     /// One word about an object; the fields are those of `aevor-vm`'s `ObjInfo`.
     ObjectInfo { id: IrObjectId, field: Box<IrNode> },
+    /// The word at `index` of an object that the transaction only looks at, wherever it is at
+    /// home. It may be out of date; see `aevor-vm`'s `LookAt`.
+    ObjectLookAt { id: IrObjectId, index: Box<IrNode> },
+    /// As [`Self::ObjectInfo`], for such an object.
+    ObjectLookInfo { id: IrObjectId, field: Box<IrNode> },
     /// Read a key of the running contract's own storage; 0 if never written.
     SlotRead(IrObjectId),
     /// Write a key of the running contract's own storage.
@@ -281,7 +286,10 @@ impl IrNode {
                 owner.nodes().chain([&**kind, &**flags, &**start_index, &**bytes]).collect()
             }
             Self::ObjectHandOver { id, owner } => id.nodes().chain(owner.nodes()).collect(),
-            Self::ObjectReadAt { id, index: last } | Self::ObjectInfo { id, field: last } => {
+            Self::ObjectReadAt { id, index: last }
+            | Self::ObjectInfo { id, field: last }
+            | Self::ObjectLookAt { id, index: last }
+            | Self::ObjectLookInfo { id, field: last } => {
                 id.nodes().chain(std::iter::once(&**last)).collect()
             }
             Self::ObjectWriteAt { id, index, value } => {

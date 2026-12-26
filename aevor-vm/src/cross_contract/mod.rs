@@ -94,6 +94,24 @@ pub fn contract_code_object_id(address: &Address) -> aevor_core::primitives::Obj
     at_home_with(address, *hasher.finalize().as_bytes())
 }
 
+/// Whether `object` is what `contract` stores: its slots, what it made, and to read, its code.
+/// All of it lies in the contract's partition.
+#[must_use]
+pub fn is_part_of(object: &aevor_storage::objects::ObjectRecord, contract: &Address, to_read: bool) -> bool {
+    let (m, code) = (&object.metadata, contract_code_object_id(contract));
+    m.id.0 .0[..2] == contract.0[..2]
+        && (m.id == code && to_read || m.id != code && (m.maker == Some(*contract) || m.owner == *contract))
+}
+
+/// Stands for everything in the partition of `account`, where a contract is declared as a
+/// whole. No object can have this id.
+#[must_use]
+pub fn whole_partition_id(account: &Address) -> aevor_core::primitives::ObjectId {
+    let mut id = [0xFF; 32];
+    id[..2].copy_from_slice(&account.0[..2]);
+    aevor_core::primitives::ObjectId(Hash256(id))
+}
+
 /// Precedes stored contract code. Only a deployment or upgrade writes it, so
 /// an object that a program wrote at a code id is never run as a contract.
 const CODE_MARK: &[u8] = b"aevor-contract\0\x01";

@@ -3,6 +3,35 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+## The checkpoint made faster (2026-12-26, evening)
+
+Same machine, on mains power. `133a9ff` and `72c046c` in turns, twice each. **The way of a running node:** a checkpoint that can still be undone, while the one before it goes to disk in the background. The older tables below called `commit_unconfirmed`, which waits for the disk; so their "Checkpoint" (510 to 594 ms) and "90%" are too high for a running node. Milliseconds, median of 7.
+
+| | Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Hand it to the disk, wait for the one before | Taken a second | Power |
+|---|---|---|---|---|---|---|---|---|---|
+| before | 4000 | 1 | 3.2 (3.0 to 3.7) | 3.4 (3.4 to 4.3) | 5.0 (4.2 to 7.2) | 38.7 (30.1 to 43.8) | 10.2 (1.9 to 14.4) | 69708 | mains |
+| before | 4000 | 16 | 13.4 (12.0 to 15.0) | 5.1 (4.4 to 5.8) | 4.2 (2.8 to 6.5) | 39.0 (30.5 to 56.2) | 9.3 (4.4 to 10.0) | 69321 | mains |
+| before | 32000 | 1 | 22.7 (19.6 to 42.1) | 23.2 (21.3 to 55.8) | 45.7 (35.8 to 59.9) | 301.9 (295.4 to 366.7) | 70.1 (22.5 to 79.3) | 72578 | mains |
+| before | 32000 | 32 | 42.8 (42.5 to 68.4) | 21.3 (19.9 to 33.4) | 33.1 (26.4 to 50.8) | 278.2 (267.2 to 474.7) | 62.3 (22.9 to 70.0) | 81030 | mains |
+| after | 4000 | 1 | 3.8 (3.4 to 4.6) | 3.3 (3.0 to 4.8) | 2.4 (2.2 to 5.0) | 20.5 (18.0 to 21.5) | 6.8 (0.3 to 8.0) | 121187 | mains |
+| after | 4000 | 16 | 13.6 (12.5 to 17.7) | 5.4 (5.2 to 6.9) | 2.8 (2.2 to 5.1) | 20.4 (16.6 to 21.6) | 8.6 (0.3 to 10.8) | 107232 | mains |
+| after | 32000 | 1 | 24.5 (23.6 to 29.6) | 26.2 (23.8 to 29.9) | 19.6 (17.4 to 21.9) | 126.5 (120.9 to 136.0) | 34.7 (1.7 to 39.1) | 154593 | mains |
+| after | 32000 | 32 | 46.6 (40.9 to 47.7) | 22.1 (19.3 to 24.9) | 26.1 (20.2 to 33.1) | 135.4 (124.7 to 215.5) | 50.2 (1.9 to 59.9) | 136888 | mains |
+| before | 4000 | 1 | 4.0 (3.1 to 4.3) | 3.7 (3.0 to 4.7) | 4.6 (3.5 to 7.2) | 33.6 (32.1 to 38.5) | 10.0 (1.6 to 10.7) | 77090 | mains |
+| before | 4000 | 16 | 12.6 (12.5 to 13.5) | 5.1 (4.3 to 5.2) | 3.3 (2.7 to 4.6) | 38.7 (34.9 to 54.5) | 12.7 (1.6 to 13.5) | 66938 | mains |
+| before | 32000 | 1 | 23.2 (21.3 to 35.8) | 23.9 (22.2 to 28.3) | 39.2 (33.6 to 46.3) | 306.7 (280.6 to 399.4) | 65.7 (26.1 to 74.6) | 73486 | mains |
+| before | 32000 | 32 | 43.2 (40.6 to 44.6) | 21.0 (20.2 to 22.0) | 33.5 (24.7 to 34.8) | 270.4 (257.7 to 296.7) | 70.1 (22.4 to 84.6) | 81020 | mains |
+| after | 4000 | 1 | 4.9 (3.3 to 10.7) | 4.0 (3.2 to 9.3) | 2.8 (2.3 to 8.0) | 24.0 (18.1 to 31.9) | 8.6 (0.4 to 9.4) | 101625 | mains |
+| after | 4000 | 16 | 12.5 (12.1 to 15.8) | 5.3 (4.8 to 5.6) | 2.6 (2.2 to 4.1) | 17.8 (16.7 to 25.4) | 7.2 (0.3 to 7.6) | 121777 | mains |
+| after | 32000 | 1 | 23.8 (22.0 to 25.5) | 23.8 (22.8 to 27.7) | 17.9 (15.2 to 28.3) | 132.1 (122.3 to 145.3) | 33.0 (1.8 to 37.4) | 154670 | mains |
+| after | 32000 | 32 | 48.9 (44.3 to 57.6) | 23.0 (19.5 to 23.9) | 24.9 (24.6 to 33.9) | 137.1 (134.1 to 181.2) | 57.7 (1.5 to 64.1) | 131849 | mains |
+
+"Hand it to the disk" is mostly waiting: here checkpoints follow each other without a pause, in a network at least a second lies between them. The state had 56,000 accounts.
+
+**Where the time of a checkpoint went** (32,000 payments in one lane, on battery, before): what accounts had before 88, state tree 56, applying again 52, handing accounts to the store 35, records of accounts 26, putting units together 23, results 20, list of transactions 17, changed accounts 12, hash of the block 9.
+
+---
+
 ## Whole networks, and lanes checked side by side (2026-12-26)
 
 Same machine, on mains power. All nodes run on this one laptop, so four of them share two cores. The time begins when the payments wait at their validators with their signatures checked; checking 20,000 takes this machine about half a second more.

@@ -152,6 +152,13 @@ pub enum Instruction {
     /// locked, 5 privacy level, 6 to 9 owner, 10 to 13 maker, 14 to 17
     /// fingerprint.
     ObjInfo,
+    /// Like [`Self::ObjReadAt`], for an object that the transaction only looks at
+    /// (`InputAccessType::LookElsewhere`), wherever it is at home. It is as the newest lanes
+    /// left it that the producer knows of, and **may be out of date**: never decide by it alone
+    /// what must be right. Zero if there is no such object.
+    LookAt,
+    /// Like [`Self::ObjInfo`], for such an object. Field 1 tells the version seen.
+    LookInfo,
     // ── Block context (§6.4c7/block) ──────────────────────────
     /// Push the current block height onto the stack. Real time-based
     /// contract logic (deadlines, vesting, time-locks) becomes possible by
@@ -348,7 +355,7 @@ impl Instruction {
             Self::ObjWrite | Self::SlotWrite
                 | Self::ObjCreate | Self::ObjHandOver | Self::ObjDelete => aevor_core::transaction::OBJECT_ACTION_GAS,
             // The first look or change of an object costs more; the gate adds it.
-            Self::ObjReadAt | Self::ObjInfo    => 100,
+            Self::ObjReadAt | Self::ObjInfo | Self::LookAt | Self::LookInfo => 100,
             Self::ObjWriteAt                   => 200,
             Self::CurrentHeight                =>  50,
             // Environment reads are cheap (comparable to CurrentHeight) --

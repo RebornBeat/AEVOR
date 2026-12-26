@@ -59,6 +59,9 @@ pub struct ProgramOutcome {
     /// the same reason: lets a caller attribute each event to the real
     /// transaction that produced it, not just an unattributed pool.
     pub emitted_events: Vec<(aevor_core::primitives::Hash256, u64, u64)>,
+    /// Every object that any of them took from the store, failed ones included, and its version
+    /// before the batch ([`aevor_vm::objects::version_seen`]). By id.
+    pub seen: Vec<(ObjectId, u64)>,
 }
 
 /// What running one transaction produced. Nothing is stored yet.
@@ -72,6 +75,8 @@ struct Ran {
     written: Vec<ObjectId>,
     events: Vec<(u64, u64)>,
     buffered: Vec<ObjectRecord>,
+    /// Objects it took from the store, with their versions.
+    seen: Vec<(ObjectId, u64)>,
 }
 
 /// A transaction to execute.
@@ -114,7 +119,13 @@ impl Program {
     #[must_use]
     pub fn of(tx: aevor_core::transaction::Transaction, sender_balance: aevor_core::primitives::Amount) -> Self {
         let declared =
-            ReadWriteSet { transaction: tx.hash, reads: tx.declared_read_set(), writes: tx.declared_write_set() };
+            ReadWriteSet {
+                transaction: tx.hash,
+                reads: tx.declared_read_set(),
+                writes: tx.declared_write_set(),
+                contracts: tx.declared_contracts(),
+                elsewhere: tx.declared_elsewhere(),
+            };
         Self {
             declared,
             code: tx.payload,
@@ -540,12 +551,18 @@ impl ComposedExecutor {
             failed_tx_gas: Vec::new(),
             failures: Vec::new(),
             emitted_events: Vec::new(),
+            seen: Vec::new(),
         };
+        // Versions only grow, so the lowest is the one from before the batch.
+        let mut seen: std::collections::BTreeMap<[u8; 32], u64> = std::collections::BTreeMap::new();
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
         let mut listed = std::collections::HashSet::new();
         // Reported in the order submitted, whatever the waves were.
         for (rw, (ran, written)) in txs.iter().map(|tx| &tx.declared).zip(results.into_iter().flatten()) {
             batch_tracer.merge(&ran.tracer);
+            for (id, version) in &ran.seen {
+                seen.entry(id.0 .0).and_modify(|first| *first = (*first).min(*version)).or_insert(*version);
+            }
             if let Some(reason) = ran.failure {
                 outcome.rejected += 1;
                 outcome.failures.push((rw.transaction, reason));
@@ -560,6 +577,7 @@ impl ComposedExecutor {
             outcome.objects_written += written.len();
             outcome.written_object_ids.extend(written.into_iter().filter(|id| listed.insert(*id)));
         }
+        outcome.seen = seen.into_iter().map(|(id, version)| (ObjectId(aevor_core::primitives::Hash256(id)), version)).collect();
         Ok((outcome, batch_tracer))
     }
 
@@ -567,6 +585,20 @@ impl ComposedExecutor {
     /// aside, so a failure leaves nothing behind.
     fn run_program(
         &self,
+        tx: &Program,
+        gas_limit: GasAmount,
+        block_context: &BlockContext,
+        seed: [u8; 32],
+    ) -> Ran {
+        let (holds, mut seen) = self.still_as_expected(&tx.inputs);
+        let mut ran = self.run_if(holds, tx, gas_limit, block_context, seed);
+        ran.seen.append(&mut seen);
+        ran
+    }
+
+    fn run_if(
+        &self,
+        still_as_expected: bool,
         tx: &Program,
         gas_limit: GasAmount,
         block_context: &BlockContext,
@@ -580,8 +612,9 @@ impl ComposedExecutor {
             written: Vec::new(),
             events: Vec::new(),
             buffered: Vec::new(),
+            seen: Vec::new(),
         };
-        if !self.still_as_expected(&tx.inputs) {
+        if !still_as_expected {
             return nothing(Some(FailureReason::ConditionNotMet));
         }
         if tx.says_nothing() {
@@ -592,12 +625,12 @@ impl ComposedExecutor {
             let mut gate = GatedObjectStore::new(&self.store, rw);
             let mut meter = aevor_vm::gas::GasMeter::system(gas_limit);
             let done = act_on_objects(tx, &mut gate, &mut meter);
-            let gas_used = meter.consumed().0;
+            let (gas_used, seen) = (meter.consumed().0, gate.take_seen());
             if let Err(error) = done {
-                return Ran { gas_used, ..nothing(Some(error.reason())) };
+                return Ran { gas_used, seen, ..nothing(Some(error.reason())) };
             }
             let buffered = gate.into_writes();
-            return Ran { gas_used, written: buffered.iter().map(|r| r.metadata.id).collect(), buffered, ..nothing(None) };
+            return Ran { gas_used, seen, written: buffered.iter().map(|r| r.metadata.id).collect(), buffered, ..nothing(None) };
         }
         let Ok(program) = aevor_vm::abi::program_of(&tx.code) else {
             return nothing(Some(FailureReason::BadProgram));
@@ -626,9 +659,10 @@ impl ComposedExecutor {
             tracer: Some(&mut tracer),
         };
         let mut interpreter = aevor_vm::interpreter::Interpreter::new(gas_limit, vm_config.max_call_depth);
-        match interpreter
-            .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call))
-        {
+        let done = interpreter
+            .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call));
+        let seen = gate.take_seen();
+        match done {
             Ok(done) => Ran {
                 failure: None,
                 executed: true,
@@ -637,18 +671,24 @@ impl ComposedExecutor {
                 written: done.written_objects,
                 events: done.events,
                 buffered: gate.into_writes(),
+                seen,
             },
-            Err(error) => Ran { gas_used: interpreter.gas_used().0, ..nothing(Some(error.reason())) },
+            Err(error) => Ran { gas_used: interpreter.gas_used().0, seen, ..nothing(Some(error.reason())) },
         }
     }
 
-    /// Whether every object the sender set a condition for still meets it.
-    fn still_as_expected(&self, inputs: &[TransactionInput]) -> bool {
-        inputs.iter().filter(|i| i.expected_version.is_some() || i.content_hash.is_some()).all(|input| {
-            let Ok(Some(object)) = self.store.get(&input.object_id) else { return false };
+    /// Whether every object the sender set a condition for still meets it, and what was seen of
+    /// them to tell.
+    fn still_as_expected(&self, inputs: &[TransactionInput]) -> (bool, Vec<(ObjectId, u64)>) {
+        let mut seen = Vec::new();
+        let holds = inputs.iter().filter(|i| i.expected_version.is_some() || i.content_hash.is_some()).all(|input| {
+            let Ok(object) = self.store.get(&input.object_id) else { return false };
+            seen.push((input.object_id, aevor_vm::objects::version_seen(object.as_ref())));
+            let Some(object) = object else { return false };
             input.expected_version.is_none_or(|v| v == object.metadata.version)
                 && input.content_hash.is_none_or(|h| h == object.metadata.content_hash)
-        })
+        });
+        (holds, seen)
     }
 
     /// Store what a successful transaction wrote and return the objects
@@ -748,6 +788,7 @@ mod tests {
             transaction: tx(t),
             reads: reads.iter().map(|&n| obj(n)).collect(),
             writes: writes.iter().map(|&n| obj(n)).collect(),
+            ..ReadWriteSet::default()
         }
     }
 

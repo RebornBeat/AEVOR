@@ -140,6 +140,20 @@ impl Interpreter {
                 let word = objects.load(&id, &mut self.meter)?.map_or(0, |record| info(record, field));
                 self.stack.push(word);
             }
+            I::LookAt | I::LookInfo => {
+                let which = self.pop()?;
+                let id = self.pop_id()?;
+                let tee_active = self.state.tee_active;
+                let word = match objects.look(&id, &mut self.meter)? {
+                    Some(record) if instr == I::LookInfo => info(&record, which),
+                    Some(record) if !record.metadata.deleted => {
+                        Self::check_privacy_gate(&record, tee_active)?;
+                        word_at(&record.data, usize::try_from(which).unwrap_or(usize::MAX))
+                    }
+                    _ => 0,
+                };
+                self.stack.push(word);
+            }
             I::ObjWrite => {
                 let id = self.pop_id()?;
                 let value = self.pop()?;

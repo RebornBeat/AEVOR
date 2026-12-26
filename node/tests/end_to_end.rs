@@ -1280,16 +1280,21 @@ fn a_transaction_runs_once_however_many_lanes_carry_it() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let wallet = Ed25519KeyPair::from_seed([0xC3; 32]);
     let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
-    let lanes = [1u8, 2].map(|v| {
-        let mut producer = attack_engine(&format!("dup-p{v}"), &[sender]);
-        producer.set_attestation_key(Ed25519KeyPair::from_seed([v; 32]));
-        lane_of(&mut producer, vec![signed_tx(&wallet, 0, &[], &[6], prog.to_vec())])
-    });
-    assert_eq!(lanes[0].lane.attestation.tx_commitment, lanes[1].lane.attestation.tx_commitment, "identical tx set");
-    let mut node = attack_engine("dup-v", &[sender]);
-    let error = node.take_unconfirmed(&lanes).unwrap_err().to_string();
-    assert!(error.contains("nonce"), "{error}");
-    node.take_unconfirmed(&lanes[..1]).unwrap();
+    // Without an object only the nonce tells. With one, the second lane has also seen the state
+    // as it was before the first.
+    for (n, writes, reasons) in [(0, &[][..], &["nonce"][..]), (1, &[6][..], &["nonce", "as it was not"][..])] {
+        let lanes = [1u8, 2].map(|v| {
+            let mut producer = attack_engine(&format!("dup-p{n}{v}"), &[sender]);
+            producer.set_attestation_key(Ed25519KeyPair::from_seed([v; 32]));
+            lane_of(&mut producer, vec![signed_tx(&wallet, 0, &[], writes, prog.to_vec())])
+        });
+        assert_eq!(lanes[0].lane.attestation.tx_commitment, lanes[1].lane.attestation.tx_commitment, "identical tx set");
+        assert_eq!(lanes[0].txs.included.len(), 1, "it ran in each");
+        let mut node = attack_engine(&format!("dup-v{n}"), &[sender]);
+        let error = node.take_unconfirmed(&lanes).unwrap_err().to_string();
+        assert!(reasons.iter().any(|reason| error.contains(reason)), "{error}");
+        node.take_unconfirmed(&lanes[..1]).unwrap();
+    }
 }
 
 #[test]

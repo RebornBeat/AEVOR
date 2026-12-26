@@ -493,7 +493,7 @@ The sequence that follows from the above is straightforward:
 1. **Close the hardware-attestation fidelity gap in the node's production path** — make Proof of Uncorruption a running guarantee everywhere, not only where genuine hardware evidence is already gathered.
 2. ~~Wire the Execution DAG's automatic population~~ — **closed**: confirmed wired into the node's production execution path (§4.6). Retained as a numbered step for continuity with prior editions of this document; no work remains here.
 3. **Stand up a multi-validator test network (devnet/testnet)** — exercise the full multi-validator consensus at real scale on independent hardware, and benchmark real throughput and finality on representative production hardware.
-4. ~~End the voting on every height~~ — **done** (Section 13.2c). Still open: reading objects of other homes, and giving more work to validators with faster machines.
+4. ~~End the voting on every height~~ — **done** (Section 13.2c). Still open: giving more work to validators with faster machines.
 5. **Connect the remaining language front-ends**, wire full privacy, the complete network stack, and cross-chain bridges.
 6. **Public beta and mainnet** — potentially alongside a closed or pre-beta phase, hardening under real load.
 

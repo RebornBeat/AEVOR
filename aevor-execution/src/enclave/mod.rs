@@ -462,7 +462,7 @@ mod tests {
         let sender = Address([who; 32]);
         let word = Ld(u64::from_be_bytes([key; 8]));
         let slot = aevor_vm::cross_contract::slot_object_id(&sender, &oid(key).0 .0);
-        let declared = ReadWriteSet { transaction: Hash256([key; 32]), reads: vec![], writes: vec![slot] };
+        let declared = ReadWriteSet { transaction: Hash256([key; 32]), reads: vec![], writes: vec![slot], ..ReadWriteSet::default() };
         let code = aevor_vm::bytecode::BytecodeCodec::encode(&[Ld(1), word, word, word, word, SlotWrite]);
         let zero = aevor_core::primitives::Amount::ZERO;
         Program::new(declared, code, sender, zero, zero)

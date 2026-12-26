@@ -120,6 +120,17 @@ pub struct GatedObjectStore<'a> {
     /// Contracts already decoded for this transaction. Their code cannot
     /// change while it runs: a deployment never replaces one.
     programs: std::collections::HashMap<aevor_core::primitives::Address, std::sync::Arc<[crate::instructions::Instruction]>>,
+    /// Objects it only looks at, once it has.
+    looked: std::collections::HashMap<aevor_core::primitives::ObjectId, Option<std::sync::Arc<aevor_storage::objects::ObjectRecord>>>,
+    /// Every object taken from `store`, and its version there; see [`version_seen`].
+    seen: std::cell::RefCell<std::collections::BTreeMap<[u8; 32], u64>>,
+}
+
+/// The version of an object as a lane states it: 0 if there is none, otherwise one more than
+/// its version.
+#[must_use]
+pub fn version_seen(object: Option<&aevor_storage::objects::ObjectRecord>) -> u64 {
+    object.map_or(0, |record| record.metadata.version.saturating_add(1))
 }
 
 /// One object during a transaction.
@@ -159,7 +170,45 @@ impl<'a> GatedObjectStore<'a> {
             last_change: None,
             created: std::collections::HashMap::new(),
             programs: std::collections::HashMap::new(),
+            looked: std::collections::HashMap::new(),
+            seen: std::cell::RefCell::default(),
         }
+    }
+
+    /// Every object it has taken from the store, read or not found, with its version there
+    /// ([`version_seen`]). By this others see that it worked on the true state.
+    pub fn take_seen(&mut self) -> Vec<(aevor_core::primitives::ObjectId, u64)> {
+        let seen = std::mem::take(self.seen.get_mut());
+        seen.into_iter().map(|(id, version)| (aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id)), version)).collect()
+    }
+
+    fn fetch(&self, id: &aevor_core::primitives::ObjectId) -> crate::VmResult<Option<aevor_storage::objects::ObjectRecord>> {
+        let object = self.store.get(id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
+        self.seen.borrow_mut().entry(id.0 .0).or_insert_with(|| version_seen(object.as_ref()));
+        Ok(object)
+    }
+
+    /// An object declared to be looked at only, as it is in the store: without what this
+    /// transaction may have changed. `None` if there is none.
+    ///
+    /// # Errors
+    /// It was not declared so, cannot be read, or `meter` runs out.
+    pub fn look(
+        &mut self,
+        id: &aevor_core::primitives::ObjectId,
+        meter: &mut crate::gas::GasMeter,
+    ) -> crate::VmResult<Option<std::sync::Arc<aevor_storage::objects::ObjectRecord>>> {
+        if !self.declared.elsewhere.contains(id) {
+            return Err(crate::VmError::UndeclaredObjectAccess { id: format!("{id:?}"), access: "look" });
+        }
+        if let Some(looked) = self.looked.get(id) {
+            return Ok(looked.clone());
+        }
+        let object = self.fetch(id)?.map(std::sync::Arc::new);
+        let bytes = object.as_ref().map_or(0, |r| r.data.len()).saturating_sub(OBJECT_BYTES_INCLUDED);
+        meter.charge(aevor_core::primitives::GasAmount(FIRST_LOOK_GAS + bytes.div_ceil(OBJECT_BYTES_PER_GAS) as u64))?;
+        self.looked.insert(*id, object.clone());
+        Ok(object)
     }
 
     /// What the transaction changed, in the order of first change, each object
@@ -181,8 +230,26 @@ impl<'a> GatedObjectStore<'a> {
     }
 
     fn declared(&self, id: &aevor_core::primitives::ObjectId, access: &'static str) -> crate::VmResult<()> {
-        let allowed = self.declared.writes.contains(id) || access == "read" && self.declared.reads.contains(id);
-        if allowed {
+        let named = self.names(id, access);
+        let within = self.declared.contracts.iter().any(|(contract, changes)| contract.0[..2] == id.0 .0[..2] && (*changes || access == "read"));
+        if named || within {
+            return Ok(());
+        }
+        Err(crate::VmError::UndeclaredObjectAccess { id: format!("{id:?}"), access })
+    }
+
+    fn names(&self, id: &aevor_core::primitives::ObjectId, access: &'static str) -> bool {
+        self.declared.writes.contains(id) || access == "read" && self.declared.reads.contains(id)
+    }
+
+    /// Second half of [`Self::declared`], once it is known what `object` is: whether it was
+    /// named itself or belongs to a contract that was declared as a whole.
+    fn belongs(&self, object: &aevor_storage::objects::ObjectRecord, access: &'static str) -> crate::VmResult<()> {
+        let id = &object.metadata.id;
+        let whole = |(contract, changes): &(aevor_core::primitives::Address, bool)| {
+            (*changes || access == "read") && crate::cross_contract::is_part_of(object, contract, access == "read")
+        };
+        if self.names(id, access) || self.declared.contracts.iter().any(whole) {
             return Ok(());
         }
         Err(crate::VmError::UndeclaredObjectAccess { id: format!("{id:?}"), access })
@@ -200,7 +267,10 @@ impl<'a> GatedObjectStore<'a> {
     ) -> crate::VmResult<Option<&aevor_storage::objects::ObjectRecord>> {
         self.declared(id, "read")?;
         if !self.held.contains_key(id) {
-            let now = self.store.get(id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
+            let now = self.fetch(id)?;
+            if let Some(object) = &now {
+                self.belongs(object, "read")?;
+            }
             let bytes = now.as_ref().map_or(0, |r| r.data.len()).saturating_sub(OBJECT_BYTES_INCLUDED);
             meter.charge(aevor_core::primitives::GasAmount(bytes.div_ceil(OBJECT_BYTES_PER_GAS) as u64))?;
             let version = now.as_ref().map(|r| r.metadata.version);
@@ -219,6 +289,9 @@ impl<'a> GatedObjectStore<'a> {
         change: impl FnOnce(&mut aevor_storage::objects::ObjectRecord),
     ) -> crate::VmResult<()> {
         self.declared(id, "write")?;
+        if let Some(object) = self.held.get(id).and_then(|held| held.now.as_ref()) {
+            self.belongs(object, "write")?;
+        }
         let Some(held) = self.held.get_mut(id) else { return Ok(()) };
         if let Some(record) = &mut held.now {
             change(record);
@@ -324,9 +397,11 @@ impl<'a> GatedObjectStore<'a> {
         if let Some(held) = self.held.get(id) {
             return Ok(held.now.clone());
         }
-        self.store
-            .get(id)
-            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+        let object = self.fetch(id)?;
+        if let Some(object) = &object {
+            self.belongs(object, "read")?;
+        }
+        Ok(object)
     }
 
     /// Write an object. Refuses if `id` is not in `declared.writes` —
@@ -341,8 +416,9 @@ impl<'a> GatedObjectStore<'a> {
     pub fn write(&mut self, record: &aevor_storage::objects::ObjectRecord) -> crate::VmResult<()> {
         let id = record.metadata.id;
         self.declared(&id, "write")?;
+        self.belongs(record, "write")?;
         if !self.held.contains_key(&id) {
-            let before = self.store.get(&id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
+            let before = self.fetch(&id)?;
             self.held.insert(id, Held { version: before.map(|r| r.metadata.version), now: None, changed: false });
         }
         if let Some(held) = self.held.get_mut(&id) {
@@ -366,9 +442,7 @@ impl<'a> GatedObjectStore<'a> {
         if let Some(held) = self.held.get(id) {
             return Ok(held.now.is_some());
         }
-        self.store
-            .exists(id)
-            .map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))
+        Ok(self.read(id)?.is_some())
     }
 }
 
@@ -397,7 +471,7 @@ mod tests {
     }
 
     fn rw_set(reads: Vec<CoreObjectId>, writes: Vec<CoreObjectId>) -> ReadWriteSet {
-        ReadWriteSet { transaction: Hash256([0xEE; 32]), reads, writes }
+        ReadWriteSet { transaction: Hash256([0xEE; 32]), reads, writes, ..ReadWriteSet::default() }
     }
 
     // --- CAPABILITY ---

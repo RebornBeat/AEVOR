@@ -26,6 +26,45 @@ pub struct UpgradeArgs {
     pub key_file: Option<std::path::PathBuf>,
 }
 
+/// What a call may touch beyond single objects.
+#[derive(Debug, Default, clap::Args)]
+pub struct Wide {
+    /// Let the called contract use anything it stores, and create. For contracts that choose
+    /// what they touch only while they run. Other calls of it wait meanwhile, so name single
+    /// objects where you know them.
+    #[arg(long)]
+    pub whole: bool,
+    /// The same for other contracts that it calls (addresses, 64 hex chars each).
+    #[arg(long = "whole-contract")]
+    pub whole_contracts: Vec<String>,
+    /// Objects (64 hex chars each) that the program only looks at, wherever they are at home.
+    /// What it sees may be out of date.
+    #[arg(long = "look")]
+    pub looks: Vec<String>,
+}
+
+impl Wide {
+    fn inputs(&self, called: &aevor_core::primitives::Address) -> CliResult<Vec<aevor_core::transaction::TransactionInput>> {
+        use aevor_core::transaction::InputAccessType;
+        let one = |id: [u8; 32], access_type| aevor_core::transaction::TransactionInput {
+            object_id: aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id)),
+            expected_version: None,
+            content_hash: None,
+            access_type,
+        };
+        let mut all: Vec<_> = self.whole.then(|| one(called.0, InputAccessType::ChangeContract)).into_iter().collect();
+        for (flag, given, access) in [
+            ("--whole-contract", &self.whole_contracts, InputAccessType::ChangeContract),
+            ("--look", &self.looks, InputAccessType::LookElsewhere),
+        ] {
+            for (i, id) in given.iter().enumerate() {
+                all.push(one(crate::parse_hex32(&format!("{flag}[{i}]"), id)?, access));
+            }
+        }
+        Ok(all)
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct InvokeArgs {
     /// The deployed contract's address to call (64 hex chars).
@@ -46,6 +85,8 @@ pub struct InvokeArgs {
     /// Additional object ids (64 hex chars each) your bytecode writes.
     #[arg(long = "write")]
     pub writes: Vec<String>,
+    #[command(flatten)]
+    pub wide: Wide,
     /// The caller identity's key-file path.
     #[arg(long)]
     pub key_file: Option<std::path::PathBuf>,
@@ -81,6 +122,8 @@ pub struct CallArgs {
     /// `status object`. Protects against an upgrade in the meantime.
     #[arg(long)]
     pub code_fingerprint: Option<String>,
+    #[command(flatten)]
+    pub wide: Wide,
     /// The caller identity's key-file path.
     #[arg(long)]
     pub key_file: Option<std::path::PathBuf>,
@@ -164,7 +207,7 @@ impl ContractCommand {
             }
             Self::Invoke(args) => {
                 let bytecode = read_bytecode(&args.bytecode_file)?;
-                send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, 0, None, args.key_file.as_ref())
+                send_call(ctx, output, &args.address, bytecode, &args.reads, &args.writes, 0, None, &args.wide, args.key_file.as_ref())
             }
             Self::Call(args) => {
                 let target = aevor_core::primitives::Address(crate::parse_hex32("address", &args.address)?);
@@ -182,7 +225,7 @@ impl ContractCommand {
                 let reads = slots("--read-slot", &args.read_slots, &args.reads)?;
                 let writes = slots("--write-slot", &args.write_slots, &args.writes)?;
                 let code = args.code_fingerprint.as_deref().map(|f| crate::parse_hex32("code_fingerprint", f)).transpose()?;
-                send_call(ctx, output, &args.address, payload, &reads, &writes, args.creates, code, args.key_file.as_ref())
+                send_call(ctx, output, &args.address, payload, &reads, &writes, args.creates, code, &args.wide, args.key_file.as_ref())
             }
         }
     }
@@ -222,6 +265,7 @@ fn send_call(
     writes: &[String],
     creates: u64,
     code_fingerprint: Option<[u8; 32]>,
+    wide: &Wide,
     key_file: Option<&std::path::PathBuf>,
 ) -> CliResult<()> {
     use aevor_core::primitives::{Address, Hash256, ObjectId};
@@ -236,6 +280,7 @@ fn send_call(
     let mut declared = vec![aevor_vm::cross_contract::contract_code_object_id(&target)];
     declared.extend(ids("--read", reads)?);
     let writes = ids("--write", writes)?;
+    let wide = wide.inputs(&target)?;
     let wallet = crate::validator::load_wallet(key_file)?;
     let mut conn = ctx.network.connect()?;
     let chain = crate::chain_id(ctx)?;
@@ -249,6 +294,7 @@ fn send_call(
         content_hash: None,
         access_type: aevor_core::transaction::InputAccessType::ReadWrite,
     }));
+    tx.inputs.extend(wide);
     // The contract's code is the first thing declared.
     tx.inputs[0].content_hash = code_fingerprint.map(Hash256);
     submit_signed(&mut conn, output, &aevor_crypto::agility::sign_transaction(tx, &wallet), &new_ids)
@@ -474,6 +520,16 @@ mod tests {
     }
 
     #[test]
+    fn a_call_can_name_whole_contracts_and_objects_to_look_at() {
+        use aevor_core::transaction::InputAccessType::{ChangeContract, LookElsewhere};
+        let wide = Wide { whole: true, whole_contracts: vec!["22".repeat(32)], looks: vec!["33".repeat(32)] };
+        let inputs = wide.inputs(&aevor_core::primitives::Address([0x11; 32])).unwrap();
+        let found: Vec<_> = inputs.iter().map(|i| (i.object_id.0 .0[0], i.access_type)).collect();
+        assert_eq!(found, [(0x11, ChangeContract), (0x22, ChangeContract), (0x33, LookElsewhere)]);
+        assert!(Wide { looks: vec!["33".into()], ..Wide::default() }.inputs(&aevor_core::primitives::Address([1; 32])).is_err());
+    }
+
+    #[test]
     fn invoke_declares_the_callees_code_object_automatically() {
         let dir = std::env::temp_dir().join(format!("aevor-cli-invoke-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -500,6 +556,7 @@ mod tests {
                 bytecode_file: bytecode_path.clone(),
                 reads: vec![],
                 writes: vec![],
+                wide: Wide::default(),
                 key_file,
             })
         };
@@ -537,6 +594,7 @@ mod tests {
             bytecode_file: bytecode_path,
             reads: vec![],
             writes: vec![],
+            wide: Wide::default(),
             key_file: None,
         };
         let ctx = ctx_for("127.0.0.1:1");

@@ -17,6 +17,7 @@ use aevor_core::primitives::{Address, Amount, Hash256, ObjectId};
 use aevor_core::storage::{Loan, WaitingCall};
 use aevor_core::transaction::{created_object_id, SignedTransaction, Transaction, TransactionType};
 use aevor_storage::objects::ObjectRecord;
+use aevor_vm::cross_contract::whole_partition_id;
 
 use super::{LaneBlock, NodeEngine};
 use crate::{NodeError, NodeResult};
@@ -78,7 +79,8 @@ pub(crate) fn deployed_address(tx: &Transaction) -> Address {
     Address(hasher.finalize().0 .0)
 }
 
-/// Every object it may touch.
+/// Every object it may touch. A contract declared as a whole stands for its whole partition.
+/// What it only looks at elsewhere is not among them.
 fn touched(tx: &Transaction) -> Vec<ObjectId> {
     let code = |address| vec![aevor_vm::cross_contract::contract_code_object_id(&address)];
     match tx.tx_type {
@@ -90,6 +92,7 @@ fn touched(tx: &Transaction) -> Vec<ObjectId> {
         TransactionType::Call => {
             let mut all = tx.declared_read_set();
             all.extend(tx.declared_write_set());
+            all.extend(tx.declared_contracts().iter().map(|(contract, _)| whole_partition_id(contract)));
             all.sort_unstable_by_key(|id| id.0 .0);
             all.dedup();
             all
@@ -129,9 +132,8 @@ impl Work<'_> {
             let there: Vec<ObjectId> = objects.iter().filter(|id| place(&id.0 .0) == *at).copied().collect();
             let mut goes = !self.engine.is_home_of(at);
             if !goes {
-                let others = there.iter().filter_map(|id| self.lent.get(id)).filter(|(to, _)| *to != hash);
-                let lent_since = others.map(|(_, since)| *since).min();
-                if lent_since.is_some() || there.iter().any(|id| self.waited_for.contains(id)) {
+                let lent_since = self.lent_to_others(&there, at, hash);
+                if lent_since.is_some() || self.somebody_is_first(&there, at) {
                     self.waited_for.extend(there.iter().copied());
                     if stands == Some(*at) {
                         if lent_since.is_some_and(|since| self.engine.chain.height > since.saturating_add(LONGEST_LOAN)) {
@@ -167,6 +169,27 @@ impl Work<'_> {
         } else {
             self.routed.here.push(call.tx);
         }
+    }
+
+    /// Since when somebody else has what a call needs of the partition `at`.
+    fn lent_to_others(&self, there: &[ObjectId], at: &Address, hash: Hash256) -> Option<u64> {
+        let whole = whole_partition_id(at);
+        let others = |(to, since): &(Hash256, u64)| (*to != hash).then_some(*since);
+        if there.contains(&whole) {
+            let here = self.lent.iter().filter(|(id, _)| place(&id.0 .0) == *at);
+            return here.filter_map(|(_, loan)| others(loan)).min();
+        }
+        let one = there.iter().filter_map(|id| self.lent.get(id)).filter_map(others).min();
+        one.into_iter().chain(self.lent.get(&whole).and_then(others)).min()
+    }
+
+    /// Whether somebody further ahead waits for any of it.
+    fn somebody_is_first(&self, there: &[ObjectId], at: &Address) -> bool {
+        let whole = whole_partition_id(at);
+        if there.contains(&whole) {
+            return self.waited_for.iter().any(|id| place(&id.0 .0) == *at);
+        }
+        self.waited_for.contains(&whole) || there.iter().any(|id| self.waited_for.contains(id))
     }
 
     fn leave(&mut self, call: &WaitingCall, from: Address) {
@@ -358,6 +381,18 @@ impl NodeEngine {
                 return Err(refused(lane, "lends an object that is not its to lend"));
             }
         }
+        // A whole partition is lent only while nothing in it is, but to the same call.
+        let loans = || {
+            let before = lent.iter().filter(|(id, _)| !back.contains(id)).map(|(id, (has, _))| (*id, *has));
+            before.chain(calls.lent.iter().copied())
+        };
+        let mut wholes: HashMap<Address, HashSet<Hash256>> = HashMap::new();
+        for (id, to) in loans().filter(|(id, _)| *id == whole_partition_id(&place(&id.0 .0))) {
+            wholes.entry(place(&id.0 .0)).or_default().insert(to);
+        }
+        if loans().any(|(id, has)| wholes.get(&place(&id.0 .0)).is_some_and(|to| to.len() > 1 || !to.contains(&has))) {
+            return Err(refused(lane, "lends a partition of which something is lent already"));
+        }
         let ended = |hash: &Hash256| taken.contains_key(hash) && !passed.contains(hash);
         seen.clear();
         for (id, to) in &calls.returned {
@@ -369,9 +404,17 @@ impl NodeEngine {
         let most_new = changed().count() as u64;
         for record in changed() {
             let id = &record.metadata.id;
-            let allowed = match lent.get(id) {
-                Some((to, _)) => ended(to),
-                None => {
+            let whole = || lent.get(&whole_partition_id(&place(&id.0 .0)));
+            let allowed = match (lent.get(id), whole()) {
+                (Some((to, _)), _) => ended(to),
+                (None, Some((to, _))) => {
+                    let may = |call: &&WaitingCall| {
+                        let whole = call.tx.transaction.declared_contracts();
+                        whole.iter().any(|(contract, changes)| *changes && aevor_vm::cross_contract::is_part_of(record, contract, false))
+                    };
+                    ended(to) && taken.get(to).is_some_and(may)
+                }
+                (None, None) => {
                     at_home(&place(&id.0 .0))
                         || taken.values().any(|call| ended(&call.tx.hash()) && self.is_created_by(record, call, most_new))
                 }
@@ -380,7 +423,37 @@ impl NodeEngine {
                 return Err(refused(lane, "changes an object that has another home"));
             }
         }
-        Ok(())
+        // It must have worked on the state as it is: exactly at home and with what was lent to
+        // it, for there is only one order. What it only looked at may have changed since.
+        let is_true = |(id, version): &(ObjectId, u64)| {
+            if !self.sharding.owns_object(id) {
+                return Ok(());
+            }
+            let now = self.version_of(id)?;
+            let at = place(&id.0 .0);
+            let exactly = match lent.get(id).or_else(|| lent.get(&whole_partition_id(&at))) {
+                Some((to, _)) => ended(to),
+                None => at_home(&at),
+            };
+            if *version > now || exactly && *version != now {
+                return Err(refused(lane, "worked on an object as it was not"));
+            }
+            Ok(())
+        };
+        use rayon::prelude::*;
+        lane.delta.seen.par_iter().with_min_len(64).try_for_each(is_true)
+    }
+
+    /// The version of an object here, as a lane states it.
+    fn version_of(&self, id: &ObjectId) -> NodeResult<u64> {
+        let object = self.executor.object(id).map_err(|e| NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: e.to_string() })?;
+        Ok(aevor_vm::objects::version_seen(object.as_ref()))
+    }
+
+    /// Whether something that a lane of another saw has changed here since, so that running it
+    /// again would show something else.
+    pub(super) fn has_changed_since(&self, seen: &[(ObjectId, u64)]) -> bool {
+        seen.iter().any(|(id, version)| self.version_of(id).is_ok_and(|now| now > *version))
     }
 
     /// Whether `record` is a new object that `call` made. The network gives out these ids,

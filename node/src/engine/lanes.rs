@@ -459,7 +459,7 @@ impl NodeEngine {
             && StateDelta::delegation_commitment(&d.delegations) == a.delegation_commitment
             && StateDelta::nonce_commitment(&d.nonces) == a.nonce_commitment
             && StateDelta::contract_code_commitment(&d.contract_code) == a.contract_code_commitment
-            && StateDelta::read_commitment(&d.reads) == a.read_commitment
+            && StateDelta::read_commitment(&d.seen) == a.read_commitment
             && StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts) == a.unbonding_commitment
             && transactions_commitment(&lane.txs.included, &lane.txs.failed, &lane.txs.events) == a.tx_commitment
             && d.changed_root() == a.new_root;
@@ -515,7 +515,8 @@ impl NodeEngine {
     /// (`[tee] execute_again`), never needed. One that builds on an earlier checkpoint had other
     /// prices and another time and cannot be repeated.
     fn run_again(&mut self, lane: &ChainLane) -> NodeResult<()> {
-        if lane.head.base != self.chain.height {
+        // The same for one that looked at something elsewhere which has changed since.
+        if lane.head.base != self.chain.height || self.has_changed_since(&lane.lane.delta.seen) {
             return Ok(());
         }
         let home = account_of(&lane.producer());
@@ -809,7 +810,7 @@ mod tests {
     use super::*;
     use aevor_client::trust::{round_lanes_hash, RoundLanes, SignedRoot};
     use aevor_core::primitives::{GasAmount, Nonce, ObjectId};
-    use aevor_core::transaction::{Transaction, TransactionType};
+    use aevor_core::transaction::{InputAccessType, Transaction, TransactionInput, TransactionType};
     use aevor_crypto::agility::Signer;
     use aevor_crypto::signatures::Ed25519KeyPair;
     use aevor_vm::cross_contract::{contract_code_object_id, slot_object_id};
@@ -903,12 +904,44 @@ mod tests {
             self.sign(from, None, &reads, &writes, aevor_vm::bytecode::BytecodeCodec::encode(&program), 0)
         }
 
+        /// Calls of contracts that are declared as a whole, after a look at objects elsewhere.
+        fn call_whole(&mut self, from: u8, contracts: &[Address], looks: &[ObjectId]) -> SignedTransaction {
+            let mut program = Vec::new();
+            for id in looks {
+                program.extend(words(id.0 .0));
+                program.extend([I::Ld(0), I::LookAt, I::Pop]);
+            }
+            for contract in contracts {
+                program.extend(words(contract.0));
+                program.push(I::CallContract);
+            }
+            let mut tx = self.sign(from, None, &[], &[], aevor_vm::bytecode::BytecodeCodec::encode(&program), 0).transaction;
+            let input = |object_id, access_type| TransactionInput { object_id, expected_version: None, content_hash: None, access_type };
+            tx.inputs.extend(contracts.iter().map(|c| input(ObjectId(Hash256(c.0)), InputAccessType::ChangeContract)));
+            tx.inputs.extend(looks.iter().map(|id| input(*id, InputAccessType::LookElsewhere)));
+            aevor_crypto::agility::sign_transaction(tx, &user(from))
+        }
+
+        /// Counts, and leaves something under a key that follows from the count: nobody can say
+        /// beforehand which.
+        fn deploy_chooser(&mut self, from: u8) -> (SignedTransaction, Address) {
+            let mut code = words(KEY);
+            code.extend([I::SlotRead, I::Ld(1), I::Add, I::Ld(0), I::St, I::Ld(0), I::Ldm]);
+            code.extend(words(KEY));
+            code.extend([I::SlotWrite, I::Pop, I::Ld(7), I::Ld(0), I::Ldm, I::Ld(0), I::Ld(0), I::Ld(0), I::SlotWrite]);
+            self.deploy_code(from, &code)
+        }
+
         fn deploy(&mut self, from: u8) -> (SignedTransaction, Address) {
             let mut code = words(KEY);
             code.extend([I::SlotRead, I::Ld(1), I::Add]);
             code.extend(words(KEY));
             code.push(I::SlotWrite);
-            let code = aevor_vm::bytecode::BytecodeCodec::encode(&code);
+            self.deploy_code(from, &code)
+        }
+
+        fn deploy_code(&mut self, from: u8, code: &[I]) -> (SignedTransaction, Address) {
+            let code = aevor_vm::bytecode::BytecodeCodec::encode(code);
             let tx = self.sign(from, Some(TransactionType::Deploy), &[], &[], code, 0);
             let at = crate::engine::deployed_address(&tx.transaction);
             (tx, at)
@@ -1071,6 +1104,121 @@ mod tests {
         }
     }
 
+    /// Contracts that choose what they touch only when they run, declared as a whole, among
+    /// others whose objects are named, and programs that look at what is at home elsewhere: all
+    /// nodes agree in whatever order lanes arrive, nothing is lost, and every call ends well.
+    #[test]
+    fn whole_contracts_and_looks_elsewhere_are_the_same_on_every_node() {
+        for seed in 21..=25u64 {
+            let mut net = Net::new("whole", 4, seed);
+            let mut contracts = Vec::new();
+            for from in 0..6 {
+                let (tx, at) = if from % 2 == 0 { net.deploy_chooser(from) } else { net.deploy(from) };
+                let home = net.home_of(&address(from));
+                net.make(home, vec![tx]);
+                contracts.push(at);
+            }
+            for _ in 0..2 {
+                (0..4).for_each(|n| net.hear(n, true));
+                net.checkpoint(0, true);
+                (0..4).for_each(|v| drop(net.make(v, Vec::new())));
+            }
+            let (mut calls, mut expected) = (Vec::new(), vec![0u64; contracts.len()]);
+            for step in 0..50 {
+                let v = net.dice.roll(4);
+                net.hear(v, false);
+                let mut txs = Vec::new();
+                for from in (0..USERS).filter(|u| net.home_of(&address(*u)) == v).collect::<Vec<_>>() {
+                    if net.dice.roll(3) > 0 {
+                        continue;
+                    }
+                    let mut some: Vec<usize> = (0..contracts.len()).filter(|_| net.dice.roll(3) == 0).collect();
+                    let named = net.dice.roll(2) == 0;
+                    some.retain(|c| !named || c % 2 == 1);
+                    if some.is_empty() {
+                        continue;
+                    }
+                    some.iter().for_each(|c| expected[*c] += 1);
+                    let which: Vec<Address> = some.iter().map(|c| contracts[*c]).collect();
+                    let looks: Vec<ObjectId> = contracts.iter().filter(|_| net.dice.roll(2) == 0).map(|c| slot_object_id(c, &KEY)).collect();
+                    let tx = if named { net.call(from, &which) } else { net.call_whole(from, &which, &looks) };
+                    calls.push(tx.hash());
+                    txs.push(tx);
+                }
+                net.make(v, txs);
+                if step % 7 == 6 {
+                    let by = net.dice.roll(4);
+                    (0..4).for_each(|n| net.hear(n, true));
+                    net.checkpoint(by, step % 2 == 0);
+                }
+            }
+            let mut rounds = 0;
+            while !net.nodes[0].no_calls_under_way() || rounds < 2 {
+                for v in 0..4 {
+                    net.hear(v, true);
+                    net.make(v, Vec::new());
+                }
+                (0..4).for_each(|n| net.hear(n, true));
+                net.checkpoint(0, true);
+                rounds += 1;
+                assert!(rounds < 300, "calls do not end");
+            }
+            for hash in &calls {
+                let outcome = net.nodes[1].transaction_outcome(*hash).expect("every call has an end");
+                assert!(outcome.succeeded, "{outcome:?}");
+            }
+            assert_eq!(contracts.iter().map(|c| net.count(c)).collect::<Vec<_>>(), expected, "seed {seed}");
+            for (contract, count) in contracts.iter().zip(&expected).step_by(2) {
+                for n in 1..=count + 1 {
+                    let mut key = [0; 32];
+                    key[..8].copy_from_slice(&n.to_be_bytes());
+                    assert_eq!(net.nodes[2].object(&slot_object_id(contract, &key)).is_some(), n <= *count);
+                }
+            }
+            assert!(calls.len() > 20 && expected.iter().all(|count| *count > 0));
+        }
+    }
+
+    /// The operator gives its enclave an old state from its own disk, or claims to have seen
+    /// what nobody has: every node notices. What was only looked at elsewhere may be old.
+    #[test]
+    fn a_lane_that_worked_on_an_old_state_is_refused() {
+        let mut net = Net::new("stale", 2, 4);
+        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+        let (mut here, mut there) = (None, None);
+        while here.is_none() || there.is_none() {
+            let (tx, at) = net.deploy(from);
+            net.make(0, vec![tx]);
+            *(if net.home_of(&at) == 0 { &mut here } else { &mut there }) = Some(at);
+        }
+        let (here, there) = (here.unwrap(), there.unwrap());
+        for _ in 0..4 {
+            for v in 0..2 {
+                net.hear(v, true);
+                net.make(v, Vec::new());
+            }
+            (0..2).for_each(|n| net.hear(n, true));
+            net.checkpoint(0, true);
+        }
+        let look = contract_code_object_id(&there);
+        let tx = net.call_whole(from, &[here], &[look]);
+        let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap().lane;
+        let seen = |id: ObjectId| good.delta.seen.iter().position(|(seen, _)| *seen == id).expect("it was seen");
+        let base = net.nodes[1].height();
+        let check = |lane: &LaneBlock| net.nodes[1].check_homes_at(lane, base, true).map_err(|e| e.to_string());
+        check(&good).unwrap();
+        let (code, elsewhere) = (seen(contract_code_object_id(&here)), seen(look));
+        assert_eq!((good.delta.seen[code].1, good.delta.seen[elsewhere].1), (1, 1));
+        assert_eq!(good.delta.seen[seen(slot_object_id(&here, &KEY))].1, 0, "nothing was there");
+        for (at, version, holds) in [(code, 0, false), (code, 2, false), (elsewhere, 0, true), (elsewhere, 2, false)] {
+            let mut lane = good.clone();
+            lane.delta.seen[at].1 = version;
+            let found = check(&lane);
+            assert_eq!(found.is_ok(), holds, "{at} {version}: {found:?}");
+            assert!(holds || found.unwrap_err().contains("as it was not"));
+        }
+    }
+
     /// What somebody sent counts at its home only once the home has named it.
     #[test]
     fn a_payment_counts_once_the_home_of_its_receiver_names_it() {
@@ -1117,7 +1265,7 @@ mod tests {
                 StateDelta::balance_commitment(&d.balances, &d.credits, &d.calls, &d.requests),
                 StateDelta::stake_commitment(&d.stakes), StateDelta::delegation_commitment(&d.delegations),
                 StateDelta::nonce_commitment(&d.nonces), StateDelta::contract_code_commitment(&d.contract_code),
-                a.flow_commitment, StateDelta::read_commitment(&d.reads), a.settled_fees, a.issuance,
+                a.flow_commitment, StateDelta::read_commitment(&d.seen), a.settled_fees, a.issuance,
                 StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts),
             );
             lane.signature = broken.sign_lane(lane.head.number, &lane.digest()).unwrap();
@@ -1388,7 +1536,7 @@ mod tests {
         // The program that ran was another one: it claims a payment nobody made.
         let v = 1 + usize::from(net.home_of(&address(1)) == 1);
         let mut lane = net.nodes[v].make_lane(&mut net.enclaves[v], 0, Vec::new()).unwrap();
-        lane.lane.delta.reads.push(ObjectId(Hash256([3; 32])));
+        lane.lane.delta.seen.push((ObjectId(Hash256([3; 32])), 0));
         net.nodes[0].add_lane(&Arc::new(lane.clone())).unwrap_err();
         net.nodes[0].set_execute_again(false);
         net.nodes[0].add_lane(&Arc::new(lane)).unwrap();
@@ -1414,7 +1562,7 @@ mod tests {
             ("nonces", Box::new(move |l| l.lane.delta.nonces[0].1 += 9)),
             ("withdrawals", Box::new(move |l| l.lane.delta.unbondings.push((some, 5, 9)))),
             ("cuts", Box::new(move |l| l.lane.delta.unbonding_cuts.push((some, 5, 9)))),
-            ("reads", Box::new(move |l| l.lane.delta.reads.push(ObjectId(hash)))),
+            ("what it saw", Box::new(move |l| l.lane.delta.seen.push((ObjectId(hash), 0)))),
             ("objects", Box::new({ let object = object.clone(); move |l| l.lane.delta.objects.push(object.clone()) })),
             ("code", Box::new(move |l| l.lane.delta.contract_code.push(object.clone()))),
             ("loans", Box::new(move |l| l.lane.delta.calls.lent.push((ObjectId(hash), hash)))),

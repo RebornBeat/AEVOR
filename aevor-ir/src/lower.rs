@@ -410,6 +410,8 @@ fn simple_instruction(node: &IrNode) -> (Instruction, bool) {
         IrNode::ObjectWrite { .. } => Instruction::ObjWrite,
         IrNode::ObjectReadAt { .. } => Instruction::ObjReadAt,
         IrNode::ObjectInfo { .. } => Instruction::ObjInfo,
+        IrNode::ObjectLookAt { .. } => Instruction::LookAt,
+        IrNode::ObjectLookInfo { .. } => Instruction::LookInfo,
         IrNode::ObjectWriteAt { .. } => return (Instruction::ObjWriteAt, false),
         IrNode::ObjectHandOver { .. } => return (Instruction::ObjHandOver, false),
         IrNode::ObjectDelete(_) => return (Instruction::ObjDelete, false),
@@ -667,6 +669,7 @@ mod tests {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
             writes: vec![counter_id],
+            ..Default::default()
         };
         let mut gate = aevor_vm::objects::GatedObjectStore::new(store, &declared);
         let tx_context = aevor_vm::context::TransactionContext {
@@ -820,6 +823,7 @@ mod tests {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
             writes: vec![counter_id],
+            ..Default::default()
         };
         let tx_context = aevor_vm::context::TransactionContext {
             sender: aevor_core::primitives::Address([7u8; 32]),
@@ -883,6 +887,7 @@ mod tests {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![counter_id],
             writes: vec![counter_id],
+            ..Default::default()
         };
         let mut gate = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
         let tx_context = aevor_vm::context::TransactionContext {
@@ -1181,6 +1186,7 @@ mod tests {
                 transaction: aevor_core::primitives::Hash256([1; 32]),
                 reads: vec![],
                 writes: vec![],
+                ..Default::default()
             };
             let mut gate = aevor_vm::objects::GatedObjectStore::new(&store, &declared);
             let tx = aevor_vm::context::TransactionContext {

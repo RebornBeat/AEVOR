@@ -148,6 +148,15 @@ pub enum InputAccessType {
     /// Delete the object. It stays in the state, marked as deleted and empty
     /// of use: nothing can read, change or recreate it.
     Consume,
+    /// Read anything that a contract stores, its code included. `object_id` holds the
+    /// contract's address. Whoever changes any of it runs before or after this transaction.
+    ReadContract,
+    /// Read and change anything that a contract stores, and let it create. For contracts that
+    /// choose what they touch only when they run.
+    ChangeContract,
+    /// Only look at an object, wherever it is at home, without waiting for it. What the program
+    /// sees may be out of date.
+    LookElsewhere,
 }
 
 // ============================================================
@@ -309,9 +318,26 @@ impl Transaction {
     pub fn declared_read_set(&self) -> Vec<ObjectId> {
         self.inputs
             .iter()
-            .filter(|i| !matches!(i.access_type, InputAccessType::ReadWrite | InputAccessType::Consume))
+            .filter(|i| i.access_type == InputAccessType::Read)
             .map(|i| i.object_id)
             .collect()
+    }
+
+    /// The contracts it declared as a whole, and whether it may change what they store.
+    #[must_use]
+    pub fn declared_contracts(&self) -> Vec<(Address, bool)> {
+        let whole = |i: &TransactionInput| match i.access_type {
+            InputAccessType::ReadContract => Some((Address(i.object_id.0 .0), false)),
+            InputAccessType::ChangeContract => Some((Address(i.object_id.0 .0), true)),
+            _ => None,
+        };
+        self.inputs.iter().filter_map(whole).collect()
+    }
+
+    /// The objects it only looks at, wherever they are at home.
+    #[must_use]
+    pub fn declared_elsewhere(&self) -> Vec<ObjectId> {
+        self.inputs.iter().filter(|i| i.access_type == InputAccessType::LookElsewhere).map(|i| i.object_id).collect()
     }
 
     /// Returns the total declared write set (from inputs + outputs).

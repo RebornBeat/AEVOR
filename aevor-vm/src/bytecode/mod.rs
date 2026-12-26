@@ -99,6 +99,8 @@ impl BytecodeCodec {
     const OP_OBJ_READ_AT: u8 = 0x39;
     const OP_OBJ_WRITE_AT: u8 = 0x3A;
     const OP_OBJ_INFO: u8 = 0x3B;
+    const OP_LOOK_AT: u8 = 0x3C;
+    const OP_LOOK_INFO: u8 = 0x3D;
 
     /// Encode an instruction stream to bytes.
     #[must_use]
@@ -157,6 +159,8 @@ impl BytecodeCodec {
                 Instruction::ObjReadAt => out.push(Self::OP_OBJ_READ_AT),
                 Instruction::ObjWriteAt => out.push(Self::OP_OBJ_WRITE_AT),
                 Instruction::ObjInfo => out.push(Self::OP_OBJ_INFO),
+                Instruction::LookAt => out.push(Self::OP_LOOK_AT),
+                Instruction::LookInfo => out.push(Self::OP_LOOK_INFO),
                 Instruction::Revert => out.push(Self::OP_REVERT),
                 Instruction::BlockRound => out.push(Self::OP_BLOCK_ROUND),
                 Instruction::ChainId => out.push(Self::OP_CHAIN_ID),
@@ -247,6 +251,8 @@ impl BytecodeCodec {
                 Self::OP_OBJ_READ_AT => Instruction::ObjReadAt,
                 Self::OP_OBJ_WRITE_AT => Instruction::ObjWriteAt,
                 Self::OP_OBJ_INFO => Instruction::ObjInfo,
+                Self::OP_LOOK_AT => Instruction::LookAt,
+                Self::OP_LOOK_INFO => Instruction::LookInfo,
                 Self::OP_REVERT => Instruction::Revert,
                 Self::OP_BLOCK_ROUND => Instruction::BlockRound,
                 Self::OP_CHAIN_ID => Instruction::ChainId,

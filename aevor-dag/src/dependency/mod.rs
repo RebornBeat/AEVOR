@@ -10,7 +10,7 @@
 //! All of it happens before anything runs, so no state is ever unwound.
 
 use serde::{Deserialize, Serialize};
-use aevor_core::primitives::{ObjectId, TransactionHash};
+use aevor_core::primitives::{Address, ObjectId, TransactionHash};
 use aevor_core::execution::DependencyType;
 pub use aevor_core::coordination::DependencyGraph;
 
@@ -22,11 +22,33 @@ pub struct DependencyNode {
 
 pub type DepEdge = aevor_core::execution::ObjectDependency;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// What a transaction may touch.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ReadWriteSet {
     pub transaction: TransactionHash,
     pub reads: Vec<ObjectId>,
     pub writes: Vec<ObjectId>,
+    /// Contracts it may read as a whole, and whether it may also change what they store. All of
+    /// that lies in the contract's partition, the first two bytes of its address, so for the
+    /// order this is as if it touched the whole partition.
+    pub contracts: Vec<(Address, bool)>,
+    /// Objects it only looks at, wherever they are at home. For the order they are reads.
+    pub elsewhere: Vec<ObjectId>,
+}
+
+/// The partition of an object.
+fn partition(id: &ObjectId) -> [u8; 2] {
+    [id.0 .0[0], id.0 .0[1]]
+}
+
+/// The first wave after the last that read or changed single objects of a partition, or the
+/// contracts in it as a whole.
+#[derive(Clone, Copy, Default)]
+struct Partition {
+    read_one: usize,
+    changed_one: usize,
+    read_all: usize,
+    changed_all: usize,
 }
 
 /// The canonical conflict engine implements the core abstraction (§6.4r).
@@ -86,10 +108,29 @@ impl ConflictDetector {
             if b.writes.contains(w) { return Some(DependencyType::WriteAfterWrite); }
             if b.reads.contains(w) { return Some(DependencyType::ReadAfterWrite); }
         }
-        for r in &a.reads {
+        for r in a.reads.iter().chain(&a.elsewhere) {
             if b.writes.contains(r) { return Some(DependencyType::WriteAfterRead); }
         }
-        None
+        if a.writes.iter().any(|w| b.elsewhere.contains(w)) {
+            return Some(DependencyType::ReadAfterWrite);
+        }
+        Self::over_a_whole_contract(a, b).or_else(|| Self::over_a_whole_contract(b, a))
+    }
+
+    /// Whether a contract that `a` declared as a whole may hold something `b` touches.
+    fn over_a_whole_contract(a: &ReadWriteSet, b: &ReadWriteSet) -> Option<DependencyType> {
+        a.contracts.iter().find_map(|(contract, changes)| {
+            let here = [contract.0[0], contract.0[1]];
+            let whole = |changing: bool| b.contracts.iter().any(|(other, c)| [other.0[0], other.0[1]] == here && (*c || !changing));
+            let read = b.reads.iter().chain(&b.elsewhere).any(|id| partition(id) == here) || whole(false);
+            let changed = b.writes.iter().any(|id| partition(id) == here) || whole(true);
+            match (changes, changed, read) {
+                (true, true, _) => Some(DependencyType::WriteAfterWrite),
+                (true, false, true) => Some(DependencyType::ReadAfterWrite),
+                (false, true, _) => Some(DependencyType::WriteAfterRead),
+                _ => None,
+            }
+        })
     }
 }
 
@@ -156,17 +197,41 @@ impl DependencyAnalyzer {
     pub fn execution_waves<'a>(sets: impl IntoIterator<Item = &'a ReadWriteSet>) -> Vec<Vec<usize>> {
         // Per object: the first wave a reader may run in, and a writer.
         let mut next: std::collections::HashMap<ObjectId, (usize, usize)> = std::collections::HashMap::new();
+        // The same for whole partitions, if anybody declared a contract as a whole.
+        let sets: Vec<&ReadWriteSet> = sets.into_iter().collect();
+        let whole = sets.iter().any(|set| !set.contracts.is_empty());
+        let mut partitions: std::collections::HashMap<[u8; 2], Partition> = std::collections::HashMap::new();
         let mut waves: Vec<Vec<usize>> = Vec::new();
         for (index, set) in sets.into_iter().enumerate() {
             let after = |id: &ObjectId| next.get(id).copied().unwrap_or_default();
-            let wave = set
-                .reads
-                .iter()
-                .map(|id| after(id).0)
-                .chain(set.writes.iter().map(|id| after(id).1))
-                .max()
-                .unwrap_or(0);
-            for id in &set.reads {
+            let reads = || set.reads.iter().chain(&set.elsewhere);
+            let mut wave = reads().map(|id| after(id).0).chain(set.writes.iter().map(|id| after(id).1)).max().unwrap_or(0);
+            if whole {
+                let at = |place: [u8; 2]| partitions.get(&place).copied().unwrap_or_default();
+                let read = reads().map(|id| at(partition(id)).changed_all);
+                let changed = set.writes.iter().map(|id| at(partition(id))).map(|p| p.changed_all.max(p.read_all));
+                let all = set.contracts.iter().map(|(contract, changes)| {
+                    let p = at([contract.0[0], contract.0[1]]);
+                    let after_changes = p.changed_one.max(p.changed_all);
+                    if *changes { after_changes.max(p.read_one).max(p.read_all) } else { after_changes }
+                });
+                wave = read.chain(changed).chain(all).fold(wave, usize::max);
+                let next = wave + 1;
+                for id in reads() {
+                    let p = partitions.entry(partition(id)).or_default();
+                    p.read_one = p.read_one.max(next);
+                }
+                for id in &set.writes {
+                    let p = partitions.entry(partition(id)).or_default();
+                    p.changed_one = p.changed_one.max(next);
+                }
+                for (contract, changes) in &set.contracts {
+                    let p = partitions.entry([contract.0[0], contract.0[1]]).or_default();
+                    let last = if *changes { &mut p.changed_all } else { &mut p.read_all };
+                    *last = (*last).max(next);
+                }
+            }
+            for id in reads() {
                 let entry = next.entry(*id).or_default();
                 entry.1 = entry.1.max(wave + 1);
             }
@@ -313,7 +378,47 @@ mod tests {
             transaction: tx(tx_byte),
             reads: reads.iter().map(|&n| obj(n)).collect(),
             writes: writes.iter().map(|&n| obj(n)).collect(),
+            ..ReadWriteSet::default()
         }
+    }
+
+    /// With contracts declared as a whole and objects only looked at, in any mixture: two that
+    /// conflict never run together, the earlier one runs first, and nobody waits for a wave
+    /// in which nothing it depends on runs.
+    #[test]
+    fn waves_keep_apart_what_conflicts_also_with_whole_contracts() {
+        let mut seed = 9u64;
+        let mut roll = |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            u8::try_from((seed >> 33) % sides).unwrap()
+        };
+        let mut together = 0;
+        for _ in 0..400 {
+            let sets: Vec<ReadWriteSet> = (0..14u8)
+                .map(|n| {
+                    // Six partitions with three objects each.
+                    let mut id = || {
+                        let mut id = [0; 32];
+                        (id[1], id[31]) = (roll(6), roll(3));
+                        id
+                    };
+                    let mut some = |most: u8| (0..n % most).map(|_| ObjectId(Hash256(id()))).collect::<Vec<_>>();
+                    let (reads, writes, elsewhere) = (some(3), some(2), some(4));
+                    let whole = some(5).into_iter().filter(|w| w.0 .0[31] == 0);
+                    let contracts = whole.map(|w| (Address(w.0 .0), n % 2 == 0)).collect();
+                    ReadWriteSet { transaction: tx(n), reads, writes, contracts, elsewhere }
+                })
+                .collect();
+            let waves = DependencyAnalyzer::execution_waves(&sets);
+            let wave_of = |n: usize| waves.iter().position(|wave| wave.contains(&n)).unwrap();
+            for b in 0..sets.len() {
+                let needs: Vec<usize> = (0..b).filter(|a| ConflictDetector::conflict_type(&sets[*a], &sets[b]).is_some()).collect();
+                assert_eq!(wave_of(b), needs.iter().map(|a| wave_of(*a) + 1).max().unwrap_or(0));
+                assert!((0..b).all(|a| sets[a].conflicts_with(&sets[b]) == sets[b].conflicts_with(&sets[a])));
+            }
+            together += waves.iter().filter(|wave| wave.len() > 1).count();
+        }
+        assert!(together > 400);
     }
 
     #[test]

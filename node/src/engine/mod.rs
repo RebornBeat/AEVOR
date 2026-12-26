@@ -410,16 +410,12 @@ pub struct StateDelta {
     /// Contract code deployed or upgraded. Apart from `objects` because every
     /// validator stores it, whichever part of the state it keeps.
     pub contract_code: Vec<ObjectRecord>,
-    /// Object ids this lane's transactions declared as **reads** (rc10) —
-    /// distinct from `objects`, which carries only writes. Enables
-    /// cross-lane read-write conflict detection: two lanes writing
-    /// different objects are not necessarily safe to both apply if one
-    /// *read* what the other *writes* — `StateDelta` carried writes only
-    /// before this, which was sound only because every lane shared a
-    /// common `prior_root` fork point (snapshot isolation over that
-    /// point). Committed via [`Self::read_commitment`], the same pattern
-    /// as every other field here.
-    pub reads: Vec<ObjectId>,
+    /// Every object that the lane's programs took from the state, with its version before the
+    /// lane (0: there was none, otherwise one more than its version), by id. The operator's disk
+    /// is not trusted: by this every node sees that the enclave was given the true state. What is
+    /// at home elsewhere and was only looked at may be older (`29` §1.5). Committed via
+    /// [`Self::read_commitment`].
+    pub seen: Vec<(ObjectId, u64)>,
     /// Addresses with stake mid-withdrawal this delta touches, as
     /// `(address, escrowed_amount, release_height)` (C-21) — closes a real
     /// state-sync gap: `unbonding` was, until this field existed, a
@@ -471,14 +467,13 @@ impl StateDelta {
         h.finalize().0 .0
     }
 
-    /// BLAKE3 commitment over declared reads (rc10) — same pattern as
-    /// [`Self::balance_commitment`], over object ids rather than
-    /// address/amount pairs.
+    /// BLAKE3 commitment over [`Self::seen`].
     #[must_use]
-    pub fn read_commitment(reads: &[ObjectId]) -> [u8; 32] {
+    pub fn read_commitment(seen: &[(ObjectId, u64)]) -> [u8; 32] {
         let mut h = Blake3Hasher::new();
-        for id in reads {
+        for (id, version) in seen {
             h.update(&id.as_hash().0);
+            h.update(&version.to_le_bytes());
         }
         h.finalize().0 .0
     }
@@ -769,6 +764,8 @@ struct Direct {
     stored: Vec<(Hash256, u64)>,
     accepted: Vec<(Hash256, Address)>,
     credits: Vec<(Address, u128)>,
+    /// The contract code it replaced or found missing; see [`StateDelta::seen`].
+    seen: Vec<(ObjectId, u64)>,
 }
 
 /// Transactions let into a lane. All that each may cost has been taken from its
@@ -1478,6 +1475,8 @@ struct BatchApplied {
     /// `ea3`) — the same per-transaction-keyed shape `accepted_tx_gas`
     /// already carries this far, for the same reason.
     emitted_events: Vec<(Hash256, u64, u64)>,
+    /// See [`StateDelta::seen`].
+    seen: Vec<(ObjectId, u64)>,
     /// Real, automatically-traced Execution DAG commitment for this batch
     /// (Subject 6 / WU-23, closing §17.109 A1–A5) — a batch whose
     /// transactions never call another contract gets the identical
@@ -3288,6 +3287,16 @@ impl NodeEngine {
         if body.has_conditions() && body.tx_type != Type::Call {
             return Some("conditions on objects are only kept for calls and for acting on objects");
         }
+        let wide = |i: &aevor_core::transaction::TransactionInput| {
+            use aevor_core::transaction::InputAccessType as Access;
+            matches!(i.access_type, Access::ReadContract | Access::ChangeContract | Access::LookElsewhere)
+        };
+        if body.inputs.iter().any(wide) && !runs {
+            return Some("only a program can use a contract as a whole or look at objects elsewhere");
+        }
+        if body.inputs.iter().any(|i| wide(i) && (i.expected_version.is_some() || i.content_hash.is_some())) {
+            return Some("a condition needs an object that is named by itself");
+        }
         if body.tx_type == Type::Call && body.payload.is_empty() && !body.acts_on_objects() {
             return Some("it does nothing");
         }
@@ -4292,6 +4301,11 @@ impl NodeEngine {
         (passthrough, staking_results, burned)
     }
 
+    fn code_seen(&self, contract: &Address) -> Option<(ObjectId, u64)> {
+        let id = aevor_vm::cross_contract::contract_code_object_id(contract);
+        Some((id, aevor_vm::objects::version_seen(self.executor.object(&id).ok()?.as_ref())))
+    }
+
     /// Intercept `TransactionType::Deploy` before the general bytecode-
     /// execution path — the same "handled before, not inside" shape
     /// [`Self::apply_staking_transactions`] already established, because a
@@ -4334,6 +4348,7 @@ impl NodeEngine {
                 continue;
             }
             let address = calls::deployed_address(&tx.transaction);
+            direct.seen.extend(self.code_seen(&address));
             let written = self.executor.deploy_contract_code(address, &tx.transaction.payload, sender);
             if written.is_ok() {
                 direct.accepted.push((hash, sender));
@@ -4391,6 +4406,7 @@ impl NodeEngine {
                 upgrade_results.push((hash, UpgradeTxResult::Rejected));
                 continue;
             }
+            direct.seen.extend(self.code_seen(&target_address));
             let written = self.executor.upgrade_contract_code(target_address, &new_bytecode, sender);
             if written.is_ok() {
                 direct.accepted.push((hash, sender));
@@ -4516,6 +4532,7 @@ impl NodeEngine {
             failed_tx_gas: outcome.failed_tx_gas.clone(),
             failures: outcome.failures.clone(),
             emitted_events: outcome.emitted_events.clone(),
+            seen: outcome.seen.clone(),
             flow_commitment: tracer.commitment().0,
         })
     }
@@ -4612,16 +4629,13 @@ impl NodeEngine {
         // Deploy, for the same reason: an upgrade writes bytecode rather
         // than executing any of its own.
         let (txs, upgrade_results) = self.apply_upgrade_transactions(txs, &mut direct);
-        // Captured before `txs` is moved into `verify_execute_commit`
-        // below (rc10) — declared reads for every transaction attempted in
-        // this batch, not only the ones that ultimately execute
-        // successfully. Deliberately the safe direction: a transaction that
-        // fails execution didn't actually read anything meaningful in the
-        // final state, so including its declared read here is conservative
-        // (a cross-lane combination might be rejected that was actually
-        // safe) rather than unsafe (never under-declares).
-        let reads: Vec<ObjectId> = txs.iter().flat_map(|tx| tx.transaction.declared_read_set()).collect();
         let applied = self.verify_execute_commit(txs, &routed.came)?;
+        // What a deployment has changed, programs saw after it.
+        let mut seen: std::collections::BTreeMap<[u8; 32], u64> = applied.seen.iter().map(|(id, version)| (id.0 .0, *version)).collect();
+        for (id, version) in &direct.seen {
+            seen.entry(id.0 .0).and_modify(|first| *first = (*first).min(*version)).or_insert(*version);
+        }
+        let seen: Vec<(ObjectId, u64)> = seen.into_iter().map(|(id, version)| (ObjectId(Hash256(id)), version)).collect();
         // metadata needed to genuinely reconstruct it elsewhere) for
         // shipment.
         let mut objects: Vec<ObjectRecord> = Vec::with_capacity(applied.written_object_ids.len());
@@ -4805,7 +4819,7 @@ impl NodeEngine {
                 delegations: Vec::new(),
                 nonces: Vec::new(),
                 contract_code: Vec::new(),
-                reads: Vec::new(),
+                seen: Vec::new(),
                 unbondings: unbondings.clone(),
                 unbonding_cuts: unbonding_cuts.clone(),
                 calls: routed.changes.clone(),
@@ -4840,11 +4854,8 @@ impl NodeEngine {
         // only a batch with a genuine cross-contract call now gets a real,
         // non-empty one.
         let flow_commitment = applied.flow_commitment;
-        // rc10/rc4: read commitment over the reads captured before
-        // verify_execute_commit consumed `affordable`; fees settled this
-        // batch, already returned by settle_and_advance above; issuance is
-        // always 0 on a running chain (fund() blocks minting past genesis).
-        let read_commitment = StateDelta::read_commitment(&reads);
+        // Fees were returned by settle_and_advance above; no money is made on a running chain.
+        let read_commitment = StateDelta::read_commitment(&seen);
         let settled_fees = settled;
         let issuance: u128 = 0;
 
@@ -4903,7 +4914,7 @@ impl NodeEngine {
             insufficient_funds,
             routed_to_other_shard,
         };
-        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, reads, unbondings, unbonding_cuts, calls: routed.changes, requests }))
+        Ok((outcome, attestation, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, seen, unbondings, unbonding_cuts, calls: routed.changes, requests }))
     }
 
     /// Claim a lane's transaction set for this round; `false` if another lane

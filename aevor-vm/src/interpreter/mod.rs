@@ -499,7 +499,8 @@ impl Interpreter {
                 }
                 Instruction::ObjRead | Instruction::SlotRead | Instruction::ObjWrite | Instruction::SlotWrite
                 | Instruction::ObjCreate | Instruction::ObjHandOver | Instruction::ObjDelete
-                | Instruction::ObjReadAt | Instruction::ObjWriteAt | Instruction::ObjInfo => {
+                | Instruction::ObjReadAt | Instruction::ObjWriteAt | Instruction::ObjInfo
+                | Instruction::LookAt | Instruction::LookInfo => {
                     let actor = object_ops::Actor {
                         contract: cross_call.as_ref().and_then(|c| c.current_contract),
                         signer: tx_context.sender,
@@ -956,7 +957,7 @@ mod tests {
     use crate::instructions::Instruction::{
         Add, Alloc, And, BlockHashAt, BlockRound, Call, Arg, ArgCount, CallContract, CallWithArgs, Caller, ChainId, CurrentHeight, ImmediateCaller, ReturnWord,
         DeployFromMemory, Div, Dup, Emit, Entropy, EnterStatic, Eq, ExitStatic, Free, GasRemaining, Gt, Jmp,
-        Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjCreate, ObjDelete, ObjHandOver, ObjInfo, ObjRead, ObjReadAt, ObjWrite, ObjWriteAt, Or, Pop, Ret, Revert, SelfBalance, St, Shl,
+        Jz, Ld, Ldm, Lt, Mod, Mul, Nop, Not, ObjCreate, ObjDelete, ObjHandOver, ObjInfo, ObjRead, ObjReadAt, ObjWrite, ObjWriteAt, Or, Pop, Ret, Revert, SelfBalance, SlotRead, SlotWrite, LookAt, LookInfo, St, Shl,
         Shr, Sub, Swap, TeeAttest, TeeEnter, TeeExit, TxValue, Xor,
     };
     use aevor_dag::dependency::ReadWriteSet;
@@ -1312,6 +1313,7 @@ mod tests {
             transaction: aevor_core::primitives::Hash256([0xAB; 32]),
             reads,
             writes,
+            ..ReadWriteSet::default()
         }
     }
 
@@ -1405,6 +1407,72 @@ mod tests {
 
     fn on(id: &aevor_core::primitives::ObjectId, before: &[Instruction], after: &[Instruction]) -> Vec<Instruction> {
         [before, &words(&id.0 .0), after].concat()
+    }
+
+    /// A contract declared as a whole may use everything it stores, whatever it chooses while it
+    /// runs, and nothing of a neighbour in the same partition or of anybody else. Only looking
+    /// at an object needs its own declaration and shows it as it was before the transaction.
+    #[test]
+    fn a_whole_contract_is_what_it_stores_and_nothing_else() {
+        use aevor_core::primitives::{Address, Hash256, ObjectId};
+        use aevor_storage::objects::ObjectRecord;
+        let of = |last: u8| {
+            let mut address = [9; 32];
+            address[31] = last;
+            Address(address)
+        };
+        let (shop, neighbour) = (of(1), of(2));
+        let slot = |owner: &Address, key: u8| crate::cross_contract::slot_object_id(owner, &[key; 32]);
+        let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
+        for owner in [shop, neighbour] {
+            let mut record = ObjectRecord::new(slot(&owner, 1), owner, 5u64.to_be_bytes().to_vec());
+            record.metadata.maker = Some(owner);
+            store.put(&record).unwrap();
+        }
+        let elsewhere = ObjectId(Hash256([77; 32]));
+        store.put(&ObjectRecord::new(elsewhere, ALICE, 6u64.to_be_bytes().to_vec())).unwrap();
+        let run = |contracts: Vec<(Address, bool)>, looks: Vec<ObjectId>, program: Vec<Instruction>| {
+            let declared = ReadWriteSet { contracts, elsewhere: looks, ..ReadWriteSet::default() };
+            let mut gate = crate::objects::GatedObjectStore::new(&store, &declared);
+            let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
+            let cross_call = crate::cross_contract::CrossCallState {
+                caller: None,
+                current_contract: Some(shop),
+                depth_guard: &mut depth_guard,
+                parent: Hash256([1; 32]),
+                next_call_index: &mut 0,
+                tracer: None,
+            };
+            let mut vm = Interpreter::new(GasAmount(10_000_000), 16);
+            vm.execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(3), &generous_heap(), &block_ctx(1), Some(cross_call))?;
+            let seen = gate.take_seen();
+            Ok::<_, VmError>((vm.stack, gate.into_writes().len(), seen))
+        };
+        let read = |key: u8| [words(&[key; 32]), vec![SlotRead]].concat();
+        let write = |key: u8| [vec![Ld(8)], words(&[key; 32]), vec![SlotWrite]].concat();
+        let at = |id: ObjectId, what: Instruction| [words(&id.0 .0), vec![Ld(0), what]].concat();
+        // To change: slots there are and slots there were not.
+        let all = [read(1), write(1), read(1), read(2), write(2)].concat();
+        let (stack, changed, seen) = run(vec![(shop, true)], vec![], all.clone()).unwrap();
+        assert_eq!((stack, changed), (vec![5, 1, 8, 0, 1], 2));
+        let mut expected = vec![(slot(&shop, 1), 1), (slot(&shop, 2), 0)];
+        expected.sort_unstable_by_key(|(id, _)| id.0 .0);
+        assert_eq!(seen, expected);
+        // To read only, or not at all.
+        assert_eq!(run(vec![(shop, false)], vec![], read(1)).unwrap().0, [5]);
+        let refused = |outcome: VmResult<_>| assert!(matches!(outcome, Err(VmError::UndeclaredObjectAccess { .. })));
+        refused(run(vec![(shop, false)], vec![], write(1)));
+        refused(run(vec![(shop, false)], vec![], write(2)));
+        refused(run(vec![], vec![], read(1)));
+        refused(run(vec![(neighbour, true)], vec![], read(1)));
+        refused(run(vec![(shop, true)], vec![], at(slot(&neighbour, 1), ObjReadAt)));
+        refused(run(vec![(shop, true)], vec![], at(elsewhere, ObjReadAt)));
+        // Looking.
+        refused(run(vec![(shop, true)], vec![], at(elsewhere, LookAt)));
+        refused(run(vec![], vec![elsewhere], at(elsewhere, ObjReadAt)));
+        let look = [write(1), at(slot(&shop, 1), LookAt), at(elsewhere, LookAt), at(elsewhere, LookInfo), at(oid(200), LookAt)].concat();
+        let looks = vec![slot(&shop, 1), elsewhere, oid(200)];
+        assert_eq!(run(vec![(shop, true)], looks, look).unwrap().0, [1, 5, 6, 1, 0], "without its own change");
     }
 
     /// The table in [`object_ops`], every case through the interpreter.
@@ -2804,6 +2872,7 @@ mod tests {
             transaction: aevor_core::primitives::Hash256([1u8; 32]),
             reads: vec![crate::cross_contract::contract_code_object_id(&callee)],
             writes: vec![],
+            ..ReadWriteSet::default()
         };
         let mut gate = fresh_gated(&mut store, &declared);
         let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
@@ -3177,7 +3246,7 @@ mod tests {
         deploy_bytecode(&mut store, callee, &[Ld(42)]);
 
         let declared = rw(vec![], vec![]); // reads only needs .reads OR .writes; use reads below
-        let declared = ReadWriteSet { transaction: declared.transaction, reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![] };
+        let declared = ReadWriteSet { transaction: declared.transaction, reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![], ..ReadWriteSet::default() };
         let mut gate = fresh_gated(&mut store, &declared);
         let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
         let mut next_call_index = 0u64;
@@ -3309,7 +3378,7 @@ mod tests {
     fn calling_a_nonexistent_contract_is_a_real_named_error() {
         let never_deployed = aevor_core::primitives::Address([9u8; 32]);
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
-        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&never_deployed)], writes: vec![] };
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&never_deployed)], writes: vec![], ..ReadWriteSet::default() };
         let mut gate = fresh_gated(&mut store, &declared);
         let mut depth_guard = crate::cross_contract::CallDepthGuard::new(8);
         let mut next_call_index = 0u64;
@@ -3344,7 +3413,7 @@ mod tests {
         deploy_bytecode(&mut store, c, &[Ld(1)]); // C would just return 1 if ever reached
 
         let all_ids: Vec<_> = [a, b, c].iter().map(crate::cross_contract::contract_code_object_id).collect();
-        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: all_ids, writes: vec![] };
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: all_ids, writes: vec![], ..ReadWriteSet::default() };
         let mut gate = fresh_gated(&mut store, &declared);
         let mut depth_guard = crate::cross_contract::CallDepthGuard::new(1); // only 1 cross-contract hop allowed
         let mut next_call_index = 0u64;
@@ -3370,7 +3439,7 @@ mod tests {
         let callee = aevor_core::primitives::Address([13u8; 32]);
         let mut store = ObjectStore::new(Box::new(MemoryBackend::default()));
         deploy_bytecode(&mut store, callee, &[Ld(5)]);
-        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![] };
+        let declared = ReadWriteSet { transaction: aevor_core::primitives::Hash256([0xAB; 32]), reads: vec![crate::cross_contract::contract_code_object_id(&callee)], writes: vec![], ..ReadWriteSet::default() };
 
         let run_once = || {
             let mut store2 = ObjectStore::new(Box::new(MemoryBackend::default()));

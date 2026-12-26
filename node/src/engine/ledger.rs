@@ -694,7 +694,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-11";
+const LAYOUT: &[u8] = b"accounts-12";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
