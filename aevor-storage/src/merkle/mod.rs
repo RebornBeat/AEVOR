@@ -15,7 +15,8 @@ pub use aevor_crypto::merkle::{IncrementalMerkleTree, MerkleTree};
 use crate::{StorageError, StorageResult};
 use rayon::prelude::*;
 
-type Key = [u8; 32];
+/// A key of the state.
+pub type Key = [u8; 32];
 /// Changes below a branch are worked out in parallel from this many on.
 const PARALLEL_FROM: usize = 256;
 
@@ -137,19 +138,18 @@ impl StateTree {
         Ok(())
     }
 
-    /// As [`Self::set`] for many, with the hash of each value
+    /// As [`Self::set`] for many, with the state key ([`state_key`]) and the hash of each value
     /// ([`aevor_core::storage::state_value_hash`]) worked out already.
-    ///
-    /// # Errors
-    /// One is not a state key. Nothing is set then.
-    pub fn set_hashed(&mut self, area: StateArea, changes: &[(StorageKey, Option<Hash256>)]) -> StorageResult<()> {
-        let changes = changes.iter().map(|(key, hash)| Ok((state_key(key)?, *hash))).collect::<StorageResult<Vec<_>>>()?;
+    pub fn set_hashed(&mut self, area: StateArea, changes: Vec<(Key, Option<Hash256>)>) {
         let half = match area {
             StateArea::Objects => &mut self.objects,
             StateArea::Accounts => &mut self.accounts,
         };
-        half.waiting.extend(changes);
-        Ok(())
+        if half.waiting.is_empty() {
+            half.waiting = changes;
+        } else {
+            half.waiting.extend(changes);
+        }
     }
 
     /// Work the changes made so far into the tree. Every root and proof does so
@@ -214,7 +214,11 @@ impl StateTree {
     }
 }
 
-fn state_key(key: &StorageKey) -> StorageResult<Key> {
+/// The 32 bytes of a state key.
+///
+/// # Errors
+/// It is none.
+pub fn state_key(key: &StorageKey) -> StorageResult<Key> {
     key.0.as_slice().try_into().map_err(|_| StorageError::BackendError("a state key has 32 bytes".into()))
 }
 

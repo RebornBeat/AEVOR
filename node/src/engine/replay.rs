@@ -11,6 +11,7 @@ use aevor_client::transport::{BlockSummary, BlockTransaction};
 use aevor_consensus::slashing::SlashingRecord;
 use aevor_core::primitives::{Address, Amount, Hash256};
 use aevor_core::transaction::{FailureReason, SignedTransaction};
+use rayon::prelude::*;
 
 use super::{LaneBlock, LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
@@ -18,7 +19,6 @@ use crate::{NodeError, NodeResult};
 /// What executing a lane does beyond its state delta.
 #[derive(Clone, Debug, Default)]
 pub struct LaneEffects {
-    included: Vec<(Hash256, Address)>,
     new_validators: Vec<Address>,
     offers: Vec<(Address, super::signed::Offer)>,
     slashed: Vec<SlashingRecord>,
@@ -56,11 +56,8 @@ pub struct VerifiedLane {
 impl VerifiedLane {
     /// A lane that a checkpoint covers. All it does besides its changes it says itself.
     pub(super) fn covered(lane: &std::sync::Arc<super::lanes::ChainLane>, called: Vec<SignedTransaction>) -> Self {
-        let senders: std::collections::HashMap<Hash256, Address> =
-            lane.txs.all.iter().chain(&called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
         let requests = &lane.lane.delta.requests;
         let effects = LaneEffects {
-            included: lane.txs.included.iter().filter_map(|h| senders.get(h).map(|s| (*h, *s))).collect(),
             new_validators: requests.joining.clone(),
             offers: requests.offers.clone(),
             governed: requests.governed.clone(),
@@ -69,6 +66,36 @@ impl VerifiedLane {
             ..LaneEffects::default()
         };
         Self { lane: lane.clone(), effects }
+    }
+
+    /// What it ran, with who sent it: first what succeeded, then what failed, and why.
+    fn told(&self) -> Vec<(Hash256, Option<Address>, Option<FailureReason>)> {
+        let called: std::collections::HashMap<Hash256, Address> = self.effects.called.iter().map(|tx| (tx.transaction.hash, tx.sender())).collect();
+        let failed = self.lane.txs.failed.iter().map(|(_, reason)| Some(*reason));
+        let why = std::iter::repeat_n(None, self.lane.txs.included.len()).chain(failed);
+        self.lane.mentioned().iter().zip(why).map(|((hash, sender), why)| (*hash, sender.or_else(|| called.get(hash).copied()), why)).collect()
+    }
+
+    /// What a block and the records of `height` say about its transactions.
+    fn records(&self, height: u64) -> (Vec<BlockTransaction>, Result<Vec<(Vec<u8>, Vec<u8>)>, String>) {
+        let notes = NodeEngine::notes_on(self.lane.txs.all.iter().chain(&self.effects.called));
+        let mut events = std::collections::HashMap::<Hash256, Vec<(u64, u64)>>::new();
+        for (tx, topic, data) in &self.lane.txs.events {
+            events.entry(*tx).or_default().push((*topic, *data));
+        }
+        let told = self.told();
+        // Most have no note, no events, and did not fail.
+        let nothing = BlockTransaction::details_of(&[], &[], None);
+        let listed = |(hash, sender, failure): &(Hash256, Option<Address>, Option<FailureReason>)| {
+            let note = notes.get(hash).map(Vec::as_slice).unwrap_or_default();
+            let events = events.get(hash).map(Vec::as_slice).unwrap_or_default();
+            let plain = note.is_empty() && events.is_empty() && failure.is_none();
+            let details = if plain { nothing } else { BlockTransaction::details_of(note, events, *failure) };
+            sender.map(|sender| BlockTransaction { hash: *hash, sender, succeeded: failure.is_none(), details })
+        };
+        let list = told.par_iter().with_min_len(256).filter_map(listed).collect();
+        let outcomes = NodeEngine::outcomes_of(height, told.into_iter().map(|(hash, _, failure)| (hash, failure)).collect(), &notes);
+        (list, outcomes)
     }
 }
 
@@ -134,27 +161,22 @@ impl NodeEngine {
         }
         self.punished_now.clear();
         self.close_height(punished, certified);
-        outcome.state_root = self.root_now();
-        let mut transactions = Vec::new();
-        for lane in &ordered {
-            let senders: std::collections::HashMap<_, _> = lane.lane.txs.all.iter().chain(&lane.effects.called).map(|tx| (tx.transaction.hash, tx.sender())).collect();
-            let notes = Self::notes_on(lane.lane.txs.all.iter().chain(&lane.effects.called));
-            let mut events = std::collections::HashMap::<Hash256, Vec<(u64, u64)>>::new();
-            for (tx, topic, data) in &lane.lane.txs.events {
-                events.entry(*tx).or_default().push((*topic, *data));
-            }
-            let done = lane.lane.txs.included.iter().map(|h| (*h, None));
-            let all: Vec<_> = done.chain(lane.lane.txs.failed.iter().map(|(h, reason)| (*h, Some(*reason)))).collect();
-            transactions.extend(all.iter().filter_map(|(hash, failure)| {
-                let note = notes.get(hash).map(Vec::as_slice).unwrap_or_default();
-                let events = events.get(hash).map(Vec::as_slice).unwrap_or_default();
-                let details = BlockTransaction::details_of(note, events, *failure);
-                let succeeded = failure.is_none();
-                senders.get(hash).map(|s| BlockTransaction { hash: *hash, sender: *s, succeeded, details })
-            }));
-            self.persist_emitted_events(&lane.lane.txs.events);
-            self.record_outcomes(all, &notes);
+        if let Err(error) = self.tell_tree() {
+            tracing::error!(%error, "could not follow a change; restart this node");
         }
+        // The root and what the block lists have nothing to do with each other. Both are there
+        // before anybody sees this height.
+        let (state, height) = (&mut self.state, self.chain.height);
+        let ((), records) =
+            rayon::join(|| state.settle(), || ordered.par_iter().map(|lane| lane.records(height)).collect::<Vec<_>>());
+        outcome.state_root = self.state.root();
+        let (mut transactions, mut outcomes) = (Vec::new(), Ok(Vec::new()));
+        for (lane, (list, told)) in ordered.iter().zip(records) {
+            transactions.extend(list);
+            outcomes = outcomes.and_then(|mut all: Vec<_>| told.map(|told| { all.extend(told); all }));
+            self.persist_emitted_events(&lane.lane.txs.events);
+        }
+        self.keep_outcomes(outcomes);
         // Each block names the one before, so the newest stands for all of them.
         let previous = self.block_hash_at_height(self.chain.height.saturating_sub(1)).unwrap_or(Hash256::ZERO);
         let mut summary = BlockSummary {
@@ -167,8 +189,11 @@ impl NodeEngine {
         summary.block_hash = summary.computed_hash();
         self.persist_block_hash(self.chain.height, summary.block_hash);
         self.remember(&Self::block_purpose(self.chain.height), &summary, false);
-        for lane in &ordered {
-            self.publish_tx_confirmed(&lane.effects.included);
+        if self.event_bus.is_some() {
+            for lane in &ordered {
+                let succeeded = lane.told().into_iter().filter(|(_, _, why)| why.is_none());
+                self.publish_tx_confirmed(&succeeded.filter_map(|(hash, sender, _)| Some((hash, sender?))).collect::<Vec<_>>());
+            }
         }
     }
 }

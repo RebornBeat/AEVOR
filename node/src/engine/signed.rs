@@ -55,8 +55,8 @@ pub(super) struct SignedState {
     tree: StateTree,
     /// What has been different there.
     replaced: HashMap<StateItem, Option<Vec<u8>>>,
-    /// The same for accounts. Hardly any is ever asked for.
-    accounts: HashMap<Address, AccountRecord>,
+    /// The same for accounts.
+    accounts: super::ledger::Then,
     root: SignedRoot,
     blocks: BlockList,
     /// The lanes applied on it since: those of the next height.
@@ -677,6 +677,20 @@ impl NodeEngine {
     /// # Errors
     /// As [`Self::commit_checkpoint`].
     pub fn commit_unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> NodeResult<LaneRoundOutcome> {
+        let (round, root) = self.unconfirmed(lanes);
+        self.commit_checkpoint(lanes, &[], &round, b"", root)
+    }
+
+    /// As a running node takes a checkpoint: it can still be undone, and the one before it goes
+    /// to disk in the background. For measurements.
+    #[cfg(test)]
+    pub(crate) fn open_unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> NodeResult<LaneRoundOutcome> {
+        let (round, root) = self.unconfirmed(lanes);
+        self.open_checkpoint(lanes, &[], &round, b"", root)
+    }
+
+    /// Goes back to the newest checkpoint, and says what the next one would sign.
+    fn unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> (aevor_client::trust::RoundLanes, SignedRoot) {
         self.back_to_checkpoint();
         let mut round: aevor_client::trust::RoundLanes = lanes.iter().map(|lane| (lane.producer(), lane.digest())).collect();
         round.sort_unstable();
@@ -688,7 +702,7 @@ impl NodeEngine {
             lanes: Hash256(aevor_client::trust::round_lanes_hash(&round)),
             signatures: Vec::new(),
         };
-        self.commit_checkpoint(lanes, &[], &round, b"", root)
+        (round, root)
     }
 
     /// As [`Self::commit_checkpoint`], but it can still be undone, and is not on disk.
@@ -793,7 +807,7 @@ impl NodeEngine {
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
-        let mut accounts = HashMap::new();
+        let mut accounts = None;
         let outcome = self.as_one(|engine| {
             if engine.turns_now(root.height, certified) {
                 let (area, key) = StateItem::Validators.key();
@@ -809,9 +823,10 @@ impl NodeEngine {
             let outcome = work(engine);
             let objects = engine.replaced_objects.take().unwrap_or_default();
             replaced.extend(objects.into_iter().map(|(id, state)| (StateItem::Object(id), state)));
-            accounts = engine.ledger.before(mark);
+            accounts = Some(engine.ledger.then(mark));
             outcome
         })?;
+        let accounts = accounts.unwrap_or_else(|| self.ledger.then(self.ledger.mark()));
         self.signed = Some(SignedState { holds, tree, replaced, accounts, root, blocks, lanes: applied });
         Ok(outcome)
     }
@@ -839,13 +854,10 @@ impl NodeEngine {
         let states: Vec<&SignedState> = self.signed_states().skip(at).collect();
         let since = self.ahead.as_ref();
         let account_then = |account: &Address| {
-            let before = since.map(|ahead| self.ledger.before(ahead.start.mark)).unwrap_or_default();
-            before.get(account).cloned().unwrap_or_else(|| self.ledger.record(account))
+            let kept: Vec<_> = states.iter().map(|state| &state.accounts).collect();
+            self.ledger.record_then(account, &kept, since.map(|ahead| ahead.start.mark))
         };
-        let was = |state: &&SignedState| match item {
-            StateItem::Account(account) => state.accounts.get(account).map(account_state),
-            _ => state.replaced.get(item).cloned(),
-        };
+        let was = |state: &&SignedState| state.replaced.get(item).cloned();
         let value = match (states.iter().find_map(was), item) {
             (Some(replaced), _) => replaced,
             (None, StateItem::Object(id)) if since.is_some_and(|ahead| ahead.replaced.contains_key(id)) => {

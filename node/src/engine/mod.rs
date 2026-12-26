@@ -1508,6 +1508,15 @@ fn moves_property_out(tx: &aevor_core::transaction::Transaction) -> bool {
     }
 }
 
+/// A balance after a lane has added to it or taken from it, never more than there is.
+fn changed_balance(account: &Address, now: Option<&Amount>, change: &i128) -> NodeResult<Amount> {
+    let after = now.map_or(0, |amount| amount.0).checked_add_signed(*change);
+    after.map(Amount::from_nano).ok_or_else(|| NodeError::SubsystemCrash {
+        subsystem: "macro_dag".to_string(),
+        reason: format!("a lane takes more from {account:?} than it has"),
+    })
+}
+
 /// What was added to or taken from each of these accounts, sorted. `before` is what they had.
 fn changes(
     before: std::collections::HashMap<Address, Option<Amount>>,
@@ -2232,18 +2241,28 @@ impl NodeEngine {
 
     /// Remember what became of these transactions, for anyone who asks.
     fn record_outcomes(&mut self, txs: Vec<(Hash256, Option<FailureReason>)>, notes: &Notes) {
-        use rayon::prelude::*;
+        let entries = Self::outcomes_of(self.chain.height, txs, notes);
+        self.keep_outcomes(entries);
+    }
+
+    /// Store what [`Self::outcomes_of`] made.
+    fn keep_outcomes(&mut self, entries: Result<Vec<(Vec<u8>, Vec<u8>)>, String>) {
         let height = self.chain.height;
+        let stored = entries.and_then(|entries| self.executor.remember_many(entries).map_err(|e| e.to_string()));
+        if let Err(error) = stored {
+            tracing::error!(%error, height, "could not remember what became of transactions");
+        }
+    }
+
+    /// What is remembered of the transactions of `height`.
+    fn outcomes_of(height: u64, txs: Vec<(Hash256, Option<FailureReason>)>, notes: &Notes) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+        use rayon::prelude::*;
         let entry = |(hash, failure): (Hash256, Option<FailureReason>)| {
             let metadata = notes.get(&hash).cloned().unwrap_or_default();
             let outcome = aevor_core::transaction::TransactionOutcome { height, succeeded: failure.is_none(), failure, metadata };
             Ok((Self::outcome_purpose(hash), bincode::serialize(&outcome).map_err(|e| e.to_string())?))
         };
-        let entries = txs.into_par_iter().with_min_len(64).map(entry).collect::<Result<Vec<_>, String>>();
-        let stored = entries.and_then(|entries| self.executor.remember_many(entries).map_err(|e| e.to_string()));
-        if let Err(error) = stored {
-            tracing::error!(%error, height, "could not remember what became of transactions");
-        }
+        txs.into_par_iter().with_min_len(64).map(entry).collect()
     }
 
     /// The notes their senders put on `txs`.
@@ -2930,6 +2949,12 @@ impl NodeEngine {
     /// within one delta (a malicious producer's own internal conflict),
     /// which honest code cannot produce but a hand-crafted delta could still claim.
     fn nonces_are_genuinely_valid(&self, nonces: &[(Address, u64)]) -> bool {
+        // As the accepted code lists them, every account is there once.
+        if nonces.is_sorted_by(|(a, _), (b, _)| a.0 < b.0) {
+            use rayon::prelude::*;
+            let rises = |(account, nonce): &(Address, u64)| self.ledger.tx_nonces.get(account).is_none_or(|last| nonce > last);
+            return nonces.par_iter().with_min_len(512).all(rises);
+        }
         let mut seen: std::collections::HashMap<Address, u64> = std::collections::HashMap::new();
         for (addr, nonce) in nonces {
             let baseline = seen.get(addr).copied().or_else(|| self.ledger.tx_nonces.get(addr).copied());
@@ -2969,27 +2994,16 @@ impl NodeEngine {
             .map(|record| {
                 let state = record.to_state();
                 let hash = aevor_core::storage::state_value_hash(&state);
-                ((object_state_key(&record.metadata.id), Some(hash)), (record.metadata.id, state))
+                let key = aevor_storage::merkle::state_key(&object_state_key(&record.metadata.id))?;
+                Ok(((key, Some(hash)), (record.metadata.id, state)))
             })
-            .collect();
+            .collect::<Result<_, aevor_storage::StorageError>>()
+            .map_err(|e| failed(aevor_execution::ExecutionError::VmFailed(e.to_string())))?;
         let (hashes, stored): (Vec<_>, Vec<_>) = ready.into_iter().unzip();
-        let set = self.state.set_hashed(StateArea::Objects, &hashes);
-        debug_assert!(set.is_ok(), "every object has a proper key");
+        self.state.set_hashed(StateArea::Objects, hashes);
         for (id, state) in stored {
             self.executor.put_stored_object(&id, state).map_err(failed)?;
         }
-        Ok(())
-    }
-
-    /// Add to a balance or take from it, never more than there is.
-    fn change_balance(&mut self, account: &Address, change: i128) -> NodeResult<()> {
-        let Some(after) = self.balance_of(*account).0.checked_add_signed(change) else {
-            return Err(NodeError::SubsystemCrash {
-                subsystem: "macro_dag".to_string(),
-                reason: format!("a lane takes more from {account:?} than it has"),
-            });
-        };
-        self.ledger.balances.insert(*account, Amount::from_nano(after));
         Ok(())
     }
 
@@ -3027,11 +3041,15 @@ impl NodeEngine {
         let kept: Vec<&ObjectRecord> = owned.chain(contract_code).collect();
         self.apply_objects(&kept)?;
         let stored = kept.len();
-        for (account, change) in balances {
-            if self.sharding.owns_account(account) {
-                self.change_balance(account, *change)?;
-            }
-        }
+        let mine = |account: &Address| self.sharding.owns_account(account);
+        let own_balances: Vec<(Address, i128)>;
+        let balances = if balances.iter().all(|(account, _)| mine(account)) {
+            balances
+        } else {
+            own_balances = balances.iter().filter(|(account, _)| mine(account)).copied().collect();
+            &own_balances
+        };
+        self.ledger.balances.change_many(balances, changed_balance)?;
         // Same ownership gating as balances (§17.159) — a sharded validator
         // owning an address's balance is assumed to own its stake too.
         for (account, change) in stakes {
@@ -3050,11 +3068,9 @@ impl NodeEngine {
         // against this validator's own prior state before reaching here —
         // this step only records the result, exactly as stakes/delegations
         // trust their own callers' prior commitment checks.
-        for (account, new_nonce) in nonces {
-            if self.sharding.owns_account(account) {
-                self.ledger.tx_nonces.insert(*account, *new_nonce);
-            }
-        }
+        let mine = |(account, _): &&(Address, u64)| self.sharding.owns_account(account);
+        let own: Vec<(Address, u64)> = nonces.iter().filter(mine).copied().collect();
+        self.ledger.tx_nonces.change_many(&own, |_, _, nonce| Ok::<_, NodeError>(*nonce))?;
         Ok(stored)
     }
 

@@ -15,57 +15,204 @@ use aevor_core::storage::{account_state_key, setting_state_key, AccountRecord, S
 use super::NodeEngine;
 use crate::{NodeError, NodeResult};
 
+/// Parts of a table. Accounts of different parts can be changed at the same time.
+const PARTS: usize = 16;
+
+fn part_of(account: &Address) -> usize {
+    usize::from(account.0[0]) * PARTS / 256
+}
+
+/// How many notes each part of a table had at some moment.
+pub(crate) type Notes = [usize; PARTS];
+
 /// One property of every account that has it.
 #[derive(Clone, Debug)]
 pub(crate) struct Table<V> {
+    parts: [Part<V>; PARTS],
+}
+
+#[derive(Clone, Debug)]
+struct Part<V> {
     rows: HashMap<Address, V>,
     /// What each change replaced, oldest first.
     undo: Vec<(Address, Option<V>)>,
 }
 
-impl<V> Default for Table<V> {
-    fn default() -> Self {
-        Self { rows: HashMap::new(), undo: Vec::new() }
-    }
-}
-
-impl<V: Clone> Table<V> {
-    pub fn insert(&mut self, account: Address, value: V) {
+impl<V> Part<V> {
+    fn insert(&mut self, account: Address, value: V) {
         let before = self.rows.insert(account, value);
         self.undo.push((account, before));
     }
 
+    fn since(&self, mark: usize) -> &[(Address, Option<V>)] {
+        self.undo.get(mark..).unwrap_or_default()
+    }
+}
+
+impl<V> Default for Table<V> {
+    fn default() -> Self {
+        Self { parts: std::array::from_fn(|_| Part { rows: HashMap::new(), undo: Vec::new() }) }
+    }
+}
+
+impl<V> std::ops::Index<&Address> for Table<V> {
+    type Output = V;
+
+    fn index(&self, account: &Address) -> &V {
+        &self.parts[part_of(account)].rows[account]
+    }
+}
+
+impl<V> Table<V> {
+    pub fn get(&self, account: &Address) -> Option<&V> {
+        self.parts[part_of(account)].rows.get(account)
+    }
+
+    pub fn contains_key(&self, account: &Address) -> bool {
+        self.get(account).is_some()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Address, &V)> {
+        self.parts.iter().flat_map(|part| &part.rows)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &Address> {
+        self.iter().map(|(account, _)| account)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.iter().map(|(_, value)| value)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.parts.iter().map(|part| part.rows.len()).sum()
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn insert(&mut self, account: Address, value: V) {
+        self.parts[part_of(&account)].insert(account, value);
+    }
+
     pub fn remove(&mut self, account: &Address) {
-        if let Some(before) = self.rows.remove(account) {
-            self.undo.push((*account, Some(before)));
+        let part = &mut self.parts[part_of(account)];
+        if let Some(before) = part.rows.remove(account) {
+            part.undo.push((*account, Some(before)));
         }
     }
 
-    /// The accounts changed since `mark`, with what they had then.
-    pub fn before(&self, mark: usize) -> HashMap<Address, Option<V>> {
-        let mut found = HashMap::new();
-        for (account, value) in self.undo.get(mark..).unwrap_or_default() {
-            found.entry(*account).or_insert_with(|| value.clone());
-        }
-        found
+    /// As read from disk: nothing to take back.
+    fn load(&mut self, account: Address, value: V) {
+        self.parts[part_of(&account)].rows.insert(account, value);
     }
 
-    fn take_back(&mut self, mark: usize) {
-        for (account, value) in self.undo.drain(mark.min(self.undo.len())..).rev() {
-            match value {
-                Some(value) => drop(self.rows.insert(account, value)),
-                None => drop(self.rows.remove(&account)),
+    fn mark(&self) -> Notes {
+        std::array::from_fn(|n| self.parts[n].undo.len())
+    }
+
+    /// The accounts changed since `mark`, once for each change.
+    fn changed_since(&self, mark: &Notes) -> impl Iterator<Item = Address> + '_ {
+        let mark = *mark;
+        self.parts.iter().zip(mark).flat_map(|(part, mark)| part.since(mark).iter().map(|(account, _)| *account))
+    }
+
+    fn forget_until(&mut self, mark: &Notes) {
+        for (part, mark) in self.parts.iter_mut().zip(mark) {
+            part.undo.drain(..*mark);
+        }
+    }
+
+    fn take_back(&mut self, mark: &Notes) {
+        for (part, mark) in self.parts.iter_mut().zip(mark) {
+            for (account, value) in part.undo.drain((*mark).min(part.undo.len())..).rev() {
+                match value {
+                    Some(value) => drop(part.rows.insert(account, value)),
+                    None => drop(part.rows.remove(&account)),
+                }
             }
         }
     }
 }
 
-impl<V> std::ops::Deref for Table<V> {
-    type Target = HashMap<Address, V>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.rows
+impl<V: Clone> Table<V> {
+    /// The accounts changed since `mark`, with what they had then.
+    pub fn before(&self, mark: &Notes) -> HashMap<Address, Option<V>> {
+        let mut found = HashMap::new();
+        for (account, value) in self.parts.iter().zip(mark).flat_map(|(part, mark)| part.since(*mark)) {
+            found.entry(*account).or_insert_with(|| value.clone());
+        }
+        found
     }
+}
+
+impl<V: Send + Sync> Table<V> {
+    /// Change many accounts, in the order given, but those of different parts side by side:
+    /// `change` makes the new value from the one before. The result does not depend on how many
+    /// cores there are.
+    ///
+    /// # Errors
+    /// The first of `change`. Some others may have been made then; the unit of work takes them
+    /// back.
+    pub fn change_many<C: Sync, E: Send>(
+        &mut self,
+        changes: &[(Address, C)],
+        change: impl Fn(&Address, Option<&V>, &C) -> Result<V, E> + Sync,
+    ) -> Result<(), E> {
+        let one = |part: &mut Part<V>, (account, by): &(Address, C)| {
+            let value = change(account, part.rows.get(account), by)?;
+            part.insert(*account, value);
+            Ok(())
+        };
+        if changes.len() < 512 {
+            return changes.iter().try_for_each(|by| one(&mut self.parts[part_of(&by.0)], by));
+        }
+        self.parts.par_iter_mut().enumerate().try_for_each(|(n, part)| {
+            changes.iter().filter(|(account, _)| part_of(account) == n).try_for_each(|by| one(part, by))
+        })
+    }
+}
+
+/// The notes of one table since some moment: what each change replaced, oldest first.
+#[derive(Debug)]
+struct Was<V> {
+    notes: Vec<(Address, Option<V>)>,
+    /// The first note of every account, by account; made when first asked for.
+    first: std::sync::OnceLock<Vec<usize>>,
+}
+
+impl<V: Clone> Was<V> {
+    fn since(table: &Table<V>, mark: &Notes) -> Self {
+        // All of one account are in one part, so they stay in order.
+        Self { notes: table.parts.iter().zip(mark).flat_map(|(part, mark)| part.since(*mark)).cloned().collect(), first: std::sync::OnceLock::new() }
+    }
+
+    fn get(&self, account: &Address) -> Option<Option<V>> {
+        let first = self.first.get_or_init(|| {
+            let mut places: Vec<usize> = (0..self.notes.len()).collect();
+            places.sort_unstable_by_key(|at| (self.notes[*at].0 .0, *at));
+            places.dedup_by_key(|at| self.notes[*at].0);
+            places
+        });
+        first.binary_search_by_key(&account.0, |at| self.notes[*at].0 .0).ok().map(|at| self.notes[first[at]].1.clone())
+    }
+}
+
+/// What accounts had at some moment, where it has changed since. Kept as the notes were made,
+/// because hardly any is ever asked for. See [`Ledger::record_then`].
+#[derive(Debug)]
+pub(crate) struct Then {
+    balances: Was<Amount>,
+    stakes: Was<Amount>,
+    delegations: Was<Vec<(Address, Amount)>>,
+    tx_nonces: Was<u64>,
+    unbonding: Was<Vec<Withdrawal>>,
+    commitments: Was<(u64, u64)>,
+    waiting: Was<Vec<aevor_core::storage::WaitingCall>>,
+    lent: Was<Vec<aevor_core::storage::Loan>>,
 }
 
 /// Stake on its way back: the amount, and the height at which it is free.
@@ -99,70 +246,70 @@ pub(crate) struct Ledger {
 
 /// How far each table's notes went at some moment.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Mark([usize; 8]);
+pub(crate) struct Mark([Notes; 8]);
 
 impl Mark {
-    pub fn balances(self) -> usize {
-        self.0[0]
+    pub fn balances(&self) -> &Notes {
+        &self.0[0]
     }
-    pub fn stakes(self) -> usize {
-        self.0[1]
+    pub fn stakes(&self) -> &Notes {
+        &self.0[1]
     }
-    pub fn delegations(self) -> usize {
-        self.0[2]
+    pub fn delegations(&self) -> &Notes {
+        &self.0[2]
     }
-    pub fn unbonding(self) -> usize {
-        self.0[4]
+    pub fn unbonding(&self) -> &Notes {
+        &self.0[4]
     }
 }
 
 impl Mark {
     fn less(self, by: Self) -> Self {
-        Self(std::array::from_fn(|i| self.0[i] - by.0[i]))
+        Self(std::array::from_fn(|table| std::array::from_fn(|part| self.0[table][part] - by.0[table][part])))
     }
 }
 
 impl Ledger {
     /// Forget how to take back what was done before `mark`.
     fn forget_until(&mut self, mark: Mark) {
-        self.balances.undo.drain(..mark.0[0]);
-        self.stakes.undo.drain(..mark.0[1]);
-        self.delegations.undo.drain(..mark.0[2]);
-        self.tx_nonces.undo.drain(..mark.0[3]);
-        self.unbonding.undo.drain(..mark.0[4]);
-        self.commitments.undo.drain(..mark.0[5]);
-        self.waiting.undo.drain(..mark.0[6]);
-        self.lent.undo.drain(..mark.0[7]);
+        self.balances.forget_until(&mark.0[0]);
+        self.stakes.forget_until(&mark.0[1]);
+        self.delegations.forget_until(&mark.0[2]);
+        self.tx_nonces.forget_until(&mark.0[3]);
+        self.unbonding.forget_until(&mark.0[4]);
+        self.commitments.forget_until(&mark.0[5]);
+        self.waiting.forget_until(&mark.0[6]);
+        self.lent.forget_until(&mark.0[7]);
     }
 
     pub fn mark(&self) -> Mark {
         Mark([
-            self.balances.undo.len(),
-            self.stakes.undo.len(),
-            self.delegations.undo.len(),
-            self.tx_nonces.undo.len(),
-            self.unbonding.undo.len(),
-            self.commitments.undo.len(),
-            self.waiting.undo.len(),
-            self.lent.undo.len(),
+            self.balances.mark(),
+            self.stakes.mark(),
+            self.delegations.mark(),
+            self.tx_nonces.mark(),
+            self.unbonding.mark(),
+            self.commitments.mark(),
+            self.waiting.mark(),
+            self.lent.mark(),
         ])
     }
 
     fn take_back(&mut self, mark: Mark) {
         let withdrawals = self.unbonding.before(mark.unbonding());
         let mut backers: HashSet<Address> = self.stakes.before(mark.stakes()).into_keys().collect();
-        backers.extend(self.delegations.before(mark.0[2]).into_keys());
+        backers.extend(self.delegations.before(&mark.0[2]).into_keys());
         for account in &backers {
             self.count_backing(account, false);
         }
-        self.balances.take_back(mark.0[0]);
-        self.stakes.take_back(mark.0[1]);
-        self.delegations.take_back(mark.0[2]);
-        self.tx_nonces.take_back(mark.0[3]);
-        self.unbonding.take_back(mark.0[4]);
-        self.commitments.take_back(mark.0[5]);
-        self.waiting.take_back(mark.0[6]);
-        self.lent.take_back(mark.0[7]);
+        self.balances.take_back(&mark.0[0]);
+        self.stakes.take_back(&mark.0[1]);
+        self.delegations.take_back(&mark.0[2]);
+        self.tx_nonces.take_back(&mark.0[3]);
+        self.unbonding.take_back(&mark.0[4]);
+        self.commitments.take_back(&mark.0[5]);
+        self.waiting.take_back(&mark.0[6]);
+        self.lent.take_back(&mark.0[7]);
         for account in &backers {
             self.count_backing(account, true);
         }
@@ -173,80 +320,63 @@ impl Ledger {
         }
     }
 
-    /// Accounts changed and not yet stored.
-    fn changed_since(&self, mark: Mark) -> HashSet<Address> {
-        fn of<V>(table: &Table<V>, from: usize) -> impl Iterator<Item = Address> + '_ {
-            table.undo.get(from..).unwrap_or_default().iter().map(|(account, _)| *account)
-        }
-        of(&self.balances, mark.0[0])
-            .chain(of(&self.stakes, mark.0[1]))
-            .chain(of(&self.delegations, mark.0[2]))
-            .chain(of(&self.tx_nonces, mark.0[3]))
-            .chain(of(&self.unbonding, mark.0[4]))
-            .chain(of(&self.commitments, mark.0[5]))
-            .chain(of(&self.waiting, mark.0[6]))
-            .chain(of(&self.lent, mark.0[7]))
-            .collect()
+    /// Accounts changed and not yet stored, each once, in order.
+    fn changed_since(&self, mark: Mark) -> Vec<Address> {
+        let mut changed: Vec<Address> = self.balances.changed_since(&mark.0[0])
+            .chain(self.stakes.changed_since(&mark.0[1]))
+            .chain(self.delegations.changed_since(&mark.0[2]))
+            .chain(self.tx_nonces.changed_since(&mark.0[3]))
+            .chain(self.unbonding.changed_since(&mark.0[4]))
+            .chain(self.commitments.changed_since(&mark.0[5]))
+            .chain(self.waiting.changed_since(&mark.0[6]))
+            .chain(self.lent.changed_since(&mark.0[7]))
+            .collect();
+        changed.par_sort_unstable_by_key(|account| account.0);
+        changed.dedup();
+        changed
     }
 
-    /// The accounts changed since `mark`, as they were then.
-    pub fn before(&self, mark: Mark) -> HashMap<Address, AccountRecord> {
-        // Mostly balances and nonces change.
-        let (balances, nonces) = rayon::join(|| self.balances.before(mark.0[0]), || self.tx_nonces.before(mark.0[3]));
-        let (stakes, delegations) = (self.stakes.before(mark.0[1]), self.delegations.before(mark.0[2]));
-        let (unbonding, commitments) = (self.unbonding.before(mark.0[4]), self.commitments.before(mark.0[5]));
-        let (waiting, lent) = (self.waiting.before(mark.0[6]), self.lent.before(mark.0[7]));
-        let changed: HashSet<Address> = balances
-            .keys()
-            .chain(stakes.keys())
-            .chain(delegations.keys())
-            .chain(nonces.keys())
-            .chain(unbonding.keys())
-            .chain(commitments.keys())
-            .chain(waiting.keys())
-            .chain(lent.keys())
-            .copied()
-            .collect();
-        let of = |account: Address| {
-            let mut record = self.record(&account);
-            if let Some(before) = balances.get(&account) {
-                record.balance = before.unwrap_or(Amount::ZERO);
-            }
-            if let Some(before) = stakes.get(&account) {
-                record.stake = before.unwrap_or(Amount::ZERO);
-            }
-            if let Some(before) = delegations.get(&account) {
-                record.delegated = before.clone().unwrap_or_default();
-            }
-            if let Some(before) = nonces.get(&account) {
-                record.nonce = *before;
-            }
-            if let Some(before) = unbonding.get(&account) {
-                record.unbonding = before.clone().unwrap_or_default();
-            }
-            if let Some(before) = commitments.get(&account) {
-                record.commitment = *before;
-            }
-            if let Some(before) = waiting.get(&account) {
-                record.waiting = before.clone().unwrap_or_default();
-            }
-            if let Some(before) = lent.get(&account) {
-                record.lent = before.clone().unwrap_or_default();
-            }
-            (account, record)
-        };
-        changed.into_par_iter().map(of).collect()
+    /// What accounts had at `mark`, to be kept.
+    pub fn then(&self, mark: Mark) -> Then {
+        Then {
+            balances: Was::since(&self.balances, &mark.0[0]),
+            stakes: Was::since(&self.stakes, &mark.0[1]),
+            delegations: Was::since(&self.delegations, &mark.0[2]),
+            tx_nonces: Was::since(&self.tx_nonces, &mark.0[3]),
+            unbonding: Was::since(&self.unbonding, &mark.0[4]),
+            commitments: Was::since(&self.commitments, &mark.0[5]),
+            waiting: Was::since(&self.waiting, &mark.0[6]),
+            lent: Was::since(&self.lent, &mark.0[7]),
+        }
+    }
+
+    /// An account at the moment of the first of `kept`, which follow each other without a gap up
+    /// to `mark`, if there is one, or else up to now.
+    pub fn record_then(&self, account: &Address, kept: &[&Then], mark: Option<Mark>) -> AccountRecord {
+        fn of<V: Clone>(account: &Address, table: &Table<V>, kept: &[&Then], which: impl Fn(&Then) -> &Was<V>, mark: Option<&Notes>) -> Option<V> {
+            let noted = || {
+                let part = part_of(account);
+                let notes = table.parts[part].since(mark?[part]);
+                notes.iter().find(|(changed, _)| changed == account).map(|(_, before)| before.clone())
+            };
+            let changed = kept.iter().find_map(|then| which(then).get(account)).or_else(noted);
+            changed.unwrap_or_else(|| table.get(account).cloned())
+        }
+        let at = |table: usize| mark.as_ref().map(|mark| &mark.0[table]);
+        AccountRecord {
+            balance: of(account, &self.balances, kept, |then| &then.balances, at(0)).unwrap_or(Amount::ZERO),
+            stake: of(account, &self.stakes, kept, |then| &then.stakes, at(1)).unwrap_or(Amount::ZERO),
+            delegated: of(account, &self.delegations, kept, |then| &then.delegations, at(2)).unwrap_or_default(),
+            nonce: of(account, &self.tx_nonces, kept, |then| &then.tx_nonces, at(3)),
+            unbonding: of(account, &self.unbonding, kept, |then| &then.unbonding, at(4)).unwrap_or_default(),
+            commitment: of(account, &self.commitments, kept, |then| &then.commitments, at(5)),
+            waiting: of(account, &self.waiting, kept, |then| &then.waiting, at(6)).unwrap_or_default(),
+            lent: of(account, &self.lent, kept, |then| &then.lent, at(7)).unwrap_or_default(),
+        }
     }
 
     fn forget_changes(&mut self) {
-        self.balances.undo.clear();
-        self.stakes.undo.clear();
-        self.delegations.undo.clear();
-        self.tx_nonces.undo.clear();
-        self.unbonding.undo.clear();
-        self.commitments.undo.clear();
-        self.waiting.undo.clear();
-        self.lent.undo.clear();
+        self.forget_until(self.mark());
     }
 
     /// Everything about one account.
@@ -265,28 +395,32 @@ impl Ledger {
 
     fn load(&mut self, account: Address, record: AccountRecord) {
         if record.balance > Amount::ZERO {
-            self.balances.rows.insert(account, record.balance);
+            self.balances.load(account, record.balance);
         }
         if record.stake > Amount::ZERO {
-            self.stakes.rows.insert(account, record.stake);
+            self.stakes.load(account, record.stake);
         }
         if !record.delegated.is_empty() {
-            self.delegations.rows.insert(account, record.delegated);
+            self.delegations.load(account, record.delegated);
         }
-        self.tx_nonces.rows.extend(record.nonce.map(|nonce| (account, nonce)));
-        self.commitments.rows.extend(record.commitment.map(|commitment| (account, commitment)));
+        if let Some(nonce) = record.nonce {
+            self.tx_nonces.load(account, nonce);
+        }
+        if let Some(commitment) = record.commitment {
+            self.commitments.load(account, commitment);
+        }
         if !record.waiting.is_empty() {
-            self.waiting.rows.insert(account, record.waiting);
+            self.waiting.load(account, record.waiting);
         }
         if !record.lent.is_empty() {
-            self.lent.rows.insert(account, record.lent);
+            self.lent.load(account, record.lent);
         }
         self.count_backing(&account, true);
         for (_, height) in &record.unbonding {
             self.due.entry(*height).or_default().insert(account);
         }
         if !record.unbonding.is_empty() {
-            self.unbonding.rows.insert(account, record.unbonding);
+            self.unbonding.load(account, record.unbonding);
         }
     }
 
@@ -314,6 +448,14 @@ impl Ledger {
         } else {
             self.lent.insert(*at, loans);
         }
+    }
+
+    /// Add to many balances.
+    pub fn credit_many(&mut self, credits: &[(Address, u128)]) {
+        let add = |_: &Address, now: Option<&Amount>, by: &u128| {
+            Ok::<_, std::convert::Infallible>(now.copied().unwrap_or(Amount::ZERO).saturating_add(Amount::from_nano(*by)))
+        };
+        let Ok(()) = self.balances.change_many(credits, add);
     }
 
     /// Add to a balance.
@@ -658,24 +800,32 @@ impl NodeEngine {
     /// Bring the state tree and the unit under way in the store up to date with the accounts,
     /// and the tree with the settings. Only accounts that changed since the last time.
     fn update_tree(&mut self) -> NodeResult<()> {
+        self.tell_tree()?;
+        self.state.settle();
+        Ok(())
+    }
+
+    /// As [`Self::update_tree`], but the tree has yet to work it in: what is left is
+    /// [`aevor_storage::merkle::StateTree::settle`].
+    pub(super) fn tell_tree(&mut self) -> NodeResult<()> {
         let ledger = &self.ledger;
-        let changed: Vec<Address> = ledger.changed_since(self.tree_at).into_iter().collect();
+        let changed = ledger.changed_since(self.tree_at);
         let work = |account: &Address| {
             let record = ledger.record(account);
             let bytes = (record != AccountRecord::default()).then(|| bincode::serialize(&record).unwrap_or_default());
             let hash = bytes.as_deref().map(aevor_core::storage::state_value_hash);
-            ((account_state_key(account), hash), (*account, bytes))
+            Ok(((aevor_storage::merkle::state_key(&account_state_key(account))?, hash), (*account, bytes)))
         };
-        let (hashes, records): (Vec<_>, Vec<_>) = changed.par_iter().with_min_len(64).map(work).unzip();
-        let set = self.state.set_hashed(StateArea::Accounts, &hashes);
-        debug_assert!(set.is_ok(), "every account has a proper key");
+        let ready = changed.par_iter().with_min_len(64).map(work).collect::<Result<Vec<_>, aevor_storage::StorageError>>();
+        let ready = ready.map_err(|e| NodeError::SubsystemCrash { subsystem: "storage".to_string(), reason: e.to_string() })?;
+        let (hashes, records): (Vec<_>, Vec<_>) = ready.into_iter().unzip();
+        self.state.set_hashed(StateArea::Accounts, hashes);
         // Outside a unit nothing may reach the disk by halves. The next unit takes it along.
         if self.units > 0 {
             self.executor.put_accounts(records).map_err(storage_failed)?;
             self.tree_at = self.ledger.mark();
         }
         Self::settings_into(&self.chain, &mut self.state);
-        self.state.settle();
         Ok(())
     }
 
@@ -911,6 +1061,86 @@ mod tests {
         // Everything still held back is found when its time comes.
         ledger.release_until(u64::MAX);
         assert!(ledger.unbonding.is_empty());
+    }
+
+    /// Many changes at once do what they do one after the other, are taken back like them, and
+    /// one that cannot be makes all of them fail.
+    #[test]
+    fn many_changes_at_once_are_the_same_as_one_by_one() {
+        let accounts: Vec<Address> = (0..900u32).map(|n| {
+            let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
+            hasher.update(&(n % 700).to_le_bytes());
+            Address(hasher.finalize().0 .0)
+        }).collect();
+        let changes: Vec<(Address, i128)> = accounts.iter().zip(0i128..).map(|(a, n)| (*a, if n % 3 == 0 { -n / 4 } else { n })).collect();
+        let (mut many, mut one) = (Ledger::default(), Ledger::default());
+        let start = accounts.iter().map(|a| (*a, 1_000)).collect::<Vec<(Address, u128)>>();
+        many.credit_many(&start);
+        start.iter().for_each(|(account, amount)| one.credit(*account, nano(*amount)));
+        let all = |ledger: &Ledger| accounts.iter().map(|a| ledger.record(a)).collect::<Vec<_>>();
+        assert_eq!(all(&many), all(&one));
+        let (mark, before) = (many.mark(), all(&many));
+        let change = |_: &Address, now: Option<&Amount>, by: &i128| now.and_then(|now| now.0.checked_add_signed(*by)).map(nano).ok_or(());
+        many.balances.change_many(&changes, change).unwrap();
+        for (account, by) in &changes {
+            one.balances.insert(*account, nano(one.balance(account).0.checked_add_signed(*by).unwrap()));
+        }
+        assert_eq!(all(&many), all(&one));
+        many.take_back(mark);
+        assert_eq!(all(&many), before);
+        let too_much: Vec<_> = changes.iter().copied().chain([(accounts[5], -1_000_000)]).collect();
+        assert!(many.balances.change_many(&too_much, change).is_err());
+        many.take_back(mark);
+        assert_eq!(all(&many), before);
+    }
+
+    /// What is kept of earlier moments gives every account as it was at each of them, also when
+    /// changes came since that belong to none, and when the oldest notes are gone.
+    #[test]
+    fn every_account_is_found_as_it_was_at_every_moment() {
+        let mut seed = 3u64;
+        let mut roll = move |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        for _ in 0..60 {
+            let mut ledger = Ledger::default();
+            let mut change = |ledger: &mut Ledger| {
+                for step in 0..roll(40) {
+                    let who = account(u8::try_from(roll(12)).unwrap());
+                    let amount = nano(u128::from(roll(50)));
+                    match roll(8) {
+                        0 | 1 => ledger.credit(who, amount),
+                        2 => ledger.set_stake(who, amount),
+                        3 => ledger.withdraw_at(who, amount, step),
+                        4 => ledger.commitments.insert(who, (roll(5), step)),
+                        5 => ledger.balances.remove(&who),
+                        6 => ledger.change_withdrawals(&who, |(held, _)| held.0 /= 2),
+                        _ => ledger.tx_nonces.insert(who, step),
+                    }
+                }
+            };
+            let all = |ledger: &Ledger| (0..12).map(|n| ledger.record(&account(n))).collect::<Vec<_>>();
+            change(&mut ledger);
+            let (mut were, mut kept) = (Vec::new(), Vec::new());
+            for _ in 0..4 {
+                let mark = ledger.mark();
+                were.push(all(&ledger));
+                change(&mut ledger);
+                kept.push(ledger.then(mark));
+            }
+            // As when the oldest is on disk: its notes are forgotten, and marks move.
+            ledger.forget_until(ledger.mark());
+            let ahead = ledger.mark();
+            were.push(all(&ledger));
+            change(&mut ledger);
+            for (at, was) in were.iter().enumerate() {
+                let since: Vec<&Then> = kept[at..].iter().collect();
+                let found: Vec<_> = (0..12).map(|n| ledger.record_then(&account(n), &since, Some(ahead))).collect();
+                assert_eq!(found, *was, "moment {at}");
+            }
+            assert_eq!((0..12).map(|n| ledger.record_then(&account(n), &[], None)).collect::<Vec<_>>(), all(&ledger));
+        }
     }
 
     /// The tree and the store follow the accounts step by step, through units within units that

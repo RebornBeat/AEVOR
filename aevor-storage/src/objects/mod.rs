@@ -205,7 +205,108 @@ pub struct ObjectUpdateResult {
     pub new_hash: Hash256,
 }
 
-type Changes = std::collections::HashMap<Vec<u8>, Option<aevor_core::storage::StorageValue>>;
+/// What is written under a key, or that it is deleted.
+type Written = Option<aevor_core::storage::StorageValue>;
+
+/// What a unit of work has written, in parts one after the other: where two have the same key,
+/// the later one counts.
+#[derive(Default)]
+struct Changes {
+    parts: Vec<Part>,
+}
+
+enum Part {
+    Single(std::collections::HashMap<Vec<u8>, Written>),
+    /// Many at once, sorted by key, none twice. Sorting uses all cores, and nothing has to be
+    /// put into a table one by one.
+    Many(Vec<(Vec<u8>, Written)>),
+    /// Accounts. Nobody reads them back before the next start, so whoever writes them to disk
+    /// works out their keys.
+    Accounts(Vec<(Address, Option<Vec<u8>>)>),
+}
+
+impl Part {
+    fn get(&self, key: &[u8]) -> Option<&Written> {
+        match self {
+            Self::Single(written) => written.get(key),
+            Self::Accounts(_) => None,
+            Self::Many(written) => written.binary_search_by(|(k, _)| k.as_slice().cmp(key)).ok().map(|at| &written[at].1),
+        }
+    }
+
+    fn iter(&self) -> Box<dyn Iterator<Item = (&Vec<u8>, &Written)> + '_> {
+        match self {
+            Self::Single(written) => Box::new(written.iter()),
+            Self::Many(written) => Box::new(written.iter().map(|(key, value)| (key, value))),
+            Self::Accounts(_) => Box::new(std::iter::empty()),
+        }
+    }
+}
+
+impl Changes {
+    fn get(&self, key: &[u8]) -> Option<&Written> {
+        self.parts.iter().rev().find_map(|part| part.get(key))
+    }
+
+    fn insert(&mut self, key: Vec<u8>, value: Written) {
+        if let Some(Part::Single(written)) = self.parts.last_mut() {
+            written.insert(key, value);
+        } else {
+            self.parts.push(Part::Single([(key, value)].into()));
+        }
+    }
+
+    fn insert_many(&mut self, mut entries: Vec<(Vec<u8>, Written)>) {
+        if entries.len() < 256 {
+            entries.into_iter().for_each(|(key, value)| self.insert(key, value));
+            return;
+        }
+        // Backwards, so that of several for one key the last comes first and stays.
+        entries.reverse();
+        entries.par_sort_by(|(a, _), (b, _)| a.cmp(b));
+        entries.dedup_by(|(a, _), (b, _)| a == b);
+        self.parts.push(Part::Many(entries));
+    }
+
+    /// Put what was written later behind this.
+    fn add(&mut self, later: Self) {
+        for part in later.parts {
+            match (self.parts.last_mut(), part) {
+                (Some(Part::Single(here)), Part::Single(mut later)) => {
+                    // The smaller one moves.
+                    if later.len() > here.len() {
+                        for (key, value) in here.drain() {
+                            later.entry(key).or_insert(value);
+                        }
+                        *here = later;
+                    } else {
+                        here.extend(later);
+                    }
+                }
+                (Some(Part::Accounts(here)), Part::Accounts(later)) => here.extend(later),
+                (_, part) => self.parts.push(part),
+            }
+        }
+    }
+
+    /// The accounts, later changes of one behind earlier ones.
+    fn accounts(&self) -> Vec<(StorageKey, Written)> {
+        let place = |(address, record): &(Address, Option<Vec<u8>>)| {
+            let value = record.as_ref().map(|record| aevor_core::storage::StorageValue([&address.0[..], record].concat()));
+            (StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
+        };
+        let parts = self.parts.iter().filter_map(|part| if let Part::Accounts(records) = part { Some(records) } else { None });
+        parts.flat_map(|records| records.par_iter().with_min_len(64).map(place).collect::<Vec<_>>()).collect()
+    }
+
+    /// Every key once, with what counts for it. Without [`Self::accounts`].
+    fn iter(&self) -> impl Iterator<Item = (&Vec<u8>, &Written)> {
+        self.parts.iter().enumerate().flat_map(|(at, part)| {
+            let later = &self.parts[at + 1..];
+            part.iter().filter(move |(key, _)| later.iter().all(|part| part.get(key).is_none()))
+        })
+    }
+}
 
 /// Objects with their owners before and after.
 type Moved = Vec<(ObjectId, Option<Address>, Option<Address>)>;
@@ -236,9 +337,10 @@ impl Disk {
     fn write_together(&mut self, changes: &Changes) -> StorageResult<()> {
         let domains = [HISTORY_DOMAIN, PERMANENT_DOMAIN].map(StorageKey::domain_tag);
         let is_history = |key: &[u8]| domains.iter().any(|tag| key.starts_with(tag));
-        let mut batch = Vec::with_capacity(changes.len());
+        // One written twice counts as it was written last.
+        let mut batch = changes.accounts();
         let mut history = Vec::new();
-        for (key, value) in changes {
+        for (key, value) in changes.iter() {
             match (is_history(key), value) {
                 (false, _) => batch.push((StorageKey(key.clone()), value.clone())),
                 (true, Some(value)) => {
@@ -266,7 +368,7 @@ impl Disk {
         };
         let backend = &self.backend;
         let changed: Vec<_> = changes.iter().filter(|(key, _)| key.starts_with(&tag)).collect();
-        let owners = |(key, value): &(&Vec<u8>, &Option<aevor_core::storage::StorageValue>)| {
+        let owners = |(key, value): &(&Vec<u8>, &Written)| {
             let before = backend.get(&StorageKey((*key).clone()))?.as_ref().map(read).transpose()?;
             let now = value.as_ref().map(read).transpose()?;
             let id = now.as_ref().or(before.as_ref()).map(|record| record.metadata.id);
@@ -354,7 +456,7 @@ impl ObjectStore {
 
     /// What was written last under `key`, in a unit or on its way to the disk. The outer `None`:
     /// nothing, the disk has it.
-    fn in_memory(&self, key: &[u8]) -> Option<&Option<aevor_core::storage::StorageValue>> {
+    fn in_memory(&self, key: &[u8]) -> Option<&Written> {
         self.units.iter().rev().chain(self.underway.as_deref()).find_map(|unit| unit.get(key))
     }
 
@@ -451,7 +553,7 @@ impl ObjectStore {
     /// the backend before [`Self::commit`]. Units may lie within each other.
     /// Scans show only what is stored.
     pub fn begin(&mut self) {
-        self.units.push(Changes::new());
+        self.units.push(Changes::default());
     }
 
     /// Forget everything written since the last [`Self::begin`].
@@ -467,7 +569,7 @@ impl ObjectStore {
     pub fn commit(&mut self) -> StorageResult<()> {
         let Some(changes) = self.units.pop() else { return Ok(()) };
         if let Some(outer) = self.units.last_mut() {
-            outer.extend(changes);
+            outer.add(changes);
             return Ok(());
         }
         let owners_too = self.owners.is_some();
@@ -498,9 +600,9 @@ impl ObjectStore {
             return Ok(());
         }
         self.finish_writing()?;
-        let mut changes = Changes::new();
+        let mut changes = Changes::default();
         for unit in self.units.drain(..n) {
-            changes.extend(unit);
+            changes.add(unit);
         }
         for (purpose, data, permanent) in more {
             let domain = if *permanent { PERMANENT_DOMAIN } else { HISTORY_DOMAIN };
@@ -541,20 +643,22 @@ impl ObjectStore {
     /// # Errors
     /// The backend refuses.
     pub fn put_account(&mut self, address: &Address, record: Option<&[u8]>) -> StorageResult<()> {
-        let value = record.map(|record| aevor_core::storage::StorageValue([&address.0, record].concat()));
-        self.write(StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
+        self.put_accounts(vec![(*address, record.map(<[u8]>::to_vec))])
     }
 
-    /// As [`Self::put_account`] for many. Their places are worked out on all cores.
+    /// As [`Self::put_account`] for many; one named twice is as it was named last. Their places
+    /// are worked out when they are written to disk, on all cores.
     ///
     /// # Errors
     /// The backend refuses.
     pub fn put_accounts(&mut self, records: Vec<(Address, Option<Vec<u8>>)>) -> StorageResult<()> {
-        let place = |(address, record): (Address, Option<Vec<u8>>)| {
-            let value = record.map(|record| aevor_core::storage::StorageValue([&address.0[..], &record].concat()));
-            (StorageKey::in_domain(ACCOUNT_DOMAIN, &address.0), value)
-        };
-        self.write_all(records.into_par_iter().with_min_len(64).map(place).collect())
+        if let Some(unit) = self.units.last_mut() {
+            unit.parts.push(Part::Accounts(records));
+            return Ok(());
+        }
+        self.begin();
+        self.put_accounts(records)?;
+        self.commit().inspect_err(|_| self.take_back())
     }
 
     /// As [`Self::put_history`] for many that are not permanent.
@@ -571,7 +675,7 @@ impl ObjectStore {
     /// Write in the unit under way, or else as one unit of their own.
     fn write_all(&mut self, entries: Vec<(StorageKey, Option<aevor_core::storage::StorageValue>)>) -> StorageResult<()> {
         if let Some(unit) = self.units.last_mut() {
-            unit.extend(entries.into_iter().map(|(key, value)| (key.0, value)));
+            unit.insert_many(entries.into_iter().map(|(key, value)| (key.0, value)).collect());
             return Ok(());
         }
         self.begin();
@@ -850,6 +954,56 @@ mod tests {
         // Something by itself comes after all that.
         store.put_meta(b"last", &[4]).unwrap();
         assert_eq!(store.disk().backend.get(&meta_key(b"last")).unwrap().unwrap().0, [4]);
+    }
+
+    /// Units of work with single and many writes, put together in any way, hold what a plain
+    /// table would.
+    #[test]
+    fn what_units_hold_is_what_was_written_last() {
+        type Table = std::collections::BTreeMap<Vec<u8>, Written>;
+        let mut seed = 5u64;
+        let mut roll = |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        for _ in 0..200 {
+            let mut units = vec![(Changes::default(), Table::new())];
+            for _ in 0..12 {
+                let mut entry = || {
+                    let value = (roll(5) > 0).then(|| aevor_core::storage::StorageValue(roll(1_000).to_le_bytes().to_vec()));
+                    (roll(700).to_le_bytes().to_vec(), value)
+                };
+                let some: Vec<_> = (0..300).map(|_| entry()).collect();
+                let what = roll(5);
+                let (unit, table) = units.last_mut().unwrap();
+                match what {
+                    0 => units.push((Changes::default(), Table::new())),
+                    1 | 2 => {
+                        table.extend(some.clone());
+                        unit.insert_many(some);
+                    }
+                    3 => {
+                        for (key, value) in some.into_iter().take(40) {
+                            table.insert(key.clone(), value.clone());
+                            unit.insert(key, value);
+                        }
+                    }
+                    _ if units.len() > 1 => {
+                        let (inner, theirs) = units.pop().unwrap();
+                        let (outer, table) = units.last_mut().unwrap();
+                        outer.add(inner);
+                        table.extend(theirs);
+                    }
+                    _ => {}
+                }
+            }
+            for (unit, table) in &units {
+                let held: Vec<_> = unit.iter().collect();
+                assert_eq!(held.len(), table.len(), "every key once");
+                assert_eq!(held.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Table>(), *table);
+                assert!((0..700u64).all(|key| unit.get(&key.to_le_bytes()) == table.get(&key.to_le_bytes().to_vec())));
+            }
+        }
     }
 
     #[test]

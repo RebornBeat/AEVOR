@@ -59,7 +59,11 @@ impl LaneHead {
 /// The hash of a lane's changes and its digest, once somebody asked. A copy works them out for
 /// itself, so one that is changed never has those of another.
 #[derive(Debug, Default)]
-struct Fingerprint(std::sync::OnceLock<(Hash, Hash)>);
+struct Fingerprint {
+    hashes: std::sync::OnceLock<(Hash, Hash)>,
+    /// See [`ChainLane::mentioned`].
+    mentioned: std::sync::OnceLock<Vec<(Hash256, Option<Address>)>>,
+}
 
 impl Clone for Fingerprint {
     fn clone(&self) -> Self {
@@ -97,9 +101,26 @@ impl ChainLane {
     }
 
     fn fingerprint(&self) -> &(Hash, Hash) {
-        self.known.0.get_or_init(|| {
+        self.known.hashes.get_or_init(|| {
             let changes = self.lane.delta_hash();
             (changes, aevor_client::lane::lane_digest(self.lane.lane_id, &self.lane.attestation, &changes))
+        })
+    }
+
+    /// The transactions it says it ran, first those that succeeded, and who sent them; `None`
+    /// for one it does not carry itself, as a call from elsewhere.
+    #[must_use]
+    pub fn mentioned(&self) -> &[(Hash256, Option<Address>)] {
+        self.known.mentioned.get_or_init(|| {
+            // Mostly they stand in the order in which it carries them.
+            let mut carried = self.txs.all.iter();
+            let told = || self.txs.included.iter().chain(self.txs.failed.iter().map(|(hash, _)| hash));
+            let in_order: Option<Vec<_>> =
+                told().map(|hash| carried.next().filter(|tx| tx.transaction.hash == *hash).map(|tx| (*hash, Some(tx.sender())))).collect();
+            in_order.unwrap_or_else(|| {
+                let senders: HashMap<Hash256, Address> = self.txs.all.iter().map(|tx| (tx.transaction.hash, tx.sender())).collect();
+                told().map(|hash| (*hash, senders.get(hash).copied())).collect()
+            })
         })
     }
 
@@ -328,12 +349,9 @@ impl NodeEngine {
     }
 
     /// Carry out what was sent to the accounts that `here` picks.
-    fn receive_for(&mut self, sent: &Sent, here: impl Fn(&Self, &Address) -> bool) {
-        for (account, amount) in &sent.credits {
-            if here(self, account) {
-                self.ledger.credit(*account, Amount::from_nano(*amount));
-            }
-        }
+    fn receive_for(&mut self, sent: &Sent, here: impl Fn(&Self, &Address) -> bool + Sync) {
+        let credits: Vec<(Address, u128)> = sent.credits.par_iter().with_min_len(512).filter(|(account, _)| here(self, account)).copied().collect();
+        self.ledger.credit_many(&credits);
         let changes = CallChanges {
             passed: sent.calls.passed.iter().filter(|(at, _)| here(self, at)).cloned().collect(),
             returned: sent.calls.returned.iter().filter(|(id, _)| here(self, &place(&id.0 .0))).copied().collect(),
@@ -457,6 +475,8 @@ impl NodeEngine {
         if lane.txs.all.iter().any(|tx| tx.transaction.chain_id != self.chain_id) {
             return Err(wrong(lane, "it carries another network's transaction"));
         }
+        // Worked out here, where lanes are checked side by side.
+        let _ = lane.mentioned();
         // Everybody shows its transactions as they are here, and a call runs as it is here.
         let passed = d.calls.passed.iter().map(|(_, call)| &call.tx);
         if !lane.txs.all.par_iter().with_min_len(64).chain(passed.par_bridge()).all(is_as_signed) {
@@ -585,9 +605,8 @@ impl NodeEngine {
             return Err(wrong(lane, &format!("does not add up: {money}")));
         }
         let called = self.calls_taken_by(block);
-        let known: std::collections::HashSet<Hash256> = lane.txs.all.iter().chain(&called).map(|tx| tx.transaction.hash).collect();
-        let mentioned = lane.txs.included.iter().chain(lane.txs.failed.iter().map(|(hash, _)| hash));
-        if !mentioned.into_iter().all(|hash| known.contains(hash)) {
+        let from_elsewhere: std::collections::HashSet<Hash256> = called.iter().map(|tx| tx.transaction.hash).collect();
+        if !lane.mentioned().iter().all(|(hash, sender)| sender.is_some() || from_elsewhere.contains(hash)) {
             return Err(wrong(lane, "mentions transactions it does not carry"));
         }
 

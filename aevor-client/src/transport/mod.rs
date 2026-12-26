@@ -185,11 +185,17 @@ impl BlockSummary {
         hasher.update(&self.previous.0);
         hasher.update(&self.state_root.0);
         hasher.update(&(self.transactions.len() as u64).to_le_bytes());
-        for tx in &self.transactions {
-            hasher.update(&tx.hash.0);
-            hasher.update(&tx.sender.0);
-            hasher.update(&[u8::from(tx.succeeded)]);
-            hasher.update(&tx.details.0);
+        // In large pieces: that is several times as fast as 97 bytes at a time.
+        let mut piece = Vec::with_capacity(97 * 1_024.min(self.transactions.len()));
+        for some in self.transactions.chunks(1_024) {
+            piece.clear();
+            for tx in some {
+                piece.extend_from_slice(&tx.hash.0);
+                piece.extend_from_slice(&tx.sender.0);
+                piece.push(u8::from(tx.succeeded));
+                piece.extend_from_slice(&tx.details.0);
+            }
+            hasher.update(&piece);
         }
         hasher.finalize().0
     }

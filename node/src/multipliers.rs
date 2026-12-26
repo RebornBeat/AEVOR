@@ -348,9 +348,9 @@ fn the_same_payments_in_more_lanes() {
     use rayon::prelude::*;
     machine();
     println!("Milliseconds, median of {REPEATS}.\n");
-    println!("| Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Taken a second | Power |");
-    println!("|---|---|---|---|---|---|---|---|");
-    for (total, lanes) in [(4_000usize, 1usize), (4_000, 4), (4_000, 16), (32_000, 1), (32_000, 4), (32_000, 16), (32_000, 32)] {
+    println!("| Payments in the checkpoint | Lanes | Check, one after the other | Check, side by side | Merge into the state | Checkpoint | Hand it to the disk, wait for the one before | Taken a second | Power |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for (total, lanes) in [(4_000usize, 1usize), (4_000, 16), (32_000, 1), (32_000, 32)] {
         // The same accounts in the state every time.
         let accounts: Vec<_> = (0..56_000).map(key).collect();
         let mut maker = engine("same-maker", 0, lanes, &accounts);
@@ -363,7 +363,7 @@ fn the_same_payments_in_more_lanes() {
             .collect();
         let count: usize = homes.iter().map(Vec::len).sum();
         let mut enclaves: Vec<_> = (0..lanes).map(|_| Enclave::start().unwrap()).collect();
-        let mut times: [Vec<f64>; 4] = Default::default();
+        let mut times: [Vec<f64>; 5] = Default::default();
         for nonce in 1..=REPEATS as u64 {
             let mut all = Vec::new();
             for (v, own) in homes.iter().enumerate() {
@@ -391,15 +391,21 @@ fn the_same_payments_in_more_lanes() {
             }
             times[2].push(ms(at));
             let at = Instant::now();
-            taker.commit_unconfirmed(&second).unwrap();
+            taker.open_unconfirmed(&second).unwrap();
             times[3].push(ms(at));
+            // The one before is final now, as in a running node.
+            let at = Instant::now();
+            if taker.open_checkpoints() > 1 {
+                taker.close_oldest(&[(Vec::new(), Vec::new())]).unwrap();
+                times[4].push(ms(at));
+            }
             maker.commit_unconfirmed(&all).unwrap();
             assert_eq!(maker.state_root(), taker.state_root());
         }
         let shown: Vec<String> = times.iter_mut().map(|t| spread(t)).collect();
         let middle: Vec<f64> = times.iter_mut().map(|t| median(t)).collect();
-        let took = middle[1] + middle[2] + middle[3];
-        println!("| {count} | {lanes} | {} | {} | {} | {} | {:.0} | {} |", shown[0], shown[1], shown[2], shown[3], count as f64 / took * 1_000.0, power());
+        let took: f64 = middle[1..].iter().sum();
+        println!("| {count} | {lanes} | {} | {} | {} | {} | {} | {:.0} | {} |", shown[0], shown[1], shown[2], shown[3], shown[4], count as f64 / took * 1_000.0, power());
     }
 }
 
