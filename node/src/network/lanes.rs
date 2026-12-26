@@ -646,9 +646,10 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
             }
             Message::Transaction(tx) => {
-                let mut e = write_lock(engine);
-                if e.sender_is_assigned_to_self(&tx.sender()) {
-                    let _ = e.submit(*tx);
+                let here = read_lock(engine).sender_is_assigned_to_self(&tx.sender());
+                // Checked before the engine is locked.
+                if here && aevor_crypto::agility::verify_transaction(&tx) {
+                    let _ = write_lock(engine).submit_checked(*tx);
                 }
             }
             Message::Back(tx) => {
@@ -831,19 +832,8 @@ impl<T: MessageTransport> LaneDriver<T> {
             if !e.has_work() || uncovered >= MOST_UNCOVERED {
                 return Ok(());
             }
-            let txs = e.drain_mempool();
-            if txs.is_empty() && !e.calls_wait_here() && !e.calls_arrive_here() {
-                return Ok(());
-            }
-            match e.make_lane(&mut self.enclave, self.lane_id, txs.clone()) {
-                Ok(lane) => Arc::new(lane),
-                Err(error) => {
-                    for tx in txs {
-                        e.requeue(tx);
-                    }
-                    return Err(error);
-                }
-            }
+            let Some(lane) = e.make_lane_of_waiting(&mut self.enclave, self.lane_id)? else { return Ok(()) };
+            Arc::new(lane)
         };
         self.made = Some(Instant::now());
         self.send(&Message::Lane(Box::new(lane.as_ref().clone())));

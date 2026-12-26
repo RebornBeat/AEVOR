@@ -349,6 +349,33 @@ impl NodeEngine {
     /// The programs cannot be run, the registered TEE makes no report, or the enclave has
     /// signed this number already.
     pub fn make_lane(&mut self, enclave: &mut Enclave, lane_id: u32, txs: Vec<SignedTransaction>) -> NodeResult<ChainLane> {
+        self.make_lane_of(enclave, lane_id, txs, false)
+    }
+
+    /// As [`Self::make_lane`], with what waits here. The same accepted code checked the
+    /// signature of each when it came in, and only that code can put anything on the waiting
+    /// list, so they are not checked a second time. The list belongs inside the TEE like the
+    /// lane key does. `None` if there is nothing to do.
+    ///
+    /// # Errors
+    /// As [`Self::make_lane`]. What waited waits again then.
+    pub fn make_lane_of_waiting(&mut self, enclave: &mut Enclave, lane_id: u32) -> NodeResult<Option<ChainLane>> {
+        let txs = self.drain_mempool();
+        if txs.is_empty() && !self.calls_wait_here() && !self.calls_arrive_here() {
+            return Ok(None);
+        }
+        match self.make_lane_of(enclave, lane_id, txs.clone(), true) {
+            Ok(lane) => Ok(Some(lane)),
+            Err(error) => {
+                for tx in txs {
+                    self.put_back(tx);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn make_lane_of(&mut self, enclave: &mut Enclave, lane_id: u32, txs: Vec<SignedTransaction>, checked: bool) -> NodeResult<ChainLane> {
         let me = self.attestation_key.public_key_bytes();
         if self.accepted_lane_key(&me).is_some_and(|key| key != enclave.lane_key()) {
             return Err(NodeError::SubsystemCrash {
@@ -375,7 +402,7 @@ impl NodeEngine {
             }
             engine.building_at = position;
             engine.governed.clear();
-            engine.making = Some(Making { previous, reports: Vec::new() });
+            engine.making = Some(Making { previous, checked, reports: Vec::new() });
             let produced = engine.produce_attested_batch(txs);
             engine.making = None;
             engine.building_at = [0; 32];
@@ -478,7 +505,7 @@ impl NodeEngine {
             }
             engine.governed.clear();
             engine.running_lane_of = Some(home);
-            engine.making = Some(Making { previous: lane.head.previous, reports: Vec::new() });
+            engine.making = Some(Making { previous: lane.head.previous, checked: false, reports: Vec::new() });
             let produced = engine.produce_attested_batch(lane.txs.all.clone());
             (engine.making, engine.running_lane_of) = (None, None);
             let (_, _, delta) = produced?;
@@ -752,6 +779,8 @@ impl NodeEngine {
 #[derive(Clone, Debug)]
 pub(crate) struct Making {
     pub previous: Hash,
+    /// Whether the signatures of its transactions were checked already.
+    pub checked: bool,
     /// Reports of cheating it carries.
     pub reports: Vec<(Address, Vec<u8>)>,
 }
@@ -1398,6 +1427,44 @@ mod tests {
             assert!(net.nodes[1].check_lane_alone(&lane).is_err(), "{part}");
         }
         assert!(net.nodes[1].check_lane_alone(&good).is_ok());
+    }
+
+    /// Signatures are checked once, on the way in. A lane of what waits is the same as one whose
+    /// transactions are all checked again, and nothing false gets in by any other way.
+    #[test]
+    fn what_waits_was_checked_and_nothing_false_gets_among_it() {
+        let mut net = Net::new("checked", 1, 9);
+        let txs: Vec<_> = (0..USERS).map(|from| net.pay(from, (from + 1) % USERS, 1_000 + u128::from(from))).collect();
+        let mut again = net.nodes[0].make_lane(&mut Enclave::start().unwrap(), 0, txs.clone()).unwrap();
+        for tx in &txs {
+            assert!(net.nodes[0].submit(tx.clone()));
+        }
+        let mut waiting = net.nodes[0].make_lane_of_waiting(&mut Enclave::start().unwrap(), 0).unwrap().unwrap();
+        assert_eq!(net.nodes[0].pending_count(), 0);
+        for lane in [&mut again, &mut waiting] {
+            lane.txs.included.sort_unstable_by_key(|hash| hash.0);
+        }
+        assert_eq!(again.lane.delta, waiting.lane.delta);
+        assert_eq!((again.txs.included, again.txs.failed), (waiting.txs.included, waiting.txs.failed));
+        assert!(net.nodes[0].make_lane_of_waiting(&mut Enclave::start().unwrap(), 0).unwrap().is_none(), "nothing waits");
+
+        // Another amount than was signed, with the hash that belongs to it; and no signature.
+        let mut dearer = txs[0].clone();
+        dearer.transaction.value = Amount::from_nano(9_000);
+        let mut hasher = Blake3Hasher::new();
+        hasher.update(&dearer.transaction.signing_bytes());
+        dearer.transaction.hash = hasher.finalize().0;
+        let mut unsigned = txs[1].clone();
+        unsigned.signature = txs[0].signature.clone();
+        for false_one in [dearer, unsigned] {
+            let node = &mut net.nodes[0];
+            assert!(!node.submit(false_one.clone()));
+            assert!(!node.accept_transaction(false_one.clone()));
+            node.requeue(false_one.clone());
+            assert_eq!(node.pending_count(), 0, "nor out of a file");
+            let lane = node.make_lane(&mut Enclave::start().unwrap(), 0, vec![false_one]).unwrap();
+            assert!(lane.txs.included.is_empty() && lane.lane.delta.balances.is_empty());
+        }
     }
 
     /// Made for one network, a lane is worth nothing on another.

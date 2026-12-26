@@ -402,3 +402,51 @@ fn the_same_payments_in_more_lanes() {
         println!("| {count} | {lanes} | {} | {} | {} | {} | {:.0} | {} |", shown[0], shown[1], shown[2], shown[3], count as f64 / took * 1_000.0, power());
     }
 }
+
+/// What a validator does for its lane: check each signature once when a payment comes in, then
+/// make the lane of what waits. Before 2026-12-26 it checked them twice.
+#[test]
+#[ignore = "a benchmark; see the top of this file"]
+fn a_validator_makes_its_lane() {
+    use rayon::prelude::*;
+    const SIZE: usize = 5_000;
+    machine();
+    println!("| What | In one lane | Check the signatures once, all cores | Let them wait | Make the lane of what waits | The same if checked again | Lanes alone, a second | With the signatures, a second | Power |");
+    println!("|---|---|---|---|---|---|---|---|---|");
+    for (name, make) in [("Payments", transfer as Make), ("Programs that write", program)] {
+        let accounts: Vec<_> = (0..56_000).map(key).collect();
+        let mut maker = engine("makes", 0, 1, &accounts);
+        maker.set_waiting_limit(SIZE * 2);
+        let mut enclave = Enclave::start().unwrap();
+        let mut times: [Vec<f64>; 4] = Default::default();
+        for nonce in 1..=REPEATS as u64 + 2 {
+            let txs: Vec<_> = accounts[..SIZE].iter().map(|a| make(a, nonce)).collect();
+            let at = Instant::now();
+            assert!(txs.par_iter().all(aevor_crypto::agility::verify_transaction));
+            times[0].push(ms(at));
+            // On trial with another enclave, so nothing of it stays.
+            if nonce == 1 {
+                let at = Instant::now();
+                maker.make_lane(&mut Enclave::start().unwrap(), 0, txs.clone()).unwrap();
+                times[3].push(ms(at));
+            }
+            let at = Instant::now();
+            for tx in txs {
+                assert!(maker.submit_checked(tx));
+            }
+            times[1].push(ms(at));
+            let at = Instant::now();
+            let lane = Arc::new(maker.make_lane_of_waiting(&mut enclave, 0).unwrap().unwrap());
+            times[2].push(ms(at));
+            assert_eq!(lane.txs.included.len(), SIZE, "all of them ran");
+            maker.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+        }
+        let shown: Vec<String> = times.iter_mut().map(|t| spread(t)).collect();
+        let (check, wait, lane) = (median(&mut times[0]), median(&mut times[1]), median(&mut times[2]));
+        let rate = |took: f64| SIZE as f64 / took * 1_000.0;
+        println!(
+            "| {name} | {SIZE} | {} | {} | {} | {} | {:.0} | {:.0} | {} |",
+            shown[0], shown[1], shown[2], shown[3], rate(lane), rate(check + wait + lane), power()
+        );
+    }
+}

@@ -3818,7 +3818,17 @@ impl NodeEngine {
 
     /// Take back a transaction this node accepted before, for its next lane. Its
     /// sender may meanwhile belong to another validator.
+    /// Its signature is checked again: it may come from a lane that was read from a file.
     pub(crate) fn requeue(&mut self, tx: SignedTransaction) {
+        if verify_transaction(&tx) {
+            self.put_back(tx);
+        } else {
+            self.dropped.note(tx.hash(), "it is not what its sender signed");
+        }
+    }
+
+    /// As [`Self::requeue`], for one that has just been taken from the waiting list.
+    pub(super) fn put_back(&mut self, tx: SignedTransaction) {
         let used = self.ledger.tx_nonces.get(&tx.sender()).is_some_and(|last| tx.transaction.nonce.0 <= *last);
         if !used && tx.transaction.chain_id == self.chain_id {
             let (price, cost) = (self.offered_price(&tx), self.most_it_can_cost(&tx).0);
@@ -3956,7 +3966,7 @@ impl NodeEngine {
             }
         }
         for tx in later {
-            self.requeue(tx);
+            self.put_back(tx);
         }
         here
     }
@@ -3969,12 +3979,18 @@ impl NodeEngine {
     /// Take a transaction from a client: into the waiting list if its sender is at home here,
     /// otherwise on its way to that home.
     pub fn accept_transaction(&mut self, tx: SignedTransaction) -> bool {
+        verify_transaction(&tx) && self.accept_checked(tx)
+    }
+
+    /// As [`Self::accept_transaction`], for a transaction whose signature the caller has just
+    /// checked, before the engine was locked.
+    #[must_use]
+    pub fn accept_checked(&mut self, tx: SignedTransaction) -> bool {
         let elsewhere = !self.sender_is_assigned_to_self(&tx.sender());
         if !elsewhere || !self.independent {
-            return self.submit(tx);
+            return self.submit_checked(tx);
         }
-        let sound = correctly_signed(vec![tx.clone()]).1 == 0
-            && tx.transaction.chain_id == self.chain_id
+        let sound = tx.transaction.chain_id == self.chain_id
             && self.refusal(&tx).is_none()
             && self.ledger.tx_nonces.get(&tx.sender()).is_none_or(|last| tx.transaction.nonce.0 > *last)
             && self.to_other_homes.len() < self.mempool.limit;
@@ -4455,7 +4471,8 @@ impl NodeEngine {
                     subsystem: "storage".to_string(),
                     reason: e.to_string(),
                 })?;
-            if let Some(record) = record {
+            // A lane being made has a root of its own, over what it changes.
+            if let Some(record) = record.filter(|_| self.making.is_none()) {
                 Self::object_into(&mut self.state, &record);
             }
         }
@@ -4534,7 +4551,9 @@ impl NodeEngine {
         // transactions — bypassing its own mempool entirely — had no
         // nonce enforcement here at all, and neither did a verifying
         // validator, since nonces were never part of the attested state.
-        let (txs, bad_signature) = correctly_signed(txs);
+        // Those from the waiting list were checked before they came there.
+        let checked = self.making.as_ref().is_some_and(|making| making.checked);
+        let (txs, bad_signature) = if checked { (txs, 0) } else { correctly_signed(txs) };
         let (txs, routed_to_other_shard) = self.shard_admission_filter(txs);
         let admitted = self.admit(txs, true);
         let Admitted { txs, set_aside, nonces, insufficient_funds } = admitted;
@@ -4655,7 +4674,12 @@ impl NodeEngine {
             );
             unbondings.extend(now.iter().skip(old.len()).map(|(amount, height)| (account, amount.0, *height)));
         }
-        self.persist_emitted_events(&applied.emitted_events);
+        // A lane is made on trial: the state, its root and what became of the transactions are
+        // worked out when a checkpoint covers it, by this validator like by all others.
+        let on_trial = self.making.is_some();
+        if !on_trial {
+            self.persist_emitted_events(&applied.emitted_events);
+        }
 
         self.chain.height += 1;
         self.persist_height();
@@ -4666,7 +4690,8 @@ impl NodeEngine {
         }
         self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
-        let (new_root, state_root) = (self.object_root(), self.root_now());
+        let (new_root, state_root) =
+            if on_trial { ([0; 32], MerkleRoot(Hash256::ZERO)) } else { (self.object_root(), self.root_now()) };
 
         // Everything the lane did is committed to: what took effect, what
         // failed (its nonce is used up all the same) and the events.
@@ -4688,8 +4713,10 @@ impl NodeEngine {
                 (h, reasons.get(&h).copied().unwrap_or(other))
             })
             .collect();
-        self.record_outcomes(included.iter().map(|h| (*h, None)).collect(), &notes);
-        self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))).collect(), &notes);
+        if !on_trial {
+            self.record_outcomes(included.iter().map(|h| (*h, None)).collect(), &notes);
+            self.record_outcomes(failed.iter().map(|(h, reason)| (*h, Some(*reason))).collect(), &notes);
+        }
         let tx_commitment = Hash256(transactions_commitment(&included, &failed, &applied.emitted_events));
         self.last_events.clone_from(&applied.emitted_events);
         self.last_included = included;

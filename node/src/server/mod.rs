@@ -407,7 +407,7 @@ impl NodeServer {
         if let NodeRequest::Submit(tx) = request {
             let tx_hash = tx.hash();
             let genuine = aevor_crypto::agility::verify_transaction(&tx);
-            let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).submit_checked(tx);
+            let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).accept_checked(tx);
             return NodeResponse::Submit(SubmitResponse { admitted, tx_hash });
         }
         if let Some(response) = Self::process_read(&engine.read().unwrap_or_else(PoisonError::into_inner), &request) {
@@ -1109,4 +1109,45 @@ mod tests {
         // Once the reader releases, a writer must succeed.
         assert!(engine.try_write().is_ok(), "a writer must succeed once all readers have released");
     }
+
+    /// Anybody can give a payment to any validator. One that is not its sender's home sends it on.
+    #[test]
+    fn a_validator_that_is_not_the_home_sends_a_payment_on() {
+        use aevor_crypto::agility::{sign_without_program, Signer};
+        use aevor_crypto::signatures::Ed25519KeyPair;
+        let keys: Vec<_> = (0..4u8).map(|n| Ed25519KeyPair::from_seed([n + 60; 32])).collect();
+        let sender = Ed25519KeyPair::from_seed([59; 32]);
+        let payer = aevor_crypto::agility::derive_address(&sender.public_key_multi());
+        let mut tx = aevor_core::transaction::Transaction::new_simple(sender.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], vec![7; 32]);
+        (tx.tx_type, tx.value) = (aevor_core::transaction::TransactionType::Transfer, Amount::from_nano(5));
+        let tx = sign_without_program(tx, &sender);
+        let mut at_home = 0;
+        for (n, key) in keys.iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("aevor-server-forward-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let (public, level) = (aevor_core::privacy::PrivacyLevel::Public, aevor_core::consensus::SecurityLevel::Minimal);
+            let mut engine = NodeEngine::open(dir, Address::from_bytes([1; 32]), public, level).unwrap();
+            engine.fund(payer, Amount::from_nano(GAS_MONEY));
+            let seats = engine.seats_for(keys.iter().map(Ed25519KeyPair::public_key_bytes));
+            engine.begin_with(seats).unwrap();
+            engine.set_attestation_key(key.clone());
+            engine.know_the_list();
+            engine.set_independent();
+            let home = engine.sender_is_assigned_to_self(&payer);
+            let engine = RwLock::new(engine);
+            let NodeResponse::Submit(answer) = NodeServer::answer(&engine, NodeRequest::Submit(tx.clone())) else { panic!("no answer") };
+            assert!(answer.admitted, "whoever gets it takes it");
+            let mut engine = engine.into_inner().unwrap();
+            assert_eq!(engine.pending_count(), usize::from(home));
+            assert_eq!(engine.take_for_other_homes(), if home { vec![] } else { vec![tx.clone()] });
+            let mut forged = tx.clone();
+            forged.transaction.value = Amount::from_nano(50);
+            let engine = RwLock::new(engine);
+            let NodeResponse::Submit(answer) = NodeServer::answer(&engine, NodeRequest::Submit(forged)) else { panic!("no answer") };
+            assert!(!answer.admitted);
+            at_home += usize::from(home);
+        }
+        assert_eq!(at_home, 1);
+    }
+
 }
