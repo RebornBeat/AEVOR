@@ -55,7 +55,7 @@ Same machine and tool as below, commit `55068d7`. **Not all of the gain is the c
 | 16 lanes | 27,700 | 42,900 |
 | 32 lanes | 22,100 | 34,100 |
 
-Storing now takes 76 to 90% of the time for a lane of others; all together, checking is 2.0 to 4.5 times cheaper than running again. It is still what limits a node, and more lanes still do not add up. ☐ From 16 lanes on it gets slower; not looked into.
+Storing now takes 76 to 90% of the time for a lane of others; all together, checking is 2.0 to 4.5 times cheaper than running again. It is still what limits a node's own copy of the state. Validators are not slowed by it. ☐ From 16 lanes on it gets slower; not looked into.
 
 **Final, corrected.** The first tables of this evening waited for one checkpoint more than needed, and that one came only after the pause of a quiet network. A payment is final about two seconds after it was sent (checkpoints at least one second apart, final with the second). Measured again until the last checkpoint that covers any of 20,000 payments is on disk on every node:
 
@@ -105,10 +105,10 @@ Storing now takes 76 to 90% of the time for a lane of others; all together, chec
 |---|---|---|
 | "Checking is 90 to 100 times faster than running again" | **For the check yes, for the node as a whole not yet** | The proof alone: 100 to 2,200 times, more the bigger the lane. The whole check of a lane with applying it in memory, payments: 35 times on one core, 16 times on four threads (only running again uses all of them). With storing: **1.8 to 3.3 times** |
 | "1.0 to 1.1 million a second checked by one node" | **No** | 22,000 to 36,000 a second with storing. About 460,000 without it (calculated from "Check all" and "Apply") |
-| "Lanes times the speed of one lane", up to 160 million | **No, not while every node stores everything** | 1 to 32 lanes: one node takes 22,000 to 36,000 a second, however many lanes there are. One validator like this makes about as much by itself |
+| "Lanes times the speed of one lane", up to 160 million | **Never measured: a multiplication.** Validators do work side by side. What was measured is one node keeping up with all of them | 1 to 32 lanes: one node takes 22,000 to 36,000 a second, however many lanes there are. One validator like this makes about as much by itself |
 | "More cores make a validator faster" | **Yes** | Payments, 5,000 in a lane: 1 thread 12,700 a second, 2 threads 23,700, 4 threads (the same 2 cores) 27,500 |
 
-**What it means.** Storing takes 77 to 95% of the time a node needs for the lanes of others. As long as that is so, more lanes do not make the network faster. What helps, in this order: store faster (R-136), check lanes side by side on all cores, then split the state (`29` §2.2).
+**What it means.** Storing takes 77 to 95% of the time a node needs for the lanes of others. This is each node's own copy of the state; it says nothing against lanes adding up (an earlier version of this text did, wrongly: CHECKLIST Part F, top offense no. 2). What helps, in this order: store faster (R-136), check lanes side by side on all cores, then split the state (`29` §2.2).
 The proof does what it should: it never gets in the way.
 
 ### One lane

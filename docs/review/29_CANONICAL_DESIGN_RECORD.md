@@ -482,7 +482,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 
 | Other lever | Today |
 |---|---|
-| Many lanes at once | Built. Measured: 1 to 32 lanes, one node takes 34,000 to 63,000 payments a second on a laptop, not more with more lanes. Storing is the limit (R-136), then §2.2 |
+| Many lanes at once | Built. Validators work side by side and are not slowed by each other. Each node's own copy of the state takes 34,000 to 63,000 payments a second on a laptop, whether they come in one lane or in 16; that copy is what to make faster (R-136), then §2.2 |
 | Evidence instead of execution | Live, except for lanes with staking or slashing |
 | Next lane before the last is certified | Live: a validator's lanes follow each other without waiting. `node/src/pipeline` is the earlier form, kept (owner, 2026-12-25) |
 | Each validator checks only some lanes | Live by platform group |

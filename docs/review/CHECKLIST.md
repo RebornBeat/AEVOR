@@ -2095,6 +2095,10 @@ Kept and named at the owner's request (2026-12-25).
 **What it cost.** AEVOR's idea is that hardware proves a result and that better hardware makes the network faster (`29` §0). With lockstep and voting, every validator gets one turn per round, at most about one round a second, and waits for the slowest. So a stronger machine gained
 almost nothing, stake decided whether the chain moved, and absent validators could stop it. The proofs stayed intact. How much speed it cost was not measured and will not be (owner). The vote is deleted (2026-12-25).
 
+**TOP OFFENSE NO. 2 (named by the owner, 2026-12-25). Claude Opus 5.6 told the owner that more lanes make the network slower.** It was never true. What it had measured was one node merging all lanes into its own copy of the state of the chain; more lanes do not slow the validators down.
+It stated this without checking what the number meant, wrote it into the ledger, `29`, the checklist and the master prompt, and planned the next work by it. That almost turned the whole project away from its core: independent lanes that add up, the Dual-DAG. The design record did not even name the Dual-DAG.
+**What disproved it:** the owner's objection, and then the same 32,000 payments in 1, 4 and 16 lanes: 50,200, 49,700 and 52,200 a second. **From now on:** before a number becomes a statement, say what it measures (a validator, one node's copy, or the network), change only one thing at a time, and hold it against the core of the design. If it contradicts the core, doubt the measurement first.
+
 **The list.** Every time the model working here (Claude Opus 5.6) left the agreed design, it goes in this list, with what it did instead and what stops it from happening again. Newest last.
 
 **Proven drift: built or decided something nobody had agreed**
