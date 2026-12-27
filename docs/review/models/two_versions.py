@@ -1,4 +1,7 @@
-"""Can somebody show two versions of its own lane, both calculated correctly? (29 §1.18, F-40, R-168)
+"""Can somebody show two versions of its own lane, both calculated correctly?
+
+Kept as the reason why no draw settles it. Neither of the two ways below is the design any more:
+the candidate line took their place (29 §1.8c, F-43, `candidate_line.py`).
 
 A false result shows when it is calculated again. Two *different and correct* lanes for one number
 do not: each is right by itself. An enclave signs a number once, so this takes broken hardware.

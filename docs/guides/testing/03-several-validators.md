@@ -163,7 +163,8 @@ aevor --network <chain id> network approve <id> --key-file validator-2.json     
 aevor --network <chain id> network rules                                             # versions, and what is under way
 ```
 
-It is decided once two thirds of the validators have approved it. On public networks it takes two thirds of all stake, and
+It is decided once two thirds of the validators have approved it. On public networks it takes two thirds of all stake
+(this is what the program does today; decided on 2026-12-27 are 80%, `29` §1.8d, not built yet), and
 only `[tee]` can be changed this way. Approving costs validators nothing.
 Whether a proposal was refused is in `aevor status transaction <hash>`; the log of the nodes says why.
 

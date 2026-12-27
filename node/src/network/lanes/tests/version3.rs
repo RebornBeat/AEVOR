@@ -56,9 +56,14 @@ mod ask {
         not_built("R-167, who calculates which section")
     }
 
-    /// Whether something may cross from this lane once these have signed that it is the only one.
-    pub fn is_the_only_one(_driver: &LaneDriver<LocalEndpoint>, _lane: &ChainLane, _signed: &BTreeSet<Hash>) -> bool {
-        not_built("R-161, the only one")
+    /// Who leads the checkpoint of this height, as far as `node` knows.
+    pub fn candidate(_node: &Node, _height: u64) -> Option<Hash> {
+        not_built("R-169, the candidate line")
+    }
+
+    /// `node` knows who leads that checkpoint, and establishes one of its own all the same.
+    pub fn compete(_node: &mut Node, _height: u64) {
+        not_built("R-169, the candidate line")
     }
 
     /// `from` tells the others that something is wrong with this lane.
@@ -393,23 +398,75 @@ fn every_section_has_several_and_nobody_has_them_all() {
     assert!(everybody.iter().all(|who| sections.iter().any(|drawn| !drawn.contains(who))), "somebody has to do all of it");
 }
 
-/// `29` §1.18, F-40: two thirds of the stake of all settle that a lane is the only one. Whoever
-/// has all the drawn ones on its side has nothing yet.
+/// `29` §1.8c, F-43: before a checkpoint is reached all know the same one that leads it. It
+/// establishes the checkpoint, the others trail and hold up no lane of their own.
 #[test]
-#[ignore = "version 3, R-161: the only one"]
-fn all_settle_that_a_lane_is_the_only_one_and_not_the_drawn() {
-    let (_net, mut nodes) = network("only", 1, 1);
-    let Node { driver, engine } = &mut nodes[0];
-    let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, Vec::new()).unwrap();
-    driver.prepare(engine).unwrap();
-    driver.weights = (0..200u32).map(|n| (sha(&[&n.to_le_bytes()]), 10)).collect();
-    driver.environments.insert(lane.head.lane_key, [7; 32]);
-    let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
-    let drawn: BTreeSet<Hash> = checkers.drawn.into_keys().collect();
-    assert!(!ask::is_the_only_one(driver, &lane, &drawn), "64 of 200");
-    let everybody: Vec<Hash> = driver.weights.keys().copied().collect();
-    assert!(!ask::is_the_only_one(driver, &lane, &everybody[..133].iter().copied().collect()));
-    assert!(ask::is_the_only_one(driver, &lane, &everybody[..134].iter().copied().collect()));
+#[ignore = "version 3, R-169: the candidate line"]
+fn one_leads_a_checkpoint_and_the_others_trail() {
+    let (_net, mut nodes) = network("line", 4, 4);
+    let at = home(&nodes);
+    for nonce in 1..=5 {
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
+        let height = read_lock(&nodes[at].engine).height();
+        until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+        let leads: BTreeSet<Hash> = nodes.iter().filter_map(|n| ask::candidate(n, height)).collect();
+        assert_eq!(leads.len(), 1, "all trail behind the same one");
+        until(&mut nodes, "the checkpoint is not reached", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
+        let decision: Decision = bincode::deserialize(&read_lock(&nodes[at].engine).decided_round(height).unwrap()).unwrap();
+        assert!(leads.contains(&decision.checkpoint.proposer), "whoever leads establishes it");
+    }
+    run_until_paid(&mut nodes, 5, 5);
+}
+
+/// `29` §1.8c: a candidate that falls silent holds up nobody for long.
+#[test]
+#[ignore = "version 3, R-169: the candidate line"]
+fn the_next_in_line_takes_over_from_a_silent_candidate() {
+    let (_net, mut nodes) = network("silent", 4, 4);
+    turn(&mut nodes, 10);
+    let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
+    until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+    let leads = ask::candidate(&nodes[0], height).unwrap();
+    nodes.retain(|n| n.driver.me() != leads);
+    until(&mut nodes, "they wait for somebody who is gone", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
+    assert!(nodes.iter().all(|n| ask::candidate(n, height).is_some_and(|who| who != leads)));
+}
+
+/// `29` §1.8c, point 6: whoever knows who leads and competes all the same loses stake. Whoever
+/// had not heard yet loses nothing.
+#[test]
+#[ignore = "version 3, R-169: the candidate line"]
+fn competing_knowingly_costs_stake_and_not_having_heard_does_not() {
+    let (_net, mut nodes) = with_stake("compete");
+    run(&mut nodes, 3);
+    let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
+    until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+    let leads = ask::candidate(&nodes[0], height).unwrap();
+    let other = (0..4).find(|i| nodes[*i].driver.me() != leads).unwrap();
+    ask::compete(&mut nodes[other], height);
+    let watching = (0..4).find(|i| *i != other).unwrap();
+    let stake = |nodes: &[Node], i: usize| read_lock(&nodes[watching].engine).stake_of(account_of_validator(u8::try_from(i).unwrap())).0;
+    until(&mut nodes, "it costs nothing", |nodes| stake(nodes, other) < 10_000);
+    assert!((0..4).filter(|i| *i != other).all(|i| stake(&nodes, i) == 10_000));
+}
+
+/// `29` §1.8d, F-44: 80% of the stake for now. Three of four are 75%, and it stays a proposal;
+/// with the fourth it is decided, by votes that went through the lanes like any payment.
+#[test]
+#[ignore = "version 3, R-170: 80% decide"]
+fn three_quarters_do_not_decide_and_four_fifths_do() {
+    let (_net, mut nodes) = network("eighty", 4, 4);
+    nodes.iter().for_each(|n| write_lock(&n.engine).set_epoch(2));
+    run(&mut nodes, 2);
+    let mut accepted = aevor_client::trust::AcceptedCode::default();
+    accepted.code.allow(aevor_tee::registry::CodeIdentity::new(aevor_core::tee::TeePlatform::AwsNitro, vec![vec![5; 48]; 4]));
+    let change = aevor_client::rules::Change { tee: Some(accepted), ..no_change(read_lock(&nodes[0].engine).height() + 200) };
+    decide(&nodes, 1, [0, 1, 2], &change);
+    run_until_quiet(&mut nodes);
+    assert!(nodes.iter().all(|n| read_lock(&n.engine).rules().proposals.len() == 1), "75% have decided it");
+    govern(&nodes, &keys(3), 1, &aevor_client::rules::Action::Propose(Box::new(change)));
+    run_until_quiet(&mut nodes);
+    assert!(nodes.iter().all(|n| read_lock(&n.engine).rules().proposals.is_empty()));
 }
 
 /// `29` §1.0j: a flag is heard in the middle of a flood, counts once, and without a proof that
