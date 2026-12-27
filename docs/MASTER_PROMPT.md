@@ -18,7 +18,7 @@ give it access to the repository. For a session on the web that only tests and m
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D27 in §1.9; AEVOR on one page: §0.2; the exact definition, all terms, and words not to use: §1.0m; what lies outside the design: §1.15; how the network moves and why that is sound: §1.0 and §1.0a):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D28 in §1.9; AEVOR on one page: §0.2; the exact definition, all terms, and words not to use: §1.0m; what lies outside the design: §1.15; how the network moves and why that is sound: §1.0 and §1.0a):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
 >   They never decide what is valid or produced. Do not put them in consensus. When a result is trusted enough is the user's decision.
@@ -48,6 +48,7 @@ give it access to the repository. For a session on the web that only tests and m
 > - **Attention is limited** (`29` §1.0n, ☐): preview whoever is aligned, proven and at one's own pace, then near. Never blindly the fastest (attack on attention), never only the aligned (all could be wrong alike): a share is always drawn. Whom one looks at is never an input of a calculation. Behind is not false.
 > - **Flags** (`29` §1.0j, ☐): warnings between validators, heard before everything else. A cheater is ignored and slashed, not blocked; the checkpoint keeps the state of the previews.
 > - **The ball of vines** (`29` §1.0k): every checkpoint lies over what was before and tightens it; what is false is not woven in.
+> - **Harmony** (`29` §1.0o): a rule for every pair that would pull apart. A later signature confirms what its signer has *checked* beneath; *seen* does not count. A new rule only if it holds up nobody, cannot be won by abuse, and never decides what is true. Never write that the trilemma is solved or disproven.
 > - **The rules carry it** (`29` §1.0l): whoever breaks them is not on the lane. Do not treat a breach as a danger of the design, and do not build a protection of its own for each.
 > - **One tree of many branches** (`29` §1.0g, ☐): each home is a branch; everybody signs off branches as it goes, naming branch and place; a checkpoint is the picture of them.
 > - **Do not limit the network by fixed numbers** (of validators, connections, lanes, groups) where a rule does it.
@@ -62,7 +63,7 @@ give it access to the repository. For a session on the web that only tests and m
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
-> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-33. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
+> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-34. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
 > list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
 > validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"; with step 3 also R-148 (signing on a path of its own); then R-150 (validators in at the same checkpoint, epochs only measure) R-149 (previews), R-151 with R-154 and R-157 (neighbourhoods, flags, attention), R-152 with R-156 (signing off branches, the ball of vines) and R-153 (genesis)**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.

@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-33 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-34 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-33 (the last thirteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-34 (the last fourteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -86,6 +86,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Checkpoint** | The picture of all branches and previews, to look from and to start from | 1.0g, 1.0j |
 | **Flags** | Whoever sees something wrong warns all, and is heard | 1.0j |
 | **Ball of vines** | With every checkpoint all lies tighter; the false is not woven in | 1.0k |
+| **Harmony** | For each pair that would pull apart, a rule that holds it; the future state takes the signatures of the past with it | 1.0o |
 | **Rules** | Settled by governance; whoever does not keep to them is not on the lane | 1.0l |
 | **Proof** | Decides what is true. Never the number, never the order, never the nearness | 1.0a |
 | **Stake** | Lost at once by whoever is proven wrong. It decides nothing else about truth | 1.0d |
@@ -491,6 +492,9 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Look at whoever is aligned, proven and keeps my pace | Factors | *Multi-factor peer scoring, pace-matched peers* |
 | Let go and take in | Pruning the tree of previews | *Pruning and grafting* |
 | Always look at some by lot | Drawn share | *Random exploration* |
+| A later signature confirms all beneath it | The future state takes the past with it | *Transitive (cumulative) attestation* |
+| Having looked, and having only heard | Checked, seen | *Verification, acknowledgement* |
+| All holds each other | Harmony | *Balanced feedback between independent rules* |
 | Find the place that differs and patch only that | Patching | *Merkle reconciliation, delta replay* |
 | Carry the state of others along | Watching | *Shadow replica, watchtower* |
 | Everybody signs off as it goes, from its own position | Signing off branches | *Incremental, asynchronous attestation* |
@@ -607,6 +611,44 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 **So popularity is not a danger to the network,** as long as attention is spent by these rules. ☐ How the factors are weighed, how large the drawn share is, and the most that one may get: from the model (R-151, R-157).
 
 *Terms:* attention budget = *bounded verification bandwidth*; attack on attention = *attention capture by preferential attachment*; whoever keeps my pace = *pace-matched peers*; the factors = *multi-factor peer scoring*; letting go and taking in = *pruning and grafting*; the drawn share = *random exploration*; all wrong alike = *echo chamber, correlated peers*; proven places over time = *verifiable throughput*.
+
+### 1.0o Harmony: how all of it holds each other
+**Canonical (owner, 2026-12-26).** This is where §1.0 to §1.0n come together. ☐ As a whole not built.
+
+**Not a dilemma but a harmony.** Blockchains are usually described by a trilemma: secure, fast, open to many, and only two of them at a time. That is so where security comes from many repeating and agreeing on the same work. Then every gain on one side is a loss on another. Here security comes from the proof, speed from everybody working at home, and openness from nobody having to be waited for. **They no longer pull at the same rope.** What would pull apart is held together by a rule for each pair:
+
+| Would pull apart | Is held by | So that |
+|---|---|---|
+| The fastest and the slow | Nobody waits; the others follow by checking (§1.0) | speed costs nobody their place |
+| Going ahead and being sure | The proof at once, the trust later (§1.0a) | nobody has to choose between the two |
+| Freedom of each and the same state for all | One home for each thing (§1.4) | no agreement is needed |
+| Near and far | Neighbourhoods and a drawn share (§1.0f, §1.0i) | quick, and never an island |
+| Looking and working | A budget of attention, own work first (§1.0n) | checking slows down nobody |
+| Trusting the known and staying open to the new | Aligned first, always some by lot (§1.0n) | no circle closes on itself |
+| Openness and private data | Signed objects that go out and come back (§6.2a) | both on one chain |
+| Letting everybody in and keeping cheats out | Registered once; ignored and slashed on proof (§1.8a, §1.0j) | nobody has to guard the door |
+
+**The future state takes the signatures of the past with it.** Whoever signs off a later place names what lies beneath, and with it confirms it anew. So nobody has to sign the old again:
+
+1. A preview shows where somebody is. It is the open edge of the weave (§1.0c).
+2. Somebody signs off a branch at that place, and names the roots of what it has *checked* beneath.
+3. The next one who builds on it takes this in, together with what lies beneath it.
+4. The next checkpoint takes in all of it and lies over it (§1.0k).
+
+**With one signature further up, everything beneath is confirmed once more.** The further it weaves, the more signatures lie on the same old place, without anybody having made them for it. Only the correct path gathers them, because nobody honest builds on another.
+
+| Is it sound? | |
+|---|---|
+| **Seen is not checked** | The one condition. Whoever names something says which of the two: *I have checked this* or *I have only seen this*. Only what was checked counts as confirmed. Otherwise a mistake that all merely passed on would look as if all had confirmed it |
+| One and the same signer lies over a place ten times | Counts once for how many; ten times only for how deep (§1.0k) |
+| Somebody signs without having checked | Its signature is worth no more than its proof; if what it signed is false, that is evidence against it (§1.0d) |
+| Does it cost more and more? | No. Each names only the newest roots; those contain all the older ones |
+
+**The rules of harmony.** The rules for pruning (§1.0n) are the first that were found by looking for this balance: a budget, letting go, taking in, a part for each, a share by lot, looking again. More will be found. Each has to pass the same questions: *Does it hold up anybody? Can somebody win by it who should not? Does it ever decide what is true?* Only if the answer is no three times does it belong here.
+
+**What this does not say.** It does not say that the trilemma has been proven wrong. It says that its reason does not apply here in the same way. Three things still have to be paid for: every node keeps the whole state for now (§2.2), a validator needs approved hardware, and one has to trust its maker (§1.15). Whether the harmony holds among many separate machines only a model and then a real network can show.
+
+*Terms:* the future state takes along the signatures = *transitive (cumulative) attestation*; seen and checked = *acknowledgement and verification*; harmony = *balanced feedback between independent rules*.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -952,7 +994,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D27 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D28 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -983,6 +1025,7 @@ D1–D11 are quoted by checklist items; D12–D27 are the owner's of 2026-12-26.
 | D25 | It tightens by itself: every checkpoint takes in the state of the previews and all branches and lies over what was before. What is false is not woven in. | §1.0k |
 | D26 | The rules are what makes a lane. Whoever does not keep to them is not on it. Broken hardware is out until it is repaired and approved again. | §1.0l |
 | D27 | Attention is limited. It goes to whoever is aligned, proven and at my pace, then near; never blindly to the fastest; nobody gets more than its part; a share is always drawn. | §1.0n |
+| D28 | Whoever signs off a later place confirms anew what it has *checked* beneath. What was only seen is named as seen and does not count. | §1.0o |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1616,6 +1659,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-31 Ball of vines | Trust as something that tightens with every checkpoint, countable, never finished (§1.0k; owner, 2026-12-26) | A single moment that decides |
 | F-32 The rules carry it | A breach of the rules is dealt with as such, and broken hardware is out until repaired (§1.0l; owner, 2026-12-26) | Treating every breach as a danger of its own with a protection of its own |
 | F-33 Attention | A limited resource, spent by several factors and pruned by rule (§1.0n; owner, 2026-12-26) | The nearest alone: can be surrounded. The fastest alone: the fastest cheater would have all eyes. The aligned alone: whoever is wrong would only be confirmed |
+| F-34 Harmony | A rule for every pair that would pull apart; later signatures carry the earlier ones; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Signing everything again and again |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

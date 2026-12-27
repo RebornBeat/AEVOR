@@ -70,7 +70,7 @@ The reason the trade-off feels iron-clad is that most designs share the same two
 - **Sequential execution.** Transactions are processed one after another so that everyone computes the same result in the same order. This is simple and safe, but it means the network can only go as fast as a single processor working through the queue.
 - **Probabilistic finality.** Because no single participant can be trusted, security comes from *many* participants voting, and from the economic cost of overturning their votes. You wait for confirmations because each additional block makes reversal exponentially less likely — but "less likely" is not "impossible," and the waiting is the cost.
 
-AEVOR's position is that these are not laws of nature; they are consequences of specific engineering choices. Change the choices and the trilemma loosens.
+AEVOR's position is that these are not laws of nature; they are consequences of specific engineering choices. Change the choices and the trilemma loosens. Its reason is that security comes from many repeating and agreeing on the same work, so every gain on one side is a loss on another. Where security comes from a proof, speed from everybody working on what is at home with it, and openness from nobody having to be waited for, the three no longer pull at the same rope. AEVOR has a rule for each pair that would still pull apart. It is not free of cost: a validator needs approved hardware, its maker has to be trusted, and for now every node keeps the whole state.
 
 ### 2.2 The two dimensions everyone forgets
 
@@ -184,6 +184,8 @@ AEVOR is an open network in which everybody passes on what is new. Whoever has s
 Neighbours receive mostly the same things in mostly the same order, so their calculations stay close. Where they differ, they compare fingerprints of their state branch by branch, find the place, and patch only that piece. The order in which something arrives never changes a result.
 
 Every home is **a branch of one tree,** and only that home writes to it. Validators follow the branches of others along with their own, and sign off as they go: this branch, checked up to this place. Nobody signs everything, and never all at the same moment. Where few are watching, more are drawn. A checkpoint is the picture of all these branches: everybody sees where everybody is, and nobody waits for it.
+
+**The future carries the past.** Whoever signs off a later place names what it has checked beneath it, and so confirms that anew. Nobody has to sign the old again, and the further the network weaves, the more signatures lie on the same old place. What somebody has only seen and not checked is named as such and does not count.
 
 **Attention is limited.** Nobody can watch everybody. If all watched whoever is fastest, the fastest cheater would have the eyes of all, and nobody would look elsewhere. So speed counts only as far as it is proven, and compared with one's own. A validator watches first those who have had the same results, keep its pace and are near. Nobody gets more than its part of the attention. And a share is always drawn by lot, because whoever watched only those who agree with it would never notice that all of them are wrong. Attention is not trust: whether something is true is decided by its proof.
 
