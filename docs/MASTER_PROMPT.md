@@ -18,7 +18,7 @@ give it access to the repository. For a session on the web that only tests and m
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D22 in §1.9; how the network moves and why that is sound: §1.0 and §1.0a):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D23 in §1.9; how the network moves and why that is sound: §1.0 and §1.0a):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
 >   They never decide what is valid or produced. Do not put them in consensus. When a result is trusted enough is the user's decision.
@@ -44,7 +44,7 @@ give it access to the repository. For a session on the web that only tests and m
 > - **The honest path has nothing to fear** (`29` §1.0d). A cheater is seen, dropped and slashed at once, on proof, by the honest on that lane; if it tries to come back, it has been slashed already. False paths and all who follow them never reach the honest one. Never slash without a proof, and never let safety depend on a majority. Durations are counted in epochs, not in days.
 > - **Validators are registered once and do not change** (`29` §1.8a). Governance settles the conditions; an accepted registration is in at that same checkpoint. An epoch is a measure and never a limit: nothing begins, ends or waits because of one (☐ R-150).
 > - **There is no "final"** (`29` §1.0e). The chain only goes forward. The proof makes a result true, following makes trust. Never add a rule that waits for finality. Only what may happen once (a move to another home, a change of the list) needs a condition of order. In older text and code "final" means "more than half have followed".
-> - **Neighbourhoods** (`29` §1.0f, ☐): arise by nearness, never assigned; neighbours keep in step and patch only what differs; always a few far connections. The order of arrival must never change a result. Behind is not false.
+> - **Neighbourhoods** (`29` §1.0f, ☐): arise by nearness, never assigned; neighbours keep in step and patch only what differs; a share of far connections, drawn, always remains. **Never try to rule over the order of arrival** (`29` §1.0i): within a home its lane orders, between homes nothing has to, and what is looked at first goes by nearness. Behind is not false.
 > - **One tree of many branches** (`29` §1.0g, ☐): each home is a branch; everybody signs off branches as it goes, naming branch and place; a checkpoint is the picture of them.
 > - **Do not limit the network by fixed numbers** (of validators, connections, lanes, groups) where a rule does it.
 > - **Private lanes** (`29` §6.2a, ☐, worked out when privacy is built): costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile. It interferes with nothing. The object, not the lane, decides what is private.
@@ -58,7 +58,7 @@ give it access to the repository. For a session on the web that only tests and m
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
-> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-28. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
+> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-29. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
 > list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
 > validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"; with step 3 also R-148 (signing on a path of its own); then R-150 (validators in at the same checkpoint, epochs only measure) R-149 (previews), R-151 (neighbourhoods), R-152 (signing off branches) and R-153 (genesis)**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
@@ -71,6 +71,7 @@ give it access to the repository. For a session on the web that only tests and m
 >   alternative B. Build only after the go, and nothing that was not in the batch. "Continue with all" is no leave to delete anything.
 > - **First the rule of the design, then one simple repair.** No chain of patches, no test for its own sake; what a small laptop cannot do is no fault of the design (Part F, 102 to 106).
 > - Name no cause before you have seen it; until then say "I do not know yet" (Part F, top offense no. 3).
+> - Never write that nobody did or understood something before; name the known work and say what is ours (`29` §1.0i).
 > - A claim comes with its reason, with what it needs, and with whether the running node keeps it (Part F, 110).
 > - Look for the attack before proposing a rule. Two proposals of 2026-12-25 could be attacked and had to be corrected (Part F, 57).
 > - After each batch: review it for drift and for anything dropped, record every mistake of your own in CHECKLIST Part F at once, correct the documents, commit.

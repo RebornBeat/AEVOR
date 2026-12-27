@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-28 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-29 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-28 (the last eight added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-29 (the last nine added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -54,7 +54,7 @@ inside one program, not yet between machines. That more hardware makes it faster
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |
 | **One chain, many languages** | One bytecode, AevorVM (§1.14), and the common layer `aevor-ir` | Every language: L-1 to L-6. No compiler reaches the VM yet |
 | **The honest path** (§1.0 to §1.0d, §1.8a) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once | The proof decides, never the number; no waiting at checkpoints (R-147); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150) |
-| **Neighbourhoods and one tree** (§1.0e to §1.0h) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); genesis among strangers (R-153); the word "final" out of programs and answers (R-147, 2) |
+| **Neighbourhoods and one tree** (§1.0e to §1.0i) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); genesis among strangers (R-153); the word "final" out of programs and answers (R-147, 2) |
 
 **Measured** (one laptop with 2 cores, software TEE, `BENCHMARK_LEDGER.md`; say what each number is about):
 
@@ -290,8 +290,8 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 |---|---|
 | **The order of arrival never changes a result** | Everybody hears things in another order. Within a lane its home sets the order; between lanes it makes no difference (§1.5). Clock, neighbours and order of arrival are no input of any calculation |
 | **Behind is not false** | Missing pieces are filled in. Only *the same taken in and another result* points to a cheater, and the proof decides (§1.0c) |
-| **There are always a few far connections too** | Whoever had only near ones could be surrounded by cheaters, or be on an island without noticing |
-| **Near means heard first, not trusted more** | Anybody can seem near by answering quickly. It gains nothing by it |
+| **A fixed share of the connections is far, and drawn** | Whoever had only near ones, or only a few far ones, could be surrounded by cheaters, or be on an island without noticing (§1.0i) |
+| **Near means heard first, not trusted more** | Anybody can seem near by answering quickly. It gains no trust by it, and what it withholds shows at the far connections |
 | **Nobody is checked by its neighbours alone** | Every lane is also checked by validators that are drawn (§1.7). The draw makes sure that somebody looks; it keeps nobody else from looking |
 
 (The reasons, and the far connections, are the model's; so is "near is whoever reaches you first" as a measure.)
@@ -318,6 +318,37 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 
 ### 1.0h Genesis: where the tree begins ☐
 **To come back to (owner, 2026-12-26).** Genesis is the one place without neighbours, without previews and with nothing before it. The first validators, the approved environments, the rules, the beginning of time and the first roots are set there, and all that follows is checked against it. In our tests one program starts everybody at once; a beginning among strangers has never been tried. What has to be settled there is a subject of its own.
+
+### 1.0i Order: what nobody can rule over, and what we do instead
+**Canonical (owner, 2026-12-26).** This is what holds §1.0 to §1.0g together.
+
+**Most have tried to rule over the order in which things arrive.** All are to agree on what came first. That costs messages, it costs waiting, and it slows the fastest down to the pace of the agreement. And it does not work: everybody hears things in another order, and out of many true orders there need not be one that fits all.
+
+**We do not interfere with it.** Things arrive as they arrive. In a chain without a "final" (§1.0e) nobody needs one order for everything.
+
+| Question | Goes by |
+|---|---|
+| What comes first **within a home** | Its own lane. One place, one order (§1.4) |
+| What comes first **between homes** | Nothing has to: it comes out the same (§1.5) |
+| Whose work do I look at first | **Nearness.** Whoever is nearest reaches me first, so I see its preview first, and then the next (§1.0f) |
+| What is true | The proof. No order at all (§1.0a) |
+
+**So there is an order, but of nearness and not of arrival.** Nobody makes it, nobody enforces it, and it costs nothing, because it is there already, like a sense of what is close by. It carries the ripple: everybody goes on with its own work and at the same time looks at what is nearest, signs off that branch, and passes it on. So as much as possible of the tree is being checked at any time, by many, in different places, **while** all work forward (§1.0g).
+
+**Is it sound? Checked against what is known** (search of 2026-12-26; read in summaries, not in full):
+
+| What we say | What research says |
+|---|---|
+| A fair order of arrival for all cannot be had | Shown in 2020: even if every single order makes sense, together they can go round in a circle, so no protocol can have it together with consistency and progress ([Kelkar and others](https://iacr.org/archive/crypto2020/12171344/12171344.pdf)). Protocols that come close pay with many messages ([overview](https://arxiv.org/html/2411.09981v3)) |
+| Where one home alone orders, nobody else has to agree | Shown in 2019: for payments from accounts with one owner no consensus is needed, because the owner alone gives the order. For accounts that several share it is needed among those ([Guerraoui and others](https://arxiv.org/pdf/1906.05574)). That is why everything here has *one* home, and why only a move to another home needs a condition (§1.0e) |
+| Whoever has taken in the same has the same, however many are false | Shown for data of this kind, linked by hashes, with any number of false participants, as long as the true ones can reach each other ([Kleppmann](https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf)). But whoever cheats has to be recognised and shut out, or it can go on polluting for ever ([Blocklace](https://arxiv.org/html/2402.08068v4)). Here it is slashed at once (§1.0d) |
+| Finding a difference branch by branch | In use for a long time to keep copies of databases alike |
+| Letting nearness form the network makes it faster | Measured: a third less time until everybody has it ([Perigee](https://arxiv.org/pdf/2006.14186)) |
+| Nearness can be abused | **Yes, and more than we had written.** Whoever answers faster than the honest can fill the places around a node. A few far connections alone are held to be too little ([CougaR](https://arxiv.org/pdf/2207.04911)). See below |
+
+**What follows for nearness** (added by the model): being surrounded can never make something false true, because the proof decides. But it can keep things from a node, and so slow it down or leave it behind. So: (a) far connections are not a few leftovers but a fixed share, drawn anew from time to time and not chosen by anybody; (b) only validators that are registered and have stake can be neighbours, so places cannot be filled with inventions; (c) whoever sees at the far ones that it lacks something knows that its near ones are withholding it, and changes them. ☐ How large that share has to be is to be found with a model (R-151).
+
+**What is ours, and what is not.** The single parts are known, and that is good: they have been examined. What we have not found anywhere is all of it together: proof by hardware instead of agreement, one home for everything, previews among neighbours that are near by nature, signing off branches while working forward, and no "final". ☐ We have not searched exhaustively, so nobody may write that it has never been done, or that others did not understand it. **It is a design with reasons, not yet a proven network:** previews, neighbourhoods and branches have neither been simulated nor built.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -663,7 +694,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D22 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D23 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -689,6 +720,7 @@ D1–D11 are quoted by checklist items; D12–D22 are the owner's of 2026-12-26.
 | D20 | There is no "final". The chain is only added to; proof makes true, following makes trust. Only what may happen once needs an order. | §1.0e |
 | D21 | Neighbourhoods arise by themselves. Neighbours keep in step, see each other's preview, and patch only what differs. The order of arrival never changes a result. | §1.0f |
 | D22 | One tree of many branches. Everybody signs off branches as it goes, from its own position; a checkpoint is the picture of them. | §1.0g |
+| D23 | Nobody rules over the order of arrival. Within a home its lane orders, between homes nothing has to; what is looked at first goes by nearness. | §1.0i |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1233,6 +1265,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-26 No finality | True by proof, trusted by following, never declared finished; an order only for what may happen once (§1.0e; owner, 2026-12-26) | A moment at which everything counts as final: everybody would look back and wait for it |
 | F-27 Neighbourhoods | Arise by nearness, keep in step by rule, patch only what differs; always some far connections (§1.0f; owner, 2026-12-26) | Everybody sending to everybody: ends at some 65 validators. Assigned groups: interfere with the network. Only near ones: islands |
 | F-28 One tree, many branches | Everybody signs off branches as it goes; the checkpoint is the picture of them (§1.0g; owner, 2026-12-26) | All signing the same at the same moment. A root over everything for every lane (F-7) |
+| F-29 Order | By nearness, which is there by itself, and never by arrival; nobody interferes with it (§1.0i; owner, 2026-12-26) | One agreed order of arrival for all: cannot be had fairly, costs messages and waiting, and slows the fastest |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

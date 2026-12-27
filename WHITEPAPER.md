@@ -179,11 +179,15 @@ An epoch is a measure, as a metre is one. It says how long stake is bound or how
 
 ### 3.3f Neighbourhoods, and one tree of many branches (designed, not built)
 
-AEVOR is an open network in which everybody passes on what is new. Whoever has something tells a few validators around the world; each of them tells those nearest to it, and it ripples outward. Nobody assigns groups. **Neighbourhoods arise by themselves,** from who reaches whom first, and they change with the network. A few far connections always remain, so that nobody ends up on an island or surrounded by cheaters.
+AEVOR is an open network in which everybody passes on what is new. Whoever has something tells a few validators around the world; each of them tells those nearest to it, and it ripples outward. Nobody assigns groups. **Neighbourhoods arise by themselves,** from who reaches whom first, and they change with the network. A share of far connections, drawn and not chosen, always remains, so that nobody ends up on an island or surrounded by cheaters.
 
 Neighbours receive mostly the same things in mostly the same order, so their calculations stay close. Where they differ, they compare fingerprints of their state branch by branch, find the place, and patch only that piece. The order in which something arrives never changes a result.
 
 Every home is **a branch of one tree,** and only that home writes to it. Validators follow the branches of others along with their own, and sign off as they go: this branch, checked up to this place. Nobody signs everything, and never all at the same moment. Where few are watching, more are drawn. A checkpoint is the picture of all these branches: everybody sees where everybody is, and nobody waits for it.
+
+**Order without ruling over it.** Many networks spend their effort on agreeing in which order things arrived. A fair order of arrival for everybody cannot be had: it was shown in 2020 that even sensible single orders can contradict each other when put together ([Kelkar et al.](https://iacr.org/archive/crypto2020/12171344/12171344.pdf)). Nor is one needed where every account has a single place that orders its payments ([Guerraoui et al.](https://arxiv.org/pdf/1906.05574)). So AEVOR does not interfere. Within a home, its lane gives the order. Between homes none is needed. And what a validator looks at first follows from who is nearest, which costs nothing because it is there already. In this way as much of the tree as possible is being checked at any moment, by many, while everybody works forward.
+
+The parts of this are known from research. Putting them together in this way, on proof by hardware, is AEVOR's own design. It has not been simulated or built yet.
 
 The tree begins at genesis, the one place with no neighbours and nothing before it. How a network begins among strangers is still to be worked out in full.
 
