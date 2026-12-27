@@ -171,6 +171,12 @@ In other networks honesty is a hope: that enough are honest, and that the many a
 
 (Built for two lanes with one number. Still to come: the same for a false proof, and that a node keeps to its own path even against a checkpoint that more than half have confirmed.)
 
+### 3.3e Validators are registered once
+
+Many networks choose a new set of validators for every epoch. AEVOR does not. Governance settles what a validator needs: an approved environment, a stake, the rules of that network. Whoever is accepted goes in with the checkpoint that takes in its registration, and stays. It stops being a validator only by leaving or by a proof of cheating. Whoever is away for a while stays registered and takes part again when it is back.
+
+An epoch is a measure, as a metre is one. It says how long stake is bound or how much notice a change has. Nothing begins, ends or waits because of it. A newcomer may start at once because it cannot do any harm that others could not: it can make nothing false true, and its stake is there from the first moment. (Designed. Today a newcomer still waits for the next epoch, and there is a highest number of validators.)
+
 ### 3.4 What PoU is not
 
 PoU does not ask you to trust any single hardware vendor blindly. AEVOR verifies attestations against the published trust roots of each platform (for example, the platform's certified signing chain), supports multiple independent hardware families so that no one vendor is a single point of failure, and can require agreement *across* different platforms for the strongest assurance. The security argument rests on the combination of well-understood cryptography, published hardware roots of trust, and cross-platform corroboration — not on faith in one company.

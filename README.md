@@ -46,6 +46,8 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **The honest path has nothing to fear.** A false validator, and everybody who follows it, is on a path that exists only for them. It takes nothing from the honest one, which does not have to fight it or outvote it. It simply goes on. A cheater is seen, dropped and slashed at once, on proof, by the honest validators on that lane. If it tries to come back, it has been slashed already. An honest validator cannot be punished as a cheater, because there is nothing to show. **One honest validator is as right as a thousand, and a thousand false ones are no more right than one.**
 
+**Validators are registered once and stay.** Governance settles what is needed. Whoever is accepted is in at that same checkpoint. An epoch only measures how long something lasts; nothing ever waits for one. (☐ Today a newcomer still waits for the next epoch.)
+
 **The attack to expect** is somebody who is the fastest and goes the wrong way, hoping to be trusted before anybody has checked. Nobody true follows, and the first true validator to arrive exposes it. Whoever went first with something wrong pays the most. ☐
 
 **What about 51%?** Elsewhere the majority is the truth. Here nobody asks it: the proof is there or it is not. More than half can delay when something counts as *final*, and have their say in who is on the list. They cannot make a wrong result right, take or create money, or stop the others. **A majority decides on when and who, never on what is true.**
