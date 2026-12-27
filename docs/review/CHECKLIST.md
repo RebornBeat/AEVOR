@@ -25,6 +25,8 @@ This is the one current list. Where an older mark in the archive disagrees, this
 They have **not** been reproduced on two real machines yet.
 
 ### 0.0 Order of work
+**The design is locked in (owner, 2026-12-26):** `29`, F-1 to F-34; on one page §0.2; exact definition, all terms and words not to use §1.0m.
+
 Steps 0b and 2 are finished. Each step removes something the next one relies on. No benchmark runs before step 11 (R-41). AEVOR is measured live, against Sui and others; the comparison with the vote and its tool are deleted (owner, 2026-12-25).
 
 **For every fix, so that nobody drifts:** (0) read Part F, so the same mistake is not made twice. (0a) **Stop before each item:** check every finding in it and every reference against the code, show the owner what is right, wrong or outdated, and wait for the go. Add no feature and no library that was not asked for. (1) open the item here and the section of `29` it names, and read both before writing code. (2) Build only what they say. (3) If the fix needs a rule that is not in `29`, stop: write it down as an open question, do not invent it.

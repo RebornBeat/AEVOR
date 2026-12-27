@@ -171,7 +171,9 @@ In other networks honesty is a hope: that enough are honest, and that the many a
 
 (Built for two lanes with one number. Still to come: the same for a false proof, and that a node keeps to its own path even against a checkpoint that more than half have confirmed.)
 
-### 3.3e Validators are registered once
+### 3.3e The rules carry it, and validators are registered once
+
+Governance settles the rules of a lane: its environment, its version, how data is taken in and handled, and that the proof decides. These are not advice; they are what makes a lane a lane. Whoever does not keep to them is not on it. That is a breach of the rules and no danger to the design: it shows, it is ignored, and it costs stake. Hardware that is broken is out until it has been repaired and approved again.
 
 Many networks choose a new set of validators for every epoch. AEVOR does not. Governance settles what a validator needs: an approved environment, a stake, the rules of that network. Whoever is accepted goes in with the checkpoint that takes in its registration, and stays. It stops being a validator only by leaving or by a proof of cheating. Whoever is away for a while stays registered and takes part again when it is back.
 
