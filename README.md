@@ -101,7 +101,7 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Rules on the chain** | Accepted TEE code, and a subnet's fees, members and validators, change by decision and with notice. Nobody can end the public network, its governance included | ☑ subnets, accepted code ☐ full governance |
 | **Random values nobody chooses** | Made by the validators' sealed areas together, fixed in advance, shown when it is time | ☐ |
 | **Post-quantum ready** | Ed25519, ML-DSA-65 and hybrid signatures | ☑ ☐ changing an account's key without a new wallet |
-| **Fair fees** | 100 gas plus 1 per byte, so larger (post-quantum) signatures pay for exactly the data they add. The price follows demand by the second | ☑ |
+| **Fair fees** | 100 gas plus 1 per byte, so larger (post-quantum) signatures pay for exactly the data they add. One price for a whole network, which follows demand by the second; subnets set their own | ☑ ☐ more room with more validators |
 | **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
 | **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains, with adapters of their own and an open accord for the rest | ☐ |
 

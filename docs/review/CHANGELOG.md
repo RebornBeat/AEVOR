@@ -1,5 +1,6 @@
 # AEVOR — Remediation Changelog
 
+- **MILESTONE 132 — price, epochs, sections (2026-12-27, design only).** One price for a whole network; each subnet its own (F-10, D35). Checkpoints weave, epochs ground (F-41). Those drawn calculate sections, not whole lanes: 12 for each as a first value, from a model (F-42). Two mistakes of the model corrected (Part F, 122 and 123). New items R-165, R-166, R-167.
 - **MILESTONE 131 — the tests demand the design (2026-12-27).** 189 tests removed that demanded what `29` has given up, 22 moved from whole blocks to lanes, 12 new. Nine of the new ones fail on the present program, as they must, and wait for version 3. Every rule D1 to D34 has a row saying which test shows it and which is missing (CHECKLIST R-164, group 4). All 2,277 others pass. No program code changed.
 - **MILESTONE 130 — versions named (2026-12-26).** Version 1: `d495ec0` (`aevor-v1`), lanes with a fixed pause. Version 2: `a6b2ad0` (`aevor-v2`), the program of today. Version 3: the design, tag `aevor-v3-design`, not built. All open questions answered in `29` §1.18 (F-40). Next: all tests against version 3 (R-164), then the code. No comparing of versions now.
 - **MILESTONE 129 — the design is locked in (2026-12-26).** On this day the owner thought the design through to the end; everything is in `29`, decisions F-1 to F-40, rules D1 to D34.

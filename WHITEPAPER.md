@@ -194,6 +194,8 @@ Many networks choose a new set of validators for every epoch. AEVOR does not. Go
 
 An epoch is a measure, as a metre is one. It says how long stake is bound or how much notice a change has. Nothing begins, ends or waits because of it. A newcomer may start at once because it cannot do any harm that others could not: it can make nothing false true, and its stake is there from the first moment. (Designed. Today a newcomer still waits for the next epoch, and there is a highest number of validators.)
 
+**Checkpoints weave, epochs ground.** Checkpoints are fast, one turn of the vine after another. The epoch is the ground on which governance stands: the numbers and rules it settles hold for a whole epoch, so everybody who calculates along has the same. Those drawn to look at a home share its lanes out in sections: each section is calculated by several of them, and all together cover the lane (designed, not built).
+
 ### 3.3f Neighbourhoods, and one tree of many branches (designed, not built)
 
 AEVOR is an open network in which everybody passes on what is new. Whoever has something tells a few validators around the world; each of them tells those nearest to it, and it ripples outward. Nobody assigns groups. **Neighbourhoods arise by themselves,** from who reaches whom first, and they change with the network. A share of far connections, drawn and not chosen, always remains, so that nobody ends up on an island or surrounded by cheaters.
@@ -446,7 +448,9 @@ This simple, transparent structure has a deliberate and important consequence fo
 
 Users who opt for the larger, future-proof signatures pay for exactly the extra data they impose on the network — no more, no less. This is what we mean by an *economic sweet spot*: the pricing needs no special cases, follows directly from resource usage, and keeps the incentive structure honest as cryptography evolves.
 
-> **Implementation note.** Staking, delegation, unstaking, and slashing-evidence transactions are currently processed as a direct interception ahead of the general fee-settlement path described above, and do not yet charge the base-plus-per-byte cost this section describes for other transaction types. This is a known gap, not a design choice this section claims — the "every transaction pays" framing above is the intended model, and closing this exemption (or documenting it as a deliberate, narrower one, e.g. on the reasoning that stake-locked value already imposes its own cost on spam) is open work.
+Every transaction pays this way, staking and reports of cheating included.
+
+**One price for a whole network.** What a unit of gas costs is the same for everybody in a network, wherever something is at home, and follows how full the whole network is. A subnet may have a price of its own, or none. Designed, not built yet: more validators bring more room and so a lower price; the price in a lane is that of the checkpoint it names; and those who calculate a lane along get a share of its fees.
 
 ### 9.3 Flexible fee models
 
