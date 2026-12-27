@@ -61,7 +61,7 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects; versions of what a lane saw; looking elsewhere; whole contracts | Contracts that call each other often in one home (P-10) |
 | 4, 5, 6 | Built for the software TEE and running in the node: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
 | 7 | Node switched over; vote, its journal, messages and tests deleted; what its tests protected is tested on the new network (T-1) | Four real nodes |
-| The path (`29` §1.0) | Design locked in; own time, no fixed waits, a share for each validator | **Next, in this order:** R-164 (all tests against version 3); then R-147 (1) with R-158 and R-162, then R-160, (2), (3) with R-161 and R-148, (4) to (7); then R-150; R-149; R-151 with R-154 and R-157; R-152 with R-156; R-153. With the first of them: comments in the code that describe earlier rules (votes, rounds, epochs as a limit) are put right where the code is touched |
+| The path (`29` §1.0) | Design locked in; own time, no fixed waits, a share for each validator | **Next, in this order:** R-164 (all tests against version 3; the groups 1, 2 and 4 are done, of group 3 the weak ones are left); then R-147 (1) with R-158 and R-162, then R-160, (2), (3) with R-161 and R-148, (4) to (7); then R-150; R-149; R-151 with R-154 and R-157; R-152 with R-156; R-153. With the first of them: comments in the code that describe earlier rules (votes, rounds, epochs as a limit) are put right where the code is touched |
 | 10 | Design of P-10 and P-2 | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | The multipliers on one laptop, twice (`BENCHMARK_LEDGER`) | Between machines; live, against Sui and others |
@@ -574,7 +574,7 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **R-158 Whoever follows a public branch calculates it itself** (`29` §1.0, §1.15, F-36; owner, 2026-12-26). It makes a stolen key or a forged report a matter of that validator and not of the chain. ☐ Checkers and watchers calculate the lane and compare the result (`execute_again` exists and is off; it skips lanes on an older base, so that has to be solved) ☐ every public branch has some who do, part of them drawn ☐ same inputs and another result as evidence for slashing (with R-147, 5) ☐ measure what it costs. Belongs right after R-147 (1). ☐ With P-19: private work only where the operator has no hand on the machine, or split; whether AWS Nitro is affected is not known.
 - ☐ **R-160 Crossing from home to home** (`29` §1.5, F-38; owner, 2026-12-26). Today a home uses what another lane sent as soon as it names it (`take_in` in `node/src/engine/lanes.rs`). ☐ What is sent is locked at the sender and marked as on its way, with a time ☐ it counts at the other home only with the checkpoint that weaves in the sender's lane ☐ a checkpoint takes in only lanes that have been calculated along (R-158) ☐ only the home it went to, or its successor, answers or sends back; the sender's home never takes back by itself (`29` §1.17) ☐ a payment always arrives and needs no answer ☐ a true payment out of a false lane goes into the next lane of its home ☐ shown to both sides as *on its way* ☐ calls over several homes take one checkpoint for each step: measure ☐ the models `lane_order.py` and `object_loans.py` again with this rule ☐ the same for private lanes (P-19) ☐ calls, deployments, upgrades, lending and `LookAt`/`LookInfo` by the same rule: a program sees of other homes the state of the last checkpoint (`29` §1.3a) ☐ the Execution DAG of a call over several homes: each part signed by its home, put together for whoever asks. After R-158.
 - ☐ **R-161 Only the strand counts** (`29` §1.17, step 3; owner, 2026-12-26). Several checkpoints at once do not matter; whoever needs something looks at the home it comes from. ☐ A strand counts as the only one once two thirds of those drawn for that home have calculated it and signed the same at the same place (`29` §1.18, F-40) ☐ whoever needs it waits for that one thing only ☐ each home has its own price of gas (`29` §5.1); today there is one for all ☐ the time in a lane is that of the checkpoint it names (`29` §1.18) ☐ chains of homes: measure.
-- ☐ **R-164 All tests against version 3** (owner, 2026-12-26: next, before any code). 2,483 tests in all. Every one gets one of four: **stays · corrected · replaced by one that shows the same on the present way · removed**, each with its reason, in Part D and Part E. A removed one is named with the test that shows what it protected, or with the rule that ended it.
+- ☐ **R-164 All tests against version 3** (owner, 2026-12-26: next, before any code). 2,483 tests in all at the beginning, 2,306 after groups 1 to 4 (2026-12-27): 189 removed, 12 new. Every one gets one of four: **stays · corrected · replaced by one that shows the same on the present way · removed**, each with its reason, in Part D and Part E. A removed one is named with the test that shows what it protected, or with the rule that ended it.
   **What a first search says is touched** (by words in the body; a test can be in several lines; to be read one by one):
 
   | What changes | Rule in `29` | Tests |
@@ -589,10 +589,10 @@ A second pass found three faults in the new text itself, also corrected: checker
   | Turns, waiting, 256 lanes | §1.17 | 8 |
   | Finality by a committee and the like, whole modules no node uses | R-145 | about 150 |
 
-  **Order:** ☐ (1) the groups of R-145, which demand what is given up ☐ (2) the tests of the network and the lanes, one by one ☐ (3) all others, by crate ☐ (4) the new ones that have to fail on the present program: the table at the end of `29` §1.17. **A test is never bent to pass, and none is removed because it fails.**
-  **Group 1, read test by test (2026-12-26): 174 tests. Proposed, waiting for the owner's go; nothing has been changed.** The six measurements in `benchmarks.rs` that use `process_block` are not in it; they come with the baselines.
+  **Order:** ☑ (1) the groups of R-145, which demand what is given up ☑ (2) the tests of the network and the lanes ◐ (3) all others, by crate ☑ (4) the new ones that have to fail on the present program, as far as they can be written. **A test is never bent to pass, and none is removed because it fails.**
+  **Group 1, read test by test (2026-12-26): 174 tests. ☑ Done the same day, with the owner's go.** The six measurements in `benchmarks.rs` that use `process_block` are not in it; they come with the baselines.
 
-  *Remove: 143*
+  *Removed: 143*
 
   | Where | Tests | Why | What shows the same today |
   |---|---|---|---|
@@ -609,10 +609,67 @@ A second pass found three faults in the new text itself, also corrected: checker
   | `every_lane_has_its_quorum_and_its_certificate_counts_for_that_lane_only` | 1 | The same certificates | `a_lane_is_judged_only_by_validators_of_its_own_platform`; the work is shared out: N5 |
   | `corruption_detection_produces_slashing_evidence` | 1 | Dangerous: demands a punishment for whoever is *named* in a lane with a forged signature, so anybody could frame anybody | The opposite is right: `lane_cannot_be_attributed_to_a_victim_validator` (its loop over an empty list is put right in group 2) |
 
-  *Write first, before anything goes: 5.* ☐ N1 the same confirmation sent many times counts once ☐ N2 a validator that is out is never drawn ☐ N3 nothing older than a trusted checkpoint is accepted ☐ N4 every refusal of evidence says why (expected to fail today: `check_evidence` has one text for all reasons) ☐ N5 the checking is shared out, nobody has to check every lane. Debug enclaves on TrustZone and Keystone stay with R-82: hardware code is not touched yet.
-  *Move to lanes: 22.* The other tests with `process_block` (17 in `end_to_end`, 5 in `engine/mod.rs`): signatures, failed programs, restart, quantum-safe wallets, fees, subnets, clients, events. What they show stays; the way becomes the one a node takes. Two lose a part: "final" by a committee in `full_pipeline_wallet_to_finality`, and in `fee_market_simulation…` the comparison of x with 150x.
+  *Written first: five things in four tests.* ☑ N1 `a_confirmation_counts_once_however_often_it_is_sent` ☑ N2 and N5 `the_checking_is_shared_out_among_those_on_the_list` ☑ N3 `a_past_that_all_sign_anew_replaces_nothing` ☑ N4 `every_refusal_of_evidence_says_why` (fails today, as expected; waits for R-154). Debug enclaves on TrustZone and Keystone stay with R-82: hardware code is not touched yet.
+  *Moved to lanes: 22.* The other tests with `process_block` (17 in `end_to_end`, 5 in `engine/mod.rs`): signatures, failed programs, restart, quantum-safe wallets, fees, subnets, clients, events. What they show stays; the way becomes the one a node takes. Two lose a part: "final" by a committee in `full_pipeline_wallet_to_finality`, and in `fee_market_simulation…` the comparison of x with 150x.
   *Leave alone: 9.* Sharding and pipelining stay (owner): `node/src/pipeline` (3), the draw among those able to check (1), the four on conflicts by shard, `shard_aware_execution_partitions_work_exactly_once`. To be settled with P-10.
   *Only tests go with this.* The code they belonged to comes in the code step, with its own go.
+  **Group 2, the network and the lanes (2026-12-26): ☑ read.** `node/src/network/lanes/tests.rs`, `presence.rs`, and in `engine/lanes.rs` those the new rules touch. They fit the design except the following, which say so themselves and stay until what replaces them is built, so that nothing is without a test meanwhile:
+
+  | Test | Until | Then |
+  |---|---|---|
+  | `a_node_with_another_state_than_the_confirmed_one_stops` | R-147 (1) | `a_majority_does_not_make_a_false_lane_true` |
+  | `a_payment_counts_once_the_home_of_its_receiver_names_it` | R-160 | `what_comes_from_another_home_counts_at_the_checkpoint` |
+  | `a_node_can_run_the_lanes_of_others_again_as_an_extra_check` | R-158 | `whoever_follows_finds_a_false_result`, `a_false_result_is_found_on_an_older_checkpoint_too` |
+  | `validators_join_and_leave_on_the_chain_and_clients_follow` (the wait for the epoch) | R-150 | `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in` |
+  | `an_invalid_attestation_jails_the_offending_validator` (1% and 14 epochs) | R-147 (5) | 10% for a false result: to be written |
+  | the two `open_weakness_…` | R-142; O-2 | the opposite: to be written |
+  | whatever says "final" (`stake_makes_final…`, `a_payment_becomes_final…`, `TransactionStatus`, `BlockFinalized`) | R-147 (2) | the same, in the words of §1.0m |
+  | `consensus_config_default_validators` (256 at most) | R-150 | no highest number |
+
+  **Group 3, all other crates (2026-12-26): ◐** searched for words of the old design, 156 found, the suspicious ones read. ☑ **46 removed, which demanded the opposite of `29`.** No running node uses their code; that goes in the code step.
+
+  | Where | Tests | They demanded | The rule, and what shows it |
+  |---|---|---|---|
+  | `aevor-dag/conflict`, two in `micro_dag` | 9 | The lower hash wins, the other is out; reading after writing may run side by side | Both run, in order (F-1): `transactions_on_one_object_all_run`, `conflict_read_after_write_detected`, `waves_keep_apart_what_conflicts_also_with_whole_contracts` |
+  | `aevor-dag/frontier`, `aevor-core/state` | 9 | A level; intact is what is not empty | D3, D25 |
+  | `aevor-dag/macro_dag` | 12 | One tip is canonical; the lowest hash decides between branches | Several at once do not matter (§1.17): `lanes_of_several_validators_give_one_state_in_whatever_order_they_arrive`, `nodes_agree_in_whatever_order_lanes_arrive` |
+  | `aevor-storage/versioned`, `blocks` | 6 | The later one is refused; a block becomes final | F-1, F-26 |
+  | `aevor-core/block`, `protocol`, `consensus` | 5 | Final; safe from 33% on | D20, D13 |
+  | `aevor-config/consensus` | 4 | Time limits for final, a level for governance, a least number of reports | D3, D12, F-4 |
+  | `aevor-governance/quorum` | 1 | A third taking part is enough | Two thirds of all: `two_thirds_of_the_validators_decide_with_notice` |
+
+  ☐ **Not read one by one yet:** the remaining tests of the other crates, about 1,900. They contain none of these words; a test can still be weak or check nothing (R-62, R-76).
+
+  **Group 4, does every rule have its test? (2026-12-26)** *Waits* = written, fails on the present program for the reason in it, and is left out of the usual run until its item is built: `cargo test -p node --lib -- --ignored`. *Missing* = cannot be written yet, because what it would call does not exist; it is written first in its item.
+
+  | Rule | Has its test | Waits | Missing |
+  |---|---|---|---|
+  | D1, D2 Evidence | `false_lanes_are_refused_by_everybody`, `the_software_tee_is_checked_like_any_other_platform`, `policy_enforces_binding_freshness_and_registry` | `every_refusal_of_evidence_says_why` | Debug enclaves on TrustZone and Keystone (R-82, needs the hardware) |
+  | D3, D4, D18 Levels only show | `a_client_follows_the_validators_and_believes_only_them` | | The user decides when to trust: how much has followed is shown (R-147, 2 and 6) |
+  | D5 What is true is not taken back | `a_past_that_all_sign_anew_replaces_nothing`, `a_network_cut_at_random_never_disagrees_and_loses_nothing` | | |
+  | D6, D7, D9 No leader, one home, lanes one after another | `whole_contracts_and_looks_elsewhere_are_the_same_on_every_node`, `work_is_shared_evenly_and_only_the_homes_of_those_who_leave_move` | | |
+  | D8 Checking is drawn and shared | `the_checking_is_shared_out_among_those_on_the_list`, `enough_checkers_is_two_thirds_of_those_drawn_and_of_nobody_else` | | The draw by a value nobody chooses (R-142) |
+  | D10 Several enclaves, one result | `all_agree_is_unanimity_not_majority` | | |
+  | D11, D26 Only approved environments | `a_lane_is_checked_by_those_with_the_same_environment`, `accepted_code_changes_for_everyone_at_one_height`, `a_minimum_version_shuts_out_older_enclaves_of_that_platform_only` | | Back with a newly approved environment (R-154) |
+  | D12 The fastest does not wait | `ten_validators_find_together_without_a_fixed_pause` | `whoever_is_ready_publishes_at_once` | More than 256 open lanes (R-147, 4) |
+  | D13 The proof, never the number | `two_parts_of_a_network_never_both_decide` (only for what may happen once) | `a_majority_does_not_make_a_false_lane_true` | |
+  | D14 Calculated here, signed there | `whoever_works_out_the_same_comes_to_the_same`, `what_was_changed_after_signing_gets_in_nowhere` | | Signing holds up no lane (R-148) |
+  | D15, D31 Previews, bookmarks | | | All of it (R-149) |
+  | D16 Slashed at once, on proof | `two_lanes_for_one_number_cost_stake_and_seat`, `genuine_slash_evidence_via_a_real_transaction_applies_a_real_penalty`, `lane_cannot_be_attributed_to_a_victim_validator` | | 10% for a false result; nobody for a fault in the code (R-147, 5; R-162) |
+  | D17 Registered once, in at once | `whoever_vanishes_leaves_the_list_and_comes_back_by_saying_so` | `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in`, `no_lane_is_too_old_because_an_epoch_has_passed` | |
+  | D19 Private lanes | `privacy_that_is_not_enforced_is_refused_at_the_start` | | All of it (P-19) |
+  | D20, D25 No final; it tightens | `every_checkpoint_goes_on_from_the_one_before` | | How many have woven over it (R-156) |
+  | D21, D23 Order of arrival changes nothing | `nodes_agree_in_whatever_order_lanes_arrive` | | The same across neighbourhoods (R-151) |
+  | D22 Branches signed off | | | All of it (R-152) |
+  | D24 Flags; ignored, not blocked | `whoever_floods_pushes_out_only_its_own_messages` | `every_refusal_of_evidence_says_why` | Flags of their own (R-154) |
+  | D27, D29 Attention and weights | | | All of it; first of all that they never change a result (R-157) |
+  | D28 Everybody looks forward | `one_that_was_alone_for_long_finds_its_way_back_at_once` | | The pictures laid together (R-156) |
+  | D30 Whoever follows calculates | | `whoever_follows_finds_a_false_result`, `a_false_result_is_found_on_an_older_checkpoint_too` | Every branch has somebody who does (R-158) |
+  | D32, D34 Crossing, one word | `a_call_that_waits_too_long_fails_and_is_paid_back`, `a_lane_cannot_touch_calls_or_objects_of_another_home` | `what_comes_from_another_home_counts_at_the_checkpoint` | Vanishing homes and expired times at random: no sum changes (R-160) |
+  | D33 Genesis | `nodes_with_other_tee_settings_are_of_another_network`, `a_node_whose_lists_differ_from_the_known_genesis_does_not_start`, `a_lane_belongs_to_one_network` | | Between separate machines (R-153) |
+  | §1.18 The only one; time; price | | `a_busy_home_becomes_dearer_and_the_others_do_not` | Two thirds of those drawn have calculated it (R-161); the time of the checkpoint that is named |
+
+  Nine tests wait. **When an item is built, its tests lose the mark and must pass; none is changed to pass.**
 - ◌ **R-163 Comparing versions:** put aside by the owner, 2026-12-26.
 - ☐ **R-162 A fault in the code is no cheat** (`29` §1.17, §1.18). Settled: results that divide by version or platform mean a fault; hold the strand back, flag, slash nobody. ☐ To be built before slashing for false results (R-147, 5).
 - ☐ **R-159 A second AevorVM, written independently,** for calculating again (`29` §1.15). For the owner to decide.
@@ -631,7 +688,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   ☑ A node that has stopped for good looked around without end ☑ The price moves for every second that has passed.
   **No faults, taken off the list:** no more doubling after eight silent validators (without that end, hours of waiting) ☑ one very late answer makes a node more patient for a while: so it should ☑ sixteen validators being slower on one laptop: four threads for sixteen programs, says nothing about the network; to be measured on real machines.
   ☐ **Still open:** a validator can ask for many heights that do exist, and the answers go to everybody. To be answered to the one who asks.
-- ☐ **R-145 Tests of the old design** (looked at by what they call, 2026-12-26; for the owner to decide, nothing is removed without a go). They pass, but no running node does what they check.
+- ◐ **R-145 Tests of the old design** (looked at by what they call, 2026-12-26). **Dealt with in R-164: removed or moved, except sharding and pipelining, which stay until P-10.** As it was found: They pass, but no running node does what they check.
   **Demand something `29` has given up** (finality by a committee, certificates by a number of votes, security levels as a gate): `node/src/tee.rs` (10) ☐ `node/src/pipeline` (3) ☐ `node/src/sharding`, the first seven about certificates (7) ☐ `node/src/validator` (6) ☐ `aevor-consensus` without `slashing`: `pou` 26, `attestation` 13, `timing` 12, `engine` 10, `security_levels` 10, `checkpoint` 8, `finality` 8, `byzantine` 7, `lib` 7, `frontier` 6, `economics` 5, `validator_set` 4 (116) ☐ `end_to_end`: the second half of `full_pipeline_wallet_to_finality`, `every_lane_has_its_quorum…`, `corruption_detection…`, the two `shard_local_conflict…`, `conflict_certification…`, `parallel_conflict_detection…` (7).
   Some hold ideas that `29` keeps (lowest version of a TEE, revoked platforms, a forged report counts nothing). Before one goes: name the test on the live path that shows the same, or write it.
   **Still right, but by a way no node takes:** 24 tests run whole blocks with `process_block` (19 in `end_to_end`, 5 in `engine/mod.rs`). Admission, execution and fees behind it are the same code as in lanes; paying the validator and the hash of the block are not. ☐ Move them to lanes one by one.

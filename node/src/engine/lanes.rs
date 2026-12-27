@@ -1409,6 +1409,8 @@ pub(crate) mod tests {
     }
 
     /// What somebody sent counts at its home only once the home has named it.
+    ///
+    /// Until R-160: then `what_comes_from_another_home_counts_at_the_checkpoint` takes its place.
     #[test]
     fn a_payment_counts_once_the_home_of_its_receiver_names_it() {
         let mut net = Net::new("named", 2, 1);
@@ -1682,6 +1684,8 @@ pub(crate) mod tests {
 
     /// Every kind of work run again gives the same, and a false result shows even though its
     /// evidence is genuine.
+    ///
+    /// Until R-158: then it is no extra any more, and its last lines, where the check is off, go.
     #[test]
     fn a_node_can_run_the_lanes_of_others_again_as_an_extra_check() {
         let mut net = Net::new("again", 4, 12);

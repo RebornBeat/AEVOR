@@ -229,41 +229,4 @@ mod tests {
         assert!(!epoch.is_complete());
     }
 
-    #[test]
-    fn consensus_round_bft_check() {
-        let round = ConsensusRoundInfo {
-            round: 1,
-            epoch: EpochNumber::GENESIS,
-            finalized_blocks: vec![],
-            transaction_count: 1000,
-            security_level: SecurityLevel::Strong,
-            duration_ms: 300,
-            participation_pct: 70,
-            timestamp: ConsensusTimestamp::GENESIS,
-        };
-        assert!(round.is_byzantine_fault_tolerant());
-        assert!(round.is_fully_participated());
-    }
-
-    #[test]
-    fn checkpoint_full_security_check() {
-        use crate::consensus::FinalityProof;
-        let cp = CheckpointInfo {
-            checkpoint_hash: Hash256::ZERO,
-            height: BlockHeight::from_u64(1000),
-            epoch: EpochNumber::from_u64(10),
-            state_root: crate::storage::MerkleRoot::EMPTY,
-            timestamp: ConsensusTimestamp::GENESIS,
-            security_level: SecurityLevel::Full,
-            finality_proof: FinalityProof {
-                signatures: vec![],
-                aggregate_signature: vec![],
-                participant_bitmap: vec![],
-                total_weight: crate::primitives::ValidatorWeight::ZERO,
-                security_level: SecurityLevel::Full,
-            },
-            protocol_version: ProtocolVersion::V1_0_0,
-        };
-        assert!(cp.is_fully_secure());
-    }
 }

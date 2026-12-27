@@ -1,5 +1,6 @@
 # AEVOR — Remediation Changelog
 
+- **MILESTONE 131 — the tests demand the design (2026-12-27).** 189 tests removed that demanded what `29` has given up, 22 moved from whole blocks to lanes, 12 new. Nine of the new ones fail on the present program, as they must, and wait for version 3. Every rule D1 to D34 has a row saying which test shows it and which is missing (CHECKLIST R-164, group 4). All 2,277 others pass. No program code changed.
 - **MILESTONE 130 — versions named (2026-12-26).** Version 1: `d495ec0` (`aevor-v1`), lanes with a fixed pause. Version 2: `a6b2ad0` (`aevor-v2`), the program of today. Version 3: the design, tag `aevor-v3-design`, not built. All open questions answered in `29` §1.18 (F-40). Next: all tests against version 3 (R-164), then the code. No comparing of versions now.
 - **MILESTONE 129 — the design is locked in (2026-12-26).** On this day the owner thought the design through to the end; everything is in `29`, decisions F-1 to F-40, rules D1 to D34.
   Before it, in the code: independent lanes without a vote, the chain's own time, no fixed waits, a share for each validator against flooding, enclave keys in the state root (`PROTOCOL_RULES_VERSION` 34, layout `accounts-15`).

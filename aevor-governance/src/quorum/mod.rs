@@ -38,13 +38,6 @@ mod tests {
     }
 
     #[test]
-    fn quorum_requirement_default_sensible() {
-        let q = QuorumRequirement::default();
-        assert_eq!(q.min_participation_pct, 33);
-        assert_eq!(q.approval_threshold_pct, 67);
-    }
-
-    #[test]
     fn quorum_check_participation_pct() {
         assert_eq!(check(33, 100).participation_pct(), 33);
         assert_eq!(check(50, 100).participation_pct(), 50);

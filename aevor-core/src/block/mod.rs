@@ -284,20 +284,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn block_status_finalized_detection() {
-        assert!(BlockStatus::Finalized.is_finalized());
-        assert!(!BlockStatus::Proposed.is_finalized());
-        assert!(!BlockStatus::Rejected.is_finalized());
-    }
-
-    #[test]
-    fn block_status_in_progress() {
-        assert!(BlockStatus::Proposed.is_in_progress());
-        assert!(BlockStatus::Attesting.is_in_progress());
-        assert!(!BlockStatus::Finalized.is_in_progress());
-    }
-
-    #[test]
     fn micro_dag_entry_root_detection() {
         let entry = MicroDagEntry {
             transaction_hash: Hash256::ZERO,

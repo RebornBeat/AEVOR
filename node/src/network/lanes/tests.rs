@@ -312,6 +312,9 @@ fn a_follower_replays_every_round_without_a_vote() {
 /// Someone registers with a transaction, catches up, votes, and leaves by
 /// unstaking. A client that knows only the first validators checks every answer
 /// on the way.
+///
+/// Until R-150 it waits for the epoch in this test. What stays is that clients follow; for the
+/// moment itself see `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in`.
 #[test]
 fn validators_join_and_leave_on_the_chain_and_clients_follow() {
     use crate::engine::EngineConnection;
@@ -1723,6 +1726,9 @@ fn stake_makes_final_and_not_the_number_of_validators() {
 
 /// A node whose state is not what the others have confirmed says so and stops, instead of
 /// going on with something wrong. The others go on.
+///
+/// Until R-147 (1): then nobody stops because more than half say something else, and
+/// `a_majority_does_not_make_a_false_lane_true` takes its place.
 #[test]
 fn a_node_with_another_state_than_the_confirmed_one_stops() {
     let (_net, mut nodes) = network("other-state", 4, 4);

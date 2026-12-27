@@ -105,7 +105,6 @@ impl SecurityLevel {
     }
 }
 
-
 impl std::fmt::Display for SecurityLevel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.name())
@@ -553,14 +552,6 @@ mod tests {
         assert!(SecurityLevel::Minimal.min_participation() < SecurityLevel::Basic.min_participation());
         assert!(SecurityLevel::Basic.min_participation() < SecurityLevel::Strong.min_participation());
         assert!(SecurityLevel::Strong.min_participation() < SecurityLevel::Full.min_participation());
-    }
-
-    #[test]
-    fn security_level_bft_threshold() {
-        assert!(!SecurityLevel::Minimal.is_byzantine_fault_tolerant());
-        assert!(!SecurityLevel::Basic.is_byzantine_fault_tolerant());
-        assert!(SecurityLevel::Strong.is_byzantine_fault_tolerant());
-        assert!(SecurityLevel::Full.is_byzantine_fault_tolerant());
     }
 
     #[test]

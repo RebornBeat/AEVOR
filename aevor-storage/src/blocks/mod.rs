@@ -143,21 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn block_store_mark_finalized() {
-        let mut store = BlockStore::new();
-        store.store(make_record(3, 300));
-        assert!(!store.get(&bh(3)).unwrap().is_finalized);
-        store.mark_finalized(&bh(3)).unwrap();
-        assert!(store.get(&bh(3)).unwrap().is_finalized);
-    }
-
-    #[test]
-    fn block_store_mark_finalized_missing_returns_error() {
-        let mut store = BlockStore::new();
-        assert!(store.mark_finalized(&bh(0)).is_err());
-    }
-
-    #[test]
     fn block_store_count() {
         let mut store = BlockStore::new();
         assert_eq!(store.count(), 0);

@@ -192,35 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn conflict_resolution_first_write_wins_lower_version() {
-        let r = ConflictResolution::first_write_wins(5, 3);
-        assert_eq!(r.winner_version, 3);
-        assert_eq!(r.loser_version, 5);
-    }
-
-    #[test]
-    fn conflict_resolution_same_version_both_same() {
-        let r = ConflictResolution::first_write_wins(2, 2);
-        assert_eq!(r.winner_version, 2);
-        assert_eq!(r.loser_version, 2);
-    }
-
-    #[test]
-    fn loser_version_is_rejected_not_retried() {
-        // ARCHITECTURE INVARIANT: the loser is rejected at the scheduler.
-        // The ConflictResolution type carries this semantics explicitly —
-        // there is no "retry" field because automatic retry is prohibited.
-        let r = ConflictResolution::first_write_wins(10, 5);
-        assert_eq!(r.winner_version, 5);
-        assert_eq!(r.loser_version, 10);
-        // The loser's sender must resubmit explicitly — no automatic retry.
-        // We verify the struct contains only winner/loser, not a "retry" flag.
-        // (Compile-time proof: the struct has no retry-related fields.)
-        let _ = r.winner_version;
-        let _ = r.loser_version;
-    }
-
-    #[test]
     fn committed_version_is_immutable() {
         // Once advance() commits a version, snapshot_root() always returns the
         // same root for that version — committed state is never unwound.
@@ -232,14 +203,4 @@ mod tests {
         assert_eq!(store.snapshot_root(v), Some(root_1)); // v1 unchanged
     }
 
-    #[test]
-    fn optimistic_lock_failure_means_rejection_not_retry() {
-        // A lock failure means the transaction is REJECTED (not retried).
-        // ConcurrencyControl::check_lock returns false → caller rejects the tx.
-        let lock = OptimisticLock { key: key(5), expected_version: 3 };
-        let stale = ConcurrencyControl::check_lock(&lock, 4); // 4 ≠ 3
-        assert!(!stale, "stale lock must fail — transaction is rejected");
-        // No retry mechanism exists in this type — rejection is final at
-        // the infrastructure layer; resubmission is an application-layer decision.
-    }
 }

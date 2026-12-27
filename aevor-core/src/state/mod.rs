@@ -299,31 +299,6 @@ mod tests {
     }
 
     #[test]
-    fn uncorrupted_frontier_single_block_is_canonical() {
-        let f = UncorruptedFrontier {
-            frontier_blocks: vec![Hash256::ZERO],
-            security_level: SecurityLevel::Basic,
-            frontier_root: MerkleRoot::EMPTY,
-            frontier_timestamp: ConsensusTimestamp::GENESIS,
-            attestation_weight: crate::primitives::ValidatorWeight::ZERO,
-        };
-        assert!(f.is_canonical());
-    }
-
-    #[test]
-    fn uncorrupted_frontier_multiple_blocks_not_canonical() {
-        let f = UncorruptedFrontier {
-            frontier_blocks: vec![Hash256::ZERO, Hash256([1u8; 32])],
-            security_level: SecurityLevel::Basic,
-            frontier_root: MerkleRoot::EMPTY,
-            frontier_timestamp: ConsensusTimestamp::GENESIS,
-            attestation_weight: crate::primitives::ValidatorWeight::ZERO,
-        };
-        assert!(!f.is_canonical());
-        assert_eq!(f.width(), 2);
-    }
-
-    #[test]
     fn state_transition_noop_detection() {
         let _root = MerkleRoot::EMPTY;
         let v = StateVersion::genesis();

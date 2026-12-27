@@ -230,26 +230,6 @@ mod tests {
         let dag = MacroDagBuilder::new().build();
         assert_eq!(dag.block_count(), 0);
         assert_eq!(dag.tip_count(), 0);
-        assert!(!dag.is_canonical());
-    }
-
-    #[test]
-    fn macro_dag_single_tip_is_canonical() {
-        let dag = MacroDag { blocks: vec![], height: BlockHeight(0), tips: vec![bh(1)] };
-        assert!(dag.is_canonical());
-        assert_eq!(dag.tip_count(), 1);
-    }
-
-    #[test]
-    fn macro_dag_multiple_tips_concurrent_producers() {
-        // Whitepaper: "multiple validators producing blocks simultaneously"
-        let dag = MacroDag {
-            blocks: vec![],
-            height: BlockHeight(5),
-            tips: vec![bh(1), bh(2), bh(3)],
-        };
-        assert!(!dag.is_canonical());
-        assert_eq!(dag.tip_count(), 3);
     }
 
     // ── MacroDagBuilder tip detection ─────────────────────────────────────
@@ -262,7 +242,6 @@ mod tests {
         let dag = builder.build();
         assert_eq!(dag.tip_count(), 1);
         assert!(dag.tips.contains(&bh(1)));
-        assert!(dag.is_canonical());
     }
 
     #[test]
@@ -285,7 +264,6 @@ mod tests {
         builder.add_block(block(2, 1, None, vec![])); // concurrent: no dag_parent to each other
         let dag = builder.build();
         assert_eq!(dag.tip_count(), 2); // both are tips — concurrent production
-        assert!(!dag.is_canonical());
     }
 
     #[test]
@@ -298,39 +276,11 @@ mod tests {
         builder.add_block(block(3, 2, Some(1), vec![1, 2]));
         let dag = builder.build();
         assert_eq!(dag.tip_count(), 1); // 3 is the only tip — merged the fork
-        assert!(dag.is_canonical());
         assert_eq!(dag.block_count(), 3);
     }
 
     // ── Fork resolution determinism ───────────────────────────────────────
     // Whitepaper: "Mathematical ordering of concurrent blocks through attestation"
-
-    #[test]
-    fn fork_resolution_picks_lexicographically_smallest() {
-        let tips = vec![bh(5), bh(1), bh(3)];
-        let resolved = ForkResolution::resolve(&tips).unwrap();
-        assert_eq!(resolved, bh(1));
-    }
-
-    #[test]
-    fn fork_resolution_deterministic_regardless_of_input_order() {
-        let tips_a = vec![bh(7), bh(2), bh(9)];
-        let tips_b = vec![bh(9), bh(7), bh(2)]; // same tips, different order
-        assert_eq!(
-            ForkResolution::resolve(&tips_a),
-            ForkResolution::resolve(&tips_b)
-        );
-    }
-
-    #[test]
-    fn fork_resolution_single_tip_returns_it() {
-        assert_eq!(ForkResolution::resolve(&[bh(42)]), Some(bh(42)));
-    }
-
-    #[test]
-    fn fork_resolution_empty_returns_none() {
-        assert!(ForkResolution::resolve(&[]).is_none());
-    }
 
     // ── ConcurrentProducers ───────────────────────────────────────────────
     // Whitepaper: "multiple validators producing blocks simultaneously"
@@ -349,34 +299,7 @@ mod tests {
 
     // ── DagSnapshot ───────────────────────────────────────────────────────
 
-    #[test]
-    fn dag_snapshot_canonical_with_one_tip() {
-        let dag = MacroDag { blocks: vec![], height: BlockHeight(1), tips: vec![bh(7)] };
-        let snap = DagSnapshot::from_dag(&dag, ConsensusTimestamp::new(1, 0, 1));
-        assert!(snap.was_canonical());
-        assert_eq!(snap.block_count, 0);
-    }
-
-    #[test]
-    fn dag_snapshot_non_canonical_with_multiple_tips() {
-        let dag = MacroDag {
-            blocks: vec![],
-            height: BlockHeight(3),
-            tips: vec![bh(1), bh(2)],
-        };
-        let snap = DagSnapshot::from_dag(&dag, ConsensusTimestamp::new(3, 0, 3));
-        assert!(!snap.was_canonical());
-        assert_eq!(snap.tips.len(), 2);
-    }
-
     // ── BlockOrdering ─────────────────────────────────────────────────────
-
-    #[test]
-    fn block_ordering_canonical_flag() {
-        let ord = BlockOrdering { ordered_blocks: vec![bh(1), bh(2)], is_canonical: true };
-        assert!(ord.is_canonical);
-        assert_eq!(ord.ordered_blocks.len(), 2);
-    }
 
     // ── Multi-parent references are unbounded ─────────────────────────────
     // Whitepaper: "individual blocks can reference multiple previous blocks"
@@ -416,47 +339,11 @@ mod tests {
     // ── Fork resolution produces no state reversal ────────────────────────
     // Whitepaper S3: "corrupted branches are isolated — finalized txs never reversed"
 
-    #[test]
-    fn fork_resolution_selects_not_reverses() {
-        // Resolution picks ONE canonical branch — it does not modify or reverse
-        // any transactions in ANY branch. Finalized transactions are immutable.
-        let tips = vec![bh(10), bh(5), bh(8)];
-        let canonical = ForkResolution::resolve(&tips).unwrap();
-        assert_eq!(canonical, bh(5)); // lexicographically smallest
-        // The other tips are discarded at the frontier — their finalized
-        // transactions (if any) are not reversed.
-    }
-
     // ── Frontier advancement tracking ──────────────────────────────────────
     // Whitepaper: "Frontier Progression Mechanics: Logical Ordering"
-
-    #[test]
-    fn frontier_advancement_reflects_new_state() {
-        use crate::frontier::FrontierAdvancement;
-        use aevor_core::consensus::SecurityLevel;
-        let adv = FrontierAdvancement {
-            old_frontier: vec![bh(1), bh(2)],
-            new_frontier: vec![bh(3), bh(4), bh(5)],
-            security_level: SecurityLevel::Full,
-        };
-        // New frontier can have MORE blocks — throughput scales
-        assert!(adv.new_frontier.len() >= adv.old_frontier.len() - 1);
-        assert_eq!(adv.security_level, SecurityLevel::Full);
-    }
 
     // ── Mathematical consensus — determinism across validators ─────────────
     // Whitepaper: "deterministic algorithms that produce identical results across
     // all validators when provided with the same verified block data"
 
-    #[test]
-    fn fork_resolution_all_validators_agree() {
-        // Given identical input, all validators MUST reach the same resolution.
-        let tips = vec![bh(3), bh(1), bh(7)];
-        let r1 = ForkResolution::resolve(&tips);
-        let r2 = ForkResolution::resolve(&tips);
-        let r3 = ForkResolution::resolve(&tips);
-        assert_eq!(r1, r2);
-        assert_eq!(r2, r3);
-        assert_eq!(r1.unwrap(), bh(1));
-    }
 }

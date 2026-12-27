@@ -191,24 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn conflict_edge_sequential_for_write_after_write() {
-        use super::super::conflict::ConflictEdge;
-        use aevor_core::primitives::ObjectId;
-        use aevor_core::execution::DependencyType;
-        let edge = ConflictEdge::new(tx(1), tx(2), ObjectId(Hash256([3u8; 32])), DependencyType::WriteAfterWrite);
-        assert!(edge.requires_sequential());
-    }
-
-    #[test]
-    fn conflict_edge_not_sequential_for_read_after_write() {
-        use super::super::conflict::ConflictEdge;
-        use aevor_core::primitives::ObjectId;
-        use aevor_core::execution::DependencyType;
-        let edge = ConflictEdge::new(tx(1), tx(2), ObjectId(Hash256([3u8; 32])), DependencyType::ReadAfterWrite);
-        assert!(!edge.requires_sequential());
-    }
-
-    #[test]
     fn parallel_execution_set_cleared_means_no_conflicts() {
         let set = ParallelExecutionSet {
             transactions: vec![tx(1), tx(2), tx(3)],

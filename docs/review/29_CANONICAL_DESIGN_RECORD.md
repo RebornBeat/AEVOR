@@ -1535,7 +1535,7 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | 3 | Several checkpoints at once, seen in every order: whoever needs a strand always gets the same. A home that shows two different lanes is noticed before anybody uses one. The fastest is never held up by a slow or silent one |
 | 4 | Every baseline can be repeated and gives about the same |
 
-These are written first and have to fail on the present program, as with the attacks of R-144. **A test is never bent to pass.**
+These are written first and have to fail on the present program, as with the attacks of R-144. Nine are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
 
 ### 1.18 The open questions, answered
 **2026-12-26.** The owner asked the model to answer all that was still open, so that the tests and then the code can be gone through. Each answer follows from a rule that stands already; which one is named. Numbers are first values, kept up by governance (§1.0n).
