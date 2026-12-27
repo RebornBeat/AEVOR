@@ -61,7 +61,7 @@ may need sending again.
 ## Adding or removing a validator
 
 Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
-[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). It votes from the next epoch on: on `testnet` that takes up to a day (86,400 blocks).
+[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). It votes from the next epoch on: on `testnet` that takes up to a day (86,400 seconds of the chain's time).
 
 On a subnet the validators themselves decide who votes: [below](#changing-the-rules).
 

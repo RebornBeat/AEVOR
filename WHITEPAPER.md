@@ -131,7 +131,17 @@ Two consequences follow, and they are the heart of AEVOR's value:
 
 Not every application needs to wait equally long. Buying a coffee and settling a billion-dollar contract sit at very different points on the risk spectrum.
 
-AEVOR describes how widely a transaction has been confirmed with **security levels**, from *Minimal* to *Full*: 2%, 10%, 33% and 67% of validators. They are information for applications and wallets, which decide which level to wait for. They do not affect consensus: validity comes from verified attestation, and the network runs the same way at every level.
+AEVOR describes how widely a transaction has been confirmed with **security levels**, from *Minimal* to *Full*: 2%, 10%, 33% and 67% of the stake (designed; not shown by the node yet). They are information for applications and wallets, which decide which level to wait for. They do not affect consensus: validity comes from verified attestation, and the network runs the same way at every level.
+
+### 3.3a The path: the fastest first, the others by checking
+
+Validators are not equally fast, and AEVOR does not pretend that they are. **The fastest goes ahead as fast as it can.** Nobody holds it back, and it waits for nobody. The others come after it in the order of their speed. Each checks for itself, and a slow one holds up nobody.
+
+This works because there is only one true path. The same software on the same state gives the same result, so everybody who calculates truly arrives at the same place without having to agree on it first. **Trust grows with every validator that arrives,** and with the stake of those who chose to back it. When it is enough is for each user to decide: one acts on the first proof, another waits for a third of the stake or for a checkpoint. Checkpoints are there to show how far things are, not to hold them up. What is true stays true; it does not become invalid later.
+
+**The obvious attack is to be the fastest and go the wrong way,** hoping that somebody trusts the result before anybody else has checked it. It will be tried again and again, and we would rather name it than hide it. Nobody true follows, because their own check gives something else, and the first of them to arrive exposes it. Nor does it help to have a majority: 51% of the stake cannot turn a wrong result into a right one. The one who can be hurt is somebody who trusted a result that nobody had checked yet, and so an application should show how many have. Whoever was at the front pays more than anybody else for going wrong.
+
+(Designed. Today lanes go ahead freely, but at checkpoints the fastest still waits for others, and the higher penalty for going first is not built.)
 
 ### 3.4 What PoU is not
 
@@ -373,7 +383,9 @@ This structure aligns incentives with the behaviors the network actually needs: 
 Misbehavior is penalized through **graduated slashing** — penalties scaled to the severity of the offense rather than a single blunt punishment:
 
 - **Vanishing** means being off the list and earning nothing until the validator is back. The third time within 14 days, or staying away for more than a day, costs 1% of its own stake. The others go on without it.
-- **Invalid attestations** are treated as a moderate offense.
+- **Invalid attestations** are treated as a moderate offense (today such work is refused by everybody, but its producer is not fined yet).
+- **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed, the amount is not decided).
+- **Being slow** costs nothing.
 - **Double-signing** (equivocating — the classic attack on agreement) is treated as a serious offense that carries a severe penalty.
 - The most serious violations lead to **tombstoning** — permanent removal — and the longest jailing periods.
 
@@ -416,6 +428,8 @@ Critically, AEVOR's trusted-execution and privacy capabilities extend to cross-c
 AEVOR's security rests on several layers working together:
 
 **Mathematical finality (Proof of Uncorruption).** The primary guarantee is that computations are verified by hardware attestation, so a validated result is correct as a matter of cryptography rather than probability (Section 3).
+
+**One true path.** A wrong result can be published first, but not made right: no true validator follows it, with whatever share of the stake (Section 3.3a).
 
 **Proportionate slashing.** Economic penalties, graded by severity, make attacks costly while sparing honest operators for ordinary faults (Section 9.5).
 
@@ -460,7 +474,7 @@ AEVOR's foundation is implemented in Rust across roughly two dozen components an
 - **The node** — the integration layer that assembles these into a runnable node with a real network server, health and lifecycle management, and configurable deployment modes.
 - **The application interface layer** — REST, gRPC, GraphQL, and WebSocket surfaces are genuinely wired end-to-end to the node, not scaffolding: sliding-window rate limiting applies to every route, and API-key checks exist but the server cannot register keys yet; the REST/gRPC/GraphQL bridge to the node runs over a real, pooled, reused TCP (or TLS, opt-in) connection rather than one connection per request; and REST, gRPC, and WebSocket each support real, opt-in TLS termination on their own listening sockets. Staking, delegation, and slashing are real transaction types that flow through this same interface, gossip, and consensus path — not a separate, node-local-only mechanism.
 
-- **A network that goes on without those who vanish** — absent validators leave the list, are punished, and come back by themselves. Tried with four real nodes on one machine: two stopped at once, the others went on; all four were killed at once, came back, and had forgotten nothing. One limit until lanes are independent: if more than half vanish at the same moment, the rest wait.
+- **A network that goes on without those who vanish** — absent validators leave the list, are punished, and come back by themselves. Tried with four real nodes on one machine: two stopped at once, the others went on; all four were killed at once, came back, and had forgotten nothing. If more than half vanish at the same moment, the others go on with their own work, and nothing counts as final until enough are back.
 - **Rules that stand on the chain** — accepted TEE code, and a subnet's fees, members and validators, change by transactions of its validators, with notice, and members can commit to the rules they joined under.
 - **History that does not fill the memory** — blocks, results and events lie in files of their own, stored in one unit with the state. In a storage test, memory stayed at about 165 MB at 5.3 million transactions, and any of them was found in some 20 microseconds. (That is looking up history, not the speed of processing.)
 
@@ -484,7 +498,7 @@ Transfers between accounts work on developer networks. The sender is debited the
 
 ### 13.2c Proof of Uncorruption on the network path
 
-A running multi-validator network does not yet work the way Section 3 describes. What is live: validators check each other's lanes by evidence and code measurement, the same way on every platform. A lane is checked by validators on its own TEE platform, whose signed certificate the others accept, so no validator has to understand another vendor's hardware. Machines without TEE hardware use AEVOR's software TEE, which makes and checks reports the same way and is for testnet only, never mainnet, devnet or a subnet; its measurement, taken from the source code, is stated by the node itself and not proven. Each validator registers which TEE it uses. Every account has one home, and every node refuses a lane that changes accounts of another; for objects this is still to come. Validators work side by side: each makes its own lanes and names the lanes they depend on, and checkpoints that anybody may publish collect the confirmations afterwards. A checkpoint is final when it and the next one are confirmed by more than half of the list. Whoever is absent leaves the list, and the others go on. This has been tested between nodes inside one program, not yet between separate machines. Earlier versions voted on every height. That was not part of the design and never was: the whitepaper of June 2025 already had validators working side by side without a vote for each block. In July 2026 an AI model working on the code made all validators start from the same state, so that they had to wait for each other; in December another added the vote to repair the standstills this caused. The vote was removed in December 2026. Agreement is needed only for what can happen once in the whole network, such as a new list of validators. Security levels tell applications how many validators have confirmed a transaction; they do not affect consensus.
+A running multi-validator network does not yet do everything that Section 3 describes. What is live: validators check each other's lanes by evidence and code measurement, the same way on every platform. A lane is checked by validators with the same TEE, version and environment as its producer, whose signed certificate the others accept, so no validator has to understand another vendor's hardware. Machines without TEE hardware use AEVOR's software TEE, which makes and checks reports the same way and is for testnet only, never mainnet, devnet or a subnet; its measurement, taken from the source code, is stated by the node itself and not proven. Each validator registers which TEE it uses. Every account has one home, and every node refuses a lane that changes accounts or objects of another. Validators work side by side: each makes its own lanes and names the lanes they depend on, and checkpoints that anybody may publish collect the confirmations afterwards. A checkpoint is final when it and the next one are confirmed by more than half of the list. Whoever is absent leaves the list, and the others go on. This has been tested between nodes inside one program, not yet between separate machines. Earlier versions voted on every height. That was not part of the design and never was: the whitepaper of June 2025 already had validators working side by side without a vote for each block. In July 2026 an AI model working on the code made all validators start from the same state, so that they had to wait for each other; in December another added the vote to repair the standstills this caused. The vote was removed in December 2026. Agreement is needed only for what can happen once in the whole network, such as a new list of validators. Still to come: that the fastest does not wait for others at checkpoints either (Section 3.3a), and showing applications how much of the stake has confirmed a transaction.
 
 ### 13.3 The path to mainnet
 
@@ -499,13 +513,13 @@ The sequence that follows from the above is straightforward:
 
 Each step is accompanied by the same discipline that produced the current core: read before changing, comprehensive tests, and no capability quietly dropped along the way.
 
-### 13.3a Time, pace and chance (designed, not built yet)
+### 13.3a Time, pace and chance
 
-**Time comes from the chain.** What came first is told by the number of the checkpoint. How long something takes is measured by the validators' own processors, inside their sealed areas, and counts only once validators with more than a third of the stake have reached it. So nobody can turn the clock forward, and no outside time server decides anything. Dates are shown in UTC for people.
+**Time comes from the chain** (built). What came first is told by the number of the checkpoint. How long something takes is measured by the validators' own processors, inside their sealed areas, and counts only once validators with more than a third of the stake have reached it. So nobody can turn the clock forward, and no outside time server decides anything. Dates are shown in UTC for people.
 
-**No fixed waits.** A checkpoint begins as soon as the last one is confirmed. On one laptop a payment is known and proven at every node after less than a tenth of a second; what makes it wait two seconds to be final today is a fixed pause, which goes.
+**No fixed waits** (built; the last step, that the fastest does not wait for the others at checkpoints either, is designed). On one laptop, with four validators, a payment is known and proven at every node after less than a tenth of a second and final after about 0.2 seconds; with a fixed pause it had been two seconds. That says nothing yet about a network of separate machines.
 
-**Random values nobody chooses.** The validators' sealed environments make a secret together, of which each holds only a part. It fixes the value of every future checkpoint in advance, but nobody can know a value before its checkpoint is confirmed, and nobody can change it by staying silent. Anyone can check it.
+**Random values nobody chooses** (designed, not built). The validators' sealed environments make a secret together, of which each holds only a part. It fixes the value of every future checkpoint in advance, but nobody can know a value before its checkpoint is confirmed, and nobody can change it by staying silent. Anyone can check it.
 
 ### 13.4 Our philosophy
 
@@ -529,7 +543,7 @@ The next internet of value will need to be secure, fast, decentralized, private,
 
 *The following are concrete parameters and facts from the implementation, provided for technical readers. Figures describing throughput are deliberately omitted here and deferred to production-hardware benchmarking (Section 4.5, Section 13.3).*
 
-**Consensus.** Proof of Uncorruption — finality by verifying hardware attestation rather than accumulating probabilistic confirmations. Security levels (Minimal through Full) that tell applications how many validators have confirmed a transaction. Efficient aggregate signatures for compact finality.
+**Consensus.** Proof of Uncorruption — finality by verifying hardware attestation rather than accumulating probabilistic confirmations. The fastest validator goes ahead, the others follow by checking. Security levels (Minimal through Full) that tell applications how much of the stake has confirmed a transaction. Efficient aggregate signatures for compact finality.
 
 **Execution.** Dual-DAG parallel execution. Conflicts detected before execution; those concerned run in order (no speculation, no rollback). The order is found in one pass over the declared objects. Lanes of different validators name what they depend on, so every node arrives at the same state. A third, VM-specific structure, the Execution DAG, records cross-contract causal structure and is bound into the same attestation (Section 4.6); its automatic population during live execution is wired into the node's production path, with hardware-attestation fidelity — a separate question from this structure's own completion — still open. One tree covers the whole state; it is fast both for applying changes and for proving an answer, and also proves that something does not exist.
 

@@ -20,8 +20,8 @@ give it access to the repository. For a session on the web that only tests and m
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
 > protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D11 in §1.9):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
-> - Security levels (2/10/33/67%) only tell dapps and wallets how many validators have confirmed a transaction.
->   They never decide what is valid, produced or final. Do not put them in consensus.
+> - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
+>   They never decide what is valid, produced or final. Do not put them in consensus. When a result is trusted enough is the user's decision.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
 > - Per-lane quorum verification with certificates; drop and continue, never halt.
 > - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).

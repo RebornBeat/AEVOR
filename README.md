@@ -26,7 +26,11 @@
 | **Proof of Stake** (Ethereum, Sui) | Validators with enough stake agree | Running the software |
 | **Proof of Uncorruption** (AEVOR) | **A proof signed by hardware, which anyone can check** | **Proving the result, and speed** |
 
-Like Proof of Work, but light: the proven work is the useful work itself. Nobody leads, nobody waits for the slowest, and stake only punishes whoever is proven wrong. The check is mathematics; it rests on the maker of the chip and on the accepted code being right.
+Like Proof of Work, but light: the proven work is the useful work itself. Nobody leads, nobody waits for the slowest, and stake only punishes whoever is proven wrong.
+
+**The fastest goes ahead, the others follow by checking.** Same state, same code, same result: there is only one true path, so everybody who calculates truly arrives at the same place, each at its own pace. Trust in a result grows with every validator that arrives. You decide when it is enough for you. Whoever goes first with something wrong is not followed by anybody true, and is meant to pay the most (☐ not built yet).
+
+The check is mathematics; it rests on the maker of the chip and on the accepted code being right.
 
 It is designed to deliver what is usually mutually exclusive — strong security, high throughput, decentralization, privacy, and interoperability:
 
@@ -126,11 +130,11 @@ cargo +stable clippy
 
 **Working and validated end-to-end today** (exercised by the end-to-end suite): the execution engine (parallel execution, with conflicts found and ordered beforehand), the Dual-DAG structures plus the Execution DAG's automatic causal-record population — wired into the node's production execution path — durable state storage with authenticated Merkle proofs (one tree over the whole state), the cryptography (classical/post-quantum/hybrid signatures, aggregate finality, key migration), the wallet, the integrating node with its real network server, and the full application interface layer — REST, gRPC, GraphQL, and WebSocket, with rate limiting, connection pooling and opt-in TLS (API-key checks exist, but the server has no way to register keys yet). Staking, delegation, and slashing are real transaction types flowing through this same interface and consensus path.
 
-**Built, unit-tested, and being progressively connected:** Proof of Uncorruption finality on the network path (the top priority). Lanes are sealed with hardware evidence when a machine provides it and checked by that evidence, and certified by validators on the same TEE platform, but validators still move in step and agree on every round, a temporary measure that independent lanes will replace (absent validators leave the list and the others go on); the attestation gate and frontier audit are built and tested, not yet used by a running node ([design](docs/review/29_CANONICAL_DESIGN_RECORD.md), [status](docs/review/CHECKLIST.md)). Also progressively connecting: multi-validator consensus at real network scale, full privacy enforcement, the additional language front-ends, hardware-acceleration paths (AES-NI/ARM Crypto/SIMD — implemented and tested, not yet called from the execution path), the full network stack, and cross-chain bridges.
+**Built, unit-tested, and being progressively connected:** Proof of Uncorruption finality on the network path (the top priority). Lanes are sealed with hardware evidence when a machine provides it and checked by that evidence, and certified by validators on the same TEE platform, and validators work side by side, each in lanes of its own, without a vote (absent validators leave the list and the others go on; ☐ at checkpoints the fastest still waits for others, which goes); the attestation gate and frontier audit are built and tested, not yet used by a running node ([design](docs/review/29_CANONICAL_DESIGN_RECORD.md), [status](docs/review/CHECKLIST.md)). Also progressively connecting: multi-validator consensus at real network scale, full privacy enforcement, the additional language front-ends, hardware-acceleration paths (AES-NI/ARM Crypto/SIMD — implemented and tested, not yet called from the execution path), the full network stack, and cross-chain bridges.
 
 **Developer preview, on test networks only:** several validators running rounds over TCP, value transfers, staking, contract deploy and invoke, and a faucet. See the [tester guides](docs/guides/testing/README.md).
 
-**Important limits:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so it works on `testnet` only, never on `mainnet`, `devnet` or a subnet; use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Lanes do not wait for anybody, but a checkpoint becomes final only when more than half of the validators on the list, by stake, have confirmed it. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
+**Where it stands:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so it works on `testnet` only, never on `mainnet`, `devnet` or a subnet; use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Lanes do not wait for anybody, but a checkpoint becomes final only when more than half of the validators on the list, by stake, have confirmed it. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 
@@ -148,7 +152,7 @@ The engineering approach is review-first: the entire codebase has been audited c
 
 ## Design principles
 
-- **Hardware proves, hardware accelerates.** Nothing in the consensus may make a fast machine wait for a slow one.
+- **Hardware proves, hardware accelerates.** Nothing in the consensus may make a fast machine wait for a slow one. The slow ones follow at their own pace and hold up nobody.
 - **No trade-offs by fiat.** Security, scale, decentralization, privacy, and interoperability are pursued together, at the architecture level.
 - **Determinism everywhere.** The same bytecode must produce identical results across all five TEE platforms — which is why bytecode, not any single high-level language, is the consensus target.
 - **Privacy in the core.** Privacy is a property of objects in the data model, enforced by execution and hardware — not a bolt-on.

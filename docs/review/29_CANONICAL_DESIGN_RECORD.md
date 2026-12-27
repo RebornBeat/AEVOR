@@ -4,10 +4,10 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the known decisions (F-1 to F-14) were weighed together. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
-**Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place.
+**Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -35,7 +35,7 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 | Proof of Stake (Ethereum, Sui) | Validators with enough stake agree | Running the software |
 | **Proof of Uncorruption** | **A proof signed by hardware, which anyone can check** | **Proving the result, and speed** |
 
-**The limits, always to be stated with it:** the check is mathematics, but it rests on the maker of the chip and on the accepted code. The software TEE proves nothing against the operator of its machine. No lane has run on real TEE hardware. The whole design has run between nodes
+**What it rests on, and what has not been tried yet, always to be said with it:** the check is mathematics, but it rests on the maker of the chip and on the accepted code. The software TEE proves nothing against the operator of its machine. No lane has run on real TEE hardware. The whole design has run between nodes
 inside one program, not yet between machines. That more hardware makes it faster has been measured on one laptop only (§0.1). It will be measured live, against Sui and others. Never write that AEVOR is faster or better than another network before it was compared with it.
 
 **How it was lost and found again:** `CHECKLIST` Part F. In July 2026 all validators were made to start from the same state and so to wait for each other; in December a vote on every height was added to repair that. The proofs stayed; the waiting hid what they are for.
@@ -71,16 +71,18 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 **Canonical (owner, 2026-12-26).** This is how the network moves. The sections below say how each part is done; where they differ from this, this holds.
 
 1. **Nobody is interfered with.** The fastest validator goes as fast as it can. The network never slows it, never makes it wait for a slower one, and never makes everybody keep step.
-2. **Slow validators hold up nobody.** They work their way up to the checkpoint at their own pace. Once there, they go on with what follows.
-3. **The fastest is still checked.** Being first proves nothing. The others come after it in the order of their speed. Each follows its own path, by its own calculation, and all of them have to match. "Its own calculation" is checking the evidence, merging the changes and working out the root itself, not running the programs again (§1.1).
+2. **Slow validators hold up nobody.** They work their way up to the checkpoint at their own pace. Once there, they go on with what follows. Slow is not absent: whoever still shows itself keeps its place, and being slow is never punished.
+3. **The fastest is still checked.** Being first proves nothing. The others come after it in the order of their speed. Each follows its own path, by its own calculation, and all of them have to match. They all move the same way, because they all verify the same thing. "Its own calculation" is checking the evidence, merging the changes and working out the root itself, not running the programs again (§1.1).
 4. **There is only one true path.** Same state, same code, same result. So whoever calculates truly arrives at the same place as every other true validator, without asking or agreeing. Nobody has to be persuaded, and nobody true can be led off it.
-5. **Trust grows with everyone who arrives.** Each further validator that comes to the same result adds its confirmation, and with it its stake and that of those who delegated to it. The proof makes a result true. The confirmations show how many have seen that it is.
+5. **Trust grows with everyone who arrives.** Each further validator that comes to the same result adds its confirmation, and with it its stake and that of those who delegated to it. The proof makes a result true. The confirmations show how many have seen that it is. Every lane has its own validators, those with the same environment (§1.7), so what happens in one lane takes nothing from another.
 6. **When it is enough is up to the user.** One accepts it at the first proof, another waits for a third of the stake or for a checkpoint. AEVOR shows how far it is and does not decide for them. Checkpoints are there for this: for display and for decisions, never as a gate (§1.13).
-7. **Delegators choose whom they trust.** Who stakes with a validator does so by its own judgement and at its own risk. More trusted stake behind a validator means that its confirmation says more. That is a feature and not a fault.
+7. **Delegators choose whom they trust.** Who stakes with a validator does so by its own judgement and at its own risk. More trusted stake behind a validator means that its confirmation says more. That is a feature and not a fault. (Decided on 2026-12-25, §1.8: when a validator is punished, only its own stake is taken, not that of those who delegated to it. ☐ Whether "at its own risk" is meant to change that is for the owner to say. Those who delegate have no share in the income either yet.)
 8. **What is true stays true.** A true transaction on the true path never becomes invalid. Whoever works truly always has a path, knows that its work is valid, and knows that the others will come after. It has nothing to worry about and nothing to wait for.
-9. **Nothing stops the network.** Lanes are independent. If validators drop out, the others go on, down to the last one (§1.8).
+9. **Nothing stops the network.** Lanes are independent. If validators drop out, the others go on, down to the last one (§1.8). Each of them knows that its work is valid, because it can check it itself.
 
-**The main way to attack, and the warning that goes with it.** The freedom of the fastest is meant, and it is also where an attacker will always try: **be the fastest and set a wrong path**, hoping that somebody trusts it before the others arrive. This will be tried again and again. It is named here so that everybody stays wary of it.
+**It is a mechanism free of worry:** nobody has to wonder whether it backed the right side. There is only the true path and what does not match it.
+
+**The main way to attack, and the warning that goes with it.** The freedom of the fastest is a feature and not a fault. It is also attack number one, where an attacker will always try: **be the fastest and set a wrong path**, hoping that somebody trusts it before the others arrive. This will be tried again and again. It is named here so that everybody stays wary of it.
 
 | | |
 |---|---|
@@ -91,11 +93,25 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 
 **Why a majority does not help an attacker.** Stake and numbers do not make anything true (§0). With 51% of either, nobody can turn a wrong result into a right one, take money or rewrite the past: the true validators, however few, go on along the true path.
 
-**The limits, always to be stated with it** (model's note):
-- A false proof is noticed at once. A *genuine* proof from broken hardware is not: it matches for all on that platform. Against it there is the 1% run again on another platform (§1.7). ☐ Not built.
-- A majority cannot falsify, but it can stay silent or leave things out. Then being final waits, and lanes go on (§1.8, rule 6; O-1).
-- A transaction that is proven but not settled yet can run again at another home if its partition was moved during a split of the network (§1.11). It is not lost, but the result can be another. Settled, or covered by a final checkpoint: never.
-- The software TEE proves nothing against its operator, so on testnet all this holds only as far as operators are honest.
+**What else can be tried, and what answers it.** These are not limits of the design. Each has its answer in it; ☐ marks an answer that is not built yet.
+
+| Tried | Answer |
+|---|---|
+| A false proof | Does not match. Every true validator sees it at once and refuses it |
+| A genuine proof from broken hardware, which looks right to all who have the same hardware | A random 1% of the lanes is run again on another platform (§1.7), and governance can remove the broken platform at once (§7) ☐ |
+| Many staying silent, or leaving things out | They cannot stop or falsify anything. Lanes go on, the silent leave the list, and whoever holds back loses the work (§1.8, §1.5) ☐ holding back |
+| Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over; nothing is lost, and what is settled or covered by a final checkpoint stays as it is (§1.8, rules 5 to 7; §1.11) |
+| An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
+
+**What is punished, and how much:**
+
+| | Loses |
+|---|---|
+| Going first with something wrong: whoever made the lane or published the checkpoint | The most ☐ How much more is still to be decided |
+| Signing two lanes for one number | 5% of its own stake and its seat, for good. Built |
+| Confirming something wrong | Less than the one at the front ☐ Not punished at all today |
+| Vanishing again and again | 1% of its own stake (§1.8). Built |
+| Being slow | Nothing |
 
 **Where the running node does not do this yet** (compared with the code on 2026-12-26; CHECKLIST R-147):
 
@@ -178,9 +194,9 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 |---|---|
 | Is the work correct? | The TEE evidence says so. No re-execution, no vote. |
 | Could the producer sign two versions of a lane? | Not without breaking its TEE (§1.6). |
-| Who checks the evidence? | Validators on the same TEE platform (§1.7, §3.6). |
+| Who checks the evidence? | Validators with the same TEE, version and environment (§1.7, §3.6), in the order of their speed (§1.0). |
 | Is 2/3 of all validators needed? | **No,** for nothing. Two thirds of a lane's checkers settle it (§1.7); more than half of the previous list agrees on a new list (§1.8). |
-| When does a lane apply? | When it is certified and the lanes it names have been applied. Nobody waits for unrelated validators. |
+| When does a lane apply? | When its evidence holds and the lanes it names have been applied. Nobody waits for unrelated validators, and its producer waits for nobody. |
 | What is voted on? | No result. More than half of the previous list agrees on what can happen only once: a new list, a move to another home (§1.8). |
 
 **Why every node reaches the same state, in whatever order lanes arrive.** Four rules, all needed:
@@ -216,7 +232,7 @@ use an object as soon as they had seen it handed over, 106.) If one call keeps a
 **Nobody can jump the queue (O-1).** A home's operator could otherwise read a call and put its own in front.
 - A transaction is encrypted to the enclave of the sender's home; a call passed on is encrypted again to the contract's home. The operator sees sender, fee limit and where it goes, not what it does. A public one is published once it has run; a private one stays encrypted (§6.3). If the enclave restarted meanwhile and cannot read it, it is refused and refunded.
 - The accepted code decides the order. In a lane that is full: highest signed price, then arrival.
-- **Holding back is noticed.** A user may give a transaction to any validator, which lists its hash in its own lane. An enclave that names that lane must include the transaction or state a valid reason. If one is still missing two checkpoints later, the home loses the partition. No further penalty, since a bad connection looks the same.
+- **Holding back is noticed.** A user may give a transaction to any validator, which lists its hash in its own lane. An enclave that names that lane must include the transaction or state a valid reason. If one is still missing after a while, the home loses the partition. No further penalty, since a bad connection looks the same. (☐ This said "two checkpoints later". Without a pause these can be less than a second, and a slow validator would lose its work for being slow, against §1.0. It has to be a length of the chain's time; how long is still to be decided.)
 
 
 **What a user declares.** Objects, or **a whole contract**, which covers everything that contract stores. Anything else is refused at run time. The declaration tells where to
@@ -272,7 +288,7 @@ groups are weak too: with three verifiers, one cheat is enough. §1.7 closes tha
 
 **If a vendor's TEE is broken,** two signed lanes for one position are proof. The lane is frozen, the validator slashed, and the next
 checkpoint settles which one counts: the one that was settled (§1.7), otherwise the one with more confirmed stake, otherwise the lower hash. Nodes that applied the other rebuild.
-**Someone who must not trust any hardware waits for the checkpoint,** some seconds later. (Corrected: this said 67% confirmations were enough. They make a reversal very unlikely, but a
+**Someone who must not trust any hardware waits for the checkpoint,** shortly after. (Corrected: this said 67% confirmations were enough. They make a reversal very unlikely, but a
 checkpoint might not have seen them.)
 
 What a broken TEE can take is also limited. Every node checks that a lane only touches its own partitions and creates no money (§1.7), so a false lane reaches the
@@ -292,7 +308,7 @@ network, the disk, the APIs. Old state fed in from outside gives stale versions,
 
 Today the node is one ordinary program, so on the second group it cannot give this guarantee at all. The waiting list of checked transactions belongs to the inside part (§1.3a).
 
-**Two keys, two jobs.** The lane key signs lanes and verdicts, inside the enclave. The operator's key signs checkpoint votes, outside, with a journal on disk. If votes needed the lane key,
+**Two keys, two jobs.** The lane key signs lanes and verdicts, inside the enclave. The operator's key signs confirmations of checkpoints, outside, with a journal on disk. If confirmations needed the lane key,
 a power cut that restarted more than a third of the validators would stop the chain for good, since no new key could be accepted.
 
 **To confirm on real machines:** that a paused or copied confidential VM cannot resume with its lane key, on each platform.
@@ -301,14 +317,14 @@ a power cut that restarted more than a third of the validators would stop the ch
 **Who can check a lane (owner, 2026-12-25).** Validators with the same TEE, the same version and an identical environment as its producer. That is why each of them can prove it: what ran there would run the same with them. **Which environments exist is governance's decision (owner, 2026-12-25):** only approved ones are accepted, so there are no further rules for upgrades. Built 2026-12-25: the state names the environment behind each enclave key, from the evidence for that key; if nobody else has the producer's environment, its evidence alone counts, checked by every node against the approved list.
 
 **The group.** 64 places are drawn by stake among those validators, all of them if there are fewer. **One group per producer from one checkpoint to the next, and no extra draws:** a second group would only need to
-overlap a little less to let two lanes through. Two thirds must say: the evidence is valid, the code is accepted, the lane names one of the two newest checkpoints, I hold this lane's data, and I have approved no other lane at this position.
+overlap a little less to let two lanes through. Two thirds must say: the evidence is valid, the code is accepted, the lane names a checkpoint of the true path (this said "one of the two newest"; whoever is slower may name an older one, §1.8), I hold this lane's data, and I have approved no other lane at this position.
 
 **So double lanes are stopped twice (O-8).** Even if some platform let an operator copy a running enclave with its key, the checkers' enclaves would each approve only one of the two lanes, and two thirds twice out of one group always overlap by a third.
 An operator would have to break the TEE of a third of its checkers as well. Per platform: SEV-SNP guests must forbid migration in their policy, which the evidence shows; SGX and Nitro have no way to copy a running enclave; TrustZone and Keystone
 machines are admitted only with encrypted memory. Still to be tried on real machines.
 
 **Silence does not pay (O-2).** Someone with more than a third of a platform's stake could stop its lanes by not answering. Every lane lists the lanes its validator has accepted (§1.10), so silence is on record: whoever left out more than half of what it was drawn for between two checkpoints
-is not drawn again until it has answered a trial for one interval, and gets nothing. If a platform certifies nothing between two checkpoints, its partitions move to producers on other platforms. An attack lasts two checkpoints, about 20 seconds, and steals nothing.
+is not drawn again until it has answered a trial for one interval, and gets nothing. If a platform certifies nothing between two checkpoints, its partitions move to producers on other platforms. Such an attack lasts a moment and steals nothing. (☐ "Between two checkpoints" was meant when there were 10 seconds between them. It has to become a length of the chain's time, so that a slow checker does not count as a silent one, §1.0.)
 
 **A lane never waits for its checkers (accepted by the owner, 2026-12-25).** It is proven by its own evidence, and its home goes on. Two thirds of its checkers **settle** it: from then on it is never undone. If checkers vanish, others from the list take their place; until then the lane shows as proven, not settled. Only if its partition was moved meanwhile do unsettled transactions run again at the new home.
 
@@ -343,7 +359,7 @@ that no money is created; that the changes match the signed commitments; that pr
 
 Therefore a contract does not ask for "a random number now". It asks for the value that belongs to an object, such as the stored bet: that of the first checkpoint **after** the one that covers the object's last change. If it does not exist yet, the answer is "not yet". `Entropy` stays for what has no prize: spreading and shuffling.
 
-**Used for:** the draw of checkers (§1.7), the 1% run again on another platform (§1.7), whose turn it is to publish, and contracts. ☐ To be built after the clock and the pace.
+**Used for:** the draw of checkers (§1.7), the 1% run again on another platform (§1.7), which of several checkpoints that come at the same time is confirmed first, and contracts. ☐ To be built after the clock and the pace.
 
 ### 1.8 Checkpoints, and why the Tendermint voting goes
 **A checkpoint records:** how far each lane has got, the state root, validators with their stake and lane keys, the partition table, accepted code and settings, slashing, and the random value.
@@ -364,7 +380,8 @@ Therefore a contract does not ask for "a random number now". It asks for the val
 
 A person sees a transaction by its lane and position, and which checkpoint covers it.
 
-**How often (accepted by the owner, 2026-12-26; replaces "at least 1 second apart"):** no fixed wait, as rule 3 below says. The next begins as soon as more than half have confirmed the last and there is something to cover. The network sets the pace: what arrives while one checkpoint is under way goes into the next. **No wait is limited by a fixed value** (owner, 2026-12-26: it takes as long as confirming takes). Every validator measures how long the network needs to answer it. If the validator whose turn it is stays silent, the next takes over after what is usual here and now; each further one after twice as long. Measured is the time until more than half have confirmed anything at that height, so it is right also where they did not come together, and a part that is cut off keeps its pace. How far the network is counts only when validators with more than a third of the stake show it. So a network that becomes slow, or spans continents, finds its own pace. A node is woken by what arrives and does not look around at intervals. Only where nothing happens at all a checkpoint notes every 5 seconds who is there; that holds up nobody.
+**How often (owner, 2026-12-26; replaces "at least 1 second apart"):** no fixed wait, and nobody waits for anybody. Whoever has finished one checkpoint goes on to the next. The fastest is first, the others confirm in the order of their speed, and whoever is late can still confirm older ones (§1.0; rule 3 below).
+**Built so far, and not yet that:** the next begins as soon as more than half have confirmed the last and there is something to cover, and whose turn it is to publish it is drawn (☐ R-147). What arrives while one checkpoint is under way goes into the next. **No wait is limited by a fixed value** (owner, 2026-12-26: it takes as long as confirming takes). Every validator measures how long the network needs to answer it. If the validator whose turn it is stays silent, the next takes over after what is usual here and now; each further one after twice as long. Measured is the time until more than half have confirmed anything at that height, so it is right also where they did not come together, and a part that is cut off keeps its pace. How far the network is counts only when validators with more than a third of the stake show it. So a network that becomes slow, or spans continents, finds its own pace. A node is woken by what arrives and does not look around at intervals. Only where nothing happens at all a checkpoint notes every 5 seconds who is there; that holds up nobody.
 **Built 2026-12-26** (rules version 34); what the review of the same day found and repaired is in R-146. Measured with all validators on one laptop, a message taking 30 ms: a payment is final after 0.22 seconds with four validators, 0.55 with eight, and 5.4 with sixteen, where the old pause of a second gave 3.9. Sixteen programs share four threads there; it says nothing about sixteen machines. Chosen by the model: one second as the first guess, until something has been measured; waiting no longer doubles after the eighth silent validator, or it would take hours when many vanish at once.
 
 **Who is heard, and when** (built 2026-12-26 after the owner's remark that only accepted validators work here):
@@ -372,9 +389,10 @@ A person sees a transaction by its lane and position, and which checkpoint cover
 - *Between checkpoints:* lanes, at any time, because the Macro-DAG has to have them when a checkpoint covers them, and validators with the same environment check them meanwhile. A lane counts only with its evidence, in the order of its producer, one for each number.
 - *At a checkpoint:* one checkpoint and one confirmation of each validator; a second is kept as proof of cheating. A checkpoint may name only validators of the state. Lanes are merged there and nowhere else (§1.3a).
 - *Not waiting for the checkpoint with lanes* is on purpose: if they were sent only then, all of them would have to travel while everybody waits.
-Each names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
+
+Each checkpoint names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
-- **Who votes** is part of the state: each validator's key, address and stake. Votes count by stake. Validators change with the epoch, which is a day (86,400 seconds of the chain's time; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
+- **Who confirms** is part of the state: each validator's key, address and stake. Confirmations count by stake. Validators change with the epoch, which is a day (86,400 seconds of the chain's time; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
 - **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Clients prove them like anything else. They change as the rules do: next point.
 - **The rules have versions** (designed with the owner, built 2026-12-25): fees and members of a subnet, its validators, accepted TEE code. A change is a transaction of the validators, so newcomers learn it from the chain. Two thirds of the validators decide on a subnet, with a day of notice; on public networks two thirds of all stake, seven days, and only TEE code (the rest: P-20). History, balances, ownership and the chain id never change; each height goes by the version of its time; a mistake is corrected by another version. **What to change is up to those who decide.** The node refuses only what would stop the network: no validators, more than allowed, or validators left without accepted TEE code or enough others on their platform. All decided changes are checked together.
 - **Commitments.** An account can commit to the present version until a height. Each change says whether earlier commitments hold until then or end, so that whoever wants one commits again (owner). A committed account never pays more than the others. A transaction signed where nothing cost anything is dropped when fees begin. Who was a member or validator, or used the subnet while it was open to all, can always take money and objects out.
@@ -382,12 +400,13 @@ Each names the root of the state after the one before. A "height" in the code an
 - **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its lane (§1.13).
 - **A client** starts from the network's fingerprint, which stands for the first validators, and follows every change. One that was away for longer than stake stays bound has to compare the fingerprint again or ask several nodes.
 - **Chosen by the model and not confirmed by the owner:** networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
-- **Still a limit:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
+- **Still to be lifted:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
 **Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
-1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true; a drawn order only says whose is confirmed first, to save work.
+1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true. The first to come is confirmed first; a draw decides only between those that come at the same time, to save work. (☐ Today every validator has a drawn turn, R-147.)
 2. **Final is two in a row** (corrected 2026-12-25). A checkpoint names the confirmations of the one before, if its proposer has more than half of the list. It is final once the next one names them and has more than half itself. This said that more than half once is enough. But nodes may change to another checkpoint, and some may know of the half while others do not: simulated (`models/finality.py`), 79 of 2,000 networks made two different checkpoints final for one height, with two in a row none.
    For the same reason nobody confirms on another branch than the one it last saw confirmed, unless that branch has been confirmed since. It costs no message and holds up nobody; only being final comes one checkpoint later.
+   ☐ **To be worked out with R-147:** if the fastest does not wait, more than half have often not confirmed the last checkpoint yet when it publishes the next. Then a later one has to be able to name them, or nothing would ever count as final although everything is confirmed. To be tried with the model before it is built.
    **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
 3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, lane or checker holds up another.
 4. **Each checkpoint lists who is there.** Whoever is missing leaves the list, so work and checks are given only to those present. It comes back by saying so.
@@ -410,7 +429,7 @@ more than half of the group, so it cannot miss a certified lane; it records the 
 Checkpoints are kept forever, their signatures only for the newest and wherever the validators change, since each covers the ones before.
 **History (settled 2026-12-25; the owner left it to the model; replaces "30 days").** Each node chooses how long it keeps full lanes: all, which is the default, or a number of days, at least 30. The network keeps all of them for ever: a validator that keeps less stores its share of the pieces made by the existing Reed-Solomon code, any third of which restores a lane, is asked for random pieces, and earns nothing without an answer. With fewer than 10 validators everyone keeps everything. The state itself is never discarded.
 
-**Quantum computers (O-11).** Checkpoint votes are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). Settled 2026-12-25 (left to the model): only about once a minute; at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per vote and key, or about 11 MB per checkpoint with 1,000 validators and two votes: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
+**Quantum computers (O-11).** Confirmations of checkpoints are signed twice, with Ed25519 and ML-DSA-65 (the existing hybrid). Settled 2026-12-25 (left to the model): only about once a minute; at every one, the signatures of 100 validators alone would take some 7,300 GB a year if kept. That is 5.3 KB per confirmation and key, or about 11 MB per checkpoint with 1,000 validators and two rounds of them: affordable, so nothing has to be combined. Lane certificates stay Ed25519, because a checkpoint replaces them within seconds.
 Everything a checkpoint covers is then safe. What remains outside our control is the vendors' own signatures under the TEE evidence.
 
 **Why the voting went (deleted 2026-12-25).** A lane was accepted only on the exact state it was built on, so all validators had to move together and one
@@ -441,7 +460,8 @@ signing (it only proves it afterwards).
 ### 1.10 Security levels: for dapps, never a limit
 **Canonical (final review). Not built yet;** what is built is that the API tells apart *proven* and *covered by a checkpoint* (§1.13). The Security Level Accelerator was meant to make confirmations fast and visible. It never was a brake. The separate accelerator code goes (CHECKLIST R-77); this replaces it.
 
-- **Confirmations cost no extra messages.** Every lane lists the newest lanes its validator has accepted since its last one. The lane is signed anyway, so this is a signed confirmation of those lanes and of all they list. A checkpoint vote counts too, for validators with nothing to send.
+- **This is what the user decides by (§1.0).** Trust grows with every validator that arrives at the same result. A result that nobody but its producer has checked yet is shown as exactly that.
+- **Confirmations cost no extra messages.** Every lane lists the newest lanes its validator has accepted since its last one. The lane is signed anyway, so this is a signed confirmation of those lanes and of all they list. A confirmation of a checkpoint counts too, for validators with nothing to send.
 - **Accepted is not the same as needed.** The list is separate from the lanes this one depends on (§1.5). Nothing ever waits for it, so a level cannot slow or stop a lane.
 - **A level is a share of stake:** 2%, 10%, 33%, 67%. By stake, because a count could be raised with many tiny validators. The API reports the number of validators as well.
 - **It is fast by itself.** Nearby validators receive a lane first and so confirm first. Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
@@ -519,7 +539,7 @@ People create, hand over and delete without a contract by a transaction with an 
 | | What it is |
 |---|---|
 | **The lane's evidence** | Proves that the accepted code ran, on exactly these inputs, with exactly this result |
-| **The checkpoint** | A common starting point: from it, anyone can work forward without knowing anything older. It is also where validators, stake and homes change |
+| **The checkpoint** | A common starting point: from it, anyone can work forward without knowing anything older. It is also where validators, stake and homes change, and what people see and decide by (§1.0) |
 
 - **Anyone can check any object, account or stake by themselves:** take the value and proof from the last checkpoint, then the lanes since then from that thing's one home (§1.4), and check the evidence of each. Nobody has to be asked, and nothing older is needed.
 - **What it takes:** the vendor's public keys and the network's list of accepted code (§3.2). Someone with the same TEE and version can also run a lane again. Neither needs a vote.
@@ -571,7 +591,7 @@ network throughput ≈ N_lanes × per-lane production rate
 ```
 **Validators add up.** Each runs only what is at home with it, waits for nobody, and is not slowed by further lanes. So the network makes as much as all validators together.
 
-**What limits it is each node's own copy of the state,** as long as every node keeps all of it: 132,000 to 155,000 payments a second on a laptop, whether they come in one lane or in 32 (2026-12-26). The checkpoint takes about 60% of that. The way out is a faster checkpoint (R-136), then §2.2.
+**How far it goes is given by each node's own copy of the state,** as long as every node keeps all of it: 132,000 to 155,000 payments a second on a laptop, whether they come in one lane or in 32 (2026-12-26). The checkpoint takes about 60% of that. The way out is a faster checkpoint (R-136), then §2.2.
 **What limits one validator with many cores** is the part of making a lane that runs on one core: about 180,000 payments a second with today's code (calculated, R-138).
 
 BLS signatures are only a convenience for light clients and viewers (C-40). They never decide what is valid and are not needed to produce or apply a lane.
@@ -592,7 +612,7 @@ Measured 2026-12-26 on one laptop, 32,000 payments in 1 and in 32 lanes:
 | Checking them, side by side | 22 to 26 | With 32 lanes half as long as one after the other |
 | Merging them into the state | 25 | In the order of the Macro-DAG, each on all cores |
 | The checkpoint: applying them once more in the fixed order, state root, results | 127 to 137 | 270 to 307 before the change of the same day. Older figures (510 to 594) also counted writing to disk, for which a running node does not wait |
-| Handing the one before to the disk | 33 to 58 | Mostly waiting until the disk has the one before that; a network leaves a second in between |
+| Handing the one before to the disk | 33 to 58 | Mostly waiting until the disk has the one before that, since here they follow each other at once |
 
 ### 2.4 One root per checkpoint
 See §4.1. It is what lets every node keep up with many lanes.
@@ -614,7 +634,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 |---|---|---|
 | TEE | No re-execution | Live; never run on real hardware |
 | More cores | Faster lanes | Signatures, independent programs, payments of different senders and the lanes of others are worked on by all cores. Measured on 2 cores: 1.9 times with two threads, 2.2 times with four |
-| Faster validator | More work and more fees | Lanes no longer wait for others; the shares are still equal (P-10) |
+| Faster validator | More work and more fees; it goes ahead and is never held back (§1.0) | Lanes no longer wait for others. ☐ Checkpoints still do, and a validator stops at 256 lanes that none covers (R-147); the shares are still equal (P-10) |
 | GPU | Batches of signature checks, hashing | Interface only (R-12) |
 | CPU crypto instructions | Faster encryption and hashing | The wallet uses them; the node's detection code is not called |
 
@@ -623,7 +643,7 @@ The **TEE** replaces re-execution, which is what lets lanes add up. **Cores and 
 | Many lanes at once | Built. Validators work side by side and are not slowed by each other. Each node's own copy of the state takes 132,000 to 155,000 payments a second on a laptop, whether they come in one lane or in 32; that copy is what to make faster (R-136), then §2.2 |
 | Evidence instead of execution | Live, for all lanes. Running them again is an extra check an operator can switch on (`execute_again`) |
 | Next lane before the last is certified | Live: a validator's lanes follow each other without waiting. `node/src/pipeline` is the earlier form, kept (owner, 2026-12-25) |
-| Each validator checks only some lanes | Live by platform group |
+| Each validator checks only some lanes | Live: those of producers with its own environment |
 | Lane size of about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 
 **Share of work (P-10; accepted by the owner, 2026-12-26; replaces "towards validators that got more work certified"):** every lane states, counted by its enclave, how much work still waits at its home. At a checkpoint a few partitions, 1% at most (starting value, chosen by the model), move from whoever has work left over to whoever has none and did most for its share.
@@ -934,7 +954,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-12 Validators' income | Fees and a fixed reserve, no new coins (§5.3) | Inflation: against `Tokenomics` |
 | F-13 Splitting the state | Later, by partition (§2.2) | The sharded mode was to go; it stays (owner, 2026-12-25) |
 | F-14 Time | Order by the number of the checkpoint; durations by the chain's own time, measured in the enclaves; UTC only for showing (§1.8; owner, 2026-12-26) | A block height, which needs all lanes in step. Counting checkpoints as seconds: a "day" lasted one to five. Clocks set from outside: against the design of June 2025. The middle reading: the publisher chooses whose count |
-| F-15 Pace | No fixed wait between checkpoints (§1.8; owner, 2026-12-26) | A second, or a quarter: fixed waits hold up what is ready and protect nothing |
+| F-15 Pace | No fixed wait between checkpoints, and nobody waits for anybody (§1.0, §1.8; owner, 2026-12-26) | A second, or a quarter: fixed waits hold up what is ready and protect nothing |
 | F-16 Random values | Made by the enclaves together, fixed in advance, shown in time (§1.7a; owner, 2026-12-26) | From the publisher's enclave: it can give up its turn. From everybody's contributions: the publisher chooses whose. One secret in all enclaves: a single broken machine gives it away |
 | F-17 Work for faster machines | From whoever has work left over to whoever has none, up to what proven work justifies (§2.6; owner, 2026-12-26) | By certified work alone: rewards popular accounts. By waiting work alone: a slow machine can hide it |
 | F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
@@ -959,17 +979,17 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-13 | Private balances that are safe against quantum computers | ☐ Open, found later (§6.3) |
 
 ### 9.2 Where this review overruled an earlier decision without saying so
-Found 2026-12-23. The earlier text is to be weighed against this one **before** the step that builds or removes the part; until then neither is settled.
+Found 2026-12-23. All of them have been weighed against the earlier text and settled since.
 
 | | Earlier | Here | Before |
 |---|---|---|---|
 | Store on disk | Own log (`CHANGELOG` Milestone 6) | `redb` | ☑ Settled: own log (§4.2) |
 | State tree | Keep both trees and choose by workload; the sorted one is best for one large batch (`CHANGELOG`, `aevor-storage` review) | One new tree (§4.1) | ☑ Settled: measured, the new tree is faster than both |
 | `aevor-security` | 11 of 12 modules "genuine, needed", to be connected; only `slashing` goes (`CHANGELOG`, `aevor-security` review) | Remove all (§7) | ☑ Settled: the code goes, four protections it only named are kept as R-128 |
-| Privacy | Five levels per object and per transaction, mixed; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b) | Changed what three levels mean, left out mixing and prices, and put it last (§6) | ☑ Levels and mixing restored; ☐ the additions marked + wait for the owner (§6) |
+| Privacy | Five levels per object and per transaction, mixed; hybrid contracts (`WHITEPAPER` §5, guides 02.06, 02.06b) | Changed what three levels mean, left out mixing and prices, and put it last (§6) | ☑ Settled: levels and mixing restored; the owner left the additions marked + to the model, all are taken (§6) |
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
-**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1% and one and a half times (§2.6), 1 minute, 30 days, 10 validators, 5%, 90/10, four years. They are to be
+**Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1% and one and a half times (§2.6), 1 minute, 30 days, 10 validators, 5%, 90/10, four years; later 256 lanes that no checkpoint covers (to go, R-147), 10 seconds and three checkpoints until a validator counts as absent, 20 seconds for a loan. They are to be
 tested at step 11, not defended.
 
 **What is not shown yet:** the rules passed small models and tests with the real code in many random orders of arrival, inside one program. That is not a proof, and not a network of separate machines. An outside expert should read §1.5 to §1.8 before mainnet.
