@@ -139,9 +139,11 @@ Validators are not equally fast, and AEVOR does not pretend that they are. **The
 
 This works because there is only one true path. The same software on the same state gives the same result, so everybody who calculates truly arrives at the same place without having to agree on it first. **Trust grows with every validator that arrives,** and with the stake of those who chose to back it. When it is enough is for each user to decide: one acts on the first proof, another waits for a third of the stake or for a checkpoint. Checkpoints are there to show how far things are, not to hold them up. What is true stays true; it does not become invalid later.
 
-**The obvious attack is to be the fastest and go the wrong way,** hoping that somebody trusts the result before anybody else has checked it. It will be tried again and again, and we would rather name it than hide it. Nobody true follows, because their own check gives something else, and the first of them to arrive exposes it. Nor does it help to have a majority: 51% of the stake cannot turn a wrong result into a right one. The one who can be hurt is somebody who trusted a result that nobody had checked yet, and so an application should show how many have. Whoever was at the front pays more than anybody else for going wrong.
+**The obvious attack is to be the fastest and go the wrong way,** hoping that somebody trusts the result before anybody else has checked it. It will be tried again and again, and we would rather name it than hide it. Nobody true follows, because their own check gives something else, and the first of them to arrive exposes it. Nor does it help to have a majority: 51% of the stake cannot turn a wrong result into a right one, because nobody asks for a majority: the proof is either there or it is not. Those with more than half can delay when something counts as final, and have their say in who is on the list. They cannot take money, make money or change what is true. The one who can be hurt is somebody who trusted a result that nobody had checked yet, and so an application should show how many have. Whoever was at the front pays more than anybody else for going wrong.
 
-(Designed. Today lanes go ahead freely, but at checkpoints the fastest still waits for others, and the higher penalty for going first is not built.)
+**What it stands on:** that everybody goes by the proof and not by the number of those who agree, that the hardware keeps its key, and that the accepted code is right. A fault in that code would look right to all; against it stand public source code, reviews, and a waiting time before new code counts.
+
+(Designed. Today lanes go ahead freely, but at checkpoints the fastest still waits for others, a node still follows a checkpoint that more than half have confirmed, and the higher penalty for going first is not built.)
 
 ### 3.4 What PoU is not
 
@@ -384,7 +386,7 @@ Misbehavior is penalized through **graduated slashing** — penalties scaled to 
 
 - **Vanishing** means being off the list and earning nothing until the validator is back. The third time within 14 days, or staying away for more than a day, costs 1% of its own stake. The others go on without it.
 - **Invalid attestations** are treated as a moderate offense (today such work is refused by everybody, but its producer is not fined yet).
-- **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed, the amount is not decided).
+- **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed: 10% of its stake and its seat).
 - **Being slow** costs nothing.
 - **Double-signing** (equivocating — the classic attack on agreement) is treated as a serious offense that carries a severe penalty.
 - The most serious violations lead to **tombstoning** — permanent removal — and the longest jailing periods.

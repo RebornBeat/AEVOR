@@ -38,6 +38,7 @@ give it access to the repository. For a session on the web that only tests and m
 > - Valid until proven corrupted: audit, attribute, slash.
 > - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
 > - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
+> - **The proof comes first, the number of confirmations second** (`29` §1.0a). A majority decides on when and who, never on what is true. No node and no app may take confirmations for proof.
 >
 > **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
 > `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.5–1.8
