@@ -36,6 +36,8 @@ give it access to the repository. For a session on the web that only tests and m
 > - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
 > - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
+> - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
+> - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
 >
 > **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
 > `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.5–1.8

@@ -25,7 +25,7 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 
 1. **Same state, same code, same result.** Validators run the same accepted software in sealed environments, so that they can check each other. Within one TEE type the measurements are equal; between types only the results have to be (§3.6).
 2. **The hardware proves and accelerates.** It makes a result trustworthy, and it sets the speed: whoever has the stronger machine does more and earns more (§2.6). Nothing in the consensus may take that away.
-3. **Nobody leads and nobody waits.** Validators work side by side. Confirmations add up afterwards (§1.8).
+3. **Nobody leads and nobody waits.** Validators work side by side, the fastest as fast as it can. The others follow by checking, and confirmations add up afterwards (§1.0, §1.8).
 4. **Stake punishes whoever is proven wrong.** It does not decide what is true and never blocks.
 5. **Like Proof of Work, but light.** Hardware proves work there too, but on puzzles. Here the proven work is the useful work itself, and checking it is cheap.
 
@@ -66,6 +66,46 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 ---
 
 ## 1. Consensus and state
+
+### 1.0 The path: the fastest goes ahead, the others follow by checking
+**Canonical (owner, 2026-12-26).** This is how the network moves. The sections below say how each part is done; where they differ from this, this holds.
+
+1. **Nobody is interfered with.** The fastest validator goes as fast as it can. The network never slows it, never makes it wait for a slower one, and never makes everybody keep step.
+2. **Slow validators hold up nobody.** They work their way up to the checkpoint at their own pace. Once there, they go on with what follows.
+3. **The fastest is still checked.** Being first proves nothing. The others come after it in the order of their speed. Each follows its own path, by its own calculation, and all of them have to match. "Its own calculation" is checking the evidence, merging the changes and working out the root itself, not running the programs again (§1.1).
+4. **There is only one true path.** Same state, same code, same result. So whoever calculates truly arrives at the same place as every other true validator, without asking or agreeing. Nobody has to be persuaded, and nobody true can be led off it.
+5. **Trust grows with everyone who arrives.** Each further validator that comes to the same result adds its confirmation, and with it its stake and that of those who delegated to it. The proof makes a result true. The confirmations show how many have seen that it is.
+6. **When it is enough is up to the user.** One accepts it at the first proof, another waits for a third of the stake or for a checkpoint. AEVOR shows how far it is and does not decide for them. Checkpoints are there for this: for display and for decisions, never as a gate (§1.13).
+7. **Delegators choose whom they trust.** Who stakes with a validator does so by its own judgement and at its own risk. More trusted stake behind a validator means that its confirmation says more. That is a feature and not a fault.
+8. **What is true stays true.** A true transaction on the true path never becomes invalid. Whoever works truly always has a path, knows that its work is valid, and knows that the others will come after. It has nothing to worry about and nothing to wait for.
+9. **Nothing stops the network.** Lanes are independent. If validators drop out, the others go on, down to the last one (§1.8).
+
+**The main way to attack, and the warning that goes with it.** The freedom of the fastest is meant, and it is also where an attacker will always try: **be the fastest and set a wrong path**, hoping that somebody trusts it before the others arrive. This will be tried again and again. It is named here so that everybody stays wary of it.
+
+| | |
+|---|---|
+| **Why it leads nowhere** | No true validator follows, because its own calculation gives something else. Only those who are broken themselves, or act together with the attacker, go along |
+| **How it is noticed** | By the first true validator that checks it. A false path does not have to be voted down; it does not match |
+| **Who can be hurt** | Only somebody who trusted before anybody true had checked. So everything that shows a result shows how many have confirmed it, and at the very front it says so plainly |
+| **What it costs** | Stake. **Whoever was at the front is punished more heavily** than one who followed, because the front is where a wrong path does harm |
+
+**Why a majority does not help an attacker.** Stake and numbers do not make anything true (§0). With 51% of either, nobody can turn a wrong result into a right one, take money or rewrite the past: the true validators, however few, go on along the true path.
+
+**The limits, always to be stated with it** (model's note):
+- A false proof is noticed at once. A *genuine* proof from broken hardware is not: it matches for all on that platform. Against it there is the 1% run again on another platform (§1.7). ☐ Not built.
+- A majority cannot falsify, but it can stay silent or leave things out. Then being final waits, and lanes go on (§1.8, rule 6; O-1).
+- A transaction that is proven but not settled yet can run again at another home if its partition was moved during a split of the network (§1.11). It is not lost, but the result can be another. Settled, or covered by a final checkpoint: never.
+- The software TEE proves nothing against its operator, so on testnet all this holds only as far as operators are honest.
+
+**Where the running node does not do this yet** (compared with the code on 2026-12-26; CHECKLIST R-147):
+
+| Point | Today |
+|---|---|
+| 1, 2 | ☐ **The fastest waits at checkpoints.** Whose turn it is to publish one is drawn, not given by speed: a faster validator waits for a slower one that was drawn before it. And the next one begins only when more than half have confirmed the last, or after a wait. Lanes go on meanwhile |
+| 1 | ☐ **A validator stops making lanes** when 256 of its own are not covered by a checkpoint yet (chosen by the model) |
+| 5, 6 | ☐ The share of stake that has confirmed a transaction is not shown (§1.10). What is shown is *proven* and *covered by a checkpoint* |
+| Punishment | ☐ The front is not punished more heavily; two lanes for one number cost 5% whoever it was. ☐ A lane with a false proof is refused by everybody, but costs its producer nothing |
+
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -898,6 +938,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-16 Random values | Made by the enclaves together, fixed in advance, shown in time (§1.7a; owner, 2026-12-26) | From the publisher's enclave: it can give up its turn. From everybody's contributions: the publisher chooses whose. One secret in all enclaves: a single broken machine gives it away |
 | F-17 Work for faster machines | From whoever has work left over to whoever has none, up to what proven work justifies (§2.6; owner, 2026-12-26) | By certified work alone: rewards popular accounts. By waiting work alone: a slow machine can hide it |
 | F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
+| F-19 The path | The fastest goes ahead unhindered, the others follow by checking, users decide when they trust it; being first with something wrong costs most (§1.0; owner, 2026-12-26) | Everybody in step; a vote on what is true; a waiting time that the network imposes |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
