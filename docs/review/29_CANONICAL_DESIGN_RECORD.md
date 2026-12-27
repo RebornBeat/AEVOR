@@ -71,7 +71,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 ### 0.2 AEVOR on one page
 **What it really is, after everything has been gone over (2026-12-26).**
 
-> **AEVOR is an open network of equal sealed environments. Everybody calculates the same by itself, the hardware proves it, and everybody sees in real time that the others are honest. Nobody leads, nobody waits, nothing is ever declared finished, and what is true stays.**
+> **AEVOR is an open network of equal sealed environments. Each calculates its own home, by the same rules, as fast as it can, and beside that follows others, near and far. The hardware proves a result at once, whoever follows it calculates it along, and everybody sees in real time that the others are honest. Nobody leads, nobody waits, nothing is ever declared finished, and what is true stays.**
 
 | Layer | What it is | § |
 |---|---|---|
@@ -195,19 +195,20 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 ### 1.0b Computed on the machine, signed onto the chain
 **Canonical (owner, 2026-12-26).** What a lane is for, what happens off the chain and what on it.
 
-**A lane is the guarantee of an environment that everybody can reproduce.** Everybody works on the same data, each in its own environment, and these environments are the same. The approved code and the rules are fixed beforehand: which objects come in, in which order, and how each is treated. So the path is laid down before anybody walks it, and whoever takes in the same objects arrives at the same result.
+**A lane is the guarantee of an environment that everybody can reproduce.** The environments are the same everywhere; **what each calculates in it is first of all its own home** (owner, 2026-12-26). Whoever follows another home, a neighbour or not, takes in the same data as that home and calculates it along. So not all calculate the same, but whoever calculates the same thing gets the same. The approved code and the rules are fixed beforehand: which objects come in, in which order, and how each is treated. So the path is laid down before anybody walks it, and whoever takes in the same objects arrives at the same result.
 
 | | **On the machine (off the chain)** | **On the chain** |
 |---|---|---|
 | What happens | The calculation. It goes by the objects taken in, their order and the rules, and by nothing else | What was calculated is **signed** by whoever made it, and so becomes part of the chain |
-| Who | Everybody for itself, in the same environment | Each signs its own: a lane its result, a validator its confirmation. The signatures add up |
+| Who | Each its own home, and beside it the sections of others that it follows, all in the same environment | Each signs its own: a lane its result, a validator its confirmation. The signatures add up |
 | What it is worth | A result that anybody with the same environment can work out too | A result that somebody stands by, with its proof, and that everybody can check |
 
 **Rules:**
 1. **Everything that goes on the chain is signed.** Nothing unsigned is ever part of it.
 2. **Nobody waits for anybody else's signature.** The fastest is the fastest: it calculates, signs its own and goes on. The others sign when they get there (§1.0).
 3. **Signing does not interfere** with taking in objects, transactions and lanes, nor with calculating.
-4. **No result depends on how many have signed.** Signatures of validators are not an input of the calculation. (Those of users are: whether an owner has signed is checked when a transaction is taken in.)
+4. **Signatures are collected beside the work,** in any order, by anybody, at any later time, and can be put together to save space (BLS, §2.1). Nobody signs for others, and a missing signature is only missing. A lane is signed once as a whole, not for each transaction.
+5. **No result depends on how many have signed.** Signatures of validators are not an input of the calculation. (Those of users are: whether an owner has signed is checked when a transaction is taken in.)
 
 **Preview.** Before a result is on the chain, validators on a lane can show each other how far they are and what they have: §1.0c.
 
@@ -264,6 +265,8 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Comparing different things | A fingerprint names its place: which lane, which number, what was taken in. Only the same place is compared. Being further ahead is no difference |
 | Reading something private from it | Fingerprints of private objects are made with a key that only the enclaves have, or one could guess contents and compare. What leaves the enclave is "the same" or "not the same" |
 | Drowning others in previews | One for each place and validator, the newest only, within its share (§1.8) |
+| Taking a preview for more than it is | It is shown as a preview, never as proven |
+| Using previews to see whom it pays to attack | ☐ They show who is where, and so who is home to what. Several ways to reach a validator help, and that the others go on without it. To be looked at when previews are built (R-149) |
 
 **How it fits what is there.** Every node merges the lanes and has a state at every place; that is what is compared for all branches. For the branches it follows, a validator with the same environment works out the lane itself and compares the *result*. That is why no forged report helps anybody (§1.15).
 
@@ -285,7 +288,8 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 1. **Seen.** The cheater stands out in the preview or by its false proof (§1.0c). Everybody honest is aware of it.
 2. **Dropped.** The honest path stops counting it in the same moment. Nobody honest builds on it any more.
 3. **Slashed.** The honest validators on that lane put the proof on the chain, and with it its stake is taken. They wait for nothing and ask nobody; the proof is enough. It is not blocked from the network (§1.0j). If its hardware no longer keeps its key, it is out until it has a newly approved environment (§1.0l).
-4. **There is no way back as if nothing had been.** The cheater may go on along its false path and believe that nothing has happened. There, its stake may even look untouched. But the moment it tries to come back to the honest path, it finds that it **has been slashed already,** by those who were on that lane. It cannot be quicker than that. If it does true work from then on, that counts like any other, with the stake it has left.
+4. **It cannot run off with its stake.** That is bound for 14 epochs (§1.8), so it is there when the proof comes.
+5. **There is no way back as if nothing had been.** The cheater may go on along its false path and believe that nothing has happened. There, its stake may even look untouched. But the moment it tries to come back to the honest path, it finds that it **has been slashed already,** by those who were on that lane. It cannot be quicker than that. If it does true work from then on, that counts like any other, with the stake it has left.
 
 **Why at once is not rash.** Being slashed takes a proof that anybody can check in a moment, and that does not get better by waiting. A difference in a preview is no such proof, it only makes everybody look (§1.0c). So there is nothing to wait for, and nothing to regret.
 
@@ -1279,7 +1283,7 @@ Only these. No rule of ours can settle them; one has to know them and take care.
 #### A stolen key: a matter of that validator, not of the chain
 **Owner, 2026-12-26.** The model had called this the weightiest hole of the design. It is none.
 
-**What is known.** In 2025 researchers took the keys with which common Intel and AMD chips sign their reports out of running machines, with parts for under 1,000 dollars ([TEE.fail](https://tee.fail/)). It takes physical access and control of the system, which a validator has over its own machine. With such a key it can forge a report for anything. The makers do not protect against it ([report](https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html)).
+**What is known.** In 2025 researchers took the keys with which common Intel and AMD chips sign their reports out of running machines, with parts for under 1,000 dollars ([TEE.fail](https://tee.fail/)). It takes physical access and control of the system, which a validator has over its own machine. With such a key it can forge a report for anything. The makers do not protect against it ([report](https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html)). In 2026 an attack by software alone on an older AMD series followed ([paper](https://arxiv.org/pdf/2605.12990)).
 
 **Why it does not reach the chain.** A forged report says "this is right". Whether it *is* right follows from the inputs and the rules, and these lie open to everybody:
 1. Whoever follows that branch has taken in the same and has calculated it itself. It has something else.
@@ -1297,6 +1301,10 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 | Two lanes for one number | Seen, slashed |
 
 **What it rests on, and has to be built so:** that somebody honest does calculate each public branch along. **One is enough.** The rules see to it: where few watch, more are drawn, and a share is always by lot (§1.0g, §1.0n). If a third were false, only 1 branch in 59,000 would meet nobody honest among 10 that are drawn. ☐ Today the checkers in the running node look at the report and do not calculate; the switch for it exists (`execute_again`), but is off (R-158).
+
+**Said to the user as two things:** *proven* by the report, and *calculated along by so many*.
+
+☐ **Still to be settled: what was built on a false lane in the moment before it was seen.** Another home may already have named it, and used a payment or an object from it. The honest do not weave the false lane in; what follows for a lane that had named it in good faith has not been written down yet. §1.11 knows no taking back, and whoever acted in good faith must not be punished (R-158).
 
 **What the hardware is for, then:** it lets a result be taken up *at once*, before anybody has calculated it, and so lets the fastest go ahead. It is not the only witness.
 

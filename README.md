@@ -43,7 +43,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
-**Computed on the machine, signed onto the chain.** Everybody works on the same data, each in the same environment. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
+**Computed on the machine, signed onto the chain.** Each validator calculates its own home first, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
 
 **Honesty can be seen, in real time.** ☐ Because the rules are the same for all, validators can show each other a preview while they work: what they are working on, how far they are, and a fingerprint of their state. If it matches yours, you know they are right, because you have the same. If it does not, a cheater stands out *while* it cheats, before anything is on the chain, and word of it runs through the network as fast as messages travel. A preview is a bookmark and not a fork: from it anybody can calculate a section, many at once and beside their own work, and most of it somebody has looked at already. Nobody waits for it, private contents stay private, and the proof has the last word.
 
@@ -99,7 +99,7 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Post-quantum ready** | Ed25519, ML-DSA-65 and hybrid signatures | ☑ ☐ changing an account's key without a new wallet |
 | **Fair fees** | 100 gas plus 1 per byte, so larger (post-quantum) signatures pay for exactly the data they add. The price follows demand by the second | ☑ |
 | **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
-| **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains | ☐ |
+| **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains, with adapters of their own and an open accord for the rest | ☐ |
 
 **Measured, on one laptop with two cores and the software TEE** ([ledger](docs/review/BENCHMARK_LEDGER.md)). It says how the parts behave, not how fast a network is, and is not a comparison with others:
 
@@ -136,7 +136,7 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 - `aevor-zk` — range proofs for hidden amounts and private aggregation among several parties.
 
 **Networking**
-- `aevor-network` **[core]** — encrypted connections between validators over TCP. Written, not used yet: topology-aware routing, discovery, erasure-coded data availability.
+- `aevor-network` **[core]** — encrypted connections between validators over TCP. Written, not used yet: topology-aware routing, discovery, erasure-coded data availability. Designed: QUIC and RDMA.
 
 **Interfaces & tooling**
 - `aevor-wallet` **[core]** — key custody, address derivation, signing, encrypted keystore.
@@ -183,11 +183,13 @@ cargo +stable clippy
 
 **AEVOR is real, extensively-tested software — and it is not yet a finished mainnet.** Both are true, and we state them plainly.
 
-**Runs in the node today:** independent lanes without a vote, each with its evidence; checkpoints that anybody may publish; the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts with calls across homes; staking, delegation and punishment for double lanes and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; REST, gRPC, GraphQL and WebSocket with rate limiting and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
+**Runs in the node today:** independent lanes without a vote, each with its evidence; checkpoints that anybody may publish; the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts with calls across homes; staking, delegation and punishment for double lanes and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; payments between accounts; REST, gRPC, GraphQL and WebSocket with rate limiting, pooled connections and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
+
+**Written and tested, not used by a running node yet:** hardware acceleration (AES-NI, ARM Crypto, SIMD), erasure-coded data availability, discovery and topology-aware routing, further transports, TEE services, and parts of earlier designs that stay until the step that needs them.
 
 **How it has been tested:** 2,463 automated tests, among them networks that are split at random, restarted all at once, or lied to by one validator, always inside one program. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. About 150 older tests still check parts of earlier designs and say nothing about the running node.
 
-**The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet.
+**The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet, and is for testing among people you trust.
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 

@@ -107,7 +107,7 @@ In the second, the count happens inside a tamper-evident machine that produces a
 
 The name says it precisely: rather than proving *who* did the work (as in Proof of Work) or *how much stake* backs it (as in Proof of Stake), AEVOR proves the work was **uncorrupted**.
 
-**Why it adds up.** Validators run the same accepted software on the same state, each in a sealed environment. Think of identical sealed laboratories: to trust an experiment you check the seal, you do not repeat it. Within one type of TEE even the fingerprint of the software is the same; between types, Intel and AMD for example, only the results have to be.
+**Why it adds up.** Validators run the same accepted software by the same rules, each in a sealed environment and each for what is at home with it. Think of identical sealed laboratories: to trust an experiment you check the seal, you do not repeat it. Within one type of TEE even the fingerprint of the software is the same; between types, Intel and AMD for example, only the results have to be.
 
 | | What makes a result trustworthy | What hardware is for | What it costs |
 |---|---|---|---|
@@ -147,7 +147,7 @@ This works because there is only one true path. The same software on the same st
 
 ### 3.3b Computed on the machine, signed onto the chain
 
-A lane is an environment that everybody can reproduce. Its rules are fixed before anything runs: which objects come in, in which order, and how each is treated. Everybody works on the same data, each in its own copy of that environment, and gets the same result.
+A lane is an environment that everybody can reproduce. Its rules are fixed before anything runs: which objects come in, in which order, and how each is treated. Each validator calculates its own home in it, and follows others beside that. Whoever takes in the same gets the same result.
 
 That calculation happens on the machine. **What goes on the chain is signed,** always, by whoever made it. Nobody waits for the signature of anybody else: the fastest calculates, signs its own work and goes on, and the others add theirs when they get there. Signatures say who stands by a result. They are not part of the calculation, so no number of them can change it.
 
