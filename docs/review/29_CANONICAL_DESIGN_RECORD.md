@@ -98,6 +98,48 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 
 The exact definition, what it promises, and all terms: §1.0m. What the rules settle, what is still to be built, and what really lies outside the design: §1.15.
 
+### 0.3 The versions, so that they can be compared
+**Named by the owner, 2026-12-26.** Nobody goes back to an earlier one. They are kept as points to compare with.
+
+| | What it is | Commit (tag) | State |
+|---|---|---|---|
+| **Version 1** | Independent lanes without a vote, with a fixed pause of one second between checkpoints | `d495ec0` (`aevor-v1`) | Was built; measured |
+| **Version 2** | The same without the fixed pause, each with its own share, keys always in the state root | `a6b2ad0` (`aevor-v2`) | **This is what the program is today.** Measured at `22cbb01`, before its last changes |
+| **Version 3** | The design of this record, F-1 to F-39 | tag `aevor-v3-design` | Design only. No line of it is built |
+
+(The time before, when every height was voted on, has no number: it was never the design, and the owner wants no comparison with it.)
+
+**Version 1 and version 2, measured** (one laptop, all validators in one program, a message takes 30 ms, `BENCHMARK_LEDGER.md`). Time until more than half have followed a payment and it is on the disk everywhere:
+
+| | Version 1 | Version 2 |
+|---|---|---|
+| 4 validators | 1.99 s | 0.22 s |
+| 4, one of them gone | 2.01 s | 0.17 s |
+| 4, with 2,000 other payments a second | 3.6 s | 1.7 to 2.4 s |
+| 8 | 2.1 s | 0.55 s |
+| 16, on four processor threads | 3.9 s | 5.4 s |
+
+That is not the length of a checkpoint: with four validators and nothing else to do, version 2 made 7.6 of them a second.
+
+**Version 2 and version 3, by design:**
+
+| | Version 2 (runs) | Version 3 (designed) |
+|---|---|---|
+| What makes a lane count | The report of the hardware, looked at by drawn checkers; or more than half have confirmed | The proof at once; whoever follows calculates it along; never the number |
+| A false lane that more than half confirm | Is taken in | Is not |
+| From home to home | As soon as a lane names the other | At the checkpoint, once calculated along; locked until then |
+| Whose turn a checkpoint is | Drawn; the next waits for more than half | Nobody's; whoever is ready first |
+| Seeing what others do | Only finished lanes | Previews, bookmarks, sections |
+| Who sends to whom | Everybody to everybody, up to some 65 | Neighbourhoods and a drawn share, no highest number |
+| Signing off | Whole checkpoints | Branches, each from its own position |
+| New validators | From the next epoch on | At the same checkpoint |
+| A cheat | Slashed for two lanes with one number | Also for a false result |
+| "Final" | Two checkpoints in a row | Does not exist |
+
+**What to expect, said beforehand so that nobody is surprised.** Version 3 is *more secure* and should hold with many more validators. It is **not faster in everything:** calculating along is work that version 2 does not do, and what comes from another home can be used later than today (in version 2 as soon as it is known, about 35 ms). Where it should win is with many validators, with slow or silent ones, and at checkpoints. Whether it does, only the comparison shows.
+
+**How they are compared:** first the baselines of version 2 at its own tag, since the numbers above were taken before its last changes. Then the same measurements, on the same machine, with version 3 step by step (§1.17). One thing changes at a time.
+
 ---
 
 ## 1. Consensus and state
@@ -1448,31 +1490,33 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 - **The user sees four words:** *declared · on its way · arrived · came back.*
 - **Fees:** the sender's home earns its part when it declares, the other home when it does the work. What was set aside and not used comes back the same way.
 
-#### Step 3: nobody waits at checkpoints (R-147 (2) to (4), R-148)
-*Found:* when nobody waits, **several checkpoints for one place will be the normal thing** and not the exception, since many are ready at about the same time. Today a node then chooses one and lets go of the other. That would be against §1.0o: both are true, and what one has gathered should not be lost.
+#### Step 3: nobody waits at checkpoints, and only the strand counts (R-147 (2) to (4), R-148)
+**Several checkpoints at the same time do not matter (owner, 2026-12-26).** Those who care are only the lanes that need something from another lane. And they do not ask which checkpoint is the right one. They ask about **one strand:** the home they need something from. Only that home writes it, so every true checkpoint shows the same there; some reach further than others.
 
-**So a checkpoint may name more than one before it** ☐ (proposal of the model). It lays them together:
+**Two questions about a strand,** and why the answer is not there at once:
 
-| | |
-|---|---|
-| Lanes | All that either of them has. Of each home the furthest place, since one contains the other |
-| Balances and objects | Follow from the lanes, in whatever order (§1.5) |
-| Time | The later of the two (§1.8) |
-| Who has followed | All, each once |
-| Flags | All |
+| | Who answers | When |
+|---|---|---|
+| Is it right? | One's own calculation from the bookmark | As soon as the section is calculated |
+| Is it the only one? | The picture of the previews: others see the same fingerprint at the same place | As more arrive; the picture becomes clearer with each |
 
-That is the ball of vines: the strands cross again and nothing is cut off. **What it needs:** everything a checkpoint states has to follow from *which lanes are in it*, never from the way it came about. For balances this is so. **For the price of gas it is not:** it is worked out step by step from checkpoint to checkpoint, so two ways give two prices. It would have to follow from the work done and the time passed alone. ☐ To be looked through for everything else that a checkpoint keeps (who was absent, epochs, homes).
+One's own calculation alone is not enough: a cheater could show one lane to me and another to somebody else, both calculated correctly. Only the picture shows that. **So whoever needs something waits, for this one thing, and goes on with all else.** Nobody else waits.
 
-**Only what may happen once is not laid together:** a change of the list, a home that moves. There the condition of §1.8 rule 2 stays.
+**To look at when it is built** (owner: be aware of it):
+1. **How many must have arrived** before a strand counts as the only one, part of them drawn. Too few can be deceived, too many take long. From the baselines, kept up by governance (§1.0n).
+2. **Chains:** if C needs B and B needs A, the ways add up, one checkpoint each. What often works together belongs into one home (P-10).
+3. **Time and price belong to no strand.** For the price the design has the answer already: each home has its own (§5.1), so it belongs to its strand. ☐ Today there is one for all, worked out from checkpoint to checkpoint. ☐ For the time a rule is needed that gives the same whatever checkpoint one looks at.
+
+(The model had proposed to lay checkpoints together as a mechanism of its own. It is hardly needed: several checkpoints are several views of the same strands.)
+
+**Only what may happen once** needs more: a change of the list, a home that moves. There the condition of §1.8 rule 2 stays.
 
 **Signing gets a path of its own** beside taking in and calculating. What is signed is on the disk before it is sent, as today.
 
 **The 256 lanes go.** A home keeps its own until they are taken in. Others keep of it what fits its share, and fetch the rest from it when they get there.
 
-☐ **If the model shows that laying together does not hold,** today's way stays: choose one, put the other's lanes on top again. It is slower, but tried.
-
 #### Step 4: baselines, the first run, then weights (R-41, R-157, R-153)
-**In this order** (owner). Nothing is weighed before it has been measured, and nothing is measured before steps 1 to 3 are built; otherwise it would be the old way that is measured.
+**In this order** (owner). Nothing is weighed before it has been measured. **The baselines of version 2 come first,** at its tag (§0.3), so that there is something to compare with; then the same after each step.
 
 | | What | What it says, and what not |
 |---|---|---|
@@ -1488,7 +1532,7 @@ That is the ball of vines: the strands cross again and nothing is cut off. **Wha
 |---|---|
 | 1 | A majority confirms a false lane: every honest node goes on without it. One forged report: noticed by whoever calculates along. An old base: calculated all the same |
 | 2 | Cuts, vanishing homes and expired times at random: no sum ever changes, nothing is in two places or in none |
-| 3 | Checkpoints laid together in every order: always the same state. The fastest is never held up by a slow or silent one |
+| 3 | Several checkpoints at once, seen in every order: whoever needs a strand always gets the same. A home that shows two different lanes is noticed before anybody uses one. The fastest is never held up by a slow or silent one |
 | 4 | Every baseline can be repeated and gives about the same |
 
 These are written first and have to fail on the present program, as with the attacks of R-144. **A test is never bent to pass.**

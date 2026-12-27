@@ -3,6 +3,8 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
+> **Versions** (`29` §0.3). Version 1: `d495ec0`, tag `aevor-v1`. Version 2: `a6b2ad0`, tag `aevor-v2`, what the program is today; its numbers here are from `22cbb01`, shortly before. Version 3: designed, not built, no numbers. Every new entry names its version.
+
 ## What the pause between checkpoints costs (2026-12-26, late)
 
 Same machine, **on battery**. Four nodes in one program, but with the ways of a running node: a look around every 20 ms, and what a validator confirms is on disk before it is sent. Messages take 1 ms, or 60 ms as between continents. One payment after the other, seven for each row, median (least to most).
@@ -178,7 +180,7 @@ Same machine and tool as below, commit `55068d7`. **Not all of the gain is the c
 
 Storing now takes 76 to 90% of the time for a lane of others; all together, checking is 2.0 to 4.5 times cheaper than running again. It is still what limits a node's own copy of the state. Validators are not slowed by it. ☐ From 16 lanes on it gets slower; not looked into.
 
-**Without the fixed pause** (2026-12-26, `the_waits_under_load_and_with_one_gone`, commit `22cbb01`, mains; all validators in one program on 4 threads, a message takes 30 ms; median of 8 payments, lowest and highest in brackets; time until final and handed to the disk on every node):
+**Version 1 against version 2** (`29` §0.3: with the fixed pause, and without). **Without the fixed pause** (2026-12-26, `the_waits_under_load_and_with_one_gone`, commit `22cbb01`, mains; all validators in one program on 4 threads, a message takes 30 ms; median of 8 payments, lowest and highest in brackets; time until final and handed to the disk on every node):
 
 | Validators | Besides | Pause of 1 s | No pause |
 |---|---|---|---|

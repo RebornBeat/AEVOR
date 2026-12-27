@@ -555,6 +555,8 @@ This flexibility lets AEVOR serve both public, permissionless applications and p
 ---
 ## 13. Implementation Status and Roadmap
 
+**Which version is which.** What runs today is version 2: independent lanes without a vote and without fixed pauses. What Sections 3.3a to 3.3g describe is version 3. It is designed and not built yet. Version 1, before it, still had a fixed pause between checkpoints.
+
 This section is deliberately candid. In a field where whitepapers routinely describe running systems that do not exist, we think a clear-eyed account of *what is built today versus what is on the roadmap* is both more useful and more credible. AEVOR is real, extensively-engineered software — and it is not yet a finished mainnet. Both statements are true, and we state them plainly.
 
 ### 13.1 What is built and validated today
