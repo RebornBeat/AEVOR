@@ -27,7 +27,7 @@ give it access to the repository. For a session on the web that only tests and m
 > - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
 > - **Stake never blocks (owner, 2026-12-25).** It only punishes whoever is proven wrong. A lane or checkpoint is proven by its TEE evidence and waits for nobody;
 >   confirmations add up afterwards. Today two thirds of a lane's own checkers settle it; ☐ in version 3 lanes and checkpoints know no such number.
-> - **The candidate line (`29` §1.8c, F-43, ☐ R-169):** the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; whoever crosses it first leads, the others trail and go on verifying; head to head is picked at random; competing knowingly is slashed. Never bring back a count of signatures here.
+> - **The candidate line (`29` §1.8c, F-43, ☐ R-169):** the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; whoever crosses it first leads, the others trail and hold it against their own calculation, never blindly; head to head is picked at random; competing knowingly is slashed. Confirmations add up by themselves; the picture of the previews is locked in with the checkpoint. Never bring back a count of signatures, or of finished sections, as a condition.
 > - **Governance runs on the same path (§1.8d, F-44):** votes are objects in the lanes, 80% for now (☐ the program counts two thirds). They settle which rule holds from now on, never what is true. That is no 51% attack.
 >   More than half of the previous list agrees only when absent ones leave it and their homes move (`29` §1.8).
 > - Nobody can end mainnet, governance included. Validators that vanish leave the list, are punished, and come back; the others go on.
@@ -140,7 +140,7 @@ The repository has to be pushed first; such a session sees only what is on GitHu
 >
 > 1. **Set up.** `protoc` (`sudo apt-get install -y protobuf-compiler`) and Rust stable, 1.89 or newer. Note the processor, the number of threads and the memory (`lscpu`, `free -g`).
 >    Compile with as many jobs as there are 2 GB of memory (`-j`).
-> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,175 passed on 2026-12-27, none failed. 40 more say what version 3 demands and wait until it is built: `cargo test -p node --lib -- --ignored` (which rule has which test: CHECKLIST R-164). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
+> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,175 passed on 2026-12-27, none failed. 41 more say what version 3 demands and wait until it is built: `cargo test -p node --lib -- --ignored` (which rule has which test: CHECKLIST R-164). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
 > 3. **The network with real programs:** `cargo build -p node -p aevor-cli`, then `python3 try_network.py`. It has not been run in this form yet; an earlier form of it passed. If the script itself is wrong, correct the script.
 > 4. **Write down** what passed and what failed, with commit and machine, in `docs/review/CHECKLIST.md`, then commit. No measurements: AEVOR is measured live, against Sui and others.
 

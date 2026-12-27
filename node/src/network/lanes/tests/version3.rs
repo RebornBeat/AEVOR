@@ -418,6 +418,29 @@ fn one_leads_a_checkpoint_and_the_others_trail() {
     run_until_paid(&mut nodes, 5, 5);
 }
 
+/// `29` §1.8c, point 3: trailing is not following blindly. The fastest leads with a false lane:
+/// nobody honest goes along, and somebody true takes its place.
+#[test]
+#[ignore = "version 3, R-169: the candidate line"]
+fn a_false_candidate_is_watched_and_not_followed() {
+    let (_net, mut nodes) = with_stake("hawks");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let who = nodes[cheat].driver.me();
+    let lane = Arc::new(false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32])));
+    // It is the only one at work for a while, so it is the first across the line.
+    nodes[cheat].driver.lanes.insert(lane.digest(), Held { lane: lane.clone(), accepted: Some(true), since: Instant::now(), misfit: None });
+    turn(&mut nodes[cheat..=cheat], 20);
+    let height = read_lock(&nodes[(cheat + 1) % 4].engine).height();
+    assert_eq!(ask::candidate(&nodes[cheat], height), Some(who));
+    let honest = |nodes: &[Node]| (0..4).filter(|i| *i != cheat).all(|i| read_lock(&nodes[i].engine).height() > height + 2);
+    until(&mut nodes, "the honest ones wait for it", honest);
+    for i in (0..4).filter(|i| *i != cheat) {
+        assert_eq!(balance(&nodes[i], 6), 0, "somebody followed blindly");
+        assert!(ask::candidate(&nodes[i], height).is_some_and(|leads| leads != who));
+    }
+}
+
 /// `29` §1.8c: a candidate that falls silent holds up nobody for long.
 #[test]
 #[ignore = "version 3, R-169: the candidate line"]

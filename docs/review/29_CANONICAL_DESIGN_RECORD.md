@@ -4,7 +4,7 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-39 are the owner's of the same day; F-40 follows from them. F-41 to F-44 are the owner's of 2026-12-27. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-39 are the owner's of the same day; F-40 is withdrawn. F-41 to F-44 are the owner's of 2026-12-27. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
@@ -220,7 +220,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
 | Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. Whoever forges a report for its own home is seen by those who calculate that branch along (§1.15) |
 | Makes money | **No.** Every node adds up for itself |
-| Shows two versions of its own lane, both calculated correctly, and spends the same money at two other homes | **Not by being many.** It takes broken hardware first, since an enclave signs a number once. What counts is the version that the established checkpoint has woven in (§1.8c). So the receivers would also have to be cut off from each other for longer than the candidate line is ahead. With both together it is possible; it is seen as soon as they hear each other, and slashed; what was handed out twice is put right forward (§1.18) |
+| Signs two lanes for one number, both calculated correctly, and spends the same money at two other homes | **Not by being many.** An enclave signs a number once, so it takes broken hardware first. Then only the lane counts that the established checkpoint has woven in, and the other is seen in the previews and slashed (§1.8c). It could only deceive somebody who is cut off meanwhile; what was handed out twice is put right forward (§1.18) |
 | Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
 | Is slow to confirm, or stays silent | It delays how quickly trust grows, and what may happen only once (§1.0e). Not whether something is true |
@@ -621,7 +621,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | | Software TEE | AEVOR's own, for testnet only | *Simulated TEE* |
 | **Time** | The chain's time | Measured in the enclaves, counted from a third of the stake up | *Byzantine-tolerant logical clock* |
 | | Checkpoint | The picture of all branches and previews | *Consistent snapshot* |
-| | Candidate line | Shortly before a checkpoint; the first to cross it on the true path leads it, the others trail | *Pre-announcement window, leader hint without election* |
+| | Candidate line, trail | Shortly before a checkpoint; the first to cross it on the true path leads it, the others go behind and hold it against their own path | *Pre-announcement window, leader hint without election* |
 | | Height | The number of a checkpoint; order and nothing else | *Sequence number* |
 | | Covered | A checkpoint has taken it in | *Included* |
 | **Network** | Present | Registered validators that show themselves | *Live view, membership view* |
@@ -832,7 +832,7 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 | Question | Rule |
 |---|---|
 | Is the work correct? | The TEE evidence says so. No re-execution, no vote. |
-| Could the producer sign two versions of a lane? | Not without breaking its TEE (§1.6). |
+| Could the producer sign two lanes for one number? | Not without breaking its TEE (§1.6). |
 | Who checks the evidence? | Validators with the same TEE, version and environment (§1.7, §3.6), in the order of their speed (§1.0). |
 | Is 2/3 of all validators needed? | **No,** for nothing. A checkpoint is established by the first on a verifiable path (§1.8c). More than half of the previous list agrees only when absent ones leave it and their homes move (§1.8). Governance counts votes, 80% for now, inside an object (§1.8d). |
 | When does a lane apply? | When its evidence holds and the lanes it names have been applied. Nobody waits for unrelated validators, and its producer waits for nobody. |
@@ -1015,7 +1015,7 @@ that no money is created; that the changes match the signed commitments; that pr
 
 1. **Made together.** When a list of validators begins, their approved enclaves make one secret together. Each holds only its parts, by its stake. The whole exists nowhere, not even inside an enclave.
 2. **Fixed in advance.** With the secret, the value of every later checkpoint is fixed. Nobody knows it yet, and nobody assigns it.
-3. **Shown when it is time.** An enclave gives its part for a checkpoint only once it has seen that enough have confirmed that checkpoint. Any parts of more than half give **the same** value. Whoever stays silent or gives up its turn changes nothing.
+3. **Shown when it is time.** An enclave gives its part for a checkpoint only once it has seen that this checkpoint is established (§1.8c; before 2026-12-27: that enough have confirmed it). Any parts of more than half give **the same** value. Whoever stays silent or gives up its turn changes nothing.
 4. **Anyone can check it** from the public key of that secret, which stands in the state. That is mathematics and does not rest on hardware; the hardware keeps the parts from being used too early.
 5. **A new list makes a new secret.** Parts of the old one are deleted.
 
@@ -1160,7 +1160,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 5. One who gets something else sets a flag, and everybody can calculate that one section. The calculation decides, never how many say so (D13).
 6. Whoever likes may look at any section besides (§1.0n).
 
-**How many for each section?** Calculated in `models/sections.py`. A false section gets through only if *all* who calculated it belong together with the producer. *Through:* once. *Ever:* in all tries it can pay for, each costing a tenth of its stake, without anybody else ever looking, which is the worst case. With 1,000 validators and a third of the stake cheating together:
+**How many for each section?** This number says how many are drawn so that surely somebody looks. It is no hurdle: nobody counts them off, and nothing waits for them. Calculated in `models/sections.py`. A false section gets through only if *all* who calculated it belong together with the producer. *Through:* once. *Ever:* in all tries it can pay for, each costing a tenth of its stake, without anybody else ever looking, which is the worst case. With 1,000 validators and a third of the stake cheating together:
 
 | For each section | Through | Ever | The network does so much more than one machine |
 |---|---|---|---|
@@ -1173,20 +1173,27 @@ The model's reading, where the owner's words leave it open: governance settles t
 **First value: 12** (chosen by the model); with fewer than 13 validators, all others. Governance keeps it up for each epoch, from what running shows (F-35). **And with a majority of cheats?** One false section meets only cheats in 0.03% of the cases at 51% of the stake (0.7% over all tries), in 0.8% at 67% (17% over all tries). So the chain is not lost at 51% as with work or stake, but far beyond it "one honest one is enough" no longer holds by itself. Governance can ask for more than 12, and whoever has something at stake can always calculate it itself. *What the calculation does not say:* how long it takes between separate machines, and it assumes that calculating along costs as much as making the lane, which was measured on one laptop only.
 
 ### 1.8c The candidate line: who establishes a checkpoint
-**Canonical (owner, 2026-12-27).** ☐ Not built. Replaces "two thirds of all have to sign" (F-40), which was the model's.
+**Canonical (owner, 2026-12-27).** ☐ Not built.
 
 **Nobody votes on a checkpoint and nobody waits for a number. The first to get there on a path that can be verified establishes it.** Validators race; speed counts. So that they do not run into each other at the end, there is a line shortly before it: not the finish, but the **candidate line.**
 
 1. A checkpoint lies at a certain height. Shortly before it lies its line.
 2. **The fastest on the true path that crosses the line is the candidate.** It is only that. Being a candidate does not say that it is right.
-3. **The others trail behind it.** They do not overtake it at the checkpoint and do not compete with it. They go on verifying their own work and their own path. That somebody trails does not say either that it is honest: everybody goes on being looked at.
+3. **The line makes a trail: the others go behind it.** They do not overtake it at the checkpoint and do not compete with it. **They do not follow blindly, and not because it is popular: they watch it like hawks.** Each goes on calculating its own path and holds the candidate against it, all the way to the checkpoint. That somebody trails does not say either that it is honest: everybody goes on being looked at.
 4. **If the candidate is honest, it leads the checkpoint,** and the checkpoint is established. If it is false, nobody honest follows; if it vanishes, the next behind it is there already.
 5. **Head to head:** if several cross together, one is picked, quickly and at random, each with the same chance. Which one does not matter to anybody. All trail behind that one.
 6. **Whoever breaks this and competes all the same is slashed.**
 
-**The previews are the rails** (owner). Everybody sees who is where before the line is reached, so it is known who comes first, and whoever is on another path stands out. Lanes that branch off later carry the picture with them: it shows where everybody was, and so a cheat is told by its place.
+**The previews are the rails** (owner).
+- *Before the line:* everybody sees who is where, so it is known who comes first, and whoever is on another path stands out.
+- *At the checkpoint the picture of the previews is locked in* (§1.0j): where everybody was, with which state.
+- *Whoever is still behind* sees it when it gets there, and has rails to go by: at each place it can hold its own state against the one that is locked in.
+- *What branches off later* carries the picture with it. So the rails for the future are laid already, and a cheat is told by its place.
+- *And all of it within one's attention* (§1.0n): everybody looks at what it needs, not at everything. Own work comes first.
 
-**Which of two lanes counts?** The one that the established checkpoint has woven in. The other is not on the path. Nobody has to count signatures for that, and nobody waits. How many have woven over it since is shown, and the user decides (§1.10).
+**Nobody signs for another, and nobody waits for a signature.** The candidate establishes the checkpoint. The others arrive one after the other, each by its own calculation, and each adds its own confirmation. **They add up by themselves** (*aggregation*), while everything goes on. How many there are is shown, and the user decides (§1.10). It is never a condition for anything.
+
+**Which lane counts?** The one that the established checkpoint has woven in. What it has not woven in is not on the path.
 
 **What it is like** (owner's picture): a graphics processor. Not one task after the other, as on a single core, but very many small parts side by side, each with its own, and fast lines between them. **So nothing is checked again afterwards.** Each looks, live and beside its own work, at what it needs, and calculates that along (§1.0c, §1.0n).
 
@@ -1205,8 +1212,8 @@ The model's reading, where the owner's words leave it open: governance settles t
 | The candidate leaves out lanes of others | They are proven without it, and the next checkpoint covers them |
 | One is always the fastest | It leads often and decides nothing by it: neither what is true nor what a lane contains |
 | A candidate falls silent | The next takes over. With a third of all silent, half a ripple is lost on average |
-| **Two checkpoints are established for one height** | If the network is divided for longer than the distance of the line, each part has its own. Both are true (§1.17). They come together again as before (§1.8) |
-| **Somebody spends the same twice** | It takes broken hardware, since an enclave signs a number once, **and** a network, or a receiver, that is cut off for longer than the line is ahead. It is seen as soon as the parts hear each other, and slashed. No share of the stake is needed for it and none prevents it. Against it: drawn far connections (§1.0f), and for large sums waiting until more is woven over it |
+| The network is divided for longer than the line is ahead | Then each part goes on and establishes its own checkpoints, true in themselves (§1.17). They come together again as before (§1.8) |
+| **Somebody with broken hardware signs two lanes for one number,** both calculated correctly | Normally one of them is woven in and the other shows in the previews, and that is the proof for slashing. Only somebody who is cut off for longer than the line is ahead could be shown the other one meanwhile. It is seen as soon as the parts hear each other. No share of the stake helps or prevents it. Against it: drawn far connections (§1.0f), and for large sums waiting until more is woven over it |
 
 ### 1.8d Governance runs on the same path
 **Canonical (owner, 2026-12-27).** ☐ Built in part: proposals and votes are transactions and are counted by every node; the 80% and the public network's own rules are not.
@@ -1265,7 +1272,7 @@ D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26;
 | D33 | Genesis is a document. Whoever releases it launches the network, at once, and has no special right afterwards. Its fingerprint is the name of the network. | §1.0h |
 | D34 | One home has the word at any time. What was sent somewhere can only be answered or sent back by the home it went to, or its successor. | §1.5, §1.17 |
 | D35 | One price for a whole network, by how full all of it is; that of the checkpoint the lane names. Each subnet as its own rules say. | §5.1 |
-| D36 | A checkpoint is established by the first on a verifiable path. Shortly before it lies the candidate line: the first across leads, the others trail and go on verifying. No number of signatures decides which one counts. | §1.8c |
+| D36 | A checkpoint is established by the first on a verifiable path. Shortly before it lies the candidate line: the first across leads, the others trail and hold it against their own path. Confirmations add up by themselves and are never waited for. No number of signatures decides which one counts. | §1.8c |
 | D37 | Governance runs on the same path. Votes are objects, counted by whoever calculates along; 80% for now. They settle which rule holds from now on and never what is true. | §1.8d |
 
 
@@ -1511,7 +1518,7 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 
 **And the code is one for all.** With Ethereum a fault in one program took about a quarter of the validators off in December 2025, and the others went on, because there are several programs ([report](https://cointelegraph.com/news/ethereum-prysm-bug-fusaka-client-diversity-risk)). Here everybody runs the same, so calculating along does not show a fault in it. ☐ Later: a second AevorVM, written independently (R-159).
 
-**What it comes to.** The core is sound, and the rules carry it. **Gone over once more on 2026-12-27, as somebody who wants to break it.** Two weak spots, both in rules the model had added the day before, both closed: sections were calculated only by validators of the producer's own platform (§1.8b, point 1), and "the only one" was settled by those drawn. The model's first answer to that, two thirds of all, was wrong as well; the owner's candidate line took its place the same day (§1.8c). What is left is written where it belongs: the last row of the table in §1.0a, and majorities far beyond half in §1.8b. **This is reasoning and small models by the same who wrote it down.** It is no proof and no review from outside.
+**What it comes to.** The core is sound, and the rules carry it. **Gone over once more on 2026-12-27, as somebody who wants to break it.** Two weak spots, both in rules the model had added the day before, both closed: sections were calculated only by validators of the producer's own platform (§1.8b, point 1), and which lane counts was settled by counting signatures. The owner's candidate line took its place (§1.8c). What is left is written where it belongs: the last row of the table in §1.0a, and majorities far beyond half in §1.8b. **This is reasoning and small models by the same who wrote it down.** It is no proof and no review from outside.
 
 ### 1.16 AEVOR beside others
 **Looked up on 2026-12-26.** Compared are designs, not speeds: AEVOR has not run between separate machines, so no number of ours stands beside theirs.
@@ -1525,7 +1532,7 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 | **Nano** | Each account has a chain of its own; representatives vote | The owner of the account | At 67% of the weight ([its documents](https://docs.nano.org/protocol-design/orv-consensus/)) | Two thirds of the weight |
 | **Linera** | More than two thirds sign each block of a small chain | The owner of the small chain | At the certificate ([its documents](https://linera.dev/developers/core_concepts/microchains.html)) | Two thirds |
 | **PoET** (Sawtooth) | Nodes run it again; the chip draws who is next | Whoever waited the shortest | As a chain | Whoever breaks chips; one maker only ([survey](https://arxiv.org/pdf/1904.04098)) |
-| **AEVOR** (by design) | Proof of the hardware at once; whoever follows a branch calculates it itself | The home of each thing | Never declared; tighter with each checkpoint | What is false: nobody by numbers alone. Two true versions of one's own lane: broken hardware and a divided network together (§1.0a) |
+| **AEVOR** (by design) | Proof of the hardware at once; whoever follows a branch calculates it itself | The home of each thing | Never declared; tighter with each checkpoint | What is false: nobody by numbers alone. Two lanes for one number: only with broken hardware, and only towards somebody who is cut off meanwhile (§1.0a) |
 
 #### With Proof of Work in particular
 | | Bitcoin | AEVOR |
@@ -1559,7 +1566,7 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 | | How it knows | What it does |
 |---|---|---|
 | *Calculated by me* | It took in the same and has the same result | Signs it off as its own confirmation |
-| *Calculated by others* | Drawn ones and others who follow have signed the same result | Takes it in; says that it is from others |
+| *Calculated by others* | Others who follow it, some of them drawn, have the same result and say so | Takes it in; says that it is from others |
 | *Report only* | The hardware's report holds, nobody has calculated yet | Shows it as proven; it goes into the next checkpoint once somebody has |
 | *False* | Its own calculation gives something else, or a report does not hold | Never takes it in, whatever anybody confirms; flag, slashing |
 
@@ -1635,15 +1642,15 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | 3 | Several checkpoints at once, seen in every order: whoever needs a strand always gets the same. A home that shows two different lanes is noticed before anybody uses one. The fastest is never held up by a slow or silent one |
 | 4 | Every baseline can be repeated and gives about the same |
 
-These are written first and have to fail on the present program, as with the attacks of R-144. 40 are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
+These are written first and have to fail on the present program, as with the attacks of R-144. 41 are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
 
 ### 1.18 The open questions, answered
 **2026-12-26.** The owner asked the model to answer all that was still open, so that the tests and then the code can be gone through. Each answer follows from a rule that stands already; which one is named. Numbers are first values, kept up by governance (§1.0n).
 
 | Question | Answer | Follows from |
 |---|---|---|
-| **Is a strand true?** (corrected 2026-12-27) | Every **section** of it has been calculated along by several of those drawn for that home (first value: 12), and all sections together cover it (§1.8b). Nobody has to calculate all of it. One honest one whose result differs is enough to stop it, on proof | F-36, F-37 (owner): bookmarks and sections |
-| **Which of two lanes counts?** (§1.17, step 3; owner, 2026-12-27) | The one that the established checkpoint has woven in. The hardware signs a number once (§1.6); if it is broken and there are two, one candidate leads one checkpoint, and that holds one of them (§1.8c). No signatures are counted. (First this said two thirds of those drawn, then two thirds of all. Both were the model's and version 2 in new clothes.) | F-43 |
+| **Is a strand true?** | Its path says so, to everybody who calculates it. Whoever trails calculates sections of it live, and some are always drawn, so that every section has somebody who looks (§1.8b). **Nobody waits until a number of them is done.** One whose result differs is enough: it is shown, on proof, and nobody honest weaves it in | F-36, F-37, F-42 |
+| **Which lane counts?** (§1.17, step 3; owner, 2026-12-27) | The one that the established checkpoint has woven in. One candidate leads it and all others hold it against their own path meanwhile (§1.8c). No signatures are counted and nobody waits | F-43 |
 | Does a number decide anywhere? | Not on what is true, and not on which checkpoint counts. Governance counts votes inside an object (§1.8d). One place is left: when absent ones leave the list and their homes move, more than half of those before have to agree, or both parts of a divided network would do it (§1.8, rule 5) | D13, F-44 |
 | **What if drawn ones do not answer?** | Others are drawn in their place. That strand waits; nothing else does | §1.7, D12 |
 | **A fault in the code or a cheat?** (§1.17, step 1) | If those who calculate agree among themselves and only the producer has something else: a cheat, or its machine is broken. Slashed. If the results divide *by version or by platform*: a fault in the code. Then the strand is held back, a flag goes out, governance looks at it, and nobody is slashed | D26, F-32 |
@@ -2124,10 +2131,10 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-37 Bookmarks | Branches are looked at in sections, many at once, beside one's own work (§1.0c; owner, 2026-12-26) | Following a branch from its beginning or not at all: attention would never be enough |
 | F-38 Crossing | One way for all that goes from home to home, with a lock at the sender and a checklist, across at the checkpoint (§1.5; owner, 2026-12-26). Changes the decision of 2026-12-25 that nothing waits for a checkpoint | Using what another lane sent as soon as one names it: something false could be used in good faith before it is seen |
 | F-39 Genesis | A document, released by anybody, holding at once (§1.0h; owner, 2026-12-26) | A founding phase, special rights for a time, rules for how founders are spread: not needed |
-| F-40 The only one | Withdrawn 2026-12-27; F-43 took its place | Two thirds of those drawn: a draw suits a cheat too often. Two thirds of all: everybody would wait for a number again |
+| F-40 | Withdrawn 2026-12-27. F-43 took its place | Counting signatures, of those drawn or of all: somebody would wait for a number |
 | F-41 Epochs ground | Checkpoints weave quickly, one after the other; the epoch is the ground governance stands on: what it settles holds for a whole epoch (§1.8b; owner, 2026-12-27) | Numbers that may change at any checkpoint: two who calculate the same could have other rules |
 | F-42 Sections | Those drawn for a home take sections of its lanes; every section is calculated by several of them, all together cover the lane (§1.8b; owner, 2026-12-26 and 27). First value 12 (`models/sections.py`) | Every drawn one calculates the whole lane (the model's, 2026-12-26): the same work more than 40 times, and more machines would bring little |
-| F-43 Candidate line | The first on a verifiable path establishes the checkpoint; a line before it settles who leads, the others trail; head to head is picked at random; whoever competes knowingly is slashed (§1.8c; owner, 2026-12-27) | Counting signatures: somebody waits for a number. A drawn turn: the fastest waits for a slower one. No line: at the checkpoint several compete |
+| F-43 Candidate line | The first on a verifiable path establishes the checkpoint; a line before it settles who leads, the others trail and watch it like hawks; confirmations add up by themselves; head to head is picked at random; whoever competes knowingly is slashed (§1.8c; owner, 2026-12-27) | Counting signatures: somebody waits for a number. A drawn turn: the fastest waits for a slower one. No line: at the checkpoint several compete |
 | F-44 Governance | Votes are objects on the same path; 80% for now; holds from an epoch on (§1.8d; owner, 2026-12-27) | Two thirds (2026-12-25). A way of its own beside the path |
 
 ### 9.1 The eleven open questions, answered 2026-12-23

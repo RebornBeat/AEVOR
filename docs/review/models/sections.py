@@ -12,7 +12,8 @@ enough, because its own calculation is what counts and not a majority.
             worst case; watchers of their own choice come on top
   work      what a validator calculates for others, beside its own lane, when all make as much
   gain      how much more a network of n does than one machine: n / (1 + k)
-Compared with: every one of the drawn 64 calculates the whole lane (29 §1.18 as it stood).
+This is about how many are drawn so that surely somebody looks. Nobody waits for them.
+Compared with: every one of the drawn 64 calculates the whole lane.
 What it does not say: how long it takes over a real network, and that making and calculating
 along cost the same is only measured on one laptop (158 against 169 ms for 5,000 payments).
 """
