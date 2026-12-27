@@ -638,7 +638,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   | `aevor-config/consensus` | 4 | Time limits for final, a level for governance, a least number of reports | D3, D12, F-4 |
   | `aevor-governance/quorum` | 1 | A third taking part is enough | Two thirds of all: `two_thirds_of_the_validators_decide_with_notice` |
 
-  ☐ **Not read one by one yet:** the remaining tests of the other crates, about 1,900. They contain none of these words; a test can still be weak or check nothing (R-62, R-76).
+  ☐ **Not read one by one yet:** the remaining tests of the other crates, about 1,900. They contain none of these words; a test can still be weak or check nothing (R-62, R-76). A mechanical search (2026-12-27) found 146 that may only read back what they have just set; some of them are rightly there, so each has to be looked at.
 
   **Group 4, does every rule have its test? (2026-12-27: ☑ every rule has one.)** *Waits* = written, fails on the present program, and is left out of the usual run until its item is built: `cargo test -p node --lib -- --ignored`, and one in `aevor-tee`. Those marked ● run against the program as it is and show a real gap. Those marked ○ ask for something that does not exist; they stop at the first question (`ask` in `node/src/network/lanes/tests/version3.rs`), **so what they say after it has never run and may itself have mistakes.** Whoever builds the item connects the question; the test is not changed to pass. If a test turns out to say something else than `29`, `29` decides, and the change is recorded here.
 
