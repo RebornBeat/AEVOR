@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md).
+
 # README / WHITEPAPER Update Tracker
 
 **Purpose.** A single running list of every correction, addition, and honest-status note the build phase has produced that belongs in the public-facing `README.md` / `WHITEPAPER.md` — so nothing found mid-milestone gets lost before the docs are updated. Updated every milestone that touches something user-facing. **Do not edit the README/WHITEPAPER from this doc directly** — apply these in one pass once a work unit (or the whole build phase) closes, so the narrative docs are edited deliberately, not piecemeal.

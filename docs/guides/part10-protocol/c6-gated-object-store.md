@@ -29,7 +29,7 @@ A refused access returns `VmError::UndeclaredObjectAccess` and — verified dire
 
 A real, non-obvious property surfaced and is now documented: `ObjWrite` internally reads first (to preserve an existing object's owner/version rather than clobbering them), so **a transaction that declares only `writes` but no `reads` for an object cannot actually write it** — this is correct, not a bug, and matches `GatedObjectStore`'s existing design (a write-declared object is already readable).
 
-A known, honest limitation remains: new objects are created with a placeholder zero owner, since the interpreter has no sender/caller context yet — that's exactly `context` (§6.4c7), the next sub-item, not yet wired. Writing to an *existing* object correctly preserves its real owner rather than reassigning it.
+(Closed since, see milestone 81 below.) A limitation at that time: new objects are created with a placeholder zero owner, since the interpreter has no sender/caller context yet — that's exactly `context` (§6.4c7), the next sub-item, not yet wired. Writing to an *existing* object correctly preserves its real owner rather than reassigning it.
 
 10 new interpreter-level tests prove this end-to-end through real bytecode (not just the gate's own isolated unit tests), including a full write-then-read-back roundtrip, gas costs reflecting real storage cost (`ObjWrite` costs more than `ObjRead`, both more than arithmetic), and a bytecode-codec roundtrip test guarding the opcode renumbering this required (TEE opcodes shifted from `0x0E–0x10` to `0x10–0x12` to make room — confirmed safe, since nothing in the workspace hardcodes raw opcode byte values).
 

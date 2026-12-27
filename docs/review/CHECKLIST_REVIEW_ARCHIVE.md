@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md).
+
 # AEVOR — CHECKLIST REVIEW ARCHIVE (§5.3b per-crate body-level review)
 
 **Status: COMPLETE.** This is the finished 1×1 body-level wiring audit of all 23 crates, moved out of the

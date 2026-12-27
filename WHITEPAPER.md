@@ -189,7 +189,7 @@ Every home is **a branch of one tree,** and only that home writes to it. Validat
 
 **Everybody looks forward.** Nobody goes over the past again. The fastest signs far ahead, the others sign where they are, and what is past is contained in that, because each came through it. Everyone sees only a part of the edge where the network is growing. These parts overlap, and where they overlap they match, since there is only one true path. Laid together they give a picture that no one has alone, and that grows with everyone who comes. This picture is itself a part of the security: whatever is false does not match in it, and is seen there and then.
 
-**Attention is limited.** Nobody can watch everybody. If all watched whoever is fastest, the fastest cheater would have the eyes of all, and nobody would look elsewhere. So speed counts only as far as it is proven, and compared with one's own. A validator watches first those who have had the same results, keep its pace and are near. Nobody gets more than its part of the attention. And a share is always drawn by lot, because whoever watched only those who agree with it would never notice that all of them are wrong. Attention is not trust: whether something is true is decided by its proof.
+**Attention is limited.** Nobody can watch everybody. If all watched whoever is fastest, the fastest cheater would have the eyes of all, and nobody would look elsewhere. So speed counts only as far as it is proven, and compared with one's own. A validator watches first those who have had the same results, keep its pace and are near. Nobody gets more than its part of the attention. And a share is always drawn by lot, because whoever watched only those who agree with it would never notice that all of them are wrong. How much each of these counts is not written down once and for all: it is found by running the network, and governance keeps the official values up to date, epoch by epoch. Attention is not trust: whether something is true is decided by its proof, whatever the weights.
 
 **Flags.** Validators warn each other when they see something wrong. Flags are small, signed, and go before everything else, so that no flood can cover them. A cheater is not shut out of the network, because somebody would have to decide and enforce that. Whoever has recognised it ignores it, its stake is taken on proof, and the checkpoint keeps the picture of who was where.
 
@@ -582,12 +582,14 @@ A running multi-validator network does not yet do everything that Section 3 desc
 
 The sequence that follows from the above is straightforward:
 
-1. **Close the hardware-attestation fidelity gap in the node's production path** — make Proof of Uncorruption a running guarantee everywhere, not only where genuine hardware evidence is already gathered.
-2. ~~Wire the Execution DAG's automatic population~~ — **closed**: confirmed wired into the node's production execution path (§4.6). Retained as a numbered step for continuity with prior editions of this document; no work remains here.
-3. **Stand up a multi-validator test network (devnet/testnet)** — exercise the full multi-validator consensus at real scale on independent hardware, and benchmark real throughput, and how quickly the network follows, on representative production hardware.
-4. ~~End the voting on every height~~ — **done** (Section 13.2c). Still open: giving more work to validators with faster machines.
-5. **Connect the remaining language front-ends**, wire full privacy, the complete network stack, and cross-chain bridges.
-6. **Public beta and mainnet** — potentially alongside a closed or pre-beta phase, hardening under real load.
+1. **The path, in full** (Sections 3.3a to 3.3f): the proof decides whatever the number, the fastest does not wait at checkpoints, slashing for a false proof, validators that are in at once, previews, neighbourhoods and flags, signing off branches of the tree. Then a beginning among strangers.
+2. **Fairness:** bids that cannot be backdated, random values nobody chooses, more work for faster machines.
+3. **Privacy and money:** the five levels and private lanes; contracts that hold money; keys that can be changed.
+4. **Real machines:** several validators on independent hardware, and lanes on real TEEs of several makers. Only then are speed and behaviour measured in a way that can be quoted.
+5. **Reach:** the language front-ends, bridges, governance of the public network.
+6. **An outside review, then public beta and mainnet.**
+
+Done since earlier editions: the Execution DAG is filled by the running node (Section 4.6), and nobody votes on every height any more (Section 13.2c).
 
 Each step is accompanied by the same discipline that produced the current core: read before changing, comprehensive tests, and no capability quietly dropped along the way.
 

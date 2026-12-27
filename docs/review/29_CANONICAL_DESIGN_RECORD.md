@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-34 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-35 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-34 (the last fourteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-35 (the last fifteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -374,7 +374,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Letting nearness form the network makes it faster | Measured: a third less time until everybody has it ([Perigee](https://arxiv.org/pdf/2006.14186)) |
 | Nearness can be abused | **Yes, and more than we had written.** Whoever answers faster than the honest can fill the places around a node. A few far connections alone are held to be too little ([CougaR](https://arxiv.org/pdf/2207.04911)). See below |
 
-**What follows for nearness** (added by the model): being surrounded can never make something false true, because the proof decides. But it can keep things from a node, and so slow it down or leave it behind. So: (a) far connections are not a few leftovers but a fixed share, drawn anew from time to time and not chosen by anybody; (b) only validators that are registered and have stake can be neighbours, so places cannot be filled with inventions; (c) whoever sees at the far ones that it lacks something knows that its near ones are withholding it, and changes them. ☐ How large that share has to be is to be found with a model (R-151).
+**What follows for nearness** (added by the model): being surrounded can never make something false true, because the proof decides. But it can keep things from a node, and so slow it down or leave it behind. So: (a) far connections are not a few leftovers but a fixed share, drawn anew from time to time and not chosen by anybody; (b) only validators that are registered and have stake can be neighbours, so places cannot be filled with inventions; (c) whoever sees at the far ones that it lacks something knows that its near ones are withholding it, and changes them. ☐ How large that share has to be a model shows first and running shows then; governance keeps it up (§1.0n, R-151).
 
 **What is ours, and what is not.** The single parts are known, and that is good: they have been examined. What we have not found anywhere is all of it together: proof by hardware instead of agreement, one home for everything, previews among neighbours that are near by nature, signing off branches while working forward, and no "final". ☐ We have not searched exhaustively, so nobody may write that it has never been done, or that others did not understand it. **It is a design with reasons, not yet a proven network:** previews, neighbourhoods and branches have neither been simulated nor built.
 
@@ -491,6 +491,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | The fastest cheater wants all eyes | Attack on attention | *Attention capture by preferential attachment* |
 | Look at whoever is aligned, proven and keeps my pace | Factors | *Multi-factor peer scoring, pace-matched peers* |
 | Let go and take in | Pruning the tree of previews | *Pruning and grafting* |
+| Found by running, kept up by governance | Official weights | *Governed adaptive parameters, feedback control* |
 | Always look at some by lot | Drawn share | *Random exploration* |
 | Everybody signs where it is; the past is contained in it | Looking forward | *Forward-only, cumulative attestation* |
 | Each has its own part of the picture | Picture | *Partial view* |
@@ -610,7 +611,15 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Nobody looks at the slow or the unknown | Where few watch, more are drawn (§1.0g), and every lane has its drawn checkers (§1.7). Being seen does not depend on being liked |
 | Two choose differently, do they get different results? | No. Whom I look at is no input of any calculation (§1.0i) |
 
-**So popularity is not a danger to the network,** as long as attention is spent by these rules. ☐ How the factors are weighed, how large the drawn share is, and the most that one may get: from the model (R-151, R-157).
+**So popularity is not a danger to the network,** as long as attention is spent by these rules.
+
+**The weights are found and kept up, not fixed (owner, 2026-12-26).** How much each factor counts, how large the drawn share is, and the most that one may get, nobody writes down once and for all:
+1. **They come from running.** Tests, and later the network itself, show what works: how fast the ripple goes, how much of the picture is covered, how soon something false is noticed. The checkpoints keep the picture from which this can be read (§1.0j).
+2. **Governance maintains the official weights.** They stand in the state with their version, like the other rules.
+3. **Governance may work by epochs, for security:** at most one change of weights in an epoch, known beforehand and the same for all. If one was not good, the next epoch puts it right.
+4. **Within them each adapts by itself** to what it measures, as its machine and its place in the network allow.
+
+*Is it sound?* Yes, because weights steer attention only. They are no input of any calculation, so different weights at two nodes never give two results, and a bad weight makes the network look less well but never wrong. Somebody could try to bend the measurements to get better weights for itself. Therefore two things may only be moved within limits that governance cannot lift by a change of weights: **the drawn share never falls to nothing, and no one ever gets all.** (These limits are the model's.) ☐ R-157: a model gives the first values, running gives the rest.
 
 *Terms:* attention budget = *bounded verification bandwidth*; attack on attention = *attention capture by preferential attachment*; whoever keeps my pace = *pace-matched peers*; the factors = *multi-factor peer scoring*; letting go and taking in = *pruning and grafting*; the drawn share = *random exploration*; all wrong alike = *echo chamber, correlated peers*; proven places over time = *verifiable throughput*.
 
@@ -978,7 +987,7 @@ round. That treated the symptom. §1.4 to §1.6 removed the causes. `prior_root`
 1. **Validators do not change.** Whoever is registered is a validator and stays one. Nobody is rotated, chosen anew or replaced because time has passed.
 2. **Governance decides who gets in.** What is needed is settled beforehand: an approved environment, the stake, the rules of that network. A registration that is accepted goes in as an object from governance.
 3. **In at the same checkpoint.** With the checkpoint that takes in the accepted registration, the newcomer is a validator. It waits for nothing, not for an epoch either, and can make lanes, follow and confirm.
-4. **An epoch is a measure and never a limit.** It says how long something has lasted, as a metre says how far something is. Nothing begins, ends or stops because an epoch does.
+4. **An epoch is a measure and never a limit.** It says how long something has lasted, as a metre says how far something is. No lane, no checkpoint and no validator begins, ends or stops because an epoch does. **Governance may use it as its rhythm,** for security: its own changes, such as weights and rules, hold from an epoch on, so that all know of them beforehand (§1.0n). Nobody waits for that either.
 
 **What ends being a validator:** only the validator itself, by taking out its stake, or a proof against it that leaves it too little stake or shows its hardware to be broken (§1.0d, §1.0l). Both hold with the checkpoint that takes them in.
 **Absent is not gone.** Whoever gives no sign stays registered. It is only not counted among those present, gets no work meanwhile, and takes part again as soon as it shows itself, without registering anew (§1.8, rule 4).
@@ -989,6 +998,7 @@ round. That treated the symptom. §1.4 to §1.6 removed the causes. `prior_root`
 | Notice before new code or rules count | Measures how long everybody has to look at it. Lanes and checkpoints go on meanwhile |
 | Being away again and again | Measures how often and how long |
 | Shares of work | Measures what was proven lately (§2.6) |
+| Weights and rules of governance | The rhythm in which governance makes its changes (§1.0n, §7) |
 
 **Is it sound? Yes.**
 - *At once is safe,* because nobody can make something false true (§1.0a), a newcomer as little as anybody. What it can do harm with is what everybody can: cheat, and then it is slashed at once. Its stake is there from the first moment.
@@ -1001,7 +1011,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D28 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D29 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -1033,6 +1043,7 @@ D1–D11 are quoted by checklist items; D12–D28 are the owner's of 2026-12-26.
 | D26 | The rules are what makes a lane. Whoever does not keep to them is not on it. Broken hardware is out until it is repaired and approved again. | §1.0l |
 | D27 | Attention is limited. It goes to whoever is aligned, proven and at my pace, then near; never blindly to the fastest; nobody gets more than its part; a share is always drawn. | §1.0n |
 | D28 | Everybody looks forward. Each signs where it is; the past is contained in it and is not gone over again. Whoever began later counts from there. The pictures of all, laid together, give the state of the previews, and that is a part of the security. | §1.0o |
+| D29 | Weights are found by running and kept up by governance, at most once in an epoch. They steer attention and never a result. | §1.0n |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1577,6 +1588,8 @@ Needed first: home lanes (step 3), enclave keys (step 4), checkpoints that can m
 **Subnets (O-7).** A subnet is a network of its own with the same software: its own genesis, validators, fees and checkpoints. Mainnet knows it by its validator set and follows its checkpoints, and the other way round, so both can check proofs from each other. Money sent to a subnet is locked on mainnet, and never more comes back than was locked, so a
 broken subnet can harm only itself. Three ways to run one: on its own; anchored, where it pays to have its checkpoints recorded on mainnet so that they cannot be rewritten; or secured, where it pays mainnet validators to run it (the launch guide's rule).
 
+**What governance keeps up all the time:** the approved environments, the conditions for validators, the rules of the lanes, and the official weights for attention (§1.0n), these at most once in an epoch.
+
 **Governance of the public network (accepted by the owner, 2026-12-25; replaces the table a model wrote on 2026-12-23).** Built in step 13, except where noted.
 - **Nobody can end mainnet, governance included.** Nor can a vote rewrite history, touch balances or objects, create coins, open private data, or block a person. There is no list of banned users. Validators are excluded only by proof. No emergency power for the founder on mainnet; on test networks yes. Honest limit: new code could in theory do anything. Against that stand the high threshold, the waiting time, public source code, and that every operator chooses what to run.
 - **Who votes:** everyone with stake. Who delegated can vote themselves; otherwise their validator votes for them. To propose takes 0.1% of the stake and a deposit, lost if fewer than a tenth agree.
@@ -1668,6 +1681,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-32 The rules carry it | A breach of the rules is dealt with as such, and broken hardware is out until repaired (§1.0l; owner, 2026-12-26) | Treating every breach as a danger of its own with a protection of its own |
 | F-33 Attention | A limited resource, spent by several factors and pruned by rule (§1.0n; owner, 2026-12-26) | The nearest alone: can be surrounded. The fastest alone: the fastest cheater would have all eyes. The aligned alone: whoever is wrong would only be confirmed |
 | F-34 Harmony | A rule for every pair that would pull apart; everybody looks forward and signs where it is, and the picture grows with each; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Going over the past again |
+| F-35 Weights | Found by running, official values in the state, kept up by governance epoch by epoch, within limits (§1.0n; owner, 2026-12-26) | Numbers guessed once and for all. Weights that only a new release can change |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
@@ -1699,6 +1713,6 @@ Found 2026-12-23. All of them have been weighed against the earlier text and set
 | `aevor-consensus` | Votes, finality, checkpoints and selection to be connected (`CHANGELOG`, `aevor-consensus` review) | Keep only the slashing rules (§7) | ☑ Settled: the code goes, four rules are carried over (R-74) |
 
 **Numbers chosen here** are starting values, set at genesis and changed only by a checkpoint: 65,536 partitions (fixed), 64 places, 4 validators per platform, 1% and one and a half times (§2.6), 1 minute, 30 days, 10 validators, 5%, 90/10, four years; later 256 lanes that no checkpoint covers (to go, R-147), 10 seconds and three checkpoints until a validator counts as absent, 20 seconds for a loan. They are to be
-tested at step 11, not defended.
+found by running and kept up by governance, not defended (§1.0n; owner, 2026-12-26).
 
 **What is not shown yet:** the rules passed small models and tests with the real code in many random orders of arrival, inside one program. That is not a proof, and not a network of separate machines. An outside expert should read §1.5 to §1.8 before mainnet.

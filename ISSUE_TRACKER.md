@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](docs/review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](docs/review/CHECKLIST.md).
+
 # AEVOR Build Issue Tracker
 Generated from 5 progressive build logs. Status: ✅ Fixed | ❌ Needs Fix | ⚠️ Warning
 

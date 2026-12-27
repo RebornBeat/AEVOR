@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md).
+
 # AEVOR — Production-Readiness Review (Index)
 
 Read-only review of the AEVOR blockchain codebase against its finalized `WHITEPAPER.md`, `Tokenomics.md`, and `README.md`. **No code was modified.** Everything is captured in the documents below.

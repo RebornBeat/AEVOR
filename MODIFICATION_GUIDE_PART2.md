@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](docs/review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](docs/review/CHECKLIST.md).
+
 # Complete Modification Guide — AEVOR Node Engine Persistence Fix
 
 The sandbox crashed (FUSE error) and the archive could not be created. This guide provides every modification from this entire session's persistence work, reconstructed in full from what was verified working before the crash, so you can apply it manually. All file paths are relative to the repository root.

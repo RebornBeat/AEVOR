@@ -1,3 +1,5 @@
+> **An older document, kept as it was.** What holds is [`29`](docs/review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms in §1.0m. Open work: [`CHECKLIST`](docs/review/CHECKLIST.md).
+
 Understood completely. The sandbox being down means I can't verify anything programmatically right now, so this needs to be a precise, from-memory reconstruction you can apply and compile yourself. Given the true scope of this — three schema extensions, a full TLS implementation, per-connection threading, and two transaction-type redesigns — I'm going to build this as a numbered, chronological guide across multiple messages, exactly as you said. Starting now with Part 1.
 
 ---
