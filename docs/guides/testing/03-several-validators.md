@@ -44,12 +44,12 @@ runs again and has caught up, it asks for its seat.
 
 | | |
 |---|---|
-| Vanishing for the third time within 14 days, or staying away for more than a day | Costs a validator 1% of its own stake, never that of others. How many others are gone makes no difference |
+| Vanishing for the third time within 14 epochs, or staying away for more than one epoch | Costs a validator 1% of its own stake, never that of others. How many others are gone makes no difference |
 | To leave for good | Unstake |
 
 **If more than half vanish at the same moment,** the others go on with everything that is at home with them, but nothing new
 becomes final until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
-parts of a split network could both spend the same money. Taking the silent off the list after 14 days in that case
+parts of a split network could both spend the same money. Taking the silent off the list after 14 epochs in that case
 (`29` §1.8, rule 6) is not built yet.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
@@ -61,7 +61,7 @@ may need sending again.
 ## Adding or removing a validator
 
 Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
-[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). It votes from the next epoch on: on `testnet` that takes up to a day (86,400 seconds of the chain's time).
+[5.08](../part05-operations/5.08-stake-register-join-validator-set.md). It votes from the next epoch on: on `testnet` that takes up to one epoch (86,400 seconds of the chain's time).
 
 On a subnet the validators themselves decide who votes: [below](#changing-the-rules).
 
@@ -139,7 +139,7 @@ moment goes by the rules of its time. Times are seconds of the chain's own time 
 A validator writes the change and proposes it:
 
 ```toml
-from_time = 90000              # the second of the chain's time from which it applies: at least 86400 ahead (7 days on public networks)
+from_time = 90000              # the second of the chain's time from which it applies: at least 86400 ahead (7 epochs on public networks)
 earlier_commitments = "keep"     # or "end": members who had committed must commit again
 
 [subnet]                         # the whole section as it shall be from then on

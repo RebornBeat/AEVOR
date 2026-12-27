@@ -165,11 +165,11 @@ A preview is off the chain. Nobody waits for it, and what is private stays priva
 
 An honest validator takes in what is there, follows the rules, and gets the result that everybody honest gets. It does not have to know who else is honest, and it does not have to ask. A false one can calculate something else, sign it, and find others who follow. Then they are together on a path that exists only for them, a delusion they share. It takes nothing from the honest path, which does not have to fight it, outvote it, or wait for its end. It simply goes on.
 
-**Seen at once, punished later.** A cheater stands out immediately, and from then on nobody honest follows. That alone makes it harmless. Its stake is taken only after a period of time, when the proof has lain open for everybody to check; the stake is bound meanwhile. So safety never depends on punishing quickly, and nobody is punished rashly. An honest validator cannot be punished as a cheater, because that takes a proof of cheating, and there is none.
+**Seen, dropped and slashed at once.** A cheater stands out immediately. The honest path stops counting it in the same moment, and the honest validators on that lane put the proof on the chain, which takes its stake and its seat. The cheater may go on along its false path and believe that nothing has happened. But when it tries to come back, it has been slashed already. This is quick and still not rash, because it takes a proof that anybody can check in a moment and that does not get better by waiting. For the same reason an honest validator cannot be punished as a cheater: there is no proof of it.
 
 In other networks honesty is a hope: that enough are honest, and that the many are not wrong. Here it is a property of the calculation. One honest validator is as right as a thousand, and a thousand false ones are no more right than one. That is what *uncorrupted* means: not that nobody tries, but that it does not reach the path.
 
-(Designed. Today the penalty for two lanes is taken at once, and a node still follows a checkpoint that more than half have confirmed. Both are to change.)
+(Built for two lanes with one number. Still to come: the same for a false proof, and that a node keeps to its own path even against a checkpoint that more than half have confirmed.)
 
 ### 3.4 What PoU is not
 
@@ -420,7 +420,7 @@ This structure aligns incentives with the behaviors the network actually needs: 
 
 Misbehavior is penalized through **graduated slashing** — penalties scaled to the severity of the offense rather than a single blunt punishment:
 
-- **Vanishing** means being off the list and earning nothing until the validator is back. The third time within 14 days, or staying away for more than a day, costs 1% of its own stake. The others go on without it.
+- **Vanishing** means being off the list and earning nothing until the validator is back. The third time within 14 epochs, or staying away for more than one epoch, costs 1% of its own stake. The others go on without it.
 - **Invalid attestations** are treated as a moderate offense (today such work is refused by everybody, but its producer is not fined yet).
 - **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed: 10% of its stake and its seat).
 - **Being slow** costs nothing.
@@ -491,7 +491,7 @@ Not every application wants the same network. A public consumer application and 
 
 **How a subnet decides is set when it is deployed** (designed; today its validators decide): one operator, several owners of whom a number is needed, its validators, or its members. What can never change is named at the start, so that everybody sees it before joining. An operator who cannot go on hands the subnet over or closes it with notice and a final signed state that everyone can keep.
 
-**The public network belongs to nobody** (designed). Everyone with stake can vote on settings and new code, those who delegate included. No vote can end the network, rewrite history, touch balances or objects, create coins, open private data, or block a person. New code takes effect after 14 days, long enough to withdraw one's stake first.
+**The public network belongs to nobody** (designed). Everyone with stake can vote on settings and new code, those who delegate included. No vote can end the network, rewrite history, touch balances or objects, create coins, open private data, or block a person. New code takes effect after 14 epochs, long enough to withdraw one's stake first.
 
 This flexibility lets AEVOR serve both public, permissionless applications and private, enterprise or consortium deployments — on the same core technology, without forcing either to compromise. A bank consortium can run a permissioned, feeless, privacy-baselined subnet; a public application can run open and market-priced; and assets and logic can be designed to move between them.
 

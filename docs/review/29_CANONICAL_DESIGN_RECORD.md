@@ -105,7 +105,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled or covered by a final checkpoint stays as it is (§1.8, rules 5 to 7; §1.11) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
 
-**What is punished, and how much** (seen at once, taken after a period of time: §1.0d):
+**What is punished, and how much** (seen at once and slashed at once, on proof: §1.0d):
 
 | | Loses |
 |---|---|
@@ -145,16 +145,16 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
 | Takes somebody's money | **No.** It takes the owner's signature, and the accepted code to have run on it |
 | Makes money | **No.** Every node adds up for itself |
-| Rewrites what is final | **No.** Whoever has it, keeps it. Somebody who comes back after more than 14 days compares the network's fingerprint (§1.8) |
+| Rewrites what is final | **No.** Whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
 | Is slow to confirm, or stays silent | It can delay when something counts as *final*, not whether it is true |
 | Leaves lanes of others out of its own checkpoints | For a while. Anybody may publish one that covers them, and they are proven without it |
 | Has a say in who is on the list, and in homes that move | Yes, that is what agreement is for. A false result does not come of it |
-| Two thirds of the stake: decide on new accepted code | Yes, openly and with 14 days of notice, in which everybody can leave (§7). This is governance and not an attack on the path, and it is why (c) is watched so closely |
+| Two thirds of the stake: decide on new accepted code | Yes, openly and with 14 epochs of notice, in which everybody can leave (§7). This is governance and not an attack on the path, and it is why (c) is watched so closely |
 
 **So a majority has influence on *when* and *who*, never on *what is true*.** It follows that nobody, node or app, may ever take the number of confirmations for the proof. First the proof, then how many have seen it.
 
-**What would really hurt, and what stands against it:** a fault in the accepted code. All would run it, all would match, and the proof would be genuine. No blockchain finds that by agreeing. Against it: public source code, 14 days of notice, reviews from outside, and that a version can be withdrawn at once (§7). Broken hardware of one maker: the 1% on another platform.
+**What would really hurt, and what stands against it:** a fault in the accepted code. All would run it, all would match, and the proof would be genuine. No blockchain finds that by agreeing. Against it: public source code, 14 epochs of notice, reviews from outside, and that a version can be withdrawn at once (§7). Broken hardware of one maker: the 1% on another platform.
 
 **How far it has been tried:** order of lanes, splits, vanishing and returning, false lanes, a false clock and flooding, with models and with the real code inside one program. Not tried: real TEE hardware, separate machines, and a majority that cheats together.
 
@@ -203,7 +203,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 6. **Slow and stopped can be told apart.** Whoever makes progress is seen to make it, so slowness is never mistaken for absence (§1.0).
 7. **It interferes with nothing.** It is off the chain, nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
 
-**What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement. **Nobody is punished at that moment.** Everybody is aware, and that is enough to make a cheater harmless; punishment follows after a period of time (§1.0d).
+**What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement. **The difference alone costs nobody anything.** It makes everybody look, and as soon as somebody has the proof, the cheater is slashed at once (§1.0d).
 
 **Is it sound? Yes, with these rules** (added by the model, so that the preview itself cannot be used to cheat):
 
@@ -233,11 +233,17 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | What it fears | Nothing: not the false, not their number, not punishment | To be seen, and it is seen at once |
 | What becomes of it | Goes on | Ends with those who follow it |
 
-**Seen at once, punished later.** These are two things, and they are kept apart:
-1. **At once: everybody is aware.** The cheater stands out in the preview or by its false proof (§1.0c). From that moment nobody honest follows it, and everybody can see why. That alone makes it harmless. Nothing has to be decided for it.
-2. **After a period of time: the stake.** Punishment does not come in the heat of the moment. The proof lies open, everybody can check it, and only then stake is taken. There is no hurry, because the harm is averted already and the stake is bound: whoever cheated cannot take it out and leave (14 epochs, §1.8).
+**Seen at once, slashed at once, on the honest path.** (Owner, 2026-12-26. First thought of as "after a period of time"; the owner thought it through to the end, and this holds.)
+1. **Seen.** The cheater stands out in the preview or by its false proof (§1.0c). Everybody honest is aware of it.
+2. **Dropped.** The honest path stops counting it in the same moment. Nobody honest builds on it any more.
+3. **Slashed.** The honest validators on that lane put the proof on the chain, and with it its stake is taken and its seat is gone. They wait for nothing and ask nobody; the proof is enough.
+4. **There is no way back.** The cheater may go on along its false path and believe that nothing has happened. There, its stake may even look untouched. But the moment it tries to come back to the honest path, it finds that it **has been slashed already,** by those who were on that lane. It cannot be quicker than that, and it cannot slip back in as if nothing had been.
 
-This way being safe never depends on punishing quickly, and punishing never happens rashly.
+**Why at once is not rash.** Being slashed takes a proof that anybody can check in a moment, and that does not get better by waiting. A difference in a preview is no such proof, it only makes everybody look (§1.0c). So there is nothing to wait for, and nothing to regret.
+
+**Why all honest nodes have the same state after it.** The proof stands in a signed lane like everything else on the chain. Each checks it for itself and takes the same stake at the same place in the same order. Some learn of it a moment earlier than others; that changes when they stop following, not what is booked.
+
+**What the false path loses is real, what it believes is not.** Its stake exists on the honest path only. A path that nobody honest follows has nothing to give and nothing to keep.
 
 **Why an honest node cannot be punished as a cheater.** Not because others are kind to it, but because there is nothing to show. It takes a proof: two things signed by the same key that contradict each other, or a proof of hardware that is false. Whoever has made neither cannot be shown either. No accusation, no majority and no false alarm can take the place of it.
 
@@ -245,7 +251,7 @@ This way being safe never depends on punishing quickly, and punishing never happ
 
 **Is it sound? Yes.** It follows from the three things in §1.0a. What an honest operator has to see to itself: that its own key is not stolen, since whoever has it could sign in its name, and that its hardware is not broken. Being away for long costs a little (1% the third time, §1.8). That has nothing to do with cheating, and nobody is called a cheater for it.
 
-**In the running node:** ☐ punishment for two lanes comes at once with the checkpoint that covers the report, not after a period. ☐ How long the period is has not been said yet; the stake is bound for 14 epochs, so it has to be shorter than that. ☐ A node still follows a checkpoint that more than half have confirmed (R-147, 1); until that is changed, a false majority can still reach the honest path.
+**In the running node:** ☑ Two lanes for one number: whoever sees them puts both on the chain; with that, 5% of the stake and the seat are gone, for good. ☑ Whoever was punished while away does not come back. ☐ The same for a false proof, which is only refused today (R-147, 5). ☐ A node still follows a checkpoint that more than half have confirmed (R-147, 1); until that is changed, a false majority can still reach the honest path.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -499,7 +505,7 @@ Therefore a contract does not ask for "a random number now". It asks for the val
 - **What counts:** a checkpoint carries the readings of more than half of the list. The chain's time becomes the latest that validators with **more than a third of the whole stake** have reached. It never goes back. One of them at least is honest, so time can be late, never early. The middle reading would not do: whoever publishes a checkpoint chooses which readings it carries. Simulated (`models/chain_clock.py`, 60 validators): with 30% liars the middle puts the chain a year ahead, this rule less than a second. With clocks set from outside it could be 34 minutes ahead.
 - **The chips differ.** AMD SEV-SNP can keep its timer from the operator (Secure TSC), ARM TrustZone has a secure one, Intel SGX has had none since 2020; AWS Nitro and RISC-V Keystone are to be checked when there are machines. So the rule above holds for all, and a chip's own timer makes lying harder where there is one.
 - **While nothing becomes final, time stands still,** and catches up when it does again. Stake is bound longer meanwhile, never shorter.
-- **A lane may build on an older checkpoint** (up to a day, for networks that were split). So the time a lane claims is no proof of when it was made. What must not be backdated, a bid or a bet, goes by the checkpoint that **covers** it. A contract can ask which one that was for an object, and its time.
+- **A lane may build on an older checkpoint** (up to one epoch, for networks that were split). So the time a lane claims is no proof of when it was made. What must not be backdated, a bid or a bet, goes by the checkpoint that **covers** it. A contract can ask which one that was for an object, and its time.
 - **Built 2026-12-26** (rules version 32): readings signed by the enclaves in every confirmation, worked out again by every node, in the state root and in every block; epochs, bound stake, notice, commitments, jail, absence and loans go by it; contracts read it with `CurrentTime`. A validator is absent after 10 seconds without a sign, and at least three checkpoints (chosen by the model: in a quiet network 10 seconds are only two). Before, an epoch was 86,400 checkpoints: a day only if one came every second, five days in a quiet network. Tried with one of four validators whose clock is a year ahead. ☐ The covering checkpoint of an object, for bids and bets.
 
 A person sees a transaction by its lane and position, and which checkpoint covers it.
@@ -516,11 +522,11 @@ A person sees a transaction by its lane and position, and which checkpoint cover
 
 Each checkpoint names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
-- **Who confirms** is part of the state: each validator's key, address and stake. Confirmations count by stake. Validators change with the epoch, which is a day (86,400 seconds of the chain's time; devnet 100). The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
+- **Who confirms** is part of the state: each validator's key, address and stake. Confirmations count by stake. Validators change with the epoch. **Whatever lasts is counted in epochs, not in days (owner, 2026-12-26);** only short waits, such as those for an absent validator or a loan, are seconds of the chain's time. How long an epoch is, each network sets in seconds of the chain's time: 86,400, on devnet 100. The state of the epoch's first height, signed by the old ones, names the new. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
 - **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Clients prove them like anything else. They change as the rules do: next point.
-- **The rules have versions** (designed with the owner, built 2026-12-25): fees and members of a subnet, its validators, accepted TEE code. A change is a transaction of the validators, so newcomers learn it from the chain. Two thirds of the validators decide on a subnet, with a day of notice; on public networks two thirds of all stake, seven days, and only TEE code (the rest: P-20). History, balances, ownership and the chain id never change; each height goes by the version of its time; a mistake is corrected by another version. **What to change is up to those who decide.** The node refuses only what would stop the network: no validators, more than allowed, or validators left without accepted TEE code or enough others on their platform. All decided changes are checked together.
+- **The rules have versions** (designed with the owner, built 2026-12-25): fees and members of a subnet, its validators, accepted TEE code. A change is a transaction of the validators, so newcomers learn it from the chain. Two thirds of the validators decide on a subnet, with one epoch of notice; on public networks two thirds of all stake, seven epochs, and only TEE code (the rest: P-20). History, balances, ownership and the chain id never change; each height goes by the version of its time; a mistake is corrected by another version. **What to change is up to those who decide.** The node refuses only what would stop the network: no validators, more than allowed, or validators left without accepted TEE code or enough others on their platform. All decided changes are checked together.
 - **Commitments.** An account can commit to the present version until a height. Each change says whether earlier commitments hold until then or end, so that whoever wants one commits again (owner). A committed account never pays more than the others. A transaction signed where nothing cost anything is dropped when fees begin. Who was a member or validator, or used the subnet while it was open to all, can always take money and objects out.
-- **Joining** is a transaction with stake, TEE platform and address; leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, two weeks, so nobody has a vote and nothing to lose.
+- **Joining** is a transaction with stake, TEE platform and address; leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, so nobody has a vote and nothing to lose.
 - **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its lane (§1.13).
 - **A client** starts from the network's fingerprint, which stands for the first validators, and follows every change. One that was away for longer than stake stays bound has to compare the fingerprint again or ask several nodes.
 - **Chosen by the model and not confirmed by the owner:** networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
@@ -536,15 +542,15 @@ Each checkpoint names the root of the state after the one before. A "height" in 
 4. **Each checkpoint lists who is there.** Whoever is missing leaves the list, so work and checks are given only to those present. It comes back by saying so.
    *A new list counts from the first checkpoint from which it is certain that the change itself is final. For the next one both lists have to agree, the old and the new.* (2026-12-25)
 5. **Only what may happen once in the whole network needs agreement:** a new list, and moving a partition to another home. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two halves of a split network can never both do it.
-6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 days of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only moves go on waiting. Clients show such a step ("continued with 41% of the list"). A split that lasts longer than that can end as two networks.
+6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 epochs of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only moves go on waiting. Clients show such a step ("continued with 41% of the list"). A split that lasts longer than that can end as two networks.
 7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile. The home does so with a new enclave key, because its enclave never signs a number twice.
 8. **Everything that later decisions go by is in the state root** (2026-12-25): who was missing for how long, whether checkpoints were confirmed, which list is on its way. (Enclave keys were missing until the first lane of a network was covered; repaired 2026-12-26, R-146.) When it was not, two nodes could have the same root and decide differently later.
 
 Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
 
-**Built (2026-12-25):** all of the above except rule 6 (14 days). Of rule 1, the enclave signs a checkpoint with its lane key; it does not carry evidence of its own, that of the key stands in the state. The vote on every height is deleted. If more than half vanish at once, the others go on with what is at home, and nothing becomes final until enough are back. Confirmations are signed by the operator's key, outside the TEE.
+**Built (2026-12-25):** all of the above except rule 6 (14 epochs). Of rule 1, the enclave signs a checkpoint with its lane key; it does not carry evidence of its own, that of the key stands in the state. The vote on every height is deleted. If more than half vanish at once, the others go on with what is at home, and nothing becomes final until enough are back. Confirmations are signed by the operator's key, outside the TEE.
 
-**Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 days, or when it stays away for more than a day without having unstaked. Those who delegated to it lose nothing. How many others are gone makes no difference (owner, 2026-12-25: no exception for outages).
+**Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 epochs, or when it stays away for more than one epoch without having unstaked. Those who delegated to it lose nothing. How many others are gone makes no difference (owner, 2026-12-25: no exception for outages).
 
 **Moves take two checkpoints** (lane keys, partitions). The first closes the old: checkers who know it approve that producer's lanes only if they name it, and each says in its own lane which position it approved last. The second needs such statements from
 more than half of the group, so it cannot miss a certified lane; it records the last position and opens the new home from there.
@@ -1038,13 +1044,13 @@ broken subnet can harm only itself. Three ways to run one: on its own; anchored,
 **Governance of the public network (accepted by the owner, 2026-12-25; replaces the table a model wrote on 2026-12-23).** Built in step 13, except where noted.
 - **Nobody can end mainnet, governance included.** Nor can a vote rewrite history, touch balances or objects, create coins, open private data, or block a person. There is no list of banned users. Validators are excluded only by proof. No emergency power for the founder on mainnet; on test networks yes. Honest limit: new code could in theory do anything. Against that stand the high threshold, the waiting time, public source code, and that every operator chooses what to run.
 - **Who votes:** everyone with stake. Who delegated can vote themselves; otherwise their validator votes for them. To propose takes 0.1% of the stake and a deposit, lost if fewer than a tenth agree.
-- **"The stake" means the stake on the present list** (§1.8) and what is delegated to it, so absent stake cannot block a decision for good. New code, a new platform and removing one also need **more than half of all stake, absent stake included for its first 14 days.** Otherwise whoever knocks others offline during a vote could pass code of its own.
+- **"The stake" means the stake on the present list** (§1.8) and what is delegated to it, so absent stake cannot block a decision for good. New code, a new platform and removing one also need **more than half of all stake, absent stake included for its first 14 epochs.** Otherwise whoever knocks others offline during a vote could pass code of its own.
 
 | What | Needed | Takes effect |
 |---|---|---|
-| A setting, within limits fixed in the code | 7 days of voting; two thirds of the votes, at least 40% of the stake voting | After 7 days |
-| New accepted code, a new platform | Two thirds of the stake | After 14 days, the time it takes to get one's stake out |
-| Remove an unsafe platform or code version | Two thirds of the stake | At once. It can only remove, never the last that works, and ends after 14 days unless a normal vote confirms it |
+| A setting, within limits fixed in the code | 7 epochs of voting; two thirds of the votes, at least 40% of the stake voting | After 7 epochs |
+| New accepted code, a new platform | Two thirds of the stake | After 14 epochs, the time it takes to get one's stake out |
+| Remove an unsafe platform or code version | Two thirds of the stake | At once. It can only remove, never the last that works, and ends after 14 epochs unless a normal vote confirms it |
 | A release with new rules | As new code | At the decided height, once more than half are ready. The others count as absent until they upgrade; their node says so |
 | Paying from the reserve for the treasury (15% in the launch guide) | As a setting | As a setting |
 
@@ -1054,7 +1060,7 @@ Votes are public until privacy is built (step 8b); then each vote is secret and 
 - **Who decides:** one operator's key; several owners, of whom a number is needed; the validators; or the members. Only they can hand it over. A contract of its own can be added later.
 - **What can never change** is named at the start, for example a highest fee, the notice, or that it cannot be closed. Everybody sees it before joining.
 - **Validators vanish:** as in §1.8. If more than half vanish at once, those who decide can name replacements by a signed order, even while no block is made. Same network, same id.
-- **The operator cannot go on:** hand it over, or close it with 30 days of notice. A last height, then a final signed state that everyone can keep and prove from. The closing says whether it waits for commitments or ends them. No software can make someone keep machines running.
+- **The operator cannot go on:** hand it over, or close it with 30 epochs of notice. A last height, then a final signed state that everyone can keep and prove from. The closing says whether it waits for commitments or ends them. No software can make someone keep machines running.
 - **Fees for some users only, caps and credits** (launch guide): with fees, step 8. Commitments get one record per account in step 2.
 
 **One mechanism for everything outside a lane.** A contract cannot wait for a service in the middle of a call. It leaves a request; the answer comes back as a transaction to the contract, signed inside the provider's
@@ -1115,7 +1121,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-21 Machine and chain | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace. Anything unsigned on the chain |
 | F-22 Private lanes | Costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile; it interferes with nothing (§6.2a; owner, 2026-12-26). Details when privacy is built | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
 | F-23 Preview | Everybody sees in real time what state the others are in, so honesty shows and a cheater stands out while it cheats; off the chain, the proof judges (§1.0c; owner, 2026-12-26) | Waiting for the finished lane to notice anything. Treating a preview as a confirmation or as proof |
-| F-24 The honest path | A cheater is seen at once and punished after a period of time; false paths, however many follow them, do not reach the honest one, and whoever is honest has nothing to fear (§1.0d; owner, 2026-12-26) | Punishing at the moment of discovery: rash, and not needed for safety. Safety that depends on punishing |
+| F-24 The honest path | A cheater is seen, dropped and slashed at once by the honest on that lane; if it tries to come back, it has been slashed already. False paths, however many follow them, do not reach the honest one, and whoever is honest has nothing to fear (§1.0d; owner, 2026-12-26) | Waiting before punishing: the proof does not get better, and the cheater could come back as if nothing had been. Punishing without proof |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
