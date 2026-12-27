@@ -159,6 +159,8 @@ The rules for handling data are the same for everybody. So a validator can show,
 
 This changes *when* a cheater is caught. Elsewhere, and in AEVOR today, a wrong result is found when it arrives. With previews it shows while it is being made, before it is on the chain and before anybody could trust it. The first to notice tells the others, each checks for itself and passes it on, and the news runs through the network as fast as messages travel. Nobody has to vote, and nobody is in charge.
 
+A preview is a bookmark, not a fork. It marks a place in the calculation and the state there, and nobody leaves its own path for it. From any bookmark others can calculate a section, many of them at the same time at different places, and each says which it has done. So nobody has to follow a branch from its beginning, most of it has been looked at already by somebody, and the limited attention of each is enough for all together. Sections join where the state at the end of one is the state at the beginning of the next.
+
 A preview is off the chain. Nobody waits for it, and what is private stays private in it. It is an alarm and not a judgement: only the proof decides who is right, a false alarm goes no further than the first who checks it, and nobody is punished on a preview alone.
 
 ### 3.3d The honest path has nothing to fear
@@ -656,6 +658,8 @@ The plain words are the ones used in this paper; the usual technical term follow
 **Attention** — What a validator can watch of others beside its own work. It is limited, goes to whoever is aligned, proven and at its own pace, and always partly by lot. *Bounded verification bandwidth, multi-factor peer scoring.* (designed)
 
 **Ball of vines** — How trust grows in AEVOR: every checkpoint lies over all that was before and draws it tighter, without a last step. *Cumulative, interlocking commitments.*
+
+**Bookmark** — A place in the calculation, shown in a preview, from which others can calculate a section. *State anchor; segmented parallel verification.* (designed)
 
 **Bytecode** — A compact, low-level instruction format that the network executes. AEVOR uses a single canonical bytecode that all supported programming languages compile down to.
 

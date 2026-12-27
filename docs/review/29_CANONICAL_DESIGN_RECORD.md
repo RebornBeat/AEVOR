@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-36 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-37 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-36 (the last sixteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-37 (the last seventeen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -81,6 +81,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Dual-DAG** | Within a lane, side by side what does not touch; between lanes, side by side always | 1.3a |
 | **Preview** | Everybody shows where it is while it works | 1.0c |
 | **Neighbourhood** | Near by nature; the ripple; patch what differs | 1.0f |
+| **Bookmarks and sections** | A preview marks a place; from there anybody can calculate a section, many at once | 1.0c |
 | **Attention** | Limited; goes to whoever is aligned, proven and keeps my pace, and always a share by lot | 1.0n |
 | **Tree** | Homes are branches; everybody signs off as it goes | 1.0g |
 | **Checkpoint** | The picture of all branches and previews, to look from and to start from | 1.0g, 1.0j |
@@ -233,6 +234,22 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 5. **Trust starts earlier.** When a result comes onto the chain, those who follow already know it. They sign at once instead of beginning to look.
 6. **Slow and stopped can be told apart.** Whoever makes progress is seen to make it, so slowness is never mistaken for absence (§1.0).
 7. **It interferes with nothing.** It is off the chain (only the checkpoint keeps the picture of the last ones, §1.0j), nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
+
+**A preview is a bookmark, not a fork** (owner, 2026-12-26). It marks a place in the calculation: *from here I calculate, with this state.* Nobody leaves its own path for it. It is a hook at which others can take hold.
+
+- **From any bookmark on one can calculate.** The way between two bookmarks is a **section** (a splice). Whoever wants to look at a branch need not begin at its beginning; it takes a section.
+- **Many sections at the same time,** by many, at different places of the same branch. What would be long for one is short for all together.
+- **Most of it somebody has looked at already.** Whoever has calculated a section says so: *from this bookmark to that one, and it is right.* Others see it and take a section nobody has looked at yet.
+- **Own work comes first and is not disturbed.** Everybody follows its own calculation; looking at others is done beside it, a section at a time, whenever there is room. That is how the limited attention (§1.0n) is enough.
+
+| Is it sound? | |
+|---|---|
+| Are sections put together as good as the whole? | Yes, if each begins with the state at which the one before ends. The end of one bookmark is the beginning of the next, by the same fingerprint. If every section has been calculated by somebody honest, the whole is right |
+| Somebody sets a bookmark with a false state | The section *before* it does not end there. Whoever calculates that one sees it |
+| Somebody says it has calculated a section, and has not | It counts as said by that one, and no more. Therefore each section is taken by more than one, part of them drawn. If it was false, what it signed speaks against it (§1.0d) |
+| Is trusting somebody else's section a breach of "own calculation"? | No, as long as one says which is which: *calculated by me* and *looked at by others*. The first counts as my confirmation, the second does not |
+
+*Terms:* bookmark = *state anchor, resumable snapshot*; section, splice = *segment*; many at once = *segmented parallel verification*.
 
 **What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement. **The difference alone costs nobody anything.** It makes everybody look, and as soon as somebody has the proof, the cheater is slashed at once (§1.0d).
 
@@ -487,6 +504,8 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Near by nature, like DNA | Neighbourhood | *Self-organising, latency-aware overlay network* |
 | Tell a few around the world first | Far connections | *Random long-range links (small-world network)* |
 | Nobody rules what came first | Order by closeness | *No total order; causal order only* |
+| A place in the calculation from which others can go on | Bookmark | *State anchor, resumable snapshot* |
+| The way between two bookmarks | Section, splice | *Segment; segmented parallel verification* |
 | Attention is a limited resource | Budget of attention | *Bounded verification bandwidth* |
 | The fastest cheater wants all eyes | Attack on attention | *Attention capture by preferential attachment* |
 | Look at whoever is aligned, proven and keeps my pace | Factors | *Multi-factor peer scoring, pace-matched peers* |
@@ -1011,7 +1030,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D30 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D31 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -1045,6 +1064,7 @@ D1–D11 are quoted by checklist items; D12–D30 are the owner's of 2026-12-26.
 | D28 | Everybody looks forward. Each signs where it is; the past is contained in it and is not gone over again. Whoever began later counts from there. The pictures of all, laid together, give the state of the previews, and that is a part of the security. | §1.0o |
 | D29 | Weights are found by running and kept up by governance, at most once in an epoch. They steer attention and never a result. | §1.0n |
 | D30 | Whoever follows a public branch calculates it itself. Every branch has somebody who does, some of them drawn. So a stolen key or a forged report is a matter of that validator and not of the chain. | §1.0, §1.15 |
+| D31 | A preview is a bookmark and never a fork. From it anybody can calculate a section; sections join where their fingerprints meet. Each says what it has calculated itself and what others have. | §1.0c |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1747,6 +1767,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-34 Harmony | A rule for every pair that would pull apart; everybody looks forward and signs where it is, and the picture grows with each; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Going over the past again |
 | F-35 Weights | Found by running, official values in the state, kept up by governance epoch by epoch, within limits (§1.0n; owner, 2026-12-26) | Numbers guessed once and for all. Weights that only a new release can change |
 | F-36 Calculating along | Meant literally for the branches one follows; the report of the hardware lets others go on at once and is not the only witness (§1.15; owner, 2026-12-26) | Believing a report alone: keys can be taken out of chips. Everybody repeating everything: nobody would gain by more machines |
+| F-37 Bookmarks | Branches are looked at in sections, many at once, beside one's own work (§1.0c; owner, 2026-12-26) | Following a branch from its beginning or not at all: attention would never be enough |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
