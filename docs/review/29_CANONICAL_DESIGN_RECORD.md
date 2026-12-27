@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-23 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-24 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-23 (the last three added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-24 (the last four added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -105,7 +105,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled or covered by a final checkpoint stays as it is (§1.8, rules 5 to 7; §1.11) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
 
-**What is punished, and how much:**
+**What is punished, and how much** (seen at once, taken after a period of time: §1.0d):
 
 | | Loses |
 |---|---|
@@ -203,7 +203,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 6. **Slow and stopped can be told apart.** Whoever makes progress is seen to make it, so slowness is never mistaken for absence (§1.0).
 7. **It interferes with nothing.** It is off the chain, nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
 
-**What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement.
+**What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement. **Nobody is punished at that moment.** Everybody is aware, and that is enough to make a cheater harmless; punishment follows after a period of time (§1.0d).
 
 **Is it sound? Yes, with these rules** (added by the model, so that the preview itself cannot be used to cheat):
 
@@ -218,6 +218,34 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Drowning others in previews | One for each place and validator, the newest only, within its share (§1.8) |
 
 **How it fits what is there.** To see whether others have the same, nobody has to run their programs again. Every node merges the lanes and has a state at every place anyway; that is what is compared. For the running of the programs there is the proof. Validators with the same environment can also work a lane out themselves if they want to.
+
+### 1.0d The honest path, and why it has nothing to fear
+**Canonical (owner, 2026-12-26).** This is what §1.0 to §1.0c come to.
+
+**An honest node has an honest path.** It takes in what is there, follows the rules, and gets the result that everybody honest gets. It need not know who else is honest, ask anybody, or trust anybody. Its path is right because it was calculated right, and that is in its own hands alone.
+
+**A false node is on a path of its own making.** It can calculate something else, sign it, and find others who follow. Then they are together on a path that exists only for them. It is a delusion they share: it leads nowhere, and it takes nothing from the honest path. The honest path does not have to fight it, outvote it or wait until it ends. It simply goes on.
+
+| | Honest | False |
+|---|---|---|
+| Its path | The one that everybody finds who calculates | One that only those have who made it up |
+| Who comes along | Everybody honest, by themselves | Only whoever is false too |
+| What it fears | Nothing: not the false, not their number, not punishment | To be seen, and it is seen at once |
+| What becomes of it | Goes on | Ends with those who follow it |
+
+**Seen at once, punished later.** These are two things, and they are kept apart:
+1. **At once: everybody is aware.** The cheater stands out in the preview or by its false proof (§1.0c). From that moment nobody honest follows it, and everybody can see why. That alone makes it harmless. Nothing has to be decided for it.
+2. **After a period of time: the stake.** Punishment does not come in the heat of the moment. The proof lies open, everybody can check it, and only then stake is taken. There is no hurry, because the harm is averted already and the stake is bound: whoever cheated cannot take it out and leave (14 epochs, §1.8).
+
+This way being safe never depends on punishing quickly, and punishing never happens rashly.
+
+**Why an honest node cannot be punished as a cheater.** Not because others are kind to it, but because there is nothing to show. It takes a proof: two things signed by the same key that contradict each other, or a proof of hardware that is false. Whoever has made neither cannot be shown either. No accusation, no majority and no false alarm can take the place of it.
+
+**The meaning of it.** In other networks honesty is a hope: that enough are honest, that the honest find each other, that the many are not wrong. Whoever is honest there can still end up on the losing side. Here honesty is a property of the calculation. One honest node is as right as a thousand, and a thousand false ones are no more right than one. The honest do not have to win. They only have to go on, and they meet on the way, because there is only one. That is what is meant by *uncorrupted*: not that nobody tries, but that it does not reach the path.
+
+**Is it sound? Yes.** It follows from the three things in §1.0a. What an honest operator has to see to itself: that its own key is not stolen, since whoever has it could sign in its name, and that its hardware is not broken. Being away for long costs a little (1% the third time, §1.8). That has nothing to do with cheating, and nobody is called a cheater for it.
+
+**In the running node:** ☐ punishment for two lanes comes at once with the checkpoint that covers the report, not after a period. ☐ How long the period is has not been said yet; the stake is bound for 14 epochs, so it has to be shorter than that. ☐ A node still follows a checkpoint that more than half have confirmed (R-147, 1); until that is changed, a false majority can still reach the honest path.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -1087,6 +1115,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-21 Machine and chain | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace. Anything unsigned on the chain |
 | F-22 Private lanes | Costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile; it interferes with nothing (§6.2a; owner, 2026-12-26). Details when privacy is built | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
 | F-23 Preview | Everybody sees in real time what state the others are in, so honesty shows and a cheater stands out while it cheats; off the chain, the proof judges (§1.0c; owner, 2026-12-26) | Waiting for the finished lane to notice anything. Treating a preview as a confirmation or as proof |
+| F-24 The honest path | A cheater is seen at once and punished after a period of time; false paths, however many follow them, do not reach the honest one, and whoever is honest has nothing to fear (§1.0d; owner, 2026-12-26) | Punishing at the moment of discovery: rash, and not needed for safety. Safety that depends on punishing |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

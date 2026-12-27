@@ -161,6 +161,16 @@ This changes *when* a cheater is caught. Elsewhere, and in AEVOR today, a wrong 
 
 A preview is off the chain. Nobody waits for it, and what is private stays private in it. It is an alarm and not a judgement: only the proof decides who is right, a false alarm goes no further than the first who checks it, and nobody is punished on a preview alone.
 
+### 3.3d The honest path has nothing to fear
+
+An honest validator takes in what is there, follows the rules, and gets the result that everybody honest gets. It does not have to know who else is honest, and it does not have to ask. A false one can calculate something else, sign it, and find others who follow. Then they are together on a path that exists only for them, a delusion they share. It takes nothing from the honest path, which does not have to fight it, outvote it, or wait for its end. It simply goes on.
+
+**Seen at once, punished later.** A cheater stands out immediately, and from then on nobody honest follows. That alone makes it harmless. Its stake is taken only after a period of time, when the proof has lain open for everybody to check; the stake is bound meanwhile. So safety never depends on punishing quickly, and nobody is punished rashly. An honest validator cannot be punished as a cheater, because that takes a proof of cheating, and there is none.
+
+In other networks honesty is a hope: that enough are honest, and that the many are not wrong. Here it is a property of the calculation. One honest validator is as right as a thousand, and a thousand false ones are no more right than one. That is what *uncorrupted* means: not that nobody tries, but that it does not reach the path.
+
+(Designed. Today the penalty for two lanes is taken at once, and a node still follows a checkpoint that more than half have confirmed. Both are to change.)
+
 ### 3.4 What PoU is not
 
 PoU does not ask you to trust any single hardware vendor blindly. AEVOR verifies attestations against the published trust roots of each platform (for example, the platform's certified signing chain), supports multiple independent hardware families so that no one vendor is a single point of failure, and can require agreement *across* different platforms for the strongest assurance. The security argument rests on the combination of well-understood cryptography, published hardware roots of trust, and cross-platform corroboration — not on faith in one company.
