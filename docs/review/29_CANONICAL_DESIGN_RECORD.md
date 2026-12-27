@@ -157,7 +157,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 
 
 ### 1.0a Is it sound? Each claim with its reason
-Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is sound, and it stands on three things:** (a) everybody goes by the proof and never by how many agree; (b) the hardware keeps its key, so one validator cannot make two lanes for one number; (c) the accepted code is right. Everything below follows from these three.
+Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is sound, and it stands on three things** (☐ the second is not given today against somebody who has the machine in hand; what follows from it is in §1.15): (a) everybody goes by the proof and never by how many agree; (b) the hardware keeps its key, so one validator cannot make two lanes for one number; (c) the accepted code is right. Everything below follows from these three.
 
 | Claim | Why it holds | What it needs |
 |---|---|---|
@@ -174,7 +174,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Somebody with more than half | |
 |---|---|
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
-| Takes somebody's money | **No.** It takes the owner's signature, and the accepted code to have run on it |
+| Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. (☐ A single home with a forged report could, at that home, until somebody calculates again: §1.15) |
 | Makes money | **No.** Every node adds up for itself |
 | Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
@@ -614,7 +614,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 **So popularity is not a danger to the network,** as long as attention is spent by these rules.
 
 **The weights are found and kept up, not fixed (owner, 2026-12-26).** How much each factor counts, how large the drawn share is, and the most that one may get, nobody writes down once and for all:
-1. **They come from running.** Tests, and later the network itself, show what works: how fast the ripple goes, how much of the picture is covered, how soon something false is noticed. The checkpoints keep the picture from which this can be read (§1.0j).
+1. **They come from running.** First the baselines are taken, then comes the first test run, and only after it are weights sought (owner, 2026-12-26). Tests, and later the network itself, show what works: how fast the ripple goes, how much of the picture is covered, how soon something false is noticed. The checkpoints keep the picture from which this can be read (§1.0j).
 2. **Governance maintains the official weights.** They stand in the state with their version, like the other rules.
 3. **Governance may work by epochs, for security:** at most one change of weights in an epoch, known beforehand and the same for all. If one was not good, the next epoch puts it right.
 4. **Within them each adapts by itself** to what it measures, as its machine and its place in the network allow.
@@ -1221,7 +1221,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | follows the number and not the proof | It breaks the rule of its lane, shows, and is slashed (§1.0l) |
 | goes first with something wrong | Nobody true follows; slashed (§1.0, §1.0d) |
 | has more than half | Decides on when and who, never on what is true (§1.0a) |
-| has broken hardware | Out until it is repaired and approved again (§1.0l). Whoever calculates along sees that something else comes out |
+| has broken hardware, and it is known | Out until it is repaired and approved again (§1.0l). **When it is not known,** no rule helps by itself: see "The hardware and the one who owns it" below |
 | signs two lanes for one number | Slashed at once; back only with a newly approved environment |
 | floods, or pushes close | A share for each, ignoring, flags that go before everything else (§1.0j) |
 | warns falsely | A flag without proof changes nothing (§1.0j) |
@@ -1250,11 +1250,71 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 #### What really lies outside the design
 Only these. No rule of ours can settle them; one has to know them and take care.
 1. **The accepted code is right.** A fault in it is the same for all, so everything matches, previews included. Care: public source, reviews from outside, notice before new code, withdrawing a version. ☐ There has been no outside review.
-2. **The makers build their chips well,** and a break becomes known. Between the break and the day it is noticed, whoever has broken it can prove false things and read what was private at that home. Care: several makers, lowest versions, the second run elsewhere.
+2. **The makers build their chips well, and the chip withstands its own owner.** Today it does not for the most common ones: see below. Care: calculating again (proposal below), several makers, lowest versions.
 3. **Validators are not all in one hand or one place.** With one cloud, one country or one owner all can be true and still be gone or forced at the same moment. Care: conditions of governance. ☐ Nothing shows it today.
 4. **Operators and users look after their own keys.**
 
-**What it comes to.** The core is sound, and the rules carry it. The work that is left is to build what is settled, beginning with our own program keeping the rule that the proof decides. ☐ Never tried so far: real hardware, separate machines, a majority that cheats together, and all that is new in §1.0c to §1.0k.
+#### The hardware and the one who owns it: found 2026-12-26, open
+**This is the weightiest finding of the review.** In §1.0a the design stands on "the hardware keeps its key". Against somebody who has the machine in hand that is **not so today** for the most common chips.
+
+- In 2025 researchers showed how to read the memory bus of a running server with parts for under 1,000 dollars, and to take the keys with which Intel SGX and TDX sign their reports. Keys were also taken out of machines with AMD SEV-SNP ([TEE.fail](https://tee.fail/), [report](https://www.bleepingcomputer.com/news/security/teefail-attack-breaks-confidential-computing-on-intel-amd-nvidia-cpus/)). It takes physical access and control of the system. **A validator has both: it is its own machine.**
+- With such a key anybody can forge a report for any code. It looks genuine. Nobody notices, no maker withdraws anything, and it is not one broken chip but whole families of them.
+- Intel holds that attacks with physical access are outside of what its protection is for ([report](https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html)). So it cannot be waited out. In 2026 further attacks followed, one of them by software alone on an older AMD series ([paper](https://arxiv.org/pdf/2605.12990)).
+- Whether AWS Nitro is affected we have not found out. There the operator has no access to the machine, but AWS has.
+
+**What stays sound in spite of it:** no money can be made, since every node adds up for itself. No transaction can be put into the mouth of a user, since every node checks the users' signatures. Nothing at another home can be touched. Two lanes for one number are seen. Order, homes, neighbourhoods and the ball of vines do not rest on hardware. **What does not:** that the *result* is what follows from those transactions, only because a report says so. A forged lane could state other balances and objects *at its own home* than its transactions give, moving money from one account there to another as long as the sum is right. Nor does it still hold that what is private stays private with the one who works on it.
+
+**The present answer is too weak.** 1% of the lanes run again (§1.7) means that a single false lane gets through 99 times in 100, and one is enough to empty the accounts of a home.
+
+**The answer is already in the design; it has to be given more weight.** The owner's principle is that everybody follows by *its own calculation* (§1.0), and lanes are reproducible (§1.0b). For public work the inputs are open. So somebody can calculate it again, and then no forged report helps:
+
+| | Proposal ☐ for the owner |
+|---|---|
+| **Proof of the hardware** | Lets a result be taken up *at once*. The fastest goes ahead as before |
+| **Calculated again** | Every public lane by a few that are drawn, on other platforms, while all go on. Whoever finds something else has a proof that anybody can check by calculating. **One honest one is enough** |
+| **What it costs** | With 10 drawn among 1,000 validators, one hundredth of what it would cost if all did it. It holds up nobody |
+| **How sure** | If a third were false: 1 lane in 243 would meet only false ones with 5 drawn, 1 in 59,000 with 10 |
+| **Shown to the user** | *Proven* and *calculated again by so many* as two different things |
+| **To be settled with it** | What happens to what was built on a false lane in the moment before it was noticed (§1.11 knows no taking back) |
+| **Private work** | Cannot be calculated again by others. It needs environments whose operator has no hand on the machine (*proof of cloud*, as other projects have begun, [Secret Network](https://scrt.network/blog/secret-labs-response-to-tee-fail-ddr5-vulnerability/)), or secret sharing |
+
+**And the code is one for all.** With Ethereum a fault in one program took about a quarter of the validators off in December 2025, and the others went on, because there are several programs ([report](https://cointelegraph.com/news/ethereum-prysm-bug-fusaka-client-diversity-risk)). Here everybody runs the same. ☐ Proposal: calculating again with a second, independently written AevorVM. Then a fault of one shows as well.
+
+**What it comes to.** The core is sound, and the rules carry it. The hardware as the *only* witness for a result is not, today. The work that is left is to build what is settled, beginning with our own program keeping the rule that the proof decides. ☐ Never tried so far: real hardware, separate machines, a majority that cheats together, and all that is new in §1.0c to §1.0k.
+
+### 1.16 AEVOR beside others
+**Looked up on 2026-12-26.** Compared are designs, not speeds: AEVOR has not run between separate machines, so no number of ours stands beside theirs.
+
+| | What makes a result true | What gives the order | When it is firm | Who could overturn it |
+|---|---|---|---|---|
+| **Bitcoin** (Proof of Work) | Every node checks for itself; work decides between chains | The longest chain | Never quite; more with each block | Whoever has more than half of the computing power |
+| **Ethereum** (Proof of Stake) | Every node runs everything again; two thirds confirm | One proposer for each slot | After about 15 minutes ([its roadmap](https://ethereum.org/en/roadmap/single-slot-finality/)) | Two thirds; one third can hold it up |
+| **Solana** | Validators run it again and vote | One leader after the other | 150 milliseconds as the goal since October 2026; 6.6 seconds were read on the first day ([report](https://cointelegraph.com/news/solanas-alpenglow-launches-mainnet-99-faster-finality)) | As with Proof of Stake |
+| **Sui** | Validators run it again and confirm | A graph of blocks with leaders; objects with one owner had a shorter way | About half a second ([paper](https://arxiv.org/abs/2310.14821v6)) | As with Proof of Stake |
+| **Nano** | Each account has a chain of its own; representatives vote | The owner of the account | At 67% of the weight ([its documents](https://docs.nano.org/protocol-design/orv-consensus/)) | Two thirds of the weight |
+| **Linera** | More than two thirds sign each block of a small chain | The owner of the small chain | At the certificate ([its documents](https://linera.dev/developers/core_concepts/microchains.html)) | Two thirds |
+| **PoET** (Sawtooth) | Nodes run it again; the chip draws who is next | Whoever waited the shortest | As a chain | Whoever breaks chips; one maker only ([survey](https://arxiv.org/pdf/1904.04098)) |
+| **AEVOR** (by design) | Proof of the hardware at once; calculated again (proposal in §1.15) | The home of each thing | Never declared; tighter with each checkpoint | Nobody by numbers. By forged reports, as long as nobody calculates again |
+
+#### With Proof of Work in particular
+| | Bitcoin | AEVOR |
+|---|---|---|
+| What the hardware works on | Puzzles without other use | The transactions themselves |
+| What the energy buys | Security: about 138 TWh a year, half a percent of the world's electricity ([Cambridge](https://www.jbs.cam.ac.uk/2025/cambridge-study-sustainable-energy-rising-in-bitcoin-mining/)) | Not measured. By design a result is calculated once, and again by a few |
+| A majority | Can write the recent past anew. Monero saw 18 blocks replaced in September 2025, more than 100 payments fell out; who did it is not established ([report](https://www.theblock.co/post/370628)) | Cannot make a false result true, and cannot replace what others have |
+| More hardware | A larger share of the same number of blocks | More work done by all together |
+| **Where Bitcoin is stronger** | **It trusts no maker of chips.** Anybody can take part without being admitted. It has run in the open since 2009. Its rules are so simple that a fault is unlikely | Needs approved chips, conditions of governance and much more code, and has not run in the open for a day |
+
+#### What is AEVOR's own, and what it means if it holds
+Single parts exist elsewhere: a chain for each account (Nano), small chains with one owner (Linera), payments without consensus ([FastPay](https://arxiv.org/pdf/2003.11506)), chips in the consensus (PoET), hardware proof with others who may object ([a rollup design](https://arxiv.org/pdf/2512.20176)). What sets AEVOR apart is what it leaves out: **no quorum for a result, no leader, no agreed order, no moment called final,** and what takes their place: a proof at once, one home, previews in real time, and trust that tightens. We have not found this whole elsewhere (§1.0i; not searched exhaustively).
+
+**If it holds,** then:
+- a network becomes faster with every machine instead of slower, since nobody repeats everything and nobody waits;
+- a majority is no longer a danger to what is true;
+- hardware is bought to do work, not to win puzzles;
+- private and public work can stand on one chain, as far as its hardware allows.
+
+**What has to be shown first,** in this order: (1) the answer to forged reports, (2) the proof decides in our own program (R-147, 1), (3) a model of ripple, attention and pictures, (4) baselines, (5) a first run between separate machines, (6) real chips, (7) a review from outside. Until then it is a promising design, and nobody should write more than that.
 
 ---
 

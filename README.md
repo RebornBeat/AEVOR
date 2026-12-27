@@ -67,7 +67,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **What about 51%?** Elsewhere the majority is the truth. Here nobody asks it: the proof is there or it is not. More than half can slow how quickly trust grows, and have their say in who is on the list. They cannot make a wrong result right, take or create money, or stop the others. **A majority decides on when and who, never on what is true.**
 
-**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md); what the rules settle, what is still to be built, and what really lies outside the design, in §1.15; the exact terms in §1.0m.
+**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. **The second is not given today:** in 2025 it was shown that whoever owns a machine with common Intel or AMD chips can take out keys and [forge reports](https://tee.fail/). For public work the answer is that a few that are drawn calculate every lane again while all go on; this is proposed and not decided (☐ [`29` §1.15](docs/review/29_CANONICAL_DESIGN_RECORD.md)). How AEVOR stands beside Bitcoin, Ethereum, Solana, Sui and others: §1.16. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md); what the rules settle, what is still to be built, and what really lies outside the design, in §1.15; the exact terms in §1.0m.
 
 ☐ *Not yet as designed:* at checkpoints the fastest still waits for others, and a node still follows a checkpoint that more than half have confirmed. That is what is built next.
 
