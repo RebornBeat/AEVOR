@@ -56,6 +56,11 @@ mod ask {
         not_built("R-167, who calculates which section")
     }
 
+    /// Whether something may cross from this lane once these have signed that it is the only one.
+    pub fn is_the_only_one(_driver: &LaneDriver<LocalEndpoint>, _lane: &ChainLane, _signed: &BTreeSet<Hash>) -> bool {
+        not_built("R-161, the only one")
+    }
+
     /// `from` tells the others that something is wrong with this lane.
     pub fn raise_flag(_from: &mut Node, _about: &Hash) {
         not_built("R-154, flags")
@@ -151,6 +156,12 @@ fn balance(node: &Node, to: u8) -> u128 {
 
 fn account_of_validator(i: u8) -> Address {
     aevor_core::primitives::PublicKey(set(i + 1)[usize::from(i)]).to_address()
+}
+
+/// Any answer of a service, to stand beside a key whose environment is given.
+fn nodes_answer(engine: &RwLock<NodeEngine>) -> ServiceAnswer {
+    let evidence = read_lock(engine).attest(&[1; 64]).unwrap();
+    ServiceAnswer { answer: Vec::new(), provider: [0; 32], evidence, signature: Vec::new() }
 }
 
 /// Tick all of them for a while, whatever they answer.
@@ -367,11 +378,38 @@ fn every_section_has_several_and_nobody_has_them_all() {
     driver.prepare(engine).unwrap();
     driver.weights = (0..200u32).map(|n| (sha(&[&n.to_le_bytes()]), 10)).collect();
     driver.environments.insert(lane.head.lane_key, [7; 32]);
+    // Half of them run on another TEE. A public lane gives the same there, so they are drawn too.
+    let others: BTreeSet<Hash> = driver.weights.keys().copied().step_by(2).collect();
+    for (n, who) in others.iter().enumerate() {
+        let key = sha(&[b"other", &n.to_le_bytes()]);
+        driver.announced.insert(*who, (key, nodes_answer(engine)));
+        driver.environments.insert(key, [8; 32]);
+    }
     let sections = ask::drawn_for_sections(driver, engine, &lane);
     assert!(sections.len() > 1 && sections.iter().all(|drawn| drawn.len() >= 12), "{sections:?}");
     let everybody: BTreeSet<Hash> = sections.iter().flatten().copied().collect();
     assert!(everybody.len() <= CHECKERS && !everybody.contains(&lane.producer()));
+    assert!(everybody.iter().any(|who| others.contains(who)), "only the platform of the producer looks at it");
     assert!(everybody.iter().all(|who| sections.iter().any(|drawn| !drawn.contains(who))), "somebody has to do all of it");
+}
+
+/// `29` §1.18, F-40: two thirds of the stake of all settle that a lane is the only one. Whoever
+/// has all the drawn ones on its side has nothing yet.
+#[test]
+#[ignore = "version 3, R-161: the only one"]
+fn all_settle_that_a_lane_is_the_only_one_and_not_the_drawn() {
+    let (_net, mut nodes) = network("only", 1, 1);
+    let Node { driver, engine } = &mut nodes[0];
+    let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, Vec::new()).unwrap();
+    driver.prepare(engine).unwrap();
+    driver.weights = (0..200u32).map(|n| (sha(&[&n.to_le_bytes()]), 10)).collect();
+    driver.environments.insert(lane.head.lane_key, [7; 32]);
+    let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
+    let drawn: BTreeSet<Hash> = checkers.drawn.into_keys().collect();
+    assert!(!ask::is_the_only_one(driver, &lane, &drawn), "64 of 200");
+    let everybody: Vec<Hash> = driver.weights.keys().copied().collect();
+    assert!(!ask::is_the_only_one(driver, &lane, &everybody[..133].iter().copied().collect()));
+    assert!(ask::is_the_only_one(driver, &lane, &everybody[..134].iter().copied().collect()));
 }
 
 /// `29` §1.0j: a flag is heard in the middle of a flood, counts once, and without a proof that

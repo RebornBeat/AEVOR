@@ -137,7 +137,7 @@ The repository has to be pushed first; such a session sees only what is on GitHu
 >
 > 1. **Set up.** `protoc` (`sudo apt-get install -y protobuf-compiler`) and Rust stable, 1.89 or newer. Note the processor, the number of threads and the memory (`lscpu`, `free -g`).
 >    Compile with as many jobs as there are 2 GB of memory (`-j`).
-> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,278 passed on 2026-12-27, none failed. 36 more say what version 3 demands and wait until it is built: `cargo test -p node --lib -- --ignored` (which rule has which test: CHECKLIST R-164). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
+> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,278 passed on 2026-12-27, none failed. 37 more say what version 3 demands and wait until it is built: `cargo test -p node --lib -- --ignored` (which rule has which test: CHECKLIST R-164). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
 > 3. **The network with real programs:** `cargo build -p node -p aevor-cli`, then `python3 try_network.py`. It has not been run in this form yet; an earlier form of it passed. If the script itself is wrong, correct the script.
 > 4. **Write down** what passed and what failed, with commit and machine, in `docs/review/CHECKLIST.md`, then commit. No measurements: AEVOR is measured live, against Sui and others.
 

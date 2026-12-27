@@ -220,6 +220,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
 | Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. Whoever forges a report for its own home is seen by those who calculate that branch along (§1.15) |
 | Makes money | **No.** Every node adds up for itself |
+| Shows two versions of its own lane, both calculated correctly, and spends the same money at two other homes | **Not by being many.** It takes broken hardware first, since an enclave signs a number once. Then two thirds of all have to sign each version, so a third of all stake would have to sign both, and the honest would have to be kept apart meanwhile. **With all three together it is possible.** Everybody who signed both is proven and slashed; what was handed out twice is put right forward (§1.18) |
 | Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
 | Is slow to confirm, or stays silent | It delays how quickly trust grows, and what may happen only once (§1.0e). Not whether something is true |
@@ -1148,7 +1149,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **Validators and the epoch.** At its beginning stands the list of those who are validators, and all assigning goes by it. **Whoever is accepted meanwhile is in with that same checkpoint** and is drawn from then on; nobody waits for the next epoch (§1.8a, F-25). ☐ *The model's reading:* the owner said "we have the validators per epoch assigned"; it is written down as the list that the epoch stands on, not as a new choice for every epoch, because the owner settled the day before that validators do not change and an epoch never limits.
 
 **Sections: who calculates what.** (Owner: bookmarks and sections, §1.0c.)
-1. For each home some are drawn, 64 at most (§1.7).
+1. For each home some are drawn, 64 at most, by stake and **from all validators, whatever their TEE.** A public lane gives the same on every platform (§1.18: if results divide by platform, it is held back). Were they drawn only from the platform of the producer, whoever owns all validators of a rare platform would be watched by nobody honest. (Added 2026-12-27; the *report* is still checked by those who know that platform, §1.7.)
 2. They divide its lanes into **sections** between bookmarks. Each section goes to several of them, drawn anew from checkpoint to checkpoint, so that nobody knows long beforehand whom it would have to win over.
 3. **Every section is calculated by several, and all sections together cover the lane.** Nobody calculates everything.
 4. Sections join where their fingerprints meet. A section that does not begin where the one before ends is noticed by whoever calculates that one.
@@ -1165,7 +1166,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 | **12** | 0.00016% | **0.0035%** | **77 times** |
 | 64, all of them the whole lane | none | none | 15 times |
 
-**First value: 12** (chosen by the model); with fewer than 13 validators, all others. Governance keeps it up for each epoch, from what running shows (F-35). *What the calculation does not say:* how long it takes between separate machines, and it assumes that calculating along costs as much as making the lane, which was measured on one laptop only.
+**First value: 12** (chosen by the model); with fewer than 13 validators, all others. Governance keeps it up for each epoch, from what running shows (F-35). **And with a majority of cheats?** One false section meets only cheats in 0.03% of the cases at 51% of the stake (0.7% over all tries), in 0.8% at 67% (17% over all tries). So the chain is not lost at 51% as with work or stake, but far beyond it "one honest one is enough" no longer holds by itself. Governance can ask for more than 12, and whoever has something at stake can always calculate it itself. *What the calculation does not say:* how long it takes between separate machines, and it assumes that calculating along costs as much as making the lane, which was measured on one laptop only.
 
 ### 1.9 The rules by number
 D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26; D34 follows from D32.
@@ -1179,7 +1180,7 @@ D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26;
 | D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, what is true is not taken back (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
 | D7 | Everything has one home lane. Conflicts are settled before execution: ordered within a lane, impossible between lanes. | §1.4, §1.11; `22` §7 |
-| D8 | Looking is spread: some are drawn by stake for each home, from those with the environment of its producer. Every section of its lanes is calculated along by several of them, all together cover the lane; two thirds sign that it is the only one. Whoever does not answer is replaced; nothing halts. | §1.7, §1.8b |
+| D8 | Looking is spread. The report is checked by some drawn from those with the environment of the producer. **Every section is calculated along by several, drawn from all validators whatever their TEE;** all sections together cover the lane. That it is the only one all sign, by stake. Whoever does not answer is replaced; nothing halts. | §1.7, §1.8b |
 | D9 | Pipelining: a validator's lanes follow each other without waiting. | §2.5; §17.232 |
 | D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
 | D11 | A network is as strong as the weakest platform it accepts. | §3.4 |
@@ -1451,7 +1452,7 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 
 **And the code is one for all.** With Ethereum a fault in one program took about a quarter of the validators off in December 2025, and the others went on, because there are several programs ([report](https://cointelegraph.com/news/ethereum-prysm-bug-fusaka-client-diversity-risk)). Here everybody runs the same, so calculating along does not show a fault in it. ☐ Later: a second AevorVM, written independently (R-159).
 
-**What it comes to.** The core is sound, and the rules carry it.
+**What it comes to.** The core is sound, and the rules carry it. **Gone over once more on 2026-12-27, as somebody who wants to break it.** Two weak spots, both in rules the model had added the day before, both closed: sections were calculated only by validators of the producer's own platform (§1.8b, point 1), and "the only one" was settled by those drawn (F-40). What is left is written where it belongs: the last row of the table in §1.0a, and majorities far beyond half in §1.8b. **This is reasoning and small models by the same who wrote it down.** It is no proof and no review from outside.
 
 ### 1.16 AEVOR beside others
 **Looked up on 2026-12-26.** Compared are designs, not speeds: AEVOR has not run between separate machines, so no number of ours stands beside theirs.
@@ -1465,14 +1466,17 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 | **Nano** | Each account has a chain of its own; representatives vote | The owner of the account | At 67% of the weight ([its documents](https://docs.nano.org/protocol-design/orv-consensus/)) | Two thirds of the weight |
 | **Linera** | More than two thirds sign each block of a small chain | The owner of the small chain | At the certificate ([its documents](https://linera.dev/developers/core_concepts/microchains.html)) | Two thirds |
 | **PoET** (Sawtooth) | Nodes run it again; the chip draws who is next | Whoever waited the shortest | As a chain | Whoever breaks chips; one maker only ([survey](https://arxiv.org/pdf/1904.04098)) |
-| **AEVOR** (by design) | Proof of the hardware at once; whoever follows a branch calculates it itself | The home of each thing | Never declared; tighter with each checkpoint | Nobody by numbers, and nobody by forged reports as long as one honest one calculates along |
+| **AEVOR** (by design) | Proof of the hardware at once; whoever follows a branch calculates it itself | The home of each thing | Never declared; tighter with each checkpoint | What is false: nobody by numbers alone. Two true versions of one's own lane: broken hardware, a third of the stake and a divided network, all three together (§1.0a) |
 
 #### With Proof of Work in particular
 | | Bitcoin | AEVOR |
 |---|---|---|
 | What the hardware works on | Puzzles without other use | The transactions themselves |
 | What the energy buys | Security: about 138 TWh a year, half a percent of the world's electricity ([Cambridge](https://www.jbs.cam.ac.uk/2025/cambridge-study-sustainable-energy-rising-in-bitcoin-mining/)) | Not measured. By design a result is calculated once, and again by a few |
-| A majority | Can write the recent past anew. Monero saw 18 blocks replaced in September 2025, more than 100 payments fell out; who did it is not established ([report](https://www.theblock.co/post/370628)) | Cannot make a false result true, and cannot replace what others have |
+| **What more than half can do** | Write the recent past anew, spend the same money twice, keep out payments of others. It costs energy, and nobody can be held to it: the machines are still there afterwards | Decide on when and who. It cannot make a false result true, take money, make money or replace the past. Whoever cheats is known by its key and loses stake |
+| **What protects against spending twice** | The work of the honest majority, and waiting for some blocks | One home for each account; an enclave that signs a number once; two thirds of all stake before it crosses |
+| **What has to be trusted** | That more than half of the work is honest | That the hardware keeps its key, *or* that less than a third of the stake cheats: one of the two is enough. And that the accepted code is right |
+| A majority, seen in practice | Can write the recent past anew. Monero saw 18 blocks replaced in September 2025, more than 100 payments fell out; who did it is not established ([report](https://www.theblock.co/post/370628)) | Cannot make a false result true, and cannot replace what others have |
 | More hardware | A larger share of the same number of blocks | More work done by all together |
 | **Where Bitcoin is stronger** | **It trusts no maker of chips.** Anybody can take part without being admitted. It has run in the open since 2009. Its rules are so simple that a fault is unlikely | Needs approved chips, conditions of governance and much more code, and has not run in the open for a day |
 
@@ -1540,7 +1544,7 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 One's own calculation alone is not enough: a cheater could show one lane to me and another to somebody else, both calculated correctly. Only the picture shows that. **So whoever needs something waits, for this one thing, and goes on with all else.** Nobody else waits.
 
 **To look at when it is built** (owner: be aware of it):
-1. **How many must have arrived** before a strand counts as the only one: two thirds of those drawn for that home have signed the same; and every section of it has been calculated by several of them (§1.18).
+1. **How many must have arrived** before a strand counts as the only one: two thirds of the stake of all on the list have signed the same; and every section of it has been calculated by several of those drawn (§1.18).
 2. **Chains:** if C needs B and B needs A, the ways add up, one checkpoint each. What often works together belongs into one home (P-10).
 3. **Time and price belong to no strand.** Both are those of the checkpoint the lane names (§1.18). There is one price for the whole network (§5.1).
 
@@ -1572,7 +1576,7 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | 3 | Several checkpoints at once, seen in every order: whoever needs a strand always gets the same. A home that shows two different lanes is noticed before anybody uses one. The fastest is never held up by a slow or silent one |
 | 4 | Every baseline can be repeated and gives about the same |
 
-These are written first and have to fail on the present program, as with the attacks of R-144. 36 are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
+These are written first and have to fail on the present program, as with the attacks of R-144. 37 are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
 
 ### 1.18 The open questions, answered
 **2026-12-26.** The owner asked the model to answer all that was still open, so that the tests and then the code can be gone through. Each answer follows from a rule that stands already; which one is named. Numbers are first values, kept up by governance (§1.0n).
@@ -1580,7 +1584,7 @@ These are written first and have to fail on the present program, as with the att
 | Question | Answer | Follows from |
 |---|---|---|
 | **Is a strand true?** (corrected 2026-12-27) | Every **section** of it has been calculated along by several of those drawn for that home (first value: 12), and all sections together cover it (§1.8b). Nobody has to calculate all of it. One honest one whose result differs is enough to stop it, on proof | F-36, F-37 (owner): bookmarks and sections |
-| **Is it the only one?** (§1.17, step 3) | **Two thirds, by stake, of those drawn for that home have signed the same fingerprint at the same place.** That costs a signature and no calculation. Everybody signs one only for each place. Two different ones can both reach two thirds only if a third have signed both, and those have proven their own cheat by it | §1.7: the same group, the same two thirds |
+| **Is it the only one?** (§1.17, step 3; corrected 2026-12-27) | First the hardware: an enclave signs each number once (§1.6). Then, before something crosses, **two thirds of the stake of all on the list have signed the same fingerprint at the same place.** They keep every lane anyway, so it costs a signature and no calculation. Everybody signs one only for each place. Two versions can both reach two thirds only if a third of *all* stake sign both, and those have proven their own cheat by it. (This said "of those drawn". A draw cannot settle it, as §1.7 had shown already: `models/two_versions.py`.) Whoever is absent is not counted (§1.8, rule 4); only the strand waits, nobody else | §1.6, §1.7, §1.8 |
 | Does that not make the number decide after all? | No. The calculation says whether it is *true*. The two thirds say only whether it is the *only one*. A false lane does not become true by them: whoever has calculated it does not take it in | D13, D31 |
 | **What if drawn ones do not answer?** | Others are drawn in their place. That strand waits; nothing else does | §1.7, D12 |
 | **A fault in the code or a cheat?** (§1.17, step 1) | If those who calculate agree among themselves and only the producer has something else: a cheat, or its machine is broken. Slashed. If the results divide *by version or by platform*: a fault in the code. Then the strand is held back, a flag goes out, governance looks at it, and nobody is slashed | D26, F-32 |
@@ -2059,7 +2063,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-37 Bookmarks | Branches are looked at in sections, many at once, beside one's own work (§1.0c; owner, 2026-12-26) | Following a branch from its beginning or not at all: attention would never be enough |
 | F-38 Crossing | One way for all that goes from home to home, with a lock at the sender and a checklist, across at the checkpoint (§1.5; owner, 2026-12-26). Changes the decision of 2026-12-25 that nothing waits for a checkpoint | Using what another lane sent as soon as one names it: something false could be used in good faith before it is seen |
 | F-39 Genesis | A document, released by anybody, holding at once (§1.0h; owner, 2026-12-26) | A founding phase, special rights for a time, rules for how founders are spread: not needed |
-| F-40 The only one | Two thirds of those drawn for a home have signed the same fingerprint at the same place: then a strand counts as the only one. That it is true is another question: F-42 (§1.18) | A majority of all: many would have to look at every home. One's own calculation alone: a cheater could show two |
+| F-40 The only one | The hardware signs a number once; and before something crosses, two thirds of the stake of all on the list have signed the same fingerprint at the same place (§1.18; corrected 2026-12-27). That it is true is another question: F-42 | Two thirds of those drawn (the model's, 2026-12-26): with a fifth of the stake and broken hardware one draw in 200 suits a cheat. One's own calculation alone: a cheater could show two |
 | F-41 Epochs ground | Checkpoints weave quickly, one after the other; the epoch is the ground governance stands on: what it settles holds for a whole epoch (§1.8b; owner, 2026-12-27) | Numbers that may change at any checkpoint: two who calculate the same could have other rules |
 | F-42 Sections | Those drawn for a home take sections of its lanes; every section is calculated by several of them, all together cover the lane (§1.8b; owner, 2026-12-26 and 27). First value 12 (`models/sections.py`) | Every drawn one calculates the whole lane (the model's, 2026-12-26): the same work more than 40 times, and more machines would bring little |
 

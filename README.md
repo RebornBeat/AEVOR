@@ -193,7 +193,7 @@ cargo +stable clippy
 
 **Written and tested, not used by a running node yet:** hardware acceleration (AES-NI, ARM Crypto, SIMD), erasure-coded data availability, discovery and topology-aware routing, further transports, TEE services, and parts of earlier designs that stay until the step that needs them.
 
-**How it has been tested:** 2,278 automated tests, all passing, and 36 more that wait for version 3, among them networks that are split at random, restarted all at once, or lied to by one validator, always inside one program. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. About 150 older tests still check parts of earlier designs and say nothing about the running node.
+**How it has been tested:** 2,278 automated tests, all passing, and 37 more that wait for version 3, among them networks that are split at random, restarted all at once, or lied to by one validator, always inside one program. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. About 150 older tests still check parts of earlier designs and say nothing about the running node.
 
 **The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet, and is for testing among people you trust.
 

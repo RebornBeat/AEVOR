@@ -11,11 +11,16 @@
 > **What is implemented today (verified against the codebase):** the `GasMeter`
 > `fee = total_gas × base_fee` formula, intrinsic per-byte gas (so post-quantum
 > signatures pay for their own bloat), the congestion-based base-fee controller,
-> per-block validator reward crediting, graduated slashing, and the four subnet fee
+> crediting validators in their own lanes, slashing for two lanes with one number, and the four subnet fee
 > modes (mainnet formula / custom / flat / feeless). Wallet key custody and
 > transaction signing across all signature schemes — Ed25519, ML-DSA-65
 > (post-quantum), and Hybrid — are implemented in `aevor-wallet`. The measured
 > numbers in "Measured, finalized numbers" come straight through the node.
+>
+> **Aligned on 2026-12-27** with the design record (`docs/review/29`, §5.1), at the owner's word:
+> no surcharge for the TEE, the price by the second, a share of the fees for those who calculate
+> along, and the punishments. What is marked ☐ is designed and not built yet. Parts I–X are the
+> older reference; where they say otherwise, this section and the design record hold.
 >
 > AEVOR is launched as a **utility network for people to use**, not a funding-first
 > token: there is no design dependence on a sale or speculation, transaction fees
@@ -52,36 +57,44 @@ a token sale, a speculative market, or artificial scarcity.
 Every transaction, on mainnet or any subnet, is priced by the *same* formula the
 VM's `GasMeter` uses — `fee = gas × price`. Two things feed it:
 
-- **`total_gas` = execution gas + intrinsic gas.** Execution gas is metered by the
-  VM per instruction and already includes the TEE execution premium, so
-  privacy-protected work (which runs in a TEE) naturally costs more gas — the
-  *privacy premium is priced in gas, not bolted on as a separate fee*. Intrinsic
-  gas is a flat per-transaction base plus a **per-byte charge on the serialized
-  transaction**, so a large post-quantum signature pays for the storage and
-  bandwidth it imposes on every validator forever — the *bloat / post-quantum
-  premium is priced per byte*.
+- **`total_gas` = execution gas + intrinsic gas + kept bytes.** Execution gas is metered
+  by the VM per instruction. ☐ The amounts are starting values and will come from measuring.
+  There is **no surcharge for the TEE**: everything runs in it, so it is not something extra.
+  *Privacy* costs more, because it is more work ☐ (starting values: 2 times for Protected up to
+  16 times for Secret-shared, measured when privacy is built). Intrinsic gas is a flat
+  per-transaction base plus a **per-byte charge on the serialized transaction**, so a large
+  post-quantum signature pays for the storage and bandwidth it imposes on every validator. What
+  stays in the state costs the same for each byte, however it gets there (☐ a payment that
+  creates an account does not pay for that yet).
 - **`base_fee`** is the congestion-based price per gas unit (below).
 
-Because both privacy and post-quantum bloat increase the resources a transaction
+Because both privacy ☐ and post-quantum bloat increase the resources a transaction
 consumes — and therefore congestion — pricing them *through gas* is exactly right:
 they raise a transaction's own cost and, in aggregate, they push the congestion
-controller, which raises everyone's base fee until demand subsides.
+controller, which raises everyone's base fee until demand subsides. **There is one price
+for a whole network,** wherever something is at home; mainnet, testnet and devnet each have
+their own, and a subnet sets its own (below).
 
 ### Congestion-based base fee (not token-price-based)
 
 The base fee floats with **network congestion**, never with the token's market
-price. Each block, it is updated by an EIP-1559-style rule in integer math (so it
-is deterministic across validators):
+price. It moves once for every second of the chain's own time, however many checkpoints
+fall into it, by an EIP-1559-style rule in integer math (so it is deterministic across
+validators):
 
 ```
 next_base_fee = base_fee × (1 + adjustment_bps/10000 × (gas_used − target_gas)/target_gas)
 ```
 
-floored at a configured minimum. When a block is **fuller than the target**, the
+floored at a configured minimum. When a second is **fuller than the target**, the
 base fee **rises** (throttling demand, and paying validators more precisely when
 the network is under load); when it is **emptier**, the base fee **falls** back
 toward the floor (idle periods are cheap); at exactly the target it is unchanged.
-`target_gas = block_gas_limit × target_utilization`. The tunable parameters
+`target_gas = block_gas_limit × target_utilization`, both for one second. ☐ The room is to
+grow with the validators for calculating, and to stay that of one node for keeping, since
+every node keeps everything; whichever is fuller moves the price. In a lane the price of the
+checkpoint it names holds ☐, so that everybody who calculates it along gets the same. The
+tunable parameters
 (base fee, floor, block gas budget, target utilization, adjustment rate) live in
 the shared `FeeConfig`.
 
@@ -91,13 +104,21 @@ is worth $0.01 or $150; only the dollar conversion differs.
 
 ### Validator rewards from usage (no inflation required)
 
-The fee a block collects is credited to the validator as its **block reward**.
-Usage funds security directly: when the network is busy, fees (and therefore
-rewards) rise; when it is idle, both fall. There is no need to mint new supply to
-pay validators. This composes with the existing accountability layer —
-attestation proves correct execution, and corruption is met with **slashing** of
-the offender's stake (a graduated penalty; an invalid attestation is a 1% slash),
-so rewards flow to honest work and misbehavior is penalized on the same ledger.
+The fees of a lane are credited to the validator that made it, in that lane. ☐ **A share, 10%
+as a first value, goes to those who calculated its sections along;** today the producer gets
+all. Whether 10% is enough is still to be shown. Usage funds security directly: when the network
+is busy, fees rise; when it is idle, they fall. There is no need to mint new supply to pay
+validators.
+
+Honest work earns, and cheating costs stake, on the same ledger. Only the validator's own stake
+is taken, never that of those who delegated to it:
+
+| What | Costs |
+|---|---|
+| Two lanes for one number | 5%, and out until it has a newly approved environment (☐ today for good) |
+| A false result, or a false checkpoint | 10% ☐ |
+| Having signed off something false | 1% ☐ |
+| Vanishing again and again, or for long, without unstaking | 1% |
 
 ### Flexible subnet economics
 
@@ -126,7 +147,7 @@ Measured directly through the node at the default price of 1000 nano/gas
 | Any transaction on a feeless subnet | — | 0 | 0 |
 
 The post-quantum transaction costs **~11×** an Ed25519 one, entirely from its size.
-Simulated congestion on a constrained subnet moves the base fee **1000 → 1634**
+Measured before the price went by the second: simulated congestion on a constrained subnet moves the base fee **1000 → 1634**
 nano/gas across three full blocks and decays it back toward the floor
 (**962** and falling) across the idle blocks that follow, while the validator's
 cumulative reward climbs monotonically with usage. In fiat, the simple tx costs
@@ -136,7 +157,7 @@ changes; only the conversion does.
 ### dApp gas pricing
 
 Application developers price against `total_gas`: their contract's instruction
-cost (execution gas, with the TEE premium applied automatically if the dApp is
+cost (execution gas; more of it ☐ if the dApp is
 deployed at a privacy level that requires it) plus the intrinsic gas of the
 calling transaction. A dApp on a feeless subnet runs at zero fee; a dApp on a
 congestion-priced subnet pays the prevailing base fee, which is low when the
@@ -601,8 +622,8 @@ and Solana; AEVOR becomes a fourth. Its economics:
   amount.
 - **What the AEVOR deployment adds** is priced through Mixed Privacy and
   TEE-as-a-Service, not through OpenAccord: an Intent marked *Private* or
-  *Confidential* is processed inside a TEE (its execution gas carries the TEE
-  premium automatically), a capability OpenAccord-on-Ethereum does not have.
+  *Confidential* costs more gas, because it is more work ☐ (§ "One fee formula"; everything runs
+  in a TEE), a capability OpenAccord-on-Ethereum does not have.
 - OpenAccord absorbs the deprecated **SuiRamp** (fiat on/off-ramp coordination via
   `fiat_intent_v1`) and **SuiTrust** (escrow via `escrow_agreement_v1` /
   `property_escrow_v1`) non-custodially, with native cross-chain functionality —
