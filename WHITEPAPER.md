@@ -185,6 +185,8 @@ Neighbours receive mostly the same things in mostly the same order, so their cal
 
 Every home is **a branch of one tree,** and only that home writes to it. Validators follow the branches of others along with their own, and sign off as they go: this branch, checked up to this place. Nobody signs everything, and never all at the same moment. Where few are watching, more are drawn. A checkpoint is the picture of all these branches: everybody sees where everybody is, and nobody waits for it.
 
+**Flags.** Validators warn each other when they see something wrong. Flags are small, signed, and go before everything else, so that no flood can cover them. A cheater is not shut out of the network, because somebody would have to decide and enforce that. Whoever has recognised it ignores it, its stake is taken on proof, and the checkpoint keeps the picture of who was where.
+
 **Order without ruling over it.** Many networks spend their effort on agreeing in which order things arrived. A fair order of arrival for everybody cannot be had: it was shown in 2020 that even sensible single orders can contradict each other when put together ([Kelkar et al.](https://iacr.org/archive/crypto2020/12171344/12171344.pdf)). Nor is one needed where every account has a single place that orders its payments ([Guerraoui et al.](https://arxiv.org/pdf/1906.05574)). So AEVOR does not interfere. Within a home, its lane gives the order. Between homes none is needed. And what a validator looks at first follows from who is nearest, which costs nothing because it is there already. In this way as much of the tree as possible is being checked at any moment, by many, while everybody works forward.
 
 The parts of this are known from research. Putting them together in this way, on proof by hardware, is AEVOR's own design. It has not been simulated or built yet.
@@ -488,6 +490,8 @@ Critically, AEVOR's trusted-execution and privacy capabilities extend to cross-c
 AEVOR's security rests on several layers working together:
 
 **Truth by proof (Proof of Uncorruption).** The primary guarantee is that computations are verified by hardware attestation, so a validated result is correct as a matter of cryptography rather than probability (Section 3).
+
+**What it stands on, and what it cannot give.** The core rests on two things that no design can provide: hardware that keeps its key, and accepted code that is right. A fault in the code would look right to everybody. Against it stand public source, outside reviews and a notice before new code counts; against broken hardware, several makers and running a part again on another one. The full list of dangers, by weight and with what is built against each, is public in the design record (`docs/review/29`, §1.15).
 
 **One true path.** A wrong result can be published first, but not made right: no true validator follows it, with whatever share of the stake (Section 3.3a).
 

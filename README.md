@@ -47,6 +47,8 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **Neighbourhoods arise by themselves.** ☐ Whoever has something new tells a few validators around the world, they tell those nearest to them, and it ripples through the network. Nobody assigns groups. Neighbours receive mostly the same in mostly the same order, so they stay close, see each other's preview, and patch only the small piece that differs. In which order something arrives never changes a result. **We do not try to rule over that order:** a fair one for everybody [cannot be had](https://iacr.org/archive/crypto2020/12171344/12171344.pdf), and trying costs messages and waiting. What everybody looks at first goes by nearness, which is there by itself.
 
+**Warnings are always heard.** ☐ Validators send each other flags when they see something wrong, and flags go before everything else. A cheater is not shut out of the network. Whoever has recognised it ignores it, and its stake is taken on proof. What it can still reach recognises it too.
+
 **One tree of many branches.** ☐ Every home is a branch. Validators follow the branches of others along with their own and sign off as they go: "checked up to here". Nobody signs everything, or at the same moment. A checkpoint is the picture of all branches, in which everybody sees where everybody is.
 
 **The honest path has nothing to fear.** A false validator, and everybody who follows it, is on a path that exists only for them. It takes nothing from the honest one, which does not have to fight it or outvote it. It simply goes on. A cheater is seen, dropped and slashed at once, on proof, by the honest validators on that lane. If it tries to come back, it has been slashed already. An honest validator cannot be punished as a cheater, because there is nothing to show. **One honest validator is as right as a thousand, and a thousand false ones are no more right than one.**
@@ -57,7 +59,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **What about 51%?** Elsewhere the majority is the truth. Here nobody asks it: the proof is there or it is not. More than half can slow how quickly trust grows, and have their say in who is on the list. They cannot make a wrong result right, take or create money, or stop the others. **A majority decides on when and who, never on what is true.**
 
-**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md).
+**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md); what can go wrong, by weight and with its state, in §1.15.
 
 ☐ *Not yet as designed:* at checkpoints the fastest still waits for others, and a node still follows a checkpoint that more than half have confirmed. That is what is built next.
 
