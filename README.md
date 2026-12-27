@@ -105,7 +105,7 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
 | **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains, with adapters of their own and an open accord for the rest | ☐ |
 
-**The versions.** Version 1 had a fixed pause between checkpoints. **Version 2 is what the program is today.** Version 3 is the design described above; none of it is built yet. They are compared in [`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md).
+**The versions.** Version 1 had a fixed pause between checkpoints. **Version 2 is what the program is today.** Version 3 is the design described above; none of it is built yet. Next, the tests are put right to demand version 3, and then the program is built to it ([`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
 **Measured on one laptop with two cores and the software TEE, partly with version 1 and partly with version 2** ([ledger](docs/review/BENCHMARK_LEDGER.md)). It says how the parts behave, not how fast a network is, and is not a comparison with others:
 

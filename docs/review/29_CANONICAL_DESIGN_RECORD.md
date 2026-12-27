@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-39 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-39 are the owner's of the same day; F-40 follows from them. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-39 (the last nineteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-40 (F-21 to F-39 added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -105,7 +105,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 |---|---|---|---|
 | **Version 1** | Independent lanes without a vote, with a fixed pause of one second between checkpoints | `d495ec0` (`aevor-v1`) | Was built; measured |
 | **Version 2** | The same without the fixed pause, each with its own share, keys always in the state root | `a6b2ad0` (`aevor-v2`) | **This is what the program is today.** Measured at `22cbb01`, before its last changes |
-| **Version 3** | The design of this record, F-1 to F-39 | tag `aevor-v3-design` | Design only. No line of it is built |
+| **Version 3** | The design of this record | tag `aevor-v3-design` marks it at F-39; the record goes on | Design only. No line of it is built |
 
 (The time before, when every height was voted on, has no number: it was never the design, and the owner wants no comparison with it.)
 
@@ -138,7 +138,7 @@ That is not the length of a checkpoint: with four validators and nothing else to
 
 **What to expect, said beforehand so that nobody is surprised.** Version 3 is *more secure* and should hold with many more validators. It is **not faster in everything:** calculating along is work that version 2 does not do, and what comes from another home can be used later than today (in version 2 as soon as it is known, about 35 ms). Where it should win is with many validators, with slow or silent ones, and at checkpoints. Whether it does, only the comparison shows.
 
-**How they are compared:** first the baselines of version 2 at its own tag, since the numbers above were taken before its last changes. Then the same measurements, on the same machine, with version 3 step by step (§1.17). One thing changes at a time.
+**No comparing now** (owner, 2026-12-26). Version 2 is put aside; its tag stays only as a mark. First the design is captured, then the tests are put right, then the code. Measuring comes after that.
 
 ---
 
@@ -1472,7 +1472,7 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 
 **The proof of a false lane** is the lane itself, with what it took in, and the place. Whoever doubts it calculates it. No accusation has to be believed.
 
-☐ *Found, to be settled:* **if two honest ones get different results, the code has a fault,** and nobody has cheated. Then nobody may be slashed. How to tell: the difference shows between approved versions or platforms, not between one validator and all others. Such a lane is held back, a flag goes out, and governance looks at it.
+*Found:* **if two honest ones get different results, the code has a fault,** and nobody has cheated. Then nobody may be slashed. How to tell: the results divide by version or platform, and not with one validator on one side and all others on the other (§1.18). Such a lane is held back, a flag goes out, and governance looks at it.
 
 #### Step 2: from home to home (R-160)
 **One home has the word at any time.** That is the whole of it:
@@ -1503,9 +1503,9 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 One's own calculation alone is not enough: a cheater could show one lane to me and another to somebody else, both calculated correctly. Only the picture shows that. **So whoever needs something waits, for this one thing, and goes on with all else.** Nobody else waits.
 
 **To look at when it is built** (owner: be aware of it):
-1. **How many must have arrived** before a strand counts as the only one, part of them drawn. Too few can be deceived, too many take long. From the baselines, kept up by governance (§1.0n).
+1. **How many must have arrived** before a strand counts as the only one: two thirds of those drawn for that home, having calculated it along (§1.18).
 2. **Chains:** if C needs B and B needs A, the ways add up, one checkpoint each. What often works together belongs into one home (P-10).
-3. **Time and price belong to no strand.** For the price the design has the answer already: each home has its own (§5.1), so it belongs to its strand. ☐ Today there is one for all, worked out from checkpoint to checkpoint. ☐ For the time a rule is needed that gives the same whatever checkpoint one looks at.
+3. **Time and price belong to no strand.** For the price the design has the answer already: each home has its own (§5.1), so it belongs to its strand. ☐ Today there is one for all, worked out from checkpoint to checkpoint. For the time: that of the checkpoint the lane names (§1.18).
 
 (The model had proposed to lay checkpoints together as a mechanism of its own. It is hardly needed: several checkpoints are several views of the same strands.)
 
@@ -1516,7 +1516,7 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 **The 256 lanes go.** A home keeps its own until they are taken in. Others keep of it what fits its share, and fetch the rest from it when they get there.
 
 #### Step 4: baselines, the first run, then weights (R-41, R-157, R-153)
-**In this order** (owner). Nothing is weighed before it has been measured. **The baselines of version 2 come first,** at its tag (§0.3), so that there is something to compare with; then the same after each step.
+**In this order** (owner). Nothing is weighed before it has been measured. Baselines are taken once version 3 is built. (Version 2 is put aside; owner, 2026-12-26.)
 
 | | What | What it says, and what not |
 |---|---|---|
@@ -1536,6 +1536,31 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | 4 | Every baseline can be repeated and gives about the same |
 
 These are written first and have to fail on the present program, as with the attacks of R-144. **A test is never bent to pass.**
+
+### 1.18 The open questions, answered
+**2026-12-26.** The owner asked the model to answer all that was still open, so that the tests and then the code can be gone through. Each answer follows from a rule that stands already; which one is named. Numbers are first values, kept up by governance (§1.0n).
+
+| Question | Answer | Follows from |
+|---|---|---|
+| **How many must have arrived before a strand counts as the only one?** (§1.17, step 3) | **Two thirds, by stake, of those drawn for that home, each having calculated it along, have signed the same fingerprint at the same place.** Everybody signs one only for each place. Two different ones can both reach two thirds only if a third have signed both, and those have proven their own cheat by it | §1.7: the same group, the same two thirds, which now calculate instead of only looking |
+| Does that not make the number decide after all? | No. The calculation says whether it is *true*. The two thirds say only whether it is the *only one*. A false lane does not become true by them: whoever has calculated it does not take it in | D13, D31 |
+| **What if drawn ones do not answer?** | Others are drawn in their place. That strand waits; nothing else does | §1.7, D12 |
+| **A fault in the code or a cheat?** (§1.17, step 1) | If those who calculate agree among themselves and only the producer has something else: a cheat, or its machine is broken. Slashed. If the results divide *by version or by platform*: a fault in the code. Then the strand is held back, a flag goes out, governance looks at it, and nobody is slashed | D26, F-32 |
+| **What time holds in a lane?** (§1.17, step 3) | That of the checkpoint the lane names, worked out from the readings in that checkpoint alone, and never before the time of that home's last lane. So everybody who calculates it along gets the same, whatever other checkpoints there are | §1.8, D34 |
+| Two homes have different times | That does no harm: a time limit is judged by one home only, the one that has the word | D34 |
+| **What price holds?** | That of the home, from the work in its own strand and the time in it. It belongs to the strand like its balances | §5.1 |
+| **Something false got through after all** (all who calculated it were false) | Put right forward: out of the stake of whoever made it, then of those who signed it. What that does not cover stays a loss. Nobody's balance is touched for it, by governance neither | §1.0e, §7 |
+| **A cheater whose stake is used up** | Is no validator any more. Its homes move | §1.0j, §1.8a |
+| **Does governance decide on each new validator?** | No. It settles the conditions; whoever meets them is in | §1.8a |
+| **Previews show who is home to what: does that make it a target?** | It is no secret anyway, since the table of homes is open. A validator has several addresses, and if it is attacked its homes move | §1.4, §1.8 |
+| **A bid that must not be too late or too early** | At its own home the lane gives the order. From elsewhere it counts from the checkpoint at which it arrives. Who sees it before cannot slip one in before it: that one would have to arrive too | F-38 |
+| **A second AevorVM** | Yes, after the first run. It is the only thing that shows a fault of the first (§1.15) | F-36 |
+| **Private work** | Only in environments whose operator has no hand on the machine, or split among several. Settled as a condition; how is worked out when privacy is built | §6.2a, §1.15 |
+| **Punishments** | 10% for a false result, 5% for two lanes with one number, 1% for signing off something false, 1% for vanishing again and again; stake of those who delegated is not taken | §1.0, §1.8 |
+
+**Left for later on purpose,** and in nobody's way: keys of the state out of memory (O-12), private balances that are safe against quantum computers (O-13).
+
+**What is next:** the tests. They have to demand version 3 before the program can be changed to it (CHECKLIST R-164).
 
 ---
 
@@ -1967,6 +1992,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-37 Bookmarks | Branches are looked at in sections, many at once, beside one's own work (§1.0c; owner, 2026-12-26) | Following a branch from its beginning or not at all: attention would never be enough |
 | F-38 Crossing | One way for all that goes from home to home, with a lock at the sender and a checklist, across at the checkpoint (§1.5; owner, 2026-12-26). Changes the decision of 2026-12-25 that nothing waits for a checkpoint | Using what another lane sent as soon as one names it: something false could be used in good faith before it is seen |
 | F-39 Genesis | A document, released by anybody, holding at once (§1.0h; owner, 2026-12-26) | A founding phase, special rights for a time, rules for how founders are spread: not needed |
+| F-40 The only one | Two thirds of those drawn for a home have calculated and signed the same: then a strand counts as the only one, and may cross (§1.18; the model at the owner's wish, 2026-12-26) | A majority of all: many would have to look at every home. One's own calculation alone: a cheater could show two |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
