@@ -1,5 +1,7 @@
 # AEVOR Mainnet Documentation — Master Index & Production Plan
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](../review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](../review/CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 This is the catalog of the documentation set AEVOR needs for a mainnet launch, organized by audience and **prioritized** so it can be produced systematically rather than all at once. It is the roadmap for the "200+ docs" effort.
 
 **Priorities**

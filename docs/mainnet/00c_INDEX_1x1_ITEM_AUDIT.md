@@ -1,5 +1,7 @@
 # AEVOR — Index 1×1 Item-by-Item Audit
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](../review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](../review/CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 **What this is.** A genuine 1×1 pass over **every** entry in `00_MAINNET_DOCUMENTATION_INDEX.md`. For each item: a **verdict** (KEEP / MODIFY / REMOVE), the **feature area** it belongs to (FA1–FA13, from `00b_INDEX_1x1_E2E_COVERAGE.md`), and a one-line **why / what it captures**. Items needing a change are called out; **additions** (things missing from the ~230 that the crate review shows we need) are listed at the end. This is the item-level companion to the feature-area e2e map.
 
 **Feature areas:** FA1 On-Ramp/Wallet/Submission · FA2 PoU/Attestation/Finality/Security-Levels · FA3 Dual-DAG/Parallel-Execution · FA4 Privacy/5-Levels/MPC · FA5 TEE/Multi-Platform/TEE-aaS · FA6 RPC/API/SDK · FA7 Node/Validator/Slashing · FA8 Deployment/Subnets · FA9 Economics · FA10 Security/Network-Defense · FA11 Interop/Cross-Chain · FA12 Ecosystem/dApps · FA13 Cross-Cutting-Protocol (storage, NS, VM, wire, genesis, invariants, metrics, indexing).

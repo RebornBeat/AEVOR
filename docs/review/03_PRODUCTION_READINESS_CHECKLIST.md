@@ -1,5 +1,7 @@
 # AEVOR — Production-Readiness Checklist
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 A per-crate go/no-go view. Status reflects the **read-only review** of `AEVOR.zip` and is cross-referenced to the register (`01`) and alignment doc (`02`). Check items off as remediation lands.
 
 **Status key:**

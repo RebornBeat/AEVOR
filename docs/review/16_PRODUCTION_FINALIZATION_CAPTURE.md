@@ -1,5 +1,7 @@
 # AEVOR — Production Finalization Capture
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 The complete ledger of what is left to finalize for production, based on everything we've found. Organized so **PoU scaling is the through-line** (it is what we are maximising), with **real TEE attestation explicitly last**. Nothing dropped; honest current state for each item; canonical-design references throughout. This is the capture you asked for before we execute — not the execution itself.
 
 Legend: ✅ finalized · 🟡 partial/needs finishing · ⛔ stub/not wired · 📄 docs.

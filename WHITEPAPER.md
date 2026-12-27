@@ -165,7 +165,7 @@ A preview is off the chain. Nobody waits for it, and what is private stays priva
 
 An honest validator takes in what is there, follows the rules, and gets the result that everybody honest gets. It does not have to know who else is honest, and it does not have to ask. A false one can calculate something else, sign it, and find others who follow. Then they are together on a path that exists only for them, a delusion they share. It takes nothing from the honest path, which does not have to fight it, outvote it, or wait for its end. It simply goes on.
 
-**Seen, dropped and slashed at once.** A cheater stands out immediately. The honest path stops counting it in the same moment, and the honest validators on that lane put the proof on the chain, which takes its stake and its seat. The cheater may go on along its false path and believe that nothing has happened. But when it tries to come back, it has been slashed already. This is quick and still not rash, because it takes a proof that anybody can check in a moment and that does not get better by waiting. For the same reason an honest validator cannot be punished as a cheater: there is no proof of it.
+**Seen, dropped and slashed at once.** A cheater stands out immediately. The honest path stops counting it in the same moment, and the honest validators on that lane put the proof on the chain, which takes its stake. It is not blocked from the network; whoever has recognised it ignores it, and true work it does afterwards counts like any other. The cheater may go on along its false path and believe that nothing has happened. But when it tries to come back, it has been slashed already. This is quick and still not rash, because it takes a proof that anybody can check in a moment and that does not get better by waiting. For the same reason an honest validator cannot be punished as a cheater: there is no proof of it.
 
 In other networks honesty is a hope: that enough are honest, and that the many are not wrong. Here it is a property of the calculation. One honest validator is as right as a thousand, and a thousand false ones are no more right than one. That is what *uncorrupted* means: not that nobody tries, but that it does not reach the path.
 
@@ -458,7 +458,7 @@ Misbehavior is penalized through **graduated slashing** — penalties scaled to 
 
 - **Vanishing** means not being counted among those present and earning nothing until the validator is back. It stays registered. The third time within 14 epochs, or staying away for more than one epoch, costs 1% of its own stake. The others go on without it.
 - **Invalid attestations** are treated as a moderate offense (today such work is refused by everybody, but its producer is not fined yet).
-- **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed: 10% of its stake and its seat).
+- **Going first with something wrong** costs more than anything done by those who follow, because at the front it can do the most harm (Section 3.3a; designed: 10% of its stake).
 - **Being slow** costs nothing.
 - **Double-signing** (equivocating — the classic attack on agreement) is treated as a serious offense that carries a severe penalty.
 - The most serious violations lead to **tombstoning** — permanent removal — and the longest jailing periods.

@@ -1,5 +1,7 @@
 # AEVOR — User Guide (All User Types)
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 A user-facing orientation to AEVOR for the five audiences the platform serves: **validators**, **dApp / smart-contract developers**, **enterprises / subnet operators**, **end users**, and **node operators**. It explains what AEVOR gives each audience, the mental model they need, and where to go in the tooling.
 
 > **One idea to carry throughout:** AEVOR gives *mathematical* certainty, not *probabilistic* certainty. When a transaction is finalized, it is **immutable** — it is never reversed or "rolled back." When something cannot be done safely (a conflict, a privacy-boundary violation, a failed verification), AEVOR **rejects** it rather than partially applying it. Rejection is not failure of the network; it is the network refusing to enter an unverified state. If a rejected transaction should be retried, that is the application's choice to resubmit — the infrastructure never silently retries.

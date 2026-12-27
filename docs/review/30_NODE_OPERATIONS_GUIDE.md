@@ -1,5 +1,7 @@
 # 30 — Node Operations Guide
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 What an operator needs to run AEVOR: node roles and what each is responsible for,
 the validator lifecycle, TEE bring-up per platform, configuration, and what failure
 looks like. This is written against the finalized implementation; where it states a

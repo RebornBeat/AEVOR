@@ -1,5 +1,7 @@
 # AEVOR — Per-Crate Review Notes
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 Notes from the read-only review, one section per crate, in build-path order. Each entry records what the crate contains, what was checked, and any findings (cross-referenced to register IDs in `01` and alignment IDs in `02`). "Clean" means no simulations or alignment issues were found in that crate.
 
 A note on completeness: a full anti-pattern sweep was run across all 272 files for `TODO`/`FIXME`/`unimplemented!`/`todo!`/`mock`/`stub`/`placeholder`/`simplified`/`no-op`/`not implemented`/`simulate`, plus manual inspection of every flagged line. Hits that turned out to be false positives (e.g. `noop` matching "snoop**ing**", the DNS `NotImplemented` RCODE, governance's `ParameterSimulation` *feature*) are noted where relevant so they don't get "fixed" by mistake.

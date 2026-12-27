@@ -1,5 +1,7 @@
 # TEE Scope, Privacy Model, and Competitive Comparison (Sui)
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 Grounded in `WHITEPAPER.md` (§ TEE Attestation Framework, § TEE-as-a-Service,
 § Mixed Privacy Architecture). This note answers three questions: which TEE
 hardware AEVOR targets, who uses TEE, and how AEVOR's privacy compares to Sui's.

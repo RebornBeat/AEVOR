@@ -1,5 +1,7 @@
 # AEVOR — Stub & Simulation Register
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 This is the authoritative catalog of every non-production implementation in the codebase, why it exists, exactly what replaces it, and the effort involved. **Nothing here was deleted or modified** — this document exists so the swap-ins can be done deliberately, with no capability lost and no gap introduced.
 
 **Guiding principle for every item below:** the *interface is production-shaped and correct*. What is simulated is the *implementation body behind it*. Swapping in the real implementation should not change any public type, signature, or call site — only the internals and the crate's dependency list.

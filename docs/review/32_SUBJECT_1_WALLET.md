@@ -1,5 +1,7 @@
 # 32 — Subject 1: Wallet and Key Management (complete)
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 The first subject of the bottom-up plan, and the first genuinely working
 user-facing capability in the system. Verified end-to-end against the real binary,
 not just by unit test.

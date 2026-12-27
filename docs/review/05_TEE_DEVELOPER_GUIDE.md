@@ -1,5 +1,7 @@
 # AEVOR — TEE Developer & Engineer Guide
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 Everything an engineer needs to understand AEVOR's TEE layer, work with the five supported platforms, and **extend it to new hardware** — new RISC-V chips, other secure enclaves, and open-source hardware roots of trust. This guide is anchored on the *actual* backend contract in `aevor-tee`, so the extension recipe is copy-adaptable, not aspirational.
 
 > **Why TEEs are load-bearing in AEVOR.** Proof of Uncorruption derives *mathematical* certainty from hardware attestation rather than *probabilistic* certainty from economic assumptions. The TEE layer is therefore the root of the entire security model. Its abstraction is deliberately platform-agnostic so the network is never captive to a single vendor's silicon — multi-platform diversity is itself a security property (a single-platform vulnerability cannot compromise the network).

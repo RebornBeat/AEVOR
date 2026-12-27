@@ -1,5 +1,7 @@
 # AEVOR — Codebase Overview & Architecture Map
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 **Review type:** Read-only production-readiness review against finalized `WHITEPAPER.md`, `Tokenomics.md`, and `README.md`.
 **Archive reviewed:** `AEVOR.zip` → 22-crate Rust workspace + `node`.
 **Scale:** 272 `.rs` files, **43,497 LOC**, 1,541 tests (per `aevor-test-results.log`).

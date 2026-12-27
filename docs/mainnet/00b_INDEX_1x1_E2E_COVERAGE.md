@@ -1,5 +1,7 @@
 # AEVOR — Index 1×1 Review & E2E Coverage Map
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](../review/29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](../review/CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 **Purpose.** This is the companion to `00_MAINNET_DOCUMENTATION_INDEX.md`. The crate-by-crate body review (CHECKLIST.md §5.3b) identified *what exists and what must be wired*. This document does the **index 1×1 pass**: for every capability the documentation index covers, it names the **end-to-end tests that must exist** so the feature is proven to (a) work fully and (b) have **no security loopholes or gaps**. The single most important function of this pass is to guarantee that *nothing security-relevant is missed* before the build phase.
 
 **Method (per feature).** Each feature area below records:

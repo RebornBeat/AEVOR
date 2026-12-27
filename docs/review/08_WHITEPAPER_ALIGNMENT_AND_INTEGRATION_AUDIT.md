@@ -1,5 +1,7 @@
 # AEVOR — Whitepaper Alignment & Integration Audit
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 A full cross-reference of the codebase against the whitepaper (capability coverage), plus a systematic audit of **redundancy**, **cleanliness**, and — most importantly — **whether the connections between components are actually utilized**. This is the "capture everything, find every gap, ensure every connection is used, keep it clean, no redundancy" pass.
 
 Method: tool-driven, not from memory. Whitepaper vocabulary was extracted mechanically (all CamelCase identifiers) and diffed against every public item in the code; dependencies were checked declared-vs-used per crate; duplicate definitions and dead types were scanned across all 272 files; clippy was run workspace-wide.

@@ -7,7 +7,7 @@ the code cannot. It wins over the whitepaper, the README, the guides and the old
 **Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-34 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
-**Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
+**Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
 **Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-34 (the last fourteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
@@ -140,7 +140,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 
 | | Loses |
 |---|---|
-| Going first with something wrong: whoever made the lane or published the checkpoint | 10% of its own stake and its seat, twice what a double lane costs ☐ |
+| Going first with something wrong: whoever made the lane or published the checkpoint | 10% of its own stake, twice what a double lane costs ☐ It stays registered as long as enough stake is left, and goes on if its work is true (§1.0j). If it shows that its hardware is broken: as in the next line |
 | Signing two lanes for one number | 5% of its own stake, and out until it has a newly approved environment (§1.0l). ☐ In the running node its seat is gone for good |
 | Confirming something wrong | 1% of its own stake, the existing step for a false attestation ☐ Not punished at all today |
 | Vanishing again and again | 1% of its own stake (§1.8). Built |
@@ -232,7 +232,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 4. **Matching is quick.** Comparing two fingerprints costs next to nothing, however much work lies behind them.
 5. **Trust starts earlier.** When a result comes onto the chain, those who follow already know it. They sign at once instead of beginning to look.
 6. **Slow and stopped can be told apart.** Whoever makes progress is seen to make it, so slowness is never mistaken for absence (§1.0).
-7. **It interferes with nothing.** It is off the chain, nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
+7. **It interferes with nothing.** It is off the chain (only the checkpoint keeps the picture of the last ones, §1.0j), nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
 
 **What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement. **The difference alone costs nobody anything.** It makes everybody look, and as soon as somebody has the proof, the cheater is slashed at once (§1.0d).
 
@@ -267,8 +267,8 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 **Seen at once, slashed at once, on the honest path.** (Owner, 2026-12-26. First thought of as "after a period of time"; the owner thought it through to the end, and this holds.)
 1. **Seen.** The cheater stands out in the preview or by its false proof (§1.0c). Everybody honest is aware of it.
 2. **Dropped.** The honest path stops counting it in the same moment. Nobody honest builds on it any more.
-3. **Slashed.** The honest validators on that lane put the proof on the chain, and with it its stake is taken and its seat is gone. They wait for nothing and ask nobody; the proof is enough.
-4. **There is no way back.** The cheater may go on along its false path and believe that nothing has happened. There, its stake may even look untouched. But the moment it tries to come back to the honest path, it finds that it **has been slashed already,** by those who were on that lane. It cannot be quicker than that, and it cannot slip back in as if nothing had been.
+3. **Slashed.** The honest validators on that lane put the proof on the chain, and with it its stake is taken. They wait for nothing and ask nobody; the proof is enough. It is not blocked from the network (§1.0j). If its hardware no longer keeps its key, it is out until it has a newly approved environment (§1.0l).
+4. **There is no way back as if nothing had been.** The cheater may go on along its false path and believe that nothing has happened. There, its stake may even look untouched. But the moment it tries to come back to the honest path, it finds that it **has been slashed already,** by those who were on that lane. It cannot be quicker than that. If it does true work from then on, that counts like any other, with the stake it has left.
 
 **Why at once is not rash.** Being slashed takes a proof that anybody can check in a moment, and that does not get better by waiting. A difference in a preview is no such proof, it only makes everybody look (§1.0c). So there is nothing to wait for, and nothing to regret.
 
@@ -921,7 +921,7 @@ A person sees a transaction by its lane and position, and which checkpoint cover
 **Who is heard, and when** (built 2026-12-26 after the owner's remark that only accepted validators work here):
 - *At the door:* only validators that stand in the state, or that the operator has listed, are connected, encrypted and with proof of who they are. **Each has a share of its own** for what waits to be read. Whoever sends too much pushes out only its own messages. This is what stops flooding.
 - *Between checkpoints:* lanes, at any time, because the Macro-DAG has to have them when a checkpoint covers them, and validators with the same environment check them meanwhile. A lane counts only with its evidence, in the order of its producer, one for each number.
-- *At a checkpoint:* one checkpoint and one confirmation of each validator; a second is kept as proof of cheating. A checkpoint may name only validators of the state. Lanes are merged there and nowhere else (§1.3a).
+- *At a checkpoint* (today; with §1.0g everybody signs off branches as it goes instead ☐): one checkpoint and one confirmation of each validator; a second is kept as proof of cheating. A checkpoint may name only validators of the state. Lanes are merged there and nowhere else (§1.3a).
 - *Not waiting for the checkpoint with lanes* is on purpose: if they were sent only then, all of them would have to travel while everybody waits.
 
 Each checkpoint names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
@@ -933,7 +933,7 @@ Each checkpoint names the root of the state after the one before. A "height" in 
 - **Joining** is a transaction with stake, TEE platform and address, and holds with the checkpoint that takes it in (§1.8a); leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, so nobody has a vote and nothing to lose.
 - **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its lane (§1.13).
 - **A client** starts from the network's fingerprint, which stands for the first validators, and follows every change. One that was away for longer than stake stays bound has to compare the fingerprint again or ask several nodes.
-- **Chosen by the model and not confirmed by the owner:** networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
+- **Chosen by the model and not confirmed by the owner:** networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once.
 - **Still to be lifted:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
 **Two lists, not to be confused.** *Registered* are all validators; that changes only by joining, leaving or a proof (§1.8a). *Present* are those of them who show themselves; that is the list in the rules below.
@@ -980,7 +980,7 @@ round. That treated the symptom. §1.4 to §1.6 removed the causes. `prior_root`
 3. **In at the same checkpoint.** With the checkpoint that takes in the accepted registration, the newcomer is a validator. It waits for nothing, not for an epoch either, and can make lanes, follow and confirm.
 4. **An epoch is a measure and never a limit.** It says how long something has lasted, as a metre says how far something is. Nothing begins, ends or stops because an epoch does.
 
-**What ends being a validator:** only the validator itself, by taking out its stake, or a proof against it (§1.0d). Both hold with the checkpoint that takes them in.
+**What ends being a validator:** only the validator itself, by taking out its stake, or a proof against it that leaves it too little stake or shows its hardware to be broken (§1.0d, §1.0l). Both hold with the checkpoint that takes them in.
 **Absent is not gone.** Whoever gives no sign stays registered. It is only not counted among those present, gets no work meanwhile, and takes part again as soon as it shows itself, without registering anew (§1.8, rule 4).
 
 | Where epochs are named in this record | What they do there |
@@ -1012,7 +1012,7 @@ D1–D11 are quoted by checklist items; D12–D28 are the owner's of 2026-12-26.
 | D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, what is true is not taken back (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
 | D7 | Everything has one home lane. Conflicts are settled before execution: ordered within a lane, impossible between lanes. | §1.4, §1.11; `22` §7 |
-| D8 | Verification is spread: verifiers drawn by stake from the lane's own platform, two thirds of them certify from inside their enclaves, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
+| D8 | Verification is spread: verifiers drawn by stake from those with the environment of the lane's producer, two thirds of them certify from inside their enclaves, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
 | D9 | Pipelining: a validator's lanes follow each other without waiting. | §2.5; §17.232 |
 | D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
 | D11 | A network is as strong as the weakest platform it accepts. | §3.4 |
@@ -1045,7 +1045,8 @@ signing (it only proves it afterwards).
 - **Confirmations cost no extra messages.** Every lane lists the newest lanes its validator has accepted since its last one. The lane is signed anyway, so this is a signed confirmation of those lanes and of all they list. A confirmation of a checkpoint counts too, for validators with nothing to send.
 - **Accepted is not the same as needed.** The list is separate from the lanes this one depends on (§1.5). Nothing ever waits for it, so a level cannot slow or stop a lane.
 - **A level is a share of stake:** 2%, 10%, 33%, 67%. By stake, because a count could be raised with many tiny validators. The API reports the number of validators as well.
-- **It is fast by itself.** Nearby validators receive a lane first and so confirm first. Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
+- **It shows how tight something is:** how many have woven over it, and how often (§1.0k ☐).
+- **It is fast by itself.** Nearby validators receive a lane first and so confirm first. (Whom one previews is another matter: §1.0n.) Asking the nearest ones on purpose is not needed, and choosing who certifies by distance would break the random draw (§1.7).
 - **Full is not the same as a checkpoint** (§1.6). The API shows both.
 - **What a dapp can do:** read the level, get told when it rises, or wait for one before it goes on. A contract cannot read the level, because each node sees its own at a given moment. It can accept a proof (the signed confirmations) as input, which every node checks the same way.
 

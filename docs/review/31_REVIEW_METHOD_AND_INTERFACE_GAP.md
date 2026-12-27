@@ -1,5 +1,7 @@
 # 31 — Review Method, Mistakes Made, and the Interface-Layer Gap
 
+> **An older document, kept as it was.** The design has moved on since. What holds is [`29`](29_CANONICAL_DESIGN_RECORD.md): AEVOR on one page in §0.2, all terms and the words no longer used (final, vote on a result, leader, round, rotation) in §1.0m. Open work: [`CHECKLIST`](CHECKLIST.md). Where this text says otherwise, `29` wins.
+
 Three things: an honest accounting of the mistakes made during this review, the
 working method adopted so they stop recurring, and the finding that method
 immediately produced — the largest gap in the system, missed until now.
