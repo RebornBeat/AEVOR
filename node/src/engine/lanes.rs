@@ -1154,25 +1154,94 @@ pub(crate) mod tests {
         assert!(applied.is_ok(), "nothing it touched has moved: {applied:?}");
     }
 
+    /// `29` §5.1: a busy home makes everything dearer for all alike, itself included.
     #[test]
-    #[ignore = "version 3, R-161: each home has its own price"]
-    fn a_busy_home_becomes_dearer_and_the_others_do_not() {
+    fn the_price_is_one_for_the_whole_network() {
         let mut net = Net::new("price", 2, 25);
         let (busy, quiet) = one_at_each_home(&net);
         for node in &mut net.nodes {
             node.set_block_gas_limit(100);
         }
-        for _ in 0..4 {
-            let txs = (0..10).map(|_| net.pay(busy, busy, 1)).collect();
-            net.make(0, txs);
-            net.hear(1, true);
-            net.checkpoint(0, true);
-        }
-        let [dear, cheap] = [(0, busy), (1, quiet)].map(|(home, user)| {
+        let fees = |net: &mut Net| [(0, busy), (1, quiet)].map(|(home, user)| {
             let tx = net.pay(user, user, 1);
             net.make(home, vec![tx]).lane.attestation.settled_fees
         });
-        assert!(cheap > 0 && dear > cheap, "the same payment costs {dear} there and {cheap} here");
+        let before = fees(&mut net);
+        for _ in 0..4 {
+            let txs = (0..10).map(|_| net.pay(busy, busy, 1)).collect();
+            net.make(0, txs);
+            (0..2).for_each(|n| net.hear(n, true));
+            net.checkpoint(0, true);
+        }
+        let after = fees(&mut net);
+        assert!(before[0] == before[1] && after[0] == after[1] && after[0] > before[0], "{before:?} {after:?}");
+    }
+
+    #[test]
+    #[ignore = "version 3, R-165: more validators bring more room"]
+    fn the_same_work_costs_less_where_more_validators_share_it() {
+        let price = |validators: u8| {
+            let mut net = Net::new("room", validators, 26 + u64::from(validators));
+            let user = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
+            for node in &mut net.nodes {
+                node.set_block_gas_limit(4_000);
+            }
+            for _ in 0..6 {
+                let txs = (0..10).map(|_| net.pay(user, user, 1)).collect();
+                net.make(0, txs);
+                (0..usize::from(validators)).for_each(|n| net.hear(n, true));
+                net.checkpoint(0, true);
+            }
+            net.nodes[0].current_base_fee()
+        };
+        let (few, many) = (price(1), price(8));
+        assert!(many < few, "{few} with one validator, {many} with eight");
+    }
+
+    #[test]
+    #[ignore = "version 3, R-165: the price of the checkpoint that a lane names"]
+    fn a_lane_that_charges_another_price_than_its_checkpoint_had_is_refused() {
+        let mut net = Net::new("charged", 2, 27);
+        let (from, _) = one_at_each_home(&net);
+        let tx = net.pay(from, from, 1);
+        let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
+        let network = net.nodes[0].chain.genesis;
+        let fee = good.lane.attestation.settled_fees;
+        // The price has moved since, which is no excuse.
+        net.checkpoint(1, true);
+        let own = account_of(&good.producer());
+        let twice = forge(&good, &validator(0), &network, &mut Enclave::start().unwrap(), &|lane| {
+            lane.lane.attestation.settled_fees = 2 * fee;
+            lane.lane.delta.credits.iter_mut().find(|(account, _)| *account == own).expect("its fee").1 += fee;
+            lane.lane.delta.balances.iter_mut().find(|(account, _)| *account == address(from)).expect("the payer").1 -= i128::try_from(fee).unwrap();
+        });
+        assert!(net.nodes[1].add_lane(&Arc::new(twice)).is_err(), "it takes twice the price");
+        net.nodes[1].add_lane(&Arc::new(good)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "version 3, R-165: whatever is kept is paid for"]
+    fn a_payment_that_creates_an_account_pays_for_keeping_it() {
+        let mut net = Net::new("creates", 1, 28);
+        let fee = |net: &mut Net, to: Address| {
+            let tx = net.sign(0, Some(TransactionType::Transfer), &[], &[], to.0.to_vec(), 5);
+            net.make(0, vec![tx]).lane.attestation.settled_fees
+        };
+        let (known, new) = (fee(&mut net, address(1)), fee(&mut net, Address([0xAB; 32])));
+        assert!(new > known, "{known} to an account that exists, {new} to a new one");
+    }
+
+    #[test]
+    #[ignore = "version 3, R-142: nobody chooses a random value"]
+    fn what_else_is_in_a_lane_does_not_change_a_random_value() {
+        let program = aevor_vm::bytecode::BytecodeCodec::encode(&[I::Entropy, I::Ld(1), I::Swap, I::Emit, I::Pop, I::Pop, I::Pop]);
+        let word = |extra: u64| {
+            let mut net = Net::new(&format!("chosen-{extra}"), 1, 3);
+            let play = net.sign(0, None, &[], &[], program.clone(), 0);
+            let own = net.sign(1, None, &[], &[], aevor_vm::bytecode::BytecodeCodec::encode(&[I::Ld(extra)]), 0);
+            net.make(0, vec![play, own]).txs.events[0].2
+        };
+        assert_eq!(word(1), word(2), "the maker of the lane picks the value by picking what else is in it");
     }
 
     /// Payments that are spent as soon as they arrive, contracts that are called from

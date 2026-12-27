@@ -1,0 +1,666 @@
+//! What `29` demands and the program does not have at all yet. All of it is left out of the usual
+//! run and fails until the item named in each is built: `cargo test -p node --lib -- --ignored`.
+//!
+//! Tests that only watch from outside run against the program as it is. The others ask a node
+//! something it cannot answer yet. Those questions stand together in [`ask`]. Whoever builds an
+//! item connects its question to the program; the test itself is not changed to pass.
+
+use super::*;
+use ask::{Place, Word};
+
+/// The questions. None of this is program code.
+mod ask {
+    use super::*;
+
+    fn not_built(item: &str) -> ! {
+        panic!("not built yet: {item}")
+    }
+
+    /// A place in the lanes of a home, and the fingerprint of its state there: a bookmark.
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct Place {
+        pub home: Hash,
+        pub lane: u64,
+        /// How far inside that lane.
+        pub step: u64,
+        pub state: Hash,
+    }
+
+    /// Where something is that went to another home (`29` §1.17).
+    #[allow(dead_code)] // nothing can answer with it yet
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Word {
+        Declared,
+        OnItsWay,
+        Arrived,
+        CameBack,
+    }
+
+    /// The newest preview that `node` has of `home`.
+    pub fn preview(_node: &Node, _home: &Hash) -> Option<Place> {
+        not_built("R-149, previews")
+    }
+
+    /// The bookmarks of a lane, from its beginning to its end.
+    pub fn bookmarks(_node: &Node, _lane: &ChainLane) -> Vec<Place> {
+        not_built("R-167, bookmarks in a lane")
+    }
+
+    /// `node` calculates from this bookmark to the next, and says what it gets.
+    pub fn calculate(_node: &mut Node, _lane: &ChainLane, _from: &Place) -> Place {
+        not_built("R-167, calculating one section")
+    }
+
+    /// Who is drawn for each section of a lane, in the order of the sections.
+    pub fn drawn_for_sections(_driver: &LaneDriver<LocalEndpoint>, _engine: &RwLock<NodeEngine>, _lane: &ChainLane) -> Vec<BTreeSet<Hash>> {
+        not_built("R-167, who calculates which section")
+    }
+
+    /// `from` tells the others that something is wrong with this lane.
+    pub fn raise_flag(_from: &mut Node, _about: &Hash) {
+        not_built("R-154, flags")
+    }
+
+    /// Who has warned `node` about what.
+    pub fn flags(_node: &Node) -> Vec<(Hash, Hash)> {
+        not_built("R-154, flags")
+    }
+
+    /// Whether `node` still spends attention on this validator.
+    pub fn is_ignored(_node: &Node, _who: &Hash) -> bool {
+        not_built("R-154, ignoring")
+    }
+
+    /// The last place of each validator, as the checkpoint of this height keeps it.
+    pub fn previews_in_checkpoint(_node: &Node, _height: u64) -> BTreeMap<Hash, Place> {
+        not_built("R-154, previews in the checkpoint")
+    }
+
+    /// Up to which place of this home's branch each validator has signed off.
+    pub fn signed_off(_node: &Node, _home: &Hash) -> BTreeMap<Hash, Place> {
+        not_built("R-152, signing off branches")
+    }
+
+    /// How often, and by how many, something has been woven over since.
+    pub fn woven_over(_node: &Node, _tx: aevor_core::primitives::Hash256) -> (u64, usize) {
+        not_built("R-156, how tight something is")
+    }
+
+    /// The stake that has followed a transaction, and the whole.
+    pub fn followed(_node: &Node, _tx: aevor_core::primitives::Hash256) -> (u128, u128) {
+        not_built("R-147 (6), how much has followed")
+    }
+
+    /// The part of its attention, in thousandths, that `node` gives to each. `None`: drawn by lot.
+    pub fn attention(_node: &Node) -> Vec<(Hash, Option<u32>)> {
+        not_built("R-157, attention")
+    }
+
+    /// Governance settles how many calculate each section. Whether it was taken.
+    pub fn settle_for_each_section(_nodes: &mut [Node], _many: u32) -> bool {
+        not_built("R-167, numbers of governance")
+    }
+
+    pub fn for_each_section(_node: &Node) -> u32 {
+        not_built("R-167, numbers of governance")
+    }
+
+    /// Lay the pictures of several nodes together: every place that any of them has seen.
+    pub fn laid_together(_nodes: &[Node]) -> BTreeMap<Hash, Place> {
+        not_built("R-156, pictures laid together")
+    }
+
+    /// Where a payment is, as `node` shows it.
+    pub fn word(_node: &Node, _tx: aevor_core::primitives::Hash256) -> Word {
+        not_built("R-160, on its way")
+    }
+
+    /// From now on this node's version of the code gets something else out of a payment.
+    pub fn break_the_code(_node: &mut Node) {
+        not_built("R-162, telling a fault in the code from a cheat")
+    }
+
+    /// Governance approves the environment of a validator anew, after it was out.
+    pub fn approve_again(_nodes: &mut [Node], _who: &Hash) {
+        not_built("R-154, back with a newly approved environment")
+    }
+
+    /// Whatever this node signs takes so long to reach its disk.
+    pub fn slow_disk(_node: &mut Node, _takes: Duration) {
+        not_built("R-148, signing on a path of its own")
+    }
+
+    /// The owner lets an object be worked on beside the public path, until `time`.
+    pub fn lend_to_private_lane(_nodes: &mut [Node], _object: u8, _until: u64) {
+        not_built("P-19, private lanes")
+    }
+
+    /// The signed object with the result comes back. Whether its home takes it.
+    pub fn bring_back(_nodes: &mut [Node], _object: u8) -> bool {
+        not_built("P-19, private lanes")
+    }
+
+    pub fn is_locked(_node: &Node, _object: u8) -> bool {
+        not_built("P-19, private lanes")
+    }
+}
+
+fn balance(node: &Node, to: u8) -> u128 {
+    read_lock(&node.engine).balance_of(Address::from_bytes([to; 32])).0
+}
+
+fn account_of_validator(i: u8) -> Address {
+    aevor_core::primitives::PublicKey(set(i + 1)[usize::from(i)]).to_address()
+}
+
+/// Tick all of them for a while, whatever they answer.
+fn turn(nodes: &mut [Node], times: usize) {
+    for _ in 0..times {
+        for node in nodes.iter_mut() {
+            let _ = node.driver.tick(&node.engine);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Until `done`, or it says what did not happen.
+fn until(nodes: &mut [Node], what: &str, done: impl Fn(&[Node]) -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !done(nodes) {
+        turn(nodes, 1);
+        assert!(Instant::now() < end, "{what}");
+    }
+}
+
+/// Four validators with a stake of 10,000 each.
+fn with_stake(tag: &str) -> (LocalNetwork, Vec<Node>) {
+    let (net, nodes) = network(tag, 4, 4);
+    for node in &nodes {
+        let mut e = write_lock(&node.engine);
+        for i in 0..4 {
+            e.fund(account_of_validator(i), Amount::from_nano(10_000 + crate::engine::FEES));
+            e.stake(account_of_validator(i), Amount::from_nano(10_000)).unwrap();
+            e.offer_for_test(account_of_validator(i), set(4)[usize::from(i)]);
+        }
+        e.set_min_validator_stake(Amount::from_nano(1));
+        let seats = e.seats_for(set(4));
+        e.begin_with(seats).unwrap();
+        e.know_the_list();
+    }
+    (net, nodes)
+}
+
+// ---- Watching from outside.
+
+/// `29` §1.0d, §1.18: a false result costs a tenth of the stake, at once, and nobody else pays.
+#[test]
+#[ignore = "version 3, R-147 (5): slashing for a false result"]
+fn a_false_result_costs_a_tenth_of_the_stake() {
+    let (_net, mut nodes) = with_stake("tenth");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
+    nodes[cheat].driver.send(&Message::Lane(Box::new(lane)));
+    let honest = (cheat + 1) % 4;
+    let stake = |nodes: &[Node], of: usize| read_lock(&nodes[honest].engine).stake_of(account_of_validator(u8::try_from(of).unwrap())).0;
+    until(&mut nodes, "nobody takes the stake of whoever sent money elsewhere", |nodes| stake(nodes, cheat) == 9_000);
+    assert!((0..4).filter(|i| *i != cheat).all(|i| stake(&nodes, i) == 10_000));
+    assert_eq!(balance(&nodes[honest], 6), 0);
+}
+
+/// `29` §5.1: whoever calculates along gets a part of the fees, and nothing is lost on the way.
+#[test]
+#[ignore = "version 3, R-166: a share for those who calculate along"]
+fn those_who_calculate_along_get_a_share_of_the_fees() {
+    let (_net, mut nodes) = network("share", 4, 4);
+    let at = home(&nodes);
+    // The share comes with the producer's next lane, so there has to be one.
+    for nonce in 1..=3 {
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
+        run_until_quiet(&mut nodes);
+    }
+    let paid = 1_000_000_000 - 3 - read_lock(&nodes[0].engine).balance_of(funded().1).0;
+    let earned: Vec<u128> = (0..4).map(|i| read_lock(&nodes[0].engine).balance_of(account_of_validator(i)).0).collect();
+    assert_eq!(earned.iter().sum::<u128>(), paid, "{earned:?}");
+    let others = paid - earned[at];
+    assert!(others > 0 && earned[at] > others, "the work itself still earns most: {earned:?}");
+}
+
+/// `29` §1.17: a home goes on however many of its lanes no checkpoint has woven in yet.
+#[test]
+#[ignore = "version 3, R-147 (4): no fixed number of open lanes"]
+fn a_home_goes_on_with_more_than_256_open_lanes() {
+    let (_net, mut nodes) = network("open-lanes", 4, 4);
+    turn(&mut nodes, 5);
+    let at = home(&nodes);
+    let Node { driver, engine } = &mut nodes[at];
+    let (me, before) = (driver.me(), read_lock(engine).covered_tip(&driver.me()).0);
+    for nonce in 1..=300 {
+        assert!(write_lock(engine).submit(transfer(5, 1, nonce)));
+        driver.make(engine).unwrap();
+        driver.apply_lanes(engine);
+    }
+    assert_eq!(read_lock(engine).lane_tip(&me).0 - before, 300);
+}
+
+/// Messages reach the two next to a node in a ring and nobody else.
+struct Ring {
+    end: LocalEndpoint,
+    who: u8,
+    of: u8,
+}
+
+impl MessageTransport for Ring {
+    fn broadcast(&self, message: NetworkMessage) {
+        let NetworkMessage::Block(mut bytes) = message else { return };
+        bytes.push(self.who);
+        self.end.broadcast(NetworkMessage::Block(bytes));
+    }
+
+    fn drain_inbound(&self) -> Vec<NetworkMessage> {
+        let next = |from: u8| (from + 1) % self.of == self.who || (self.who + 1) % self.of == from;
+        let heard = self.end.drain_inbound().into_iter().filter_map(|message| {
+            let NetworkMessage::Block(mut bytes) = message else { return None };
+            let from = bytes.pop()?;
+            next(from).then_some(NetworkMessage::Block(bytes))
+        });
+        heard.collect()
+    }
+
+    fn set_peers(&self, _: &[[u8; 32]], _: &[std::net::SocketAddr]) {}
+}
+
+/// `29` §1.0f: what one has reaches all from neighbour to neighbour, and all have the same,
+/// though each hears it in another order.
+#[test]
+#[ignore = "version 3, R-151: passing on from neighbour to neighbour"]
+fn a_payment_goes_round_from_neighbour_to_neighbour() {
+    let (net, of) = (LocalNetwork::new(), 8u8);
+    let mut nodes: Vec<_> = (0..of)
+        .map(|i| {
+            let ring = Ring { end: net.connect(), who: i, of };
+            (LaneDriver::new(ring, keys(i), u32::from(i), None, Timing::fast()).unwrap(), validator("ring", i, of))
+        })
+        .collect();
+    let end = Instant::now() + Duration::from_secs(15);
+    for nonce in 1..=5u64 {
+        assert!(nodes.iter().any(|(_, e)| write_lock(e).submit(transfer(5, 1, nonce))));
+        let there = |(_, e): &(LaneDriver<Ring>, RwLock<NodeEngine>)| read_lock(e).balance_of(Address::from_bytes([5; 32])).0 >= u128::from(nonce);
+        while !nodes.iter().all(there) {
+            for (driver, engine) in &mut nodes {
+                driver.tick(engine).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            let have = nodes.iter().filter(|node| there(node)).count();
+            assert!(Instant::now() < end, "payment {nonce} has reached {have} of {of}");
+        }
+    }
+}
+
+/// `29` §6.1, §6.2a: a private payment is taken, and what is in it stands nowhere in the clear.
+#[test]
+#[ignore = "version 3, P-19: privacy"]
+fn a_private_transaction_is_taken_and_never_published() {
+    let (_net, mut nodes) = network("private", 1, 1);
+    let secret = b"nobody else is to read this".to_vec();
+    let mut tx = transfer(5, 7, 1).transaction;
+    tx.privacy_level = aevor_core::privacy::PrivacyLevel::Private;
+    tx.metadata = vec![("note".to_string(), secret.clone())];
+    let tx = aevor_crypto::agility::sign_transaction(tx, &funded().0);
+    let Node { driver, engine } = &mut nodes[0];
+    assert!(write_lock(engine).submit(tx), "refused, because it would be published");
+    let lane = write_lock(engine).make_lane_of_waiting(&mut driver.enclave, 0).unwrap().unwrap();
+    let bytes = bincode::serialize(&lane).unwrap();
+    assert!(!bytes.windows(secret.len()).any(|part| part == secret));
+}
+
+// ---- Asking what only version 3 can answer.
+
+/// `29` §1.0c: everybody sees where a home is while it works, before any checkpoint, and at the
+/// same place all see the same.
+#[test]
+#[ignore = "version 3, R-149: previews"]
+fn previews_show_where_everybody_is_and_match() {
+    let (_net, mut nodes) = network("previews", 4, 4);
+    let at = home(&nodes);
+    let maker = nodes[at].driver.me();
+    let height = read_lock(&nodes[at].engine).height();
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    until(&mut nodes, "nobody sees the work of the others", |nodes| nodes.iter().all(|n| ask::preview(n, &maker).is_some_and(|p| p.lane >= 1)));
+    let seen: BTreeSet<Place> = nodes.iter().filter_map(|n| ask::preview(n, &maker)).collect();
+    let places: BTreeSet<(u64, u64)> = seen.iter().map(|p| (p.lane, p.step)).collect();
+    assert_eq!(seen.len(), places.len(), "one place, one state: {seen:?}");
+    assert!(read_lock(&nodes[at].engine).height() <= height + 2, "and nobody had to wait for a checkpoint");
+}
+
+/// `29` §1.0c, §1.8b: calculated section by section, each by somebody else, a lane gives the same
+/// as in one piece; and a bookmark with a false state shows in the section before it.
+#[test]
+#[ignore = "version 3, R-167: sections"]
+fn sections_join_where_their_fingerprints_meet() {
+    let (_net, mut nodes) = network("sections", 4, 4);
+    let at = home(&nodes);
+    let txs = (1..=40).map(|nonce| transfer(5, 1, nonce)).collect();
+    let lane = {
+        let Node { driver, engine } = &mut nodes[at];
+        write_lock(engine).make_lane(&mut driver.enclave, 0, txs).unwrap()
+    };
+    let marks = ask::bookmarks(&nodes[at], &lane);
+    assert!(marks.len() >= 3, "a lane this long has more than one section");
+    for (n, pair) in marks.windows(2).enumerate() {
+        assert_eq!(ask::calculate(&mut nodes[n % 4], &lane, &pair[0]), pair[1], "section {n}");
+    }
+    let mut false_mark = marks[1].clone();
+    false_mark.state = [7; 32];
+    assert_ne!(ask::calculate(&mut nodes[0], &lane, &marks[0]), false_mark);
+}
+
+/// `29` §1.8b, F-42: every section is calculated by several of those drawn, all sections have
+/// somebody, and nobody has to do the whole lane.
+#[test]
+#[ignore = "version 3, R-167: who calculates which section"]
+fn every_section_has_several_and_nobody_has_them_all() {
+    let (_net, mut nodes) = network("shares", 1, 1);
+    let Node { driver, engine } = &mut nodes[0];
+    let txs = (1..=40).map(|nonce| transfer(5, 1, nonce)).collect();
+    let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, txs).unwrap();
+    driver.prepare(engine).unwrap();
+    driver.weights = (0..200u32).map(|n| (sha(&[&n.to_le_bytes()]), 10)).collect();
+    driver.environments.insert(lane.head.lane_key, [7; 32]);
+    let sections = ask::drawn_for_sections(driver, engine, &lane);
+    assert!(sections.len() > 1 && sections.iter().all(|drawn| drawn.len() >= 12), "{sections:?}");
+    let everybody: BTreeSet<Hash> = sections.iter().flatten().copied().collect();
+    assert!(everybody.len() <= CHECKERS && !everybody.contains(&lane.producer()));
+    assert!(everybody.iter().all(|who| sections.iter().any(|drawn| !drawn.contains(who))), "somebody has to do all of it");
+}
+
+/// `29` §1.0j: a flag is heard in the middle of a flood, counts once, and without a proof that
+/// holds it costs nobody anything.
+#[test]
+#[ignore = "version 3, R-154: flags"]
+fn a_flag_is_heard_in_a_flood_and_harms_nobody_by_itself() {
+    let (net, mut nodes) = with_stake("flags");
+    run(&mut nodes, 3);
+    let (flood, about) = (net.connect(), [9; 32]);
+    for n in 0..400u32 {
+        say(&flood, &confirmation_of(&keys(3), &nodes[3].driver.enclave, 5, sha(&[&n.to_le_bytes()])));
+    }
+    let sender = nodes[1].driver.me();
+    (0..10).for_each(|_| ask::raise_flag(&mut nodes[1], &about));
+    turn(&mut nodes, 1);
+    assert_eq!(ask::flags(&nodes[0]).iter().filter(|flag| **flag == (sender, about)).count(), 1);
+    turn(&mut nodes, 100);
+    let e = read_lock(&nodes[0].engine);
+    assert!((0..4).all(|i| e.stake_of(account_of_validator(i)).0 == 10_000));
+}
+
+/// `29` §1.0j: whoever has seen a cheat ignores it by itself. It is not shut out, and what it does
+/// truly still counts.
+#[test]
+#[ignore = "version 3, R-154: ignored and not blocked"]
+fn a_cheat_is_ignored_and_not_blocked() {
+    let (_net, mut nodes) = with_stake("ignored");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let (who, honest) = (nodes[cheat].driver.me(), (cheat + 1) % 4);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
+    nodes[cheat].driver.send(&Message::Lane(Box::new(lane)));
+    until(&mut nodes, "nobody notices", |nodes| ask::is_ignored(&nodes[honest], &who));
+    assert!(read_lock(&nodes[honest].engine).seats().now.iter().any(|seat| seat.key == who), "it has stake left and stays registered");
+    assert!(write_lock(&nodes[cheat].engine).submit(transfer(8, 3, 1)));
+    until(&mut nodes, "its true work does not count", |nodes| balance(&nodes[honest], 8) == 3);
+}
+
+/// `29` §1.0j, §1.0k: a checkpoint keeps where everybody was, the same on every node.
+#[test]
+#[ignore = "version 3, R-154: previews in the checkpoint"]
+fn a_checkpoint_keeps_where_everybody_was() {
+    let (_net, mut nodes) = network("kept", 4, 4);
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    let height = run_until_quiet(&mut nodes);
+    let kept: Vec<_> = nodes.iter().map(|n| ask::previews_in_checkpoint(n, height - 1)).collect();
+    assert!(kept.iter().all(|one| *one == kept[0]));
+    assert_eq!(kept[0].keys().copied().collect::<BTreeSet<_>>(), set(4).into_iter().collect());
+}
+
+/// `29` §1.0g: each signs off a branch at the place it has reached. Two at the same place have the
+/// same; being further is no difference; and more than its own friends watch each branch.
+#[test]
+#[ignore = "version 3, R-152: signing off branches"]
+fn branches_are_signed_off_each_from_its_own_place() {
+    let (_net, mut nodes) = network("branches", 6, 6);
+    let at = home(&nodes);
+    let branch = nodes[at].driver.me();
+    for nonce in 1..=5 {
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
+        turn(&mut nodes, 10);
+    }
+    let signed = ask::signed_off(&nodes[(at + 1) % 6], &branch);
+    assert!(signed.keys().filter(|who| **who != branch).count() >= 3, "{signed:?}");
+    let mut at_place: BTreeMap<(u64, u64), Hash> = BTreeMap::new();
+    for place in signed.values() {
+        assert_eq!(place.home, branch, "a signature names its branch");
+        assert_eq!(*at_place.entry((place.lane, place.step)).or_insert(place.state), place.state);
+    }
+}
+
+/// `29` §1.0e, §1.0k, §1.10: a node says how much has followed and how often something was woven
+/// over. Both only grow, and there is no moment at which it is finished.
+#[test]
+#[ignore = "version 3, R-147 (6) and R-156: how much has followed, how tight it is"]
+fn trust_grows_and_is_shown_as_it_is() {
+    let (_net, mut nodes) = network("tight", 4, 4);
+    let tx = transfer(5, 7, 1);
+    let hash = tx.hash();
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(tx.clone())));
+    run_until_paid(&mut nodes, 5, 7);
+    let mut last = (0, (0, 0));
+    for _ in 0..5 {
+        let height = read_lock(&nodes[0].engine).height() + 2;
+        run(&mut nodes, height);
+        let ((by, whole), woven) = (ask::followed(&nodes[0], hash), ask::woven_over(&nodes[0], hash));
+        assert!(by <= whole && by >= last.0 && woven.0 > last.1 .0 && woven.1 >= last.1 .1, "{by} of {whole}, {woven:?} after {last:?}");
+        last = (by, woven);
+    }
+}
+
+/// `29` §1.0n: nobody gets all the attention, and some is always given by lot, however good or
+/// fast the others are.
+#[test]
+#[ignore = "version 3, R-157: attention"]
+fn nobody_gets_all_the_attention_and_some_is_drawn() {
+    let (_net, mut nodes) = network("attention", 8, 8);
+    // One of them does all the work and is always first.
+    let fastest = home(&nodes);
+    let who = nodes[fastest].driver.me();
+    for nonce in 1..=20 {
+        assert!(write_lock(&nodes[fastest].engine).submit(transfer(5, 1, nonce)));
+        turn(&mut nodes, 3);
+    }
+    for node in nodes.iter().filter(|n| n.driver.me() != who) {
+        let given = ask::attention(node);
+        let to = given.iter().find(|(v, _)| *v == who).and_then(|(_, part)| *part).unwrap_or(0);
+        assert!(to < 500, "{to} thousandths for one");
+        assert!(given.iter().any(|(_, part)| part.is_none()), "nobody is drawn");
+    }
+}
+
+/// `29` §1.0n, D27: whom somebody looks at never changes what it gets.
+#[test]
+#[ignore = "version 3, R-157: attention changes no result"]
+fn whom_one_looks_at_changes_no_result() {
+    let (_net, mut nodes) = network("looks", 8, 8);
+    let at = home(&nodes);
+    for nonce in 1..=10 {
+        assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
+        turn(&mut nodes, 3);
+    }
+    let height = run_until_quiet(&mut nodes);
+    let looked: BTreeSet<Vec<(Hash, Option<u32>)>> = nodes.iter().map(ask::attention).collect();
+    assert!(looked.len() > 1, "they do look at different ones");
+    same_blocks(&nodes, height);
+}
+
+/// `29` §1.8b, F-41: what governance settles holds from the next epoch on, for everybody at once.
+#[test]
+#[ignore = "version 3, R-167: numbers hold for a whole epoch"]
+fn what_governance_settles_holds_for_a_whole_epoch() {
+    let (_net, mut nodes) = network("ground", 4, 4);
+    nodes.iter().for_each(|n| write_lock(&n.engine).set_epoch(20));
+    run(&mut nodes, 3);
+    let before = ask::for_each_section(&nodes[0]);
+    assert!(ask::settle_for_each_section(&mut nodes, before + 1));
+    let epoch = |nodes: &[Node], i: usize| read_lock(&nodes[i].engine).now() / 20;
+    let begun = epoch(&nodes, 0);
+    while (0..4).any(|i| epoch(&nodes, i) == begun) {
+        for i in 0..4 {
+            let expected = if epoch(&nodes, i) == begun { before } else { before + 1 };
+            assert_eq!(ask::for_each_section(&nodes[i]), expected);
+        }
+        turn(&mut nodes, 1);
+    }
+    assert!((0..4).all(|i| ask::for_each_section(&nodes[i]) == before + 1));
+}
+
+/// `29` §1.0o: the pictures of several, laid together, show more than any of them alone, and
+/// everybody in them once.
+#[test]
+#[ignore = "version 3, R-156: pictures laid together"]
+fn pictures_laid_together_show_everybody_once() {
+    let (_net, mut nodes) = network("pictures", 8, 8);
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    turn(&mut nodes, 30);
+    let whole = ask::laid_together(&nodes);
+    assert_eq!(whole.keys().copied().collect::<BTreeSet<_>>(), set(8).into_iter().collect());
+    for node in &nodes {
+        for (home, place) in &whole {
+            let seen = ask::preview(node, home);
+            assert!(seen.is_none_or(|p| (p.lane, p.step) <= (place.lane, place.step)), "the newest place of each counts");
+        }
+    }
+}
+
+/// `29` §1.0b, D14: signing and writing it to disk hold up no lane.
+#[test]
+#[ignore = "version 3, R-148: signing on a path of its own"]
+fn a_slow_disk_holds_up_no_lane() {
+    let (_net, mut nodes) = network("disk", 4, 4);
+    turn(&mut nodes, 10);
+    let at = home(&nodes);
+    let takes = Duration::from_millis(300);
+    ask::slow_disk(&mut nodes[at], takes);
+    let Node { driver, engine } = &mut nodes[at];
+    for nonce in 1..=10 {
+        let (me, began) = (driver.me(), Instant::now());
+        let tip = read_lock(engine).lane_tip(&me).0;
+        assert!(write_lock(engine).submit(transfer(5, 1, nonce)));
+        while read_lock(engine).lane_tip(&me).0 == tip {
+            driver.tick(engine).unwrap();
+        }
+        assert!(began.elapsed() < takes / 2, "lane {nonce} waited for the disk: {:?}", began.elapsed());
+    }
+}
+
+/// `29` §1.5, §1.17, D34: cut at random and with homes that vanish, every payment is in one place
+/// at any time, its word only moves forward, and in the end all have arrived.
+#[test]
+#[ignore = "version 3, R-160: crossing"]
+fn whatever_crosses_is_never_in_two_places_or_in_none() {
+    let mut seed = 5u64;
+    let mut roll = move |sides: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % sides
+    };
+    let rank = |word: Word| match word {
+        Word::Declared => 0,
+        Word::OnItsWay => 1,
+        Word::Arrived => 2,
+        Word::CameBack => panic!("a payment always arrives"),
+    };
+    let (_net, mut nodes) = network("crossing", 5, 5);
+    let at = home(&nodes);
+    let mut sent: Vec<(u8, aevor_core::primitives::Hash256, i32)> = Vec::new();
+    for nonce in 1..=30u64 {
+        let to = 100 + u8::try_from(nonce).unwrap();
+        let tx = transfer(to, 10, nonce);
+        sent.push((to, tx.hash(), 0));
+        assert!(write_lock(&nodes[at].engine).submit(tx));
+        // One of the others is silent for a while.
+        let silent = (at + 1 + usize::try_from(roll(4)).unwrap()) % 5;
+        for _ in 0..=roll(6) {
+            for (i, node) in nodes.iter_mut().enumerate() {
+                if i != silent {
+                    node.driver.tick(&node.engine).unwrap();
+                }
+            }
+        }
+        for (to, hash, before) in &mut sent {
+            let now = rank(ask::word(&nodes[at], *hash));
+            assert!(now >= *before);
+            assert_eq!(balance(&nodes[at], *to), if now == 2 { 10 } else { 0 }, "there exactly when it says so");
+            *before = now;
+        }
+    }
+    until(&mut nodes, "something is lost on its way", |nodes| nodes.iter().all(|n| sent.iter().all(|(to, ..)| balance(n, *to) == 10)));
+}
+
+/// `29` §1.18: when the results divide by version, the code has a fault. The lane is held back,
+/// and nobody loses stake.
+#[test]
+#[ignore = "version 3, R-162: a fault in the code is no cheat"]
+fn a_fault_in_the_code_punishes_nobody() {
+    let (_net, mut nodes) = with_stake("fault");
+    run(&mut nodes, 3);
+    let at = home(&nodes);
+    // The producer and one other run a version that gets something else.
+    for i in [at, (at + 1) % 4] {
+        ask::break_the_code(&mut nodes[i]);
+    }
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    turn(&mut nodes, 300);
+    let watching = (at + 2) % 4;
+    let e = read_lock(&nodes[watching].engine);
+    assert!((0..4).all(|i| e.stake_of(account_of_validator(i)).0 == 10_000));
+    assert_eq!(e.balance_of(Address::from_bytes([5; 32])).0, 0, "held back until governance has looked");
+}
+
+/// `29` §1.0l: who signed two lanes for one number is out until its environment is approved anew,
+/// and then it is in again.
+#[test]
+#[ignore = "version 3, R-154: back with a newly approved environment"]
+fn broken_hardware_is_out_until_it_is_approved_again() {
+    let (_net, mut nodes) = with_stake("again");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let (who, watching) = (nodes[cheat].driver.me(), (cheat + 1) % 4);
+    let [first, second] = [1, 2].map(|amount| {
+        let Node { driver, engine } = &mut nodes[cheat];
+        driver.enclave.forget_for_test();
+        write_lock(engine).make_lane(&mut driver.enclave, 0, vec![transfer(5, amount, 1)]).unwrap()
+    });
+    for lane in [first, second] {
+        nodes[cheat].driver.send(&Message::Lane(Box::new(lane)));
+    }
+    let is_in = |nodes: &[Node]| read_lock(&nodes[watching].engine).seats().now.iter().any(|seat| seat.key == who);
+    until(&mut nodes, "it is still in", |nodes| !is_in(nodes));
+    ask::approve_again(&mut nodes, &who);
+    until(&mut nodes, "it never comes back", |nodes| is_in(nodes));
+}
+
+/// `29` §6.2a: an object that is worked on beside the public path is locked, everything else goes
+/// on, and it comes back once: with a result, or unchanged when the time is over.
+#[test]
+#[ignore = "version 3, P-19: private lanes"]
+fn a_private_lane_takes_an_object_out_and_brings_it_back_once() {
+    let (_net, mut nodes) = network("beside", 4, 4);
+    run(&mut nodes, 2);
+    let now = read_lock(&nodes[0].engine).time();
+    ask::lend_to_private_lane(&mut nodes, 1, now + 60_000);
+    ask::lend_to_private_lane(&mut nodes, 2, now + 2_000);
+    assert!(ask::is_locked(&nodes[0], 1) && ask::is_locked(&nodes[0], 2));
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    run_until_paid(&mut nodes, 5, 7);
+    assert!(ask::bring_back(&mut nodes, 1) && !ask::bring_back(&mut nodes, 1), "once");
+    until(&mut nodes, "it is locked for ever", |nodes| !ask::is_locked(&nodes[0], 2));
+    assert!(!ask::bring_back(&mut nodes, 2), "too late");
+}

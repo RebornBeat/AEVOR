@@ -1129,4 +1129,20 @@ mod tests {
         node.chain.time = u64::MAX - 1;
         assert_eq!(chosen(&node), [1, 3, 4]);
     }
+
+    /// `29` §1.8a: nobody is pushed out because others have more stake.
+    #[test]
+    #[ignore = "version 3, R-150: no highest number of validators"]
+    fn however_many_validators_there_are_all_of_them_are_in() {
+        let mut node = node("many", &[]);
+        node.chain.max_validators = aevor_config::consensus::ConsensusConfig::default().max_validators;
+        for n in 0..300u32 {
+            let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed(std::array::from_fn(|i| n.to_le_bytes().get(i).copied().unwrap_or(1))).public_key_bytes();
+            let account = PublicKey(key).to_address();
+            node.fund(account, Amount(1_000));
+            node.stake(account, Amount(100 + u128::from(n))).unwrap();
+            node.offer(account, Offer { key, platform: TeePlatform::Simulation, endpoint: String::new() });
+        }
+        assert_eq!(node.choose_seats().unwrap().len(), 300);
+    }
 }

@@ -169,45 +169,62 @@ mod tests {
         assert!(verify_token(&buf, &[4u8; 65]).is_err());
     }
 
+    /// A PSA token with these claims, signed like a real one: claims → CBOR → `COSE_Sign1`.
+    fn token(iak: &p256::ecdsa::SigningKey, claims: Vec<(Value, Value)>) -> Vec<u8> {
+        use p256::ecdsa::signature::Signer as _;
+        let mut payload = Vec::new();
+        ciborium::ser::into_writer(&Value::Map(claims), &mut payload).unwrap();
+        let protected = vec![0xA1, 0x01, 0x26]; // {1: -7} = ES256
+        let sig: p256::ecdsa::Signature = iak.sign(&sig_structure(&protected, &payload).unwrap());
+        let parts = vec![Value::Bytes(protected), Value::Map(vec![]), Value::Bytes(payload), Value::Bytes(sig.to_bytes().to_vec())];
+        let mut token = Vec::new();
+        ciborium::ser::into_writer(&Value::Array(parts), &mut token).unwrap();
+        token
+    }
+
+    /// What every token here says.
+    fn usual_claims(body: &[u8]) -> Vec<(Value, Value)> {
+        let component = |name: &str, measured: u8| {
+            Value::Map(vec![
+                (Value::Integer(1.into()), Value::Text(name.to_string())),
+                (Value::Integer(2.into()), Value::Bytes(vec![measured; 32])),
+            ])
+        };
+        vec![
+            (Value::Integer(CLAIM_NONCE_EAT.into()), Value::Bytes(body.to_vec())),
+            (Value::Integer(CLAIM_INSTANCE_ID_EAT.into()), Value::Bytes(vec![0xEE; 33])),
+            (Value::Integer(CLAIM_SOFTWARE_COMPONENTS.into()), Value::Array(vec![component("BL", 0xA1), component("PRoT", 0xB2)])),
+        ]
+    }
+
+    /// A device whose secure side can be debugged lets its owner read and change everything.
+    #[test]
+    #[ignore = "version 3, R-82: a TrustZone device in debug mode; with the real hardware"]
+    fn a_device_that_can_be_debugged_is_refused() {
+        /// The security lifecycle, in the same profile as the claims above.
+        const LIFECYCLE: i64 = -75002;
+        let iak = p256::ecdsa::SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
+        let public = iak.verifying_key().to_encoded_point(false);
+        let accepted = |state: u16| {
+            let mut claims = usual_claims(b"body");
+            claims.push((Value::Integer(LIFECYCLE.into()), Value::Integer(state.into())));
+            verify_token(&token(&iak, claims), public.as_bytes()).is_ok()
+        };
+        assert!(accepted(0x3000), "secured");
+        for (state, what) in [(0x4000, "debug outside the root of trust"), (0x5000, "recoverable debug"), (0x6000, "decommissioned")] {
+            assert!(!accepted(state), "{what}");
+        }
+    }
+
     #[test]
     fn genuine_token_verifies_and_yields_component_measurements() {
-        use p256::ecdsa::{signature::Signer as _, SigningKey};
+        use p256::ecdsa::SigningKey;
 
-        // Build a real PSA token: claims → CBOR payload → COSE_Sign1 signed by IAK.
         let iak = SigningKey::from_bytes(&[3u8; 32].into()).unwrap();
         let iak_pub = iak.verifying_key().to_encoded_point(false);
         let body = b"execution-attestation-body".to_vec();
 
-        let component = Value::Map(vec![
-            (Value::Integer(1.into()), Value::Text("BL".to_string())),
-            (Value::Integer(2.into()), Value::Bytes(vec![0xA1; 32])),
-        ]);
-        let component2 = Value::Map(vec![
-            (Value::Integer(1.into()), Value::Text("PRoT".to_string())),
-            (Value::Integer(2.into()), Value::Bytes(vec![0xB2; 32])),
-        ]);
-        let claims = Value::Map(vec![
-            (Value::Integer(CLAIM_NONCE_EAT.into()), Value::Bytes(body.clone())),
-            (Value::Integer(CLAIM_INSTANCE_ID_EAT.into()), Value::Bytes(vec![0xEE; 33])),
-            (
-                Value::Integer(CLAIM_SOFTWARE_COMPONENTS.into()),
-                Value::Array(vec![component, component2]),
-            ),
-        ]);
-        let mut payload = Vec::new();
-        ciborium::ser::into_writer(&claims, &mut payload).unwrap();
-        let protected = vec![0xA1, 0x01, 0x26]; // {1: -7} = ES256
-        let signed = sig_structure(&protected, &payload).unwrap();
-        let sig: p256::ecdsa::Signature = iak.sign(&signed);
-
-        let token_value = Value::Array(vec![
-            Value::Bytes(protected),
-            Value::Map(vec![]),
-            Value::Bytes(payload),
-            Value::Bytes(sig.to_bytes().to_vec()),
-        ]);
-        let mut token = Vec::new();
-        ciborium::ser::into_writer(&token_value, &mut token).unwrap();
+        let token = token(&iak, usual_claims(&body));
 
         let verified = verify_token(&token, iak_pub.as_bytes()).expect("genuine token verifies");
         assert_eq!(verified.platform, TeePlatform::ArmTrustZone);

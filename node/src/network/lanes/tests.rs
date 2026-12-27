@@ -2243,25 +2243,32 @@ fn every_refusal_of_evidence_says_why() {
     assert_eq!(reasons.len(), 4, "no report, other code, other content, not readable: {reasons:?}");
 }
 
+/// What only version 3 has.
+mod version3;
+
+/// A lane of `cheat` in which the money for account 5 goes to `thief`. Its report is genuine, its
+/// signatures and sums hold.
+fn false_lane(cheat: &mut Node, i: u8, thief: Address) -> ChainLane {
+    use crate::engine::lanes::tests::{forge, redirect};
+    let Node { driver, engine } = cheat;
+    let mut e = write_lock(engine);
+    let good = e.make_lane(&mut driver.enclave, u32::from(i), vec![transfer(5, 7, 1)]).unwrap();
+    let network = e.genesis_hash();
+    forge(&good, &keys(i), &network, &mut driver.enclave, &|lane| redirect(lane, Address::from_bytes([5; 32]), thief))
+}
+
 /// `29` §1.0a: three of four stand by a lane whose result is false. The fourth has calculated it
 /// along, never takes it in, does not stop, and goes on on its own path.
 #[test]
 #[ignore = "version 3, R-147 (1): the proof decides, never the number"]
 fn a_majority_does_not_make_a_false_lane_true() {
-    use crate::engine::lanes::tests::{forge, redirect};
     let (_net, mut nodes) = network("majority", 4, 4);
     run(&mut nodes, 3);
     let cheat = home(&nodes);
     let honest = (cheat + 1) % 4;
     write_lock(&nodes[honest].engine).set_execute_again(true);
-    let (receiver, thief) = (Address::from_bytes([5; 32]), Address::from_bytes([6; 32]));
-    let lane = {
-        let Node { driver, engine } = &mut nodes[cheat];
-        let mut e = write_lock(engine);
-        let good = e.make_lane(&mut driver.enclave, u32::try_from(cheat).unwrap(), vec![transfer(5, 7, 1)]).unwrap();
-        let network = e.genesis_hash();
-        forge(&good, &keys(u8::try_from(cheat).unwrap()), &network, &mut driver.enclave, &|lane| redirect(lane, receiver, thief))
-    };
+    let thief = Address::from_bytes([6; 32]);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), thief);
     let digest = lane.digest();
     for (i, node) in nodes.iter_mut().enumerate() {
         // What the report says holds, so without calculating there is nothing to see.
