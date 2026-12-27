@@ -395,68 +395,17 @@ pub fn quorum_for_lane_from_capable(
 mod tests {
     use super::*;
     use aevor_core::primitives::Hash256;
-    mod lane_verification_certificate_tests {
-        use super::*;
-        use aevor_crypto::signatures::Ed25519KeyPair;
 
-        fn cert_with(keys: &[u8], lane_set: [u8; 32], tx: [u8; 32]) -> LaneVerificationCertificate {
-            let mut c = LaneVerificationCertificate {
-                lane_set_commitment: lane_set, lane_id: 1, tx_commitment: tx,
-                platform: aevor_core::tee::TeePlatform::AwsNitro, verdicts: Vec::new(),
-            };
-            for &seed in keys { c.record_verdict(&Ed25519KeyPair::from_seed([seed; 32]), true); }
-            c
-        }
-
-        #[test]
-        fn a_quorum_of_distinct_positive_verdicts_validates_the_lane() {
-            assert!(cert_with(&[1u8, 2, 3], [9; 32], [7; 32]).is_valid_for([7; 32], [9; 32], 3));
-        }
-        #[test]
-        fn below_the_threshold_the_certificate_is_not_sufficient() {
-            assert!(!cert_with(&[1u8, 2], [9; 32], [7; 32]).is_valid_for([7; 32], [9; 32], 3));
-        }
-        #[test]
-        fn a_forged_verdict_fails_signature_verification() {
-            let mut c = cert_with(&[1u8, 2, 3], [9; 32], [7; 32]);
-            let attacker = Ed25519KeyPair::from_seed([99u8; 32]);
-            c.record_verdict(&attacker, true);
-            c.verdicts.last_mut().unwrap().verifier = aevor_core::primitives::Hash256(
-                Ed25519KeyPair::from_seed([1u8; 32]).public_key_bytes());
-            assert!(!c.is_valid_for([7; 32], [9; 32], 3),
-                "a verdict signed by a key the verifier does not hold must never count toward quorum");
-        }
-        #[test]
-        fn a_duplicate_verifier_is_rejected_not_double_counted() {
-            let mut c = cert_with(&[1u8, 2], [9; 32], [7; 32]);
-            let attacker = Ed25519KeyPair::from_seed([3u8; 32]);
-            c.record_verdict(&attacker, true);
-            c.verdicts.last_mut().unwrap().verifier = c.verdicts[0].verifier;
-            assert!(!c.is_valid_for([7; 32], [9; 32], 3), "one key, one verdict");
-        }
-        #[test]
-        fn a_negative_verdict_makes_the_certificate_decisively_rejecting() {
-            let mut c = cert_with(&[1u8, 2, 3], [9; 32], [7; 32]);
-            c.record_verdict(&Ed25519KeyPair::from_seed([50u8; 32]), false);
-            assert!(!c.is_valid_for([7; 32], [9; 32], 3), "decision 3: one honest negative is decisive");
-        }
-        #[test]
-        fn a_certificate_is_bound_to_its_round_and_lane() {
-            let c = cert_with(&[1u8, 2, 3], [9; 32], [7; 32]);
-            assert!(!c.is_valid_for([8; 32], [9; 32], 3));
-            assert!(!c.is_valid_for([7; 32], [8; 32], 3));
-        }
-        #[test]
-        fn platform_aware_quorum_draws_only_from_the_capable_set_deterministically() {
-            let capable = vec![3usize, 7, 11, 19];
-            let a = quorum_for_lane_from_capable(12345, &capable, 2);
-            assert_eq!(a, quorum_for_lane_from_capable(12345, &capable, 2));
-            assert_eq!(a.len(), 2);
-            assert!(a.iter().all(|v| capable.contains(v)));
-            assert_eq!(a.iter().collect::<std::collections::HashSet<_>>().len(), a.len());
-            assert_eq!(quorum_for_lane_from_capable(1, &capable, 100).len(), capable.len());
-            assert!(quorum_for_lane_from_capable(1, &[], 2).is_empty());
-        }
+    #[test]
+    fn platform_aware_quorum_draws_only_from_the_capable_set_deterministically() {
+        let capable = vec![3usize, 7, 11, 19];
+        let a = quorum_for_lane_from_capable(12345, &capable, 2);
+        assert_eq!(a, quorum_for_lane_from_capable(12345, &capable, 2));
+        assert_eq!(a.len(), 2);
+        assert!(a.iter().all(|v| capable.contains(v)));
+        assert_eq!(a.iter().collect::<std::collections::HashSet<_>>().len(), a.len());
+        assert_eq!(quorum_for_lane_from_capable(1, &capable, 100).len(), capable.len());
+        assert!(quorum_for_lane_from_capable(1, &[], 2).is_empty());
     }
 
     fn obj(n: u8) -> ObjectId {

@@ -2212,7 +2212,7 @@ fn a_past_that_all_sign_anew_replaces_nothing() {
 /// `29` §1.0j: a flag says what is wrong, so a refusal does too. One text for all reasons helps
 /// nobody who has to find out what broke.
 #[test]
-#[ignore = "version 3, R-161: a refusal of evidence has one text for all reasons"]
+#[ignore = "version 3, R-154: a refusal of evidence has one text for all reasons"]
 fn every_refusal_of_evidence_says_why() {
     use aevor_tee::evidence::AttestationEvidence;
     let (maker, checker) = (validator("why-maker", 1, 2), validator("why-checker", 0, 2));
@@ -2235,4 +2235,101 @@ fn every_refusal_of_evidence_says_why() {
     })
     .collect();
     assert_eq!(reasons.len(), 4, "no report, other code, other content, not readable: {reasons:?}");
+}
+
+/// `29` §1.0a: three of four stand by a lane whose result is false. The fourth has calculated it
+/// along, never takes it in, does not stop, and goes on on its own path.
+#[test]
+#[ignore = "version 3, R-147 (1): the proof decides, never the number"]
+fn a_majority_does_not_make_a_false_lane_true() {
+    use crate::engine::lanes::tests::{forge, redirect};
+    let (_net, mut nodes) = network("majority", 4, 4);
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let honest = (cheat + 1) % 4;
+    write_lock(&nodes[honest].engine).set_execute_again(true);
+    let (receiver, thief) = (Address::from_bytes([5; 32]), Address::from_bytes([6; 32]));
+    let lane = {
+        let Node { driver, engine } = &mut nodes[cheat];
+        let mut e = write_lock(engine);
+        let good = e.make_lane(&mut driver.enclave, u32::try_from(cheat).unwrap(), vec![transfer(5, 7, 1)]).unwrap();
+        let network = e.genesis_hash();
+        forge(&good, &keys(u8::try_from(cheat).unwrap()), &network, &mut driver.enclave, &|lane| redirect(lane, receiver, thief))
+    };
+    let digest = lane.digest();
+    for (i, node) in nodes.iter_mut().enumerate() {
+        // What the report says holds, so without calculating there is nothing to see.
+        let accepted = (i != honest).then_some(true);
+        node.driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted, since: Instant::now(), misfit: None });
+    }
+    let begun = read_lock(&nodes[honest].engine).height();
+    let paid = |node: &Node, who| read_lock(&node.engine).balance_of(who).0;
+    let until = Instant::now() + Duration::from_secs(20);
+    while (0..4).any(|i| i != honest && paid(&nodes[i], thief) == 0) || read_lock(&nodes[honest].engine).height() < begun + 5 {
+        for (i, node) in nodes.iter_mut().enumerate() {
+            let ticked = node.driver.tick(&node.engine);
+            assert!(i != honest || ticked.is_ok(), "the honest one stops: {:?}", ticked.err().map(|e| e.to_string()));
+        }
+        assert_eq!(paid(&nodes[honest], thief), 0, "the honest one took a false lane in");
+        assert!(Instant::now() < until, "the honest one is held up");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// `29` §1.0, §1.17: whoever is ready first publishes a checkpoint, whichever validator it is.
+#[test]
+#[ignore = "version 3, R-147 (3): nobody waits for its turn"]
+fn whoever_is_ready_publishes_at_once() {
+    for i in 0..4 {
+        let (_net, mut nodes) = network(&format!("ready-{i}"), 4, 4);
+        let Node { driver, engine } = &mut nodes[i];
+        let me = driver.me();
+        // It is alone here, and has the key of its enclave to report.
+        while !driver.checkpoints.values().any(|c| c.proposer == me) {
+            driver.tick(engine).unwrap();
+            assert!(driver.started.elapsed() < driver.step(), "validator {i} waits for its turn");
+        }
+    }
+}
+
+/// `29` §1.8a: whoever is accepted is in with the checkpoint that takes it in. An epoch is far
+/// longer than this test.
+#[test]
+#[ignore = "version 3, R-150: registered at the same checkpoint"]
+fn a_new_validator_is_in_with_the_checkpoint_that_takes_it_in() {
+    use aevor_core::transaction::{StakePurpose, Transaction, TransactionType};
+    use aevor_crypto::agility::{sign_transaction, Signer};
+    let stake = Amount::from_nano(1_000);
+    let account = |i: u8| aevor_crypto::agility::derive_address(&keys(i).public_key_multi());
+    let (_net, mut nodes) = network("at-once", 4, 0);
+    let net = LocalNetwork::new();
+    for i in 0..4u8 {
+        let engine = engine(&format!("at-once-{i}"));
+        {
+            let mut e = write_lock(&engine);
+            e.set_min_validator_stake(stake);
+            for n in 0..5 {
+                e.fund(account(n), Amount::from_nano(crate::engine::FEES));
+            }
+            for n in 0..4 {
+                e.stake(account(n), stake).unwrap();
+                e.offer_for_test(account(n), set(4)[usize::from(n)]);
+            }
+            let seats = e.seats_for(set(4));
+            e.begin_with(seats).unwrap();
+        }
+        nodes.push(Node { driver: driver(&net, i), engine });
+    }
+    run(&mut nodes, 2);
+    let purpose = StakePurpose::Validate { platform: aevor_core::tee::TeePlatform::Simulation, endpoint: "10.0.0.5:26800".to_string() };
+    let mut tx = Transaction::new_simple(keys(4).public_key_multi(), Nonce(1), &[], &[], purpose.to_payload());
+    (tx.tx_type, tx.value) = (TransactionType::Stake, stake);
+    let tx = sign_transaction(tx, &keys(4));
+    assert_eq!(nodes.iter().filter(|n| write_lock(&n.engine).submit(tx.clone())).count(), 1);
+    run_until_quiet(&mut nodes);
+    for node in &nodes {
+        let e = read_lock(&node.engine);
+        assert!(e.transaction_outcome(tx.hash()).is_some_and(|o| o.succeeded));
+        assert!(e.seats().now.iter().any(|seat| seat.key == set(5)[4]), "it is registered and has to wait for a date");
+    }
 }

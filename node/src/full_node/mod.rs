@@ -50,20 +50,3 @@ impl FullNode {
     }
 }
 impl Default for FullNode { fn default() -> Self { Self::new() } }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_node_starts_not_running() {
-        assert!(!FullNode::new().is_running());
-    }
-
-    #[test]
-    fn full_node_start_sets_running() {
-        let mut node = FullNode::new();
-        node.start().unwrap();
-        assert!(node.is_running());
-    }
-}

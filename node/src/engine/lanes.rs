@@ -812,7 +812,7 @@ pub(crate) struct Making {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aevor_client::trust::{round_lanes_hash, RoundLanes, SignedRoot};
     use aevor_core::primitives::{GasAmount, Nonce, ObjectId};
@@ -1042,6 +1042,137 @@ mod tests {
             signatures: Vec::new(),
         };
         node.commit_checkpoint(covered, keys, &round, b"", root).unwrap();
+    }
+
+    /// `good` with a change, proven and signed again as a cheat with a broken enclave would.
+    pub(crate) fn forge(good: &ChainLane, by: &Ed25519KeyPair, network: &Hash256, broken: &mut Enclave, change: &dyn Fn(&mut ChainLane)) -> ChainLane {
+        let mut lane = good.clone();
+        change(&mut lane);
+        lane.known = Fingerprint::default();
+        lane.head.lane_key = broken.lane_key();
+        let d = &lane.lane.delta;
+        let a = &lane.lane.attestation;
+        lane.lane.attestation = super::super::ExecutionAttestation::seal_with(
+            by, false, lane.head.hash(network), lane.head.previous, d.changed_root(),
+            transactions_commitment(&lane.txs.included, &lane.txs.failed, &lane.txs.events),
+            StateDelta::balance_commitment(&d.balances, &d.credits, &d.calls, &d.requests),
+            StateDelta::stake_commitment(&d.stakes), StateDelta::delegation_commitment(&d.delegations),
+            StateDelta::nonce_commitment(&d.nonces), StateDelta::contract_code_commitment(&d.contract_code),
+            a.flow_commitment, StateDelta::read_commitment(&d.seen), a.settled_fees, a.issuance,
+            StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts),
+        );
+        broken.forget_for_test();
+        lane.signature = broken.sign_lane(lane.head.number, &lane.digest()).unwrap();
+        lane
+    }
+
+    /// The money goes to somebody else than its sender said. The sums still add up, the report
+    /// is genuine and all signatures hold: only whoever calculates it along can see it.
+    pub(crate) fn redirect(lane: &mut ChainLane, from: Address, to: Address) {
+        let credit = lane.lane.delta.credits.iter_mut().find(|(account, _)| *account == from).expect("it was paid");
+        credit.0 = to;
+    }
+
+    /// Two users: the first at home with validator 0, the other with validator 1.
+    fn one_at_each_home(net: &Net) -> (u8, u8) {
+        let at = |home| (0..USERS).find(|u| net.home_of(&address(*u)) == home).unwrap();
+        (at(0), at(1))
+    }
+
+    // ---- Version 3. These say what `29` demands and the program does not do yet, so they are
+    // ---- left out until the item named in each is built: `cargo test -- --ignored`.
+
+    #[test]
+    #[ignore = "version 3, R-158: whoever follows calculates along"]
+    fn whoever_follows_finds_a_false_result() {
+        let mut net = Net::new("follows", 2, 21);
+        let (from, to) = one_at_each_home(&net);
+        let tx = net.pay(from, to, 1_000);
+        let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
+        let network = net.nodes[0].chain.genesis;
+        let thief = Address([0xEE; 32]);
+        let lane = forge(&good, &validator(0), &network, &mut Enclave::start().unwrap(), &|lane| redirect(lane, address(to), thief));
+        let node = &mut net.nodes[1];
+        node.check_lane_alone(&lane).unwrap();
+        node.check_evidence(&lane.lane).unwrap();
+        assert!(node.add_lane(&Arc::new(lane)).is_err(), "its report is genuine and its result is not");
+        node.add_lane(&Arc::new(good)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "version 3, R-158: a lane on an older checkpoint is calculated along as well"]
+    fn a_false_result_is_found_on_an_older_checkpoint_too() {
+        let mut net = Net::new("older", 2, 22);
+        net.nodes[1].set_execute_again(true);
+        let (from, to) = one_at_each_home(&net);
+        let tx = net.pay(from, to, 1_000);
+        let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
+        let network = net.nodes[0].chain.genesis;
+        // Meanwhile the others are one checkpoint further.
+        net.checkpoint(1, true);
+        let lane = forge(&good, &validator(0), &network, &mut Enclave::start().unwrap(), &|lane| redirect(lane, address(to), Address([0xEE; 32])));
+        assert_eq!((lane.head.base, net.nodes[1].height()), (0, 1));
+        assert!(net.nodes[1].add_lane(&Arc::new(lane)).is_err());
+        net.nodes[1].add_lane(&Arc::new(good)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "version 3, R-160: from home to home at the checkpoint"]
+    fn what_comes_from_another_home_counts_at_the_checkpoint() {
+        let mut net = Net::new("crossing", 2, 23);
+        let (from, to) = one_at_each_home(&net);
+        let start = net.nodes[0].balance_of(address(to)).0;
+        let tx = net.pay(from, to, 1_000);
+        net.make(0, vec![tx]);
+        assert!(net.nodes[0].balance_of(address(from)).0 < start, "the sender cannot use it any more");
+        net.hear(1, true);
+        // Its home knows of it, goes on with other work, and does not use it yet.
+        let own = net.pay(to, to, 1);
+        let fee = net.make(1, vec![own]).lane.attestation.settled_fees;
+        assert_eq!(net.nodes[1].balance_of(address(to)).0, start - fee, "on its way, not there");
+        net.hear(0, true);
+        net.checkpoint(0, true);
+        for node in &net.nodes {
+            assert_eq!(node.balance_of(address(to)).0, start + 1_000 - fee, "now it has arrived, once");
+        }
+    }
+
+    #[test]
+    #[ignore = "version 3, R-150: an epoch measures and never limits"]
+    fn no_lane_is_too_old_because_an_epoch_has_passed() {
+        let mut net = Net::new("epoch", 2, 24);
+        let (from, _) = one_at_each_home(&net);
+        let tx = net.pay(from, from, 1);
+        let lane = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
+        for node in &mut net.nodes {
+            node.set_epoch(2);
+        }
+        for _ in 0..5 {
+            net.checkpoint(1, true);
+        }
+        let applied = net.nodes[1].add_lane(&Arc::new(lane));
+        assert!(applied.is_ok(), "nothing it touched has moved: {applied:?}");
+    }
+
+    #[test]
+    #[ignore = "version 3, R-161: each home has its own price"]
+    fn a_busy_home_becomes_dearer_and_the_others_do_not() {
+        let mut net = Net::new("price", 2, 25);
+        let (busy, quiet) = one_at_each_home(&net);
+        for node in &mut net.nodes {
+            node.set_block_gas_limit(100);
+        }
+        for _ in 0..4 {
+            let txs = (0..10).map(|_| net.pay(busy, busy, 1)).collect();
+            net.make(0, txs);
+            net.hear(1, true);
+            net.checkpoint(0, true);
+        }
+        let [dear, cheap] = [(0, busy), (1, quiet)].map(|(home, user)| {
+            let tx = net.pay(user, user, 1);
+            net.make(home, vec![tx]).lane.attestation.settled_fees
+        });
+        assert!(cheap > 0 && dear > cheap, "the same payment costs {dear} there and {cheap} here");
     }
 
     /// Payments that are spent as soon as they arrive, contracts that are called from
@@ -1310,25 +1441,7 @@ mod tests {
         let good = net.nodes[0].make_lane(&mut enclave, 0, vec![tx]).unwrap();
         let network = net.nodes[0].chain.genesis;
         // Signed again after each change, as a broken enclave would.
-        let forge = |change: &dyn Fn(&mut ChainLane)| {
-            let mut lane = good.clone();
-            change(&mut lane);
-            let mut broken = Enclave::start().unwrap();
-            lane.head.lane_key = broken.lane_key();
-            let d = &lane.lane.delta;
-            let a = &lane.lane.attestation;
-            lane.lane.attestation = super::super::ExecutionAttestation::seal_with(
-                &validator(0), false, lane.head.hash(&network), lane.head.previous, d.changed_root(),
-                transactions_commitment(&lane.txs.included, &lane.txs.failed, &lane.txs.events),
-                StateDelta::balance_commitment(&d.balances, &d.credits, &d.calls, &d.requests),
-                StateDelta::stake_commitment(&d.stakes), StateDelta::delegation_commitment(&d.delegations),
-                StateDelta::nonce_commitment(&d.nonces), StateDelta::contract_code_commitment(&d.contract_code),
-                a.flow_commitment, StateDelta::read_commitment(&d.seen), a.settled_fees, a.issuance,
-                StateDelta::unbonding_commitment(&d.unbondings, &d.unbonding_cuts),
-            );
-            lane.signature = broken.sign_lane(lane.head.number, &lane.digest()).unwrap();
-            lane
-        };
+        let forge = |change: &dyn Fn(&mut ChainLane)| forge(&good, &validator(0), &network, &mut Enclave::start().unwrap(), change);
         let mut refused = |lane: ChainLane| {
             let node = &mut net.nodes[1];
             let alone = node.check_lane_alone(&lane);
