@@ -153,6 +153,17 @@ That calculation happens on the machine. **What goes on the chain is signed,** a
 
 (Within a single node today, its own signing still takes turns with its own work; it is to get a path of its own.)
 
+### 3.3b1 From one home to another (designed)
+
+Within a home everything counts at once. Between homes, everything that crosses takes one and the same way, whether it is a payment, an object, a call or private work:
+
+1. **Declared:** the user signs, and the sender's home enters it in its lane.
+2. **Locked:** it is away from the sender and not yet with the other side, in exactly one place.
+3. **Looked at:** the other side sees it on its way, and can calculate it along.
+4. **Arrived:** the checkpoint that takes in the sender's lane carries it across. If it does not pass, it is back with the sender.
+
+A checkpoint takes in only what somebody has calculated along. So something false is seen while it is still outside, and nobody can have relied on it. The price is small: whoever receives something can use it one checkpoint later. (Today a home uses what another has sent as soon as it has seen its proof.)
+
 ### 3.3c Preview: honesty that can be seen (designed, not built)
 
 The rules for handling data are the same for everybody. So a validator can show, while it is still working, what it works on, how far it has come, and a fingerprint of the state it has reached. Others compare it with their own. If it matches, they know that it is right, because they have the same result themselves. If it does not, it stands out at once.

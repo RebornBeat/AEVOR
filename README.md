@@ -43,6 +43,8 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
+**From one home to another, nothing can get lost or be doubled.** ☐ The sender's home declares it and locks it, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it does not, it is back with the sender. Within a home everything counts at once. So something false is seen while it is still outside, and never reaches anybody.
+
 **Computed on the machine, signed onto the chain.** Each validator calculates its own home first, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
 
 **Honesty can be seen, in real time.** ☐ Because the rules are the same for all, validators can show each other a preview while they work: what they are working on, how far they are, and a fingerprint of their state. If it matches yours, you know they are right, because you have the same. If it does not, a cheater stands out *while* it cheats, before anything is on the chain, and word of it runs through the network as fast as messages travel. A preview is a bookmark and not a fork: from it anybody can calculate a section, many at once and beside their own work, and most of it somebody has looked at already. Nobody waits for it, private contents stay private, and the proof has the last word.
