@@ -145,6 +145,12 @@ This works because there is only one true path. The same software on the same st
 
 (Designed. Today lanes go ahead freely, but at checkpoints the fastest still waits for others, a node still follows a checkpoint that more than half have confirmed, and the higher penalty for going first is not built.)
 
+### 3.3b Computing and signing are two paths
+
+A lane is an environment that everybody can reproduce. Its rules are fixed before anything runs: which objects come in, in which order, and how each is treated. Whoever takes in the same objects under the same rules gets the same result.
+
+Signing is something else. A signature says who has seen a result; it is not part of the result. So signatures are collected beside the work and add up in any order, and neither objects nor lanes wait for them to come in. This is why a slow signer cannot slow the calculation, and why no number of signatures can change it. (Within a single node today, its own signing still takes turns with its own work; it is to get a path of its own.)
+
 ### 3.4 What PoU is not
 
 PoU does not ask you to trust any single hardware vendor blindly. AEVOR verifies attestations against the published trust roots of each platform (for example, the platform's certified signing chain), supports multiple independent hardware families so that no one vendor is a single point of failure, and can require agreement *across* different platforms for the strongest assurance. The security argument rests on the combination of well-understood cryptography, published hardware roots of trust, and cross-platform corroboration — not on faith in one company.
@@ -251,6 +257,16 @@ AEVOR supports secure multi-party computation in two distinct modes, which is a 
 - **Application-level MPC** — for arbitrary custom multi-party computations that an application defines itself, invoked through the execution layer. This mode handles the general case where a developer needs bespoke joint computation beyond standard secret-shared objects.
 
 Keeping these two modes distinct means simple cases are simple (use a Secret-Shared object) while advanced cases remain possible (define an application-level computation).
+
+### 5.3a Private work beside the public path (designed, not built)
+
+Work on private objects costs more to compute, and nobody else should have to wait for it. So it can leave the public path for a while:
+
+1. **It leaves with a note** that everybody can see: these objects are away, until this time at the latest. From then on they are locked.
+2. **It runs beside,** on a lane that a validator offers for such work, at its own pace. Everything else goes on, checkpoints included.
+3. **It comes back with its proof,** and the next checkpoint covers it. If it does not come back in time, the lock ends and the objects are as they were.
+
+An object is always in exactly one place, so there can never be two results. The higher price pays for the work and for the length of the lock. What is private is decided by the object, never by the lane it runs on.
 
 ### 5.4 What this unlocks
 

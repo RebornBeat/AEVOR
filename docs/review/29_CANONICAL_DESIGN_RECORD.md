@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 and F-22 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-20. From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-22 (the last two added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -159,6 +159,28 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 **How far it has been tried:** order of lanes, splits, vanishing and returning, false lanes, a false clock and flooding, with models and with the real code inside one program. Not tried: real TEE hardware, separate machines, and a majority that cheats together.
 
 ☐ **One place where the running node does not keep (a) yet:** where more than half have confirmed a checkpoint, a node takes it even if it has not accepted the proof of a lane in it, and if its own state differs it stops and asks to be rebuilt from the others. By this design it has to keep to its own path, whatever the number (R-147, first). The same goes for an app that looks only at how many signed a checkpoint.
+
+### 1.0b Two paths of mathematics: computing and signing
+**Canonical (owner, 2026-12-26).** What a lane is for, and why signing never gets in its way.
+
+**A lane is the guarantee of an environment that everybody can reproduce.** The approved environment and the rules are fixed beforehand: which objects come in, in which order, and how each is treated. So the path is laid down before anybody walks it. Whoever has the same environment and takes in the same objects can follow the approved lane and arrives at the same result.
+
+| | **Computing** | **Signing** |
+|---|---|---|
+| What it does | Takes in objects and transactions, treats them by the rules, gives the result | Says who has seen or done something |
+| What it goes by | The inputs, their order, the accepted code. Nothing else | The finished result |
+| Who | The lane; then everybody who follows it, each by its own calculation | Each its own: a lane its result, each validator its confirmation. They are collected afterwards and add up |
+| If it is late | Only this lane is late | The result is the same, it is only known to be seen by fewer |
+
+**Rules:**
+1. **No result depends on a signature of a validator,** on how many there are, or on when they come. (Signatures of *users* are something else: they are an input. Whether the owner has signed is checked when a transaction is taken in.)
+2. **Taking in never waits for signing.** Objects, transactions and lanes come in and are worked on while signatures for earlier ones are still being made, sent, checked or collected.
+3. **Collecting signatures is adding up,** in any order, by anybody, at any time later. It can be done together to save space (BLS, §2.1), but nothing waits for that.
+4. **Each signs for itself.** Nobody signs for others, and a missing signature is only missing.
+
+**Is it sound? Yes.** A result that does not contain signatures cannot be changed by them. That is also why more than half can delay when something counts as final and yet change no result (§1.0a). The one thing that has to be signed before it leaves is a lane's own evidence, once for the whole lane and not for each transaction: without it nobody could tell whose it is.
+
+**In the running node:** results, order and state are worked out without looking at confirmations, and nobody waits for the signatures of others to make a lane. ☐ But one thread does everything in turn: taking in, making lanes, checking, publishing, confirming. While a validator writes its own confirmation to disk, which it must before sending it, its own lane does not go on. Signing and confirming belong on a path of their own (R-148).
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -876,7 +898,32 @@ Privacy belongs to each **object** and to each **transaction**: what a transacti
 **Two kinds of joint computing:** secret-shared objects, built in; and computing that an application defines itself, with its own participants.
 
 ### 6.2 The object decides, not the lane
-A transaction follows the levels of the objects it uses, whichever lane it is in. For each object above Public: decrypt, check who may read, run, encrypt again. There are no private lanes and no separate pathways (owner, 2026-12-23: "it was never my original idea").
+A transaction follows the levels of the objects it uses, whichever lane it is in. For each object above Public: decrypt, check who may read, run, encrypt again.
+
+**Where the work runs is another question (owner, 2026-12-26).** On 2026-12-23 this said that there are no private lanes and no separate pathways ("it was never my original idea"). That was about lanes deciding what is private, and it stays so: **the object decides.** New is that work which costs more, private work above all, can run on a lane of its own that validators offer for it: §6.2a.
+
+### 6.2a The side path: private and other costly work holds up nobody
+**Canonical (owner, 2026-12-26).** The public path is the most open one, and most work takes it. Work on private objects costs more to compute. It is allowed in lanes, but it must not hold them up. So it can leave the public path, run beside it, and come back.
+
+1. **Leaving.** The home of the objects notes in its own lane: these objects go to that lane, under these rules, until this time at the latest. That note is the agreement, and everybody can see it. From then on the objects are **locked**: nobody changes them meanwhile, their home included.
+2. **Beside it.** The work runs on a **dedicated lane** of a validator that offers this, at its own pace. The home goes on with everything else. Other lanes, other objects and all checkpoints go on. Nobody waits.
+3. **Coming back.** The result returns with its proof and the encrypted changes. The home takes it in with its next lane, the lock ends, and the next checkpoint covers it. Which checkpoint that is makes no difference to any other.
+4. **Not coming back.** When the time is over, the lock ends and the objects are as they were. What comes after that is refused.
+
+| Question | Answer |
+|---|---|
+| Can there be two results? | No. Only the home may change its objects (§1.4), and its lane says which came first: the return, or the end of the time |
+| Can one be stuck for ever? | No. The time is named when it leaves, in the chain's time (§1.8) |
+| Can somebody lock what others need? | Only its owner, or a contract as its own rules allow. Locking costs, by its length. Whoever wants the object meanwhile is told at once that it is locked and until when, and does not wait in a queue |
+| Can several objects block each other? | No. They leave in the same order as when lending: from the highest partition down (§1.5) |
+| Is the result right? | Its proof is checked as for any lane, by validators with the same environment, and the check needs no contents (§1.7). It may change only what was locked for it, and no money may come of it |
+| Who learns what? | Everybody: that these objects are away, and until when. Contents: only the enclave that works on them. The home's enclave hands it their keys, after both have proven what they are (§6.3), for this work only |
+| What does it cost? | More, because it is more work: the prices of §6.1, and the length of the lock. The validator that did it earns it |
+| Who runs such lanes? | Validators that offer it, with an approved environment like all others. Offering it is a choice, and it is no privilege: its lanes count as much and as little as others |
+
+**It is one mechanism with what exists already:** lending an object to another home (§1.5), only that the owner names the time instead of the 20 seconds that hold for ordinary calls; and requests with signed answers for services (§7). Joint computing among several parties and other long work can take the same path.
+
+**Is it sound? Yes,** for the same reason as lending: an object is always in exactly one place, and its home's lane says where. ☐ Not built; it comes with privacy (P-19), after lending has been proven with several machines. Until then everything above Public is refused. Chosen by the model, to be tried first in a model: who may lock, the price by length, and that late results are refused.
 
 ### 6.3 How it is kept
 Five levels for the user need only **three mechanisms**:
@@ -892,7 +939,7 @@ Five levels for the user need only **three mechanisms**:
 - **Releasing.** Only the owner may lower a level or show something, or a rule the owner fixed beforehand: at a time, on an event, after a vote (an auction opens its bids). Never the contract by itself.
 - **A private transaction stays encrypted after it has run.** Published are its sender, fee, whether it succeeded, the objects it names, and the encrypted changes. **+** For Confidential, the fee and sizes are rounded up, since the exact gas used can betray what was inside.
 - **+ Private balances.** Every node must still see that no money was made (§1.7). The amount is hidden behind a commitment whose sums can be checked, with the existing range proof. ☐ Open (O-13): these commitments are not safe against quantum computers, which could forge an amount, though not read it.
-- **Keys.** Each partition has a key that only its home enclave holds; each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
+- **Keys.** Each partition has a key that only its home enclave holds (for work on the side path it hands over the keys of just those objects, §6.2a); each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
 - **One way of holding secrets together.** The secret of §1.7a and the keys below use the same mechanism: made or split inside approved enclaves, sent only over connections in which both enclaves have proven what they are, never whole outside, renewed when the holders change. What differs is only who holds the parts and when they are given out.
 - **If the home is lost.** The partition key is split among 16 enclaves on at least two platforms, 11 needed. They give their parts only to the lane key a checkpoint names as the new home, which makes a new partition key. Rejected: one key for the whole network, because one broken enclave would open everything.
 - **Limits, stated openly.** Encrypted data is public for ever: whoever breaks an enclave can read what its partitions held. Confidential does not hide that something happened. The software TEE protects nothing: levels can be tried there on test networks, and the API says so.
@@ -984,7 +1031,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-5 Shared contracts | Home by partition; reads elsewhere may be old and say so (§1.4, §1.5) | Refusing stale reads between lanes: nodes would disagree |
 | F-6 Security levels | Information, by stake, from the lanes (§1.10) | Levels as a rule: owner's decision |
 | F-7 Root and storage | One root per checkpoint, over everything; our own log, repaired (§4.2) | Root per lane: 89% of a node's time |
-| F-8 Privacy | Five levels, set per object and mixed freely; refused until enforced (§6) | Offering levels in name only. Private lanes or pathways: the object decides |
+| F-8 Privacy | Five levels, set per object and mixed freely; refused until enforced (§6) | Offering levels in name only. Lanes that decide what is private: the object does. (Where costly work runs: F-22) |
 | F-9 Money in contracts | Balances per owner and asset; plain tokens carried by the network (§5.2) | Tokens only as contracts: one validator would carry a whole currency |
 | F-10 Fees | Price per lane; 90% producer, 10% checkers; nothing free (§5.1) | One price for all: a busy contract would make everyone pay |
 | F-11 Uncalled code | Table in §7 | Deleting because unused; keeping imitations |
@@ -997,6 +1044,8 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
 | F-19 The path | The fastest goes ahead unhindered, the others follow by checking, users decide when they trust it; being first with something wrong costs most (§1.0; owner, 2026-12-26) | Everybody in step; a vote on what is true; a waiting time that the network imposes |
 | F-20 Majority | Decides on when and who, never on what is true; the proof comes first, for nodes and apps (§1.0a) | Following whatever more than half have confirmed |
+| F-21 Computing and signing | Two paths; no result depends on a validator's signature, and taking in never waits for one (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace |
+| F-22 Side path | Costly and private work can leave the public path, with its objects locked, and return at a later checkpoint; it holds up nobody (§6.2a; owner, 2026-12-26) | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

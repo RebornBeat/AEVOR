@@ -39,6 +39,8 @@ give it access to the repository. For a session on the web that only tests and m
 > - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
 > - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
 > - **The proof comes first, the number of confirmations second** (`29` §1.0a). A majority decides on when and who, never on what is true. No node and no app may take confirmations for proof.
+> - **Computing and signing are two paths** (`29` §1.0b). A lane is an environment that everybody can reproduce: same objects in, same rules, same result. No result depends on a validator's signature, and taking in objects or lanes never waits for one.
+> - **Costly and private work can leave the public path** (`29` §6.2a, ☐): its objects are locked, it runs on a dedicated lane, and returns at a later checkpoint. It holds up nobody. The object, not the lane, decides what is private.
 >
 > **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
 > `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.0–1.8
@@ -49,7 +51,7 @@ give it access to the repository. For a session on the web that only tests and m
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
-> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-20. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
+> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-22. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
 > list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
 > validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.

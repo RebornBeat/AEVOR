@@ -566,6 +566,7 @@ A second pass found three faults in the new text itself, also corrected: checker
   ☐ (6) **Show how much of the stake has confirmed,** and say so where nobody but the producer has checked (§1.10, P-2)
   ☐ (7) **20 seconds of the chain's time** instead of "two checkpoints" for work held back (O-1) and silent checkers (O-2)
   ☑ Documents (2026-12-26): `29` read from beginning to end against §1.0; README, whitepaper, guides 2.01, 2.02c, 2.03, 2.04, 2.05, 2.08, 5.08, 5.11, 9.07, tester guide 3 and the master prompt say the same.
+- ☐ **R-148 Signing on a path of its own** (`29` §1.0b, F-21; owner, 2026-12-26). Today one thread of the node does everything in turn (`tick` in `node/src/network/lanes.rs`), so its own lane pauses while it writes and signs a confirmation. ☐ Confirming, with its write to disk, beside making and taking in lanes ☐ still: what is signed is on disk before it is sent ☐ measured before and after. To be built with R-147 (3).
 - ◐ **R-146 Found in the review of R-141 and R-144** (2026-12-26). **Faults, repaired the same day** (rules version 34, layout `accounts-15`):
   ☑ Enclave keys were missing in the state root until the first lane of the network was covered (since `83ce1fb`). `the_root_covers_the_first_enclave_keys`; it fails with the old rule
   ☑ Flooding: the real gap was at the door. All validators shared one queue, so one could push out what the others had sent. Now each has its own share, by number, bytes and connections (`whoever_floods_pushes_out_only_its_own_messages`), and nothing is kept of a size that cannot be
@@ -592,7 +593,7 @@ A second pass found three faults in the new text itself, also corrected: checker
 - ☐ **P-16 Balances per owner and asset** (`29` §5.2). Contracts hold and send money, create assets, and plain payments in any asset run in the sender's lane. Closes R-50 and R-99.
 - ☐ **P-17 Send validators outside the drawn group only the changes and the certificate,** not the transactions (`29` §1.5). The group keeps the full lane and hands it out on request.
 - ☐ **P-18 Requests and signed answers** (`29` §7): one mechanism for TEE services, the oracle and access for other chains, with payment. Replaces R-65 and R-119; includes z12, z23–z26. ☑ The node refuses both requests until then; all code stays (2026-12-24). ☑ Owner, 2026-12-25: right after step 8 (step 8a); it needs enclave keys, step 4, and payments, step 8. ☑ The customer's check of an answer is built (`aevor-client::service`).
-- ☐ **P-19 Privacy** (`29` §6). Refused today, except Public. Its keys are held in the same way as the secret of R-142, which is built first.
+- ☐ **P-19 Privacy** (`29` §6). ☐ With it the side path (`29` §6.2a, F-22; owner, 2026-12-26): leave with a note, objects locked until a named time, dedicated lanes that validators offer, return at a later checkpoint. First a model: never two results, never stuck, nobody can lock what others need. Refused today, except Public. Its keys are held in the same way as the secret of R-142, which is built first.
   - ☑ (2026-12-25: left to the model, all taken; private balances after O-13) **Before anything here: the owner confirms or changes the parts of `29` §6 marked +, and how keys are kept**
   - ☐ Step 8b: Private, Protected (per part), hybrid contracts; Confidential with its contents protected
   - ☐ Step 8b: readers of a result are only those who may read everything that went into it; release by the owner or by a rule fixed beforehand
@@ -2196,7 +2197,7 @@ Really the test's account had exactly as much money as its gas limit could cost,
 | 5 | Remove all of `aevor-security` | Most of it is needed; connect it | ☑ Compared: its code protects nothing, but four protections had been lost; now R-128 |
 | 6 | Keep only the slashing rules of `aevor-consensus` | Connect the rest | ☑ Compared: right to remove, but four rules had been lost; now in R-74 |
 | 7 | Rewrote privacy (`29` §6): changed what Protected, Private and Confidential mean, left out mixed transactions, hybrid contracts and prices, and moved it to the last step. Then reported "as §6 says" to the owner, quoting my own text as if it were the design | Five levels per object and per transaction, mixed freely (`WHITEPAPER` §5, guide 02.06) | ☑ Levels and mixing restored. Found by the owner. The restoring itself brought drift 8 |
-| 8 | Took "public and private pathways" from the June 2025 whitepaper for the owner's original design, told the owner so, and wrote them into the design record, whitepaper, README, privacy guide and checklist | Privacy belongs to the object. No pathways, no private lanes | ☑ Removed everywhere. Found by the owner. Old text is no proof of whose idea it is |
+| 8 | Took "public and private pathways" from the June 2025 whitepaper for the owner's original design, told the owner so, and wrote them into the design record, whitepaper, README, privacy guide and checklist | Privacy belongs to the object. No pathways, no private lanes (since 2026-12-26 the owner wants dedicated lanes for *where* costly work runs, F-22; what is private is still up to the object) | ☑ Removed everywhere. Found by the owner. Old text is no proof of whose idea it is |
 | 9 | R-116: gave findings of which two were outdated by my own fee fix, listed a missing feature (backup phrase) as a defect, pointed to design sections that do not mention it, and added a library for it unasked | Check each finding and its reference before starting; add nothing unasked | ☑ Library removed before any commit; item corrected |
 | 10 | Built and committed R-114 and started R-116 without stopping to review them with the owner. Then wrote here "R-114 reviewed afterwards" before it had been | Stop before each item; write down only what is done | ☑ Rule added to §0.0. ☑ R-114 now reviewed; of three choices nobody had agreed to, one was wrong and is changed |
 | 11 | R-79: told the project to replace the flow commitment's hash and did not say that this overrules a measured decision of 5 August 2026 | Additive hash, chosen for speed and merging (`567db51`) | ☐ Owner decides. ☑ Batch 1, 4 |
@@ -2243,7 +2244,7 @@ Really the test's account had exactly as much money as its gas limit could cost,
 | 52 | Kept and defended "a checkpoint needs two thirds of the stake, otherwise it stands still" (`29` §1.8, written by a model). That is Proof of Stake. The whitepaper of May 2025 collects proofs as they come in, the first after one validator, and guide 02.05 says levels are information | With every rule that waits for stake ask: does the proof need this? | ☑ New rule in `29` and in the running node; the test that demanded the standstill now demands the opposite |
 
 **Checked, and not a drift: lanes.** The whitepaper of June 2025 (`17eb21e`) already has several validators producing at the same time without voting on each block (Macro-DAG). "Lane" is a later word for one validator's own chain of work (July 2026).
-What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were never in the design, and since privacy belongs to each object, none are needed.
+What earlier models added wrongly was making all lanes move in step and vote on every round; steps 5 to 7 remove that. Separate private lanes were not in the design then. On 2026-12-26 the owner added dedicated lanes for costly and private work (`29` §6.2a); privacy still belongs to each object.
 
 **When the lane drift began (from git):**
 
@@ -2263,6 +2264,7 @@ What earlier models added wrongly was making all lanes move in step and vote on 
 | **2025-06-29** | `17eb21e` | "Public pathways" and "private pathways" appear for the first time. The commit names no model |
 | 2026-08-05 | `567db51` | Gone, when the whitepaper was shortened |
 | **2026-12-23** | `9280c91` | Put back by Claude Opus 5.6 as "the original", in six documents. First use of the words "private lane" |
+| **2026-12-26** | — | The owner adds dedicated lanes beside the public path for private and other costly work: objects locked, return at a later checkpoint (`29` §6.2a). The object still decides what is private |
 | 2026-12-23 | | Removed again: never the owner's idea |
 
 **Why:** I worked from summaries and memory, did not open the section an item names, and reported "final review done" without checking the new decisions against the old ones. Rules against it: §0.0, "For every fix".
