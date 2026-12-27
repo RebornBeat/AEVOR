@@ -59,7 +59,8 @@ Steps 0b and 2 are finished. Each step removes something the next one relies on.
 | 3 | Homes of accounts, checked by every node; ids of contract code and storage in the contract's partition; balances as additions and subtractions ; calls, deployments and upgrades at the home of what they change, with waiting queues and lending; the check for objects; versions of what a lane saw; looking elsewhere; whole contracts | Contracts that call each other often in one home (P-10) |
 | 4, 5, 6 | Built for the software TEE and running in the node: independent lanes, lane key in the enclave, checkpoints without leader, final after two in a row | One draw by stake is built, answers of whoever stays silent (O-2) are not; repairs of hardware evidence (R-80 to R-84) wait for machines; `29` §1.8 rule 6 (14 days) |
 | 7 | Node switched over; vote, its journal, messages and tests deleted; what its tests protected is tested on the new network (T-1) | Four real nodes |
-| 10 | Nothing | All |
+| The path (`29` §1.0) | Design locked in; own time, no fixed waits, a share for each validator | **R-147, steps 1 to 7: next** |
+| 10 | Design of P-10 and P-2 | All |
 | Hardware TEEs | Code unchanged and kept, never run on real machines | Left until there are machines (owner) |
 | Measurement | The multipliers on one laptop, twice (`BENCHMARK_LEDGER`) | Between machines; live, against Sui and others |
 

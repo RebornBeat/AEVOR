@@ -4,10 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
+
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-20. From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -44,8 +46,8 @@ inside one program, not yet between machines. That more hardware makes it faster
 
 | Part of the headline | In the running node | Missing |
 |---|---|---|
-| **Secured by hardware: Proof of Uncorruption** | Every lane carries evidence; validators in the same approved environment check it; nobody votes on a result (§1.5 to §1.8) | A run on real TEE hardware; the split for SGX, TrustZone and Keystone (§1.6) |
-| **The processor makes it fast** | All cores check signatures, run programs, make payments of different senders, check lanes and merge each of them. Lanes of different validators add up | More work for the faster machine (§2.6); accelerators; the serial rest of making a lane |
+| **Secured by hardware: Proof of Uncorruption** | Every lane carries evidence; validators in the same approved environment check it; nobody votes on a result (§1.5 to §1.8) | That a node keeps to its own proofs whatever the number of confirmations (§1.0a); a run on real TEE hardware; the split for SGX, TrustZone and Keystone (§1.6) |
+| **The processor makes it fast** | All cores check signatures, run programs, make payments of different senders, check lanes and merge each of them. Lanes of different validators add up; no fixed waits | That the fastest does not wait at checkpoints (§1.0); more work for the faster machine (§2.6); accelerators; the serial rest of making a lane |
 | **Dual-DAG** | Micro-DAG in every lane, Macro-DAG between lanes (§1.3a) | Staking and deployments in the Micro-DAG |
 | **Execution DAG** | Calls between contracts, signed with the result (§1.3a) | — |
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |

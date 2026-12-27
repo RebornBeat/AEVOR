@@ -18,7 +18,7 @@ give it access to the repository. For a session on the web that only tests and m
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D11 in §1.9):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D11 in §1.9; how the network moves and why that is sound: §1.0 and §1.0a):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
 >   They never decide what is valid, produced or final. Do not put them in consensus. When a result is trusted enough is the user's decision.
@@ -34,14 +34,14 @@ give it access to the repository. For a session on the web that only tests and m
 > - Anything that comes from another lane, a payment or a lent object, counts for a home only once its own chain has named that lane.
 > - When you change a part, read its tests, check each against `29`, correct or remove it, and note it in CHECKLIST Part E.
 > - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
-> - A lane is checked by validators on its own TEE platform; validators on other platforms accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
+> - A lane is checked by validators with the same TEE, version and environment; all others accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
 > - Valid until proven corrupted: audit, attribute, slash.
 > - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
 > - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
 > - **The proof comes first, the number of confirmations second** (`29` §1.0a). A majority decides on when and who, never on what is true. No node and no app may take confirmations for proof.
 >
 > **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
-> `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.5–1.8
+> `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.0–1.8
 > and the order of work is CHECKLIST §0.0. The old benchmarks (`node/tests/benchmarks.rs`) are broken and must not be run or quoted before step 11 there. AEVOR is measured live, against Sui and others; there is no comparison with the vote (owner, 2026-12-25).
 > **Measured once on the new network** (`node/src/multipliers.rs`, `docs/review/BENCHMARK_LEDGER.md`): checking a lane is 35 times cheaper than running it again on one core, but the checkpoint takes about 60% of a node's time, which is each node's own copy of the state of the chain.
 > **Validators are not slowed by more lanes** (measured; Part F, top offense no. 2). Say what a number measures before drawing a conclusion from it. On a laptop one validator makes 32,000 payments a second, signatures included, and validators add up; each node's copy of the state takes 132,000 to 155,000. A payment is final after 0.2 seconds with four validators on one laptop, 5.4 with sixteen programs on its four threads (`29` §0.1). Never quote "lanes times speed". **Order of work (owner, 2026-12-25):** (1) store faster, R-136: done but for what is listed there; (2) ☑ the old wait-for-everyone functions are deleted, their tests moved, R-47; sharding and pipelining stay;
@@ -49,10 +49,10 @@ give it access to the repository. For a session on the web that only tests and m
 > (2026-12-23): `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence.
 > Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
 >
-> **Where things stand (2026-12-25).** Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
+> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-20. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
 > list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
-> validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next: step 10**; accepted by the owner on 2026-12-26 and to be built in this order: the chain's own time (☑), then no fixed pause between checkpoints (R-141, built; R-146 repaired), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
+> validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
 > **The software TEE is only ever for testnet, never mainnet, devnet or a subnet** (owner, 2026-12-25), and is to be as finished as the others for testnet users.
 > **Test and extend the software TEE; leave the code of the five hardware TEEs as it is** until there are machines to try it on (owner). What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
 > Modules without a user stay until the step that needs them (owner).
@@ -60,6 +60,9 @@ give it access to the repository. For a session on the web that only tests and m
 > **How the owner wants to work.**
 > - In batches. First review each item against the code, `29`, and all documents, deleted ones in git included. Then show the owner every decision with a recommended path A and an
 >   alternative B. Build only after the go, and nothing that was not in the batch. "Continue with all" is no leave to delete anything.
+> - **First the rule of the design, then one simple repair.** No chain of patches, no test for its own sake; what a small laptop cannot do is no fault of the design (Part F, 102 to 106).
+> - Name no cause before you have seen it; until then say "I do not know yet" (Part F, top offense no. 3).
+> - A claim comes with its reason, with what it needs, and with whether the running node keeps it (Part F, 110).
 > - Look for the attack before proposing a rule. Two proposals of 2026-12-25 could be attacked and had to be corrected (Part F, 57).
 > - After each batch: review it for drift and for anything dropped, record every mistake of your own in CHECKLIST Part F at once, correct the documents, commit.
 > - Never call something the owner's decision or "approved" without the place where it says so. Say plainly what you did not verify.
@@ -117,7 +120,7 @@ The repository has to be pushed first; such a session sees only what is on GitHu
 >
 > 1. **Set up.** `protoc` (`sudo apt-get install -y protobuf-compiler`) and Rust stable, 1.89 or newer. Note the processor, the number of threads and the memory (`lscpu`, `free -g`).
 >    Compile with as many jobs as there are 2 GB of memory (`-j`).
-> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,430 passed on 2026-12-25. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
+> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,463 passed on 2026-12-26 (about 150 of them check earlier designs, R-145). Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
 > 3. **The network with real programs:** `cargo build -p node -p aevor-cli`, then `python3 try_network.py`. It has not been run in this form yet; an earlier form of it passed. If the script itself is wrong, correct the script.
 > 4. **Write down** what passed and what failed, with commit and machine, in `docs/review/CHECKLIST.md`, then commit. No measurements: AEVOR is measured live, against Sui and others.
 

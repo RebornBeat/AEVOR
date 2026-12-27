@@ -8,8 +8,8 @@
 
 > **How to read this document.** Sections 1 and 2 are written for everyone — investors, operators, and newcomers — and require no technical background. Sections 3 through 12 go progressively deeper into the technology, economics, and security for readers who want the full picture. Section 13 is a candid account of what is built today versus what is on the roadmap. A plain-language glossary is included as Appendix B.
 
-> **What is not true yet** (2026-12-25; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
-> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators work side by side without a vote, tested between nodes inside one program but not yet between separate machines; no speed has been measured on a network;
+> **What is not true yet** (2026-12-26; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
+> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators work side by side without a vote, tested between nodes inside one program but not yet between separate machines; speed has been measured on one laptop only, and not against other networks;
 > privacy is **not** built: only Public objects are accepted; validators are not paid beyond fees; contracts cannot hold money; accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler.
 
 ---
@@ -563,7 +563,7 @@ The next internet of value will need to be secure, fast, decentralized, private,
 
 **Deployment.** Configurable subnets with independent fee models, permissioned or open membership, and enforceable privacy baselines.
 
-**Implementation.** Roughly two dozen Rust components; over 1,700 unit tests plus end-to-end tests running a live node over a real network connection; continuous linting clean. The core (consensus, parallel execution, storage, cryptography, wallet, node) is wired and exercised end-to-end; the surrounding architecture is built, tested, and being progressively connected (Section 13).
+**Implementation.** Roughly two dozen Rust components; more than 2,400 tests, end-to-end tests among them, running a live node over a real network connection; continuous linting clean. The core (consensus, parallel execution, storage, cryptography, wallet, node) is wired and exercised end-to-end; the surrounding architecture is built, tested, and being progressively connected (Section 13).
 
 ---
 

@@ -10,9 +10,9 @@
 
 ---
 
-> **What is not true yet** (2026-12-25; design: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md), open work: [`CHECKLIST`](docs/review/CHECKLIST.md)). This text describes the goal. Today:
-> no lane has run on real TEE hardware, and the software TEE used instead trusts whoever runs it; validators work side by side without a vote, tested between nodes inside one program but not yet between separate machines; speed has been measured on one laptop only, and not against other networks;
-> privacy is **not** built: only Public objects are accepted; validators are not paid beyond fees; contracts cannot hold money; accounts cannot change their key; there are no bridges to other chains and no Move, Rust, WASM or Solidity compiler.
+> **How to read this** (state of 2026-12-26). The design is settled and written down in one place: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md). ☑ means it runs in the node today, ☐ means designed and not built yet. Open work, in order: [`CHECKLIST`](docs/review/CHECKLIST.md).
+>
+> **What is not there yet, in short:** no run on real TEE hardware and none between separate machines; no privacy (only Public objects are accepted); validators earn fees and nothing beyond; contracts cannot hold money; accounts cannot change their key; no bridges; no Move, Rust, WASM or Solidity compiler.
 
 > **Testers:** see the [developer-preview guides](docs/guides/testing/README.md). Not ready for real value or public networks.
 
@@ -26,42 +26,73 @@
 | **Proof of Stake** (Ethereum, Sui) | Validators with enough stake agree | Running the software |
 | **Proof of Uncorruption** (AEVOR) | **A proof signed by hardware, which anyone can check** | **Proving the result, and speed** |
 
-Like Proof of Work, but light: the proven work is the useful work itself. Nobody leads, nobody waits for the slowest, and stake only punishes whoever is proven wrong.
+Like Proof of Work, but light: the proven work is the useful work itself. Nobody leads, no result is voted on, and stake only punishes whoever is proven wrong.
 
-**The fastest goes ahead, the others follow by checking.** Same state, same code, same result: there is only one true path, so everybody who calculates truly arrives at the same place, each at its own pace. Trust in a result grows with every validator that arrives. You decide when it is enough for you. Whoever goes first with something wrong is not followed by anybody true, and is meant to pay the most (☐ not built yet).
+## How it moves
 
-The check is mathematics; it rests on the maker of the chip and on the accepted code being right.
+**The fastest goes ahead, the others follow by checking.**
 
-It is designed to deliver what is usually mutually exclusive — strong security, high throughput, decentralization, privacy, and interoperability:
+- **There is one true path.** Same state, same code, same result. Everybody who calculates truly arrives at the same place, without having to agree on it.
+- **The fastest is never held back, and slow ones hold up nobody.** Each works at its own pace. Being slow is not punished.
+- **Trust grows with every validator that arrives.** The proof makes a result true; the confirmations show how many have seen that it is.
+- **You decide when it is enough:** at the first proof, at a third of the stake, or at a checkpoint. Checkpoints show how far things are. They are not a gate.
+- **Nothing stops it.** Every validator has work of its own. If some vanish, the others go on.
 
-- **Proof of Uncorruption (PoU).** Validators run the same accepted code in sealed environments and check each other's hardware proofs instead of repeating or voting on the work. Better hardware is meant to do more and earn more.
-- **Dual-DAG parallel execution, plus a third structure for the VM.** Transactions that don't touch the same state run in parallel (Micro-DAG). Conflicts are found *before* execution, and those transactions run one after the other — no speculation, no rollback. Validators produce concurrently, each in lanes of its own that name what they depend on, so there is no leader and every node gets the same state (Macro-DAG). A third, VM-specific structure — the Execution DAG — records the causal call structure inside a transaction's own execution, so an attestation can verify not just where execution ended but the path it took to get there; its data model, commitment, and automatic population during live execution are built, tested, and wired into the node's production execution path. What remains the top priority is placing that execution inside an enclave (see Status below).
-- **Mixed Privacy.** Privacy is a per-object property with five levels, from fully public to secret-shared across parties. Public tokens, confidential payroll, and sealed-bid auctions coexist on one chain.
-- **One chain, many languages.** A single canonical bytecode is what the network executes; Move, a Rust dialect, WebAssembly, and EVM-compatible front-ends all compile down to it.
+**The attack to expect** is somebody who is the fastest and goes the wrong way, hoping to be trusted before anybody has checked. Nobody true follows, and the first true validator to arrive exposes it. Whoever went first with something wrong pays the most. ☐
 
-For the full vision, technology, economics, and honest status, see the **[Whitepaper](./WHITEPAPER.md)**.
+**What about 51%?** Elsewhere the majority is the truth. Here nobody asks it: the proof is there or it is not. More than half can delay when something counts as *final*, and have their say in who is on the list. They cannot make a wrong result right, take or create money, or stop the others. **A majority decides on when and who, never on what is true.**
+
+**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md).
+
+☐ *Not yet as designed:* at checkpoints the fastest still waits for others, and a node still follows a checkpoint that more than half have confirmed. That is what is built next.
+
+## The four parts
+
+- **Proof of Uncorruption (PoU).** ☑ Validators run the same accepted code in sealed environments. Those with the same TEE, version and environment check each other's proofs; nobody repeats the work or votes on it. So far with AEVOR's software TEE, on test networks.
+- **Dual-DAG and Execution DAG.** ☑ Transactions that don't touch the same state run in parallel, the others in an order that is fixed before anything runs: no speculation, no rollback (Micro-DAG). Validators work side by side, each in lanes of its own that name what they depend on, so every node gets the same state in whatever order lanes arrive (Macro-DAG). The Execution DAG records which contract called which, and is signed with the result.
+- **Mixed Privacy.** ☐ Privacy is a property of each object, with five levels from fully public to secret-shared. Public tokens, confidential payroll and sealed-bid auctions can live on one chain. Until it is built, anything above Public is refused, so nothing private is ever published by mistake.
+- **One chain, many languages.** ☑ One bytecode, run by AevorVM. ☐ Compilers for Move, a Rust dialect, WebAssembly and EVM languages.
+
+For the vision, technology and economics in full, see the **[Whitepaper](./WHITEPAPER.md)**.
 
 ---
 
 ## Highlights
 
-| Capability | What it means |
+| Capability | What it means | |
+|---|---|---|
+| **Hardware proof** | Five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), checked against the makers' published roots of trust | ☑ checks written, tested with generated evidence ☐ never on a real TEE |
+| **Hardware as the multiplier** | No repeated work, all cores used, validators add up and do not slow each other | ☑ ☐ more work and more fees for faster machines |
+| **A clock of its own** | Time is measured inside the validators' sealed areas and counts once more than a third of the stake has reached it. Nobody can turn it forward, and no outside clock decides anything | ☑ |
+| **No fixed waits** | Checkpoints follow each other as fast as the network confirms them | ☑ |
+| **One home for everything** | Every account and object belongs to one validator's lane, and every node checks that. So two lanes never collide | ☑ |
+| **Contracts** | Deploy, call, upgrade; calls between contracts at different homes; declare single objects or a whole contract | ☑ ☐ holding money |
+| **One proven state** | One tree over objects, accounts and settings. Clients can check every answer themselves, or trust their node and be faster. History lies in files of its own and does not fill the memory | ☑ |
+| **Each has its share** | Only validators known to the network are connected, and none can push out what others send | ☑ |
+| **Rules on the chain** | Accepted TEE code, and a subnet's fees, members and validators, change by decision and with notice. Nobody can end the public network, its governance included | ☑ subnets, accepted code ☐ full governance |
+| **Random values nobody chooses** | Made by the validators' sealed areas together, fixed in advance, shown when it is time | ☐ |
+| **Post-quantum ready** | Ed25519, ML-DSA-65 and hybrid signatures | ☑ ☐ changing an account's key without a new wallet |
+| **Fair fees** | 100 gas plus 1 per byte, so larger (post-quantum) signatures pay for exactly the data they add. The price follows demand by the second | ☑ |
+| **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
+| **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains | ☐ |
+
+**Measured, on one laptop with two cores and the software TEE** ([ledger](docs/review/BENCHMARK_LEDGER.md)). It says how the parts behave, not how fast a network is, and is not a comparison with others:
+
+| | |
 |---|---|
-| **Proof of Uncorruption** | Hardware-attested execution across five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), checked against the vendors' roots of trust. |
-| **Hardware as the multiplier** | No re-execution, all cores used, and by design more work and more fees for faster machines. Measured on one laptop ([ledger](docs/review/BENCHMARK_LEDGER.md)): checking a lane is 35 times cheaper than running it again on one core, and four threads make 2.2 times as much as one. Validators work side by side and do not slow each other. ☐ Each node's own copy of the whole state is what is being made faster now. |
-| **Parallel execution** | Micro-DAG (independent transactions in parallel, those on the same object in order, uniform across every transaction type) + Macro-DAG (validators side by side, no leader) + Execution DAG (VM cross-contract causal record, bound into the same attestation — built, tested, and populated on the node's production path). |
-| **One proven state** | A single tree over objects, accounts and settings. Validators sign its root, so clients can check any answer, or skip that and trust their node. History lies in files of its own and does not fill the memory. |
-| **Five privacy levels** | Public · Protected · Private · Confidential (TEE) · Secret-Shared (MPC), as a native object property. |
-| **Post-quantum ready** | Ed25519, ML-DSA-65, and hybrid signatures; quantum-safe account migration without a new wallet. |
-| **Byte-fair economics** | Intrinsic gas of 100 + 1/byte — larger (post-quantum) signatures priced exactly by the data they add. |
-| **Flexible deployment** | Configurable subnets: market / feeless / flat / fixed-price fees, open or permissioned membership, enforceable privacy baselines. |
-| **Safe interoperability** | Native adapters + an open cross-chain accord for EVM, Bitcoin, Solana, Cosmos/IBC, Polkadot, NEAR, and Move chains. |
+| Checking a lane instead of running it again | 35 times cheaper on one core |
+| Four threads instead of one | 2.2 times as much |
+| One validator, signatures included | about 32,000 payments a second; validators add up |
+| One node's own copy of the whole state | takes in 132,000 to 155,000 payments a second, in one lane or in 32 |
+| Until a payment is final, four validators, messages taking 30 ms | about 0.2 seconds |
+
+AEVOR will be measured live, against Sui and others. Older figures are withdrawn and must not be quoted.
 
 ---
 
 ## Repository structure
 
-AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are grouped here by role; the ones that currently run end-to-end are marked **[core]**.
+AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are grouped here by role; the ones that currently run end-to-end are marked **[core]**. A crate without that mark is written and tested, but a running node uses little or nothing of it yet.
 
 **Foundation**
 - `aevor-core` **[core]** — primitives, the object model, the five privacy levels, economics, and shared types.
@@ -69,22 +100,23 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 - `aevor-storage` **[core]** — durable log-structured persistence and authenticated state (one state tree with proofs of presence and absence).
 
 **Execution & consensus**
-- `aevor-dag` **[core]** — the Dual-DAG: Micro-DAG (transaction parallelism), Macro-DAG (concurrent blocks), the Uncorrupted Frontier.
+- `aevor-dag` **[core]** — the Micro-DAG (which transactions may run side by side) and the Execution DAG (which contract called which). The Macro-DAG of lanes runs in `node`.
 - `aevor-execution` **[core]** — the composed executor (conflicts found and ordered → parallel execution → commit) plus the fuller orchestration framework (multi-TEE, privacy boundaries, scheduling, cross-contract).
-- `aevor-consensus` **[core]** — Proof of Uncorruption: attestation collection, finality, confirmation levels for applications, graduated slashing, validator management.
-- `aevor-vm` — the bytecode virtual machine and interpreter.
+- `aevor-consensus` **[core]** — the graduated slashing rules. The rest is an earlier form that a running node does not use.
+- `aevor-vm` **[core]** — AevorVM, the bytecode virtual machine and interpreter.
+- `aevor-ir` — the common layer the language compilers are to use.
 
 **Trusted execution & privacy**
-- `aevor-tee` — the multi-platform TEE engine (five platforms), attestation verification, isolation, anti-snooping, and TEE-as-a-Service.
+- `aevor-tee` **[core]** — evidence of the five platforms and its checks, AEVOR's software TEE, the enclave with its lane key and clock; isolation, anti-snooping and TEE-as-a-Service to come.
 - `aevor-zk` — range proofs for hidden amounts and private aggregation among several parties.
 
 **Networking**
-- `aevor-network` — transport (TCP/TLS/QUIC/RDMA), topology-aware routing, gossip, discovery, and erasure-coded data availability.
+- `aevor-network` **[core]** — encrypted connections between validators over TCP. Written, not used yet: topology-aware routing, discovery, erasure-coded data availability.
 
 **Interfaces & tooling**
 - `aevor-wallet` **[core]** — key custody, address derivation, signing, encrypted keystore.
-- `aevor-api` · `aevor-client` — the RPC/API surface and client libraries.
-- `aevor-cli` — the operator/administration command-line tool.
+- `aevor-api` · `aevor-client` **[core]** — the API servers, and the client library that checks proofs.
+- `aevor-cli` **[core]** — the operator/administration command-line tool.
 - `aevor-faucet` — a standalone testnet faucet.
 
 **Platform services**
@@ -93,11 +125,11 @@ AEVOR is a Rust workspace of ~23 crates plus the integrating `node`. Crates are 
 - `aevor-bridge` — cross-chain interoperability.
 - `aevor-move` — the Move language front-end.
 - `aevor-ns` — the naming service.
-- `aevor-security` — byzantine/DDoS/sybil/eclipse defenses and security monitoring.
+- `aevor-security` — monitoring and models of attacks. The protections that count are built where they work, in `node` and `aevor-network`.
 - `aevor-metrics` — observability.
 
 **Integration**
-- `node` **[core]** — assembles everything into a runnable node: the engine (wiring dag + execution + consensus + storage + crypto), the real TCP RPC server, subnets, sharding, and node lifecycle.
+- `node` **[core]** — assembles everything into a runnable node: the engine, independent lanes and checkpoints (`src/network/lanes.rs`), the RPC server, subnets, sharding, and node lifecycle.
 
 ---
 
@@ -109,7 +141,7 @@ AEVOR is a standard Cargo workspace (Rust, edition 2021).
 # Build the whole workspace (use the stable toolchain)
 cargo +stable build
 
-# Run all tests (2,430 on 2026-12-25)
+# Run all tests (2,463 on 2026-12-26)
 cargo +stable test
 
 # Run the end-to-end suite (stands up a live node and drives
@@ -120,30 +152,38 @@ cargo +stable test -p node --test end_to_end
 cargo +stable clippy
 ```
 
-> **Note on speed.** Nothing has been measured that could be quoted. AEVOR will be measured live, against Sui and others. The older benchmarks are broken; their figures are in the [ledger](docs/review/BENCHMARK_LEDGER.md) and must not be quoted.
-
 ---
 
 ## Project status
 
 **AEVOR is real, extensively-tested software — and it is not yet a finished mainnet.** Both are true, and we state them plainly.
 
-**Working and validated end-to-end today** (exercised by the end-to-end suite): the execution engine (parallel execution, with conflicts found and ordered beforehand), the Dual-DAG structures plus the Execution DAG's automatic causal-record population — wired into the node's production execution path — durable state storage with authenticated Merkle proofs (one tree over the whole state), the cryptography (classical/post-quantum/hybrid signatures, aggregate finality, key migration), the wallet, the integrating node with its real network server, and the full application interface layer — REST, gRPC, GraphQL, and WebSocket, with rate limiting, connection pooling and opt-in TLS (API-key checks exist, but the server has no way to register keys yet). Staking, delegation, and slashing are real transaction types flowing through this same interface and consensus path.
+**Runs in the node today:** independent lanes without a vote, each with its evidence; checkpoints that anybody may publish; the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts with calls across homes; staking, delegation and punishment for double lanes and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; REST, gRPC, GraphQL and WebSocket with rate limiting and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
 
-**Built, unit-tested, and being progressively connected:** Proof of Uncorruption finality on the network path (the top priority). Lanes are sealed with hardware evidence when a machine provides it and checked by that evidence, and certified by validators on the same TEE platform, and validators work side by side, each in lanes of its own, without a vote (absent validators leave the list and the others go on; ☐ at checkpoints the fastest still waits for others, which goes); the attestation gate and frontier audit are built and tested, not yet used by a running node ([design](docs/review/29_CANONICAL_DESIGN_RECORD.md), [status](docs/review/CHECKLIST.md)). Also progressively connecting: multi-validator consensus at real network scale, full privacy enforcement, the additional language front-ends, hardware-acceleration paths (AES-NI/ARM Crypto/SIMD — implemented and tested, not yet called from the execution path), the full network stack, and cross-chain bridges.
+**How it has been tested:** 2,463 automated tests, among them networks that are split at random, restarted all at once, or lied to by one validator, always inside one program. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. About 150 older tests still check parts of earlier designs and say nothing about the running node.
 
-**Developer preview, on test networks only:** several validators running rounds over TCP, value transfers, staking, contract deploy and invoke, and a faucet. See the [tester guides](docs/guides/testing/README.md).
-
-**Where it stands:** without TEE hardware, nodes use AEVOR's software TEE: the same kind of report and the same checks as hardware, but nothing proves that a node really runs the code it reports, so it works on `testnet` only, never on `mainnet`, `devnet` or a subnet; use it for testing among people you trust. Hardware TEE verification is tested with generated evidence only, never on a real TEE. Lanes do not wait for anybody, but a checkpoint becomes final only when more than half of the validators on the list, by stake, have confirmed it. No multi-machine benchmark or outside security audit has been done. The full list is in [CHECKLIST §0](docs/review/CHECKLIST.md).
+**The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet.
 
 The engineering approach is review-first: the entire codebase has been audited component-by-component, tracing exactly what is wired versus what is built-but-not-yet-connected, comparing every apparent duplicate so no capability is lost during consolidation, and treating "not yet connected" as work to schedule rather than dead code to delete. See the **[Whitepaper, Section 13](./WHITEPAPER.md)** for the full status and roadmap.
 
-**Roadmap, in order:** finish independent lanes (reading objects of other homes; more work for faster machines) → run on real TEE hardware → stand up a multi-validator devnet/testnet at real scale and benchmark it → connect the remaining language front-ends, full privacy, the complete network stack, and bridges → public beta and mainnet.
+**What comes next, in order:**
+
+1. **The path, in full** ([R-147](docs/review/CHECKLIST.md)): the proof decides, never the number; the fastest does not wait at checkpoints; the highest penalty for going first with something wrong; showing how much of the stake has confirmed.
+2. Bids and bets that nobody can backdate, then random values that nobody chooses.
+3. More work for faster machines.
+4. TEE instructions for contracts, then privacy.
+5. Contracts that hold money, keys that can be changed, income for validators beyond fees.
+6. Several real machines, real TEE hardware, live measurement against others, an outside audit.
+7. Language compilers, bridges, governance of the public network, then public beta and mainnet.
 
 ---
 
 ## Documentation
 
+- **[Design record](docs/review/29_CANONICAL_DESIGN_RECORD.md)** — the one design document. Where another text differs, it wins.
+- **[Checklist](docs/review/CHECKLIST.md)** — what is open, in order, and every mistake made on the way.
+- **[Master prompt](docs/MASTER_PROMPT.md)** — how to take over the work.
+- **[Guides](docs/guides/README.md)** — concepts, running a node, writing contracts, security.
 - **[Whitepaper](./WHITEPAPER.md)** — vision, architecture, economics, security, and status.
 - **[Tokenomics](./Tokenomics.md)** — the economic model in depth.
 - **Mainnet documentation index** (`docs/mainnet/00_MAINNET_DOCUMENTATION_INDEX.md`) — the master plan for end-user, developer, node-operator, TEE, protocol, and ecosystem documentation.
@@ -152,6 +192,7 @@ The engineering approach is review-first: the entire codebase has been audited c
 
 ## Design principles
 
+- **The proof comes first, the number of confirmations second.**
 - **Hardware proves, hardware accelerates.** Nothing in the consensus may make a fast machine wait for a slow one. The slow ones follow at their own pace and hold up nobody.
 - **No trade-offs by fiat.** Security, scale, decentralization, privacy, and interoperability are pursued together, at the architecture level.
 - **Determinism everywhere.** The same bytecode must produce identical results across all five TEE platforms — which is why bytecode, not any single high-level language, is the consensus target.
