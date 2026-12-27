@@ -129,16 +129,4 @@ mod tests {
         };
         assert!((m.parallel_fraction() - 0.8).abs() < 1e-9);
     }
-
-    #[test]
-    fn parallelism_metrics_lanes_and_concurrent_txs_are_unbounded() {
-        // max_concurrent_txs has type usize — no artificial ceiling
-        let pm = ParallelismMetrics {
-            lanes_used: usize::MAX / 2,
-            avg_lane_utilization: 0.95,
-            max_concurrent_txs: usize::MAX / 2,
-        };
-        assert!(pm.lanes_used > 0);
-        assert!(pm.max_concurrent_txs > 0);
-    }
 }

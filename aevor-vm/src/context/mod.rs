@@ -123,18 +123,6 @@ mod tests {
     }
 
     #[test]
-    fn tee_context_all_five_platforms() {
-        for platform in [
-            TeePlatform::IntelSgx, TeePlatform::AmdSev, TeePlatform::ArmTrustZone,
-            TeePlatform::RiscvKeystone, TeePlatform::AwsNitro,
-        ] {
-            let tee = TeeContext { platform, nonce: [0u8; 32], is_active: true };
-            assert_eq!(tee.platform, platform);
-            assert!(tee.is_active);
-        }
-    }
-
-    #[test]
     fn vm_execution_context_with_tee() {
         let ctx = VmExecutionContext {
             transaction: tx_ctx(),

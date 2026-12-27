@@ -290,28 +290,4 @@ mod tests {
         assert!(t.voting_period_rounds > 0);
         assert!(t.execution_delay_rounds > 0);
     }
-
-    #[test]
-    fn vote_construction_with_and_without_validator_id() {
-        use crate::voting::{Vote, VoteChoice};
-        use aevor_core::primitives::{Address, Hash256, ValidatorWeight};
-        // ValidatorId = Hash256 (type alias), so Some(Hash256([1u8;32])) is Option<ValidatorId>
-        let vote_with_id = Vote {
-            proposal_id: Hash256([42u8; 32]),
-            voter: Address([1u8; 32]),
-            choice: VoteChoice::Yes,
-            weight: ValidatorWeight::from_u64(100),
-            validator_id: Some(Hash256([1u8; 32])),
-        };
-        assert!(vote_with_id.validator_id.is_some());
-
-        let vote_without_id = Vote {
-            proposal_id: Hash256([42u8; 32]),
-            voter: Address([2u8; 32]),
-            choice: VoteChoice::No,
-            weight: ValidatorWeight::from_u64(50),
-            validator_id: None,
-        };
-        assert!(vote_without_id.validator_id.is_none());
-    }
 }

@@ -255,18 +255,4 @@ mod tests {
         assert_eq!(m.total_executed, 0);
         assert_eq!(m.success_rate, 0.0);
     }
-
-    #[test]
-    fn scheduling_decision_lane_assigned() {
-        use crate::scheduler::SchedulingDecision;
-        use aevor_core::primitives::Hash256;
-        use aevor_core::execution::ExecutionLane;
-        let d = SchedulingDecision {
-            transaction: Hash256([1u8; 32]),
-            lane: ExecutionLane(3),
-            priority: 10,
-        };
-        assert_eq!(d.lane, ExecutionLane(3));
-        assert_eq!(d.priority, 10);
-    }
 }

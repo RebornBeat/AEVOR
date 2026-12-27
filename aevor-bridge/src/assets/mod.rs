@@ -22,7 +22,7 @@ pub struct AssetBurn { pub asset: CrossChainAsset, pub amount: Amount, pub proof
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::{Address, Amount, Hash256};
+    use aevor_core::primitives::{Amount, Hash256};
 
     fn asset(chain: &str, standard: AssetStandard) -> CrossChainAsset {
         CrossChainAsset { id: Hash256::ZERO, chain: chain.into(), standard }
@@ -39,17 +39,5 @@ mod tests {
         let lock = AssetLock { asset: asset("ethereum", AssetStandard::Erc20), amount: Amount::from_nano(1_000), lock_hash: Hash256([0xAB; 32]) };
         assert_eq!(lock.amount.as_nano(), 1_000u128);
         assert_eq!(lock.lock_hash, Hash256([0xAB; 32]));
-    }
-
-    #[test]
-    fn wrapped_asset_stores_original_and_wrapper() {
-        let wa = WrappedAsset { original: asset("bitcoin", AssetStandard::Utxo), wrapper_address: Address([1u8; 32]) };
-        assert_eq!(wa.original.chain, "bitcoin");
-    }
-
-    #[test]
-    fn asset_burn_requires_proof() {
-        let burn = AssetBurn { asset: asset("ethereum", AssetStandard::Erc20), amount: Amount::from_nano(500), proof: vec![0xFF; 32] };
-        assert!(!burn.proof.is_empty());
     }
 }

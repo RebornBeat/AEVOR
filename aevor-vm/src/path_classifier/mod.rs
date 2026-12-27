@@ -121,10 +121,6 @@ pub struct ClassifiedTransaction {
 mod tests {
     use super::*;
 
-    fn h(n: u8) -> TransactionHash {
-        aevor_core::primitives::Hash256([n; 32])
-    }
-
     // --- CAPABILITY ---
 
     #[test]
@@ -174,13 +170,6 @@ mod tests {
     fn slow_path_reports_it_requires_the_transitive_closure() {
         assert!(ConstructionPath::Slow.requires_transitive_closure());
         assert!(!ConstructionPath::Fast.requires_transitive_closure());
-    }
-
-    #[test]
-    fn classified_transaction_carries_its_tx_hash() {
-        let c = ClassifiedTransaction { tx: h(1), path: ConstructionPath::Fast };
-        assert_eq!(c.tx, h(1));
-        assert_eq!(c.path, ConstructionPath::Fast);
     }
 
     // --- SECURITY / NEGATIVE: fail toward the safe (expensive) path ---

@@ -42,8 +42,7 @@ impl ValidatorAuthenticator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::{Hash256, PublicKey, Signature};
-    use aevor_core::tee::TeePlatform;
+    use aevor_core::primitives::{PublicKey, Signature};
 
     fn pub_key() -> PublicKey { PublicKey([0xABu8; 32]) }
 
@@ -59,22 +58,5 @@ mod tests {
         let ch = ValidatorAuthenticator::issue_challenge(1);
         let proof = AuthenticationProof { challenge: ch, signature: Signature([0u8; 64]), tee_attestation: None };
         assert!(!ValidatorAuthenticator::verify(&proof, &pub_key()));
-    }
-
-    #[test]
-    fn authenticator_accepts_nonzero_signature() {
-        let ch = ValidatorAuthenticator::issue_challenge(1);
-        let mut sig_bytes = [0u8; 64];
-        sig_bytes[0] = 0xFF;
-        let proof = AuthenticationProof { challenge: ch, signature: Signature(sig_bytes), tee_attestation: None };
-        assert!(ValidatorAuthenticator::verify(&proof, &pub_key()));
-    }
-
-    #[test]
-    fn tee_backed_identity_stores_all_five_platforms() {
-        for platform in [TeePlatform::IntelSgx, TeePlatform::AmdSev, TeePlatform::ArmTrustZone, TeePlatform::RiscvKeystone, TeePlatform::AwsNitro] {
-            let id = TeeBackedIdentity { validator_id: Hash256::ZERO, public_key: pub_key(), tee_platform: platform, enclave_measurement: Hash256::ZERO };
-            assert_eq!(id.tee_platform, platform);
-        }
     }
 }

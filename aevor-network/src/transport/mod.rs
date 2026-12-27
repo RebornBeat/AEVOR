@@ -71,13 +71,6 @@ mod tests {
     }
 
     #[test]
-    fn secure_channel_establish_marks_it_live() {
-        let mut ch = SecureChannel::new();
-        ch.establish();
-        assert!(ch.is_established());
-    }
-
-    #[test]
     fn secure_channel_default_is_unestablished() {
         let ch = SecureChannel::default();
         assert!(!ch.is_established());

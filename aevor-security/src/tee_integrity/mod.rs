@@ -216,11 +216,4 @@ mod tests {
         mon.record(proof(TeePlatform::ArmTrustZone, 0xFF)); // differs
         assert!(!mon.is_consistent(&expected));
     }
-
-    #[test]
-    fn tee_health_status_fields() {
-        let s = TeeHealthStatus { platform: TeePlatform::AwsNitro, is_healthy: true, last_checked_round: 500 };
-        assert!(s.is_healthy);
-        assert_eq!(s.last_checked_round, 500);
-    }
 }

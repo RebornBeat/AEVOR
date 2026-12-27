@@ -251,28 +251,4 @@ mod tests {
     }
 
     // ── PlatformSecurityAudit ────────────────────────────────────────────
-
-    #[test]
-    fn audit_passes_when_no_failures() {
-        let audit = PlatformSecurityAudit {
-            platform: TeePlatform::AwsNitro,
-            checks_passed: 10,
-            checks_failed: 0,
-            issues: vec![],
-        };
-        assert_eq!(audit.checks_failed, 0);
-        assert!(audit.issues.is_empty());
-    }
-
-    #[test]
-    fn compliance_report_overall_not_compliant_when_any_audit_fails() {
-        let report = PlatformComplianceReport {
-            audits: vec![
-                PlatformSecurityAudit { platform: TeePlatform::IntelSgx, checks_passed: 5, checks_failed: 1, issues: vec!["SVN too low".into()] },
-            ],
-            overall_compliant: false,
-        };
-        assert!(!report.overall_compliant);
-        assert_eq!(report.audits[0].checks_failed, 1);
-    }
 }

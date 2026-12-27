@@ -957,29 +957,6 @@ mod tests {
     // Whitepaper: "business logic that spans both confidential and transparent
     // operations within the same execution context"
 
-    #[test]
-    fn cross_privacy_coordination_zk_mode() {
-        let coord = CrossPrivacyCoordination {
-            effective_level: PrivacyLevel::Private,
-            disclosure_mode: CrossPrivacyDisclosureMode::ZeroKnowledge,
-            use_zk_proof: true,
-            use_secure_channel: false,
-        };
-        assert!(coord.use_zk_proof);
-        assert_eq!(coord.disclosure_mode, CrossPrivacyDisclosureMode::ZeroKnowledge);
-    }
-
-    #[test]
-    fn cross_privacy_coordination_secure_channel_mode() {
-        let coord = CrossPrivacyCoordination {
-            effective_level: PrivacyLevel::Confidential,
-            disclosure_mode: CrossPrivacyDisclosureMode::CommitmentOnly,
-            use_zk_proof: false,
-            use_secure_channel: true,
-        };
-        assert!(coord.use_secure_channel);
-    }
-
     // ── PrivacyBoundary ───────────────────────────────────────────────────
 
     #[test]
@@ -1005,38 +982,8 @@ mod tests {
     // ── PrivacyPreservingProof ────────────────────────────────────────────
     // Whitepaper: "privacy-preserving proof ... without revealing inputs"
 
-    #[test]
-    fn privacy_proof_tee_attestation_type() {
-        let proof = PrivacyPreservingProof {
-            proof_type: PrivacyProofType::TeeAttestation,
-            proof_bytes: vec![0xAB; 64],
-            public_inputs: vec![vec![1, 2, 3]],
-            statement: "execution correct".into(),
-        };
-        assert_eq!(proof.proof_type, PrivacyProofType::TeeAttestation);
-        assert!(!proof.proof_bytes.is_empty());
-        assert!(!proof.public_inputs.is_empty());
-    }
-
-    #[test]
-    fn privacy_proof_composite_combines_techniques() {
-        let proof = PrivacyPreservingProof {
-            proof_type: PrivacyProofType::Composite,
-            proof_bytes: vec![1, 2],
-            public_inputs: vec![],
-            statement: "combined zk + tee".into(),
-        };
-        assert_eq!(proof.proof_type, PrivacyProofType::Composite);
-    }
-
     // ── TeeRequirement ────────────────────────────────────────────────────
 
-    #[test]
-    fn tee_requirement_multi_tee_min_instances() {
-        let req = TeeRequirement::MultiTee { min_instances: 3 };
-        assert_eq!(req, TeeRequirement::MultiTee { min_instances: 3 });
-        assert_ne!(req, TeeRequirement::AnyPlatform);
-    }
 }
 
 // ============================================================

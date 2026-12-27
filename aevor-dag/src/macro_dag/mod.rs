@@ -285,18 +285,6 @@ mod tests {
     // ── ConcurrentProducers ───────────────────────────────────────────────
     // Whitepaper: "multiple validators producing blocks simultaneously"
 
-    #[test]
-    fn concurrent_producers_stores_round_and_validators() {
-        let cp = ConcurrentProducers {
-            round: 42,
-            producers: vec![vid(1), vid(2), vid(3)],
-            blocks: vec![bh(10), bh(11), bh(12)],
-        };
-        assert_eq!(cp.round, 42);
-        assert_eq!(cp.producers.len(), 3);
-        assert_eq!(cp.blocks.len(), 3);
-    }
-
     // ── DagSnapshot ───────────────────────────────────────────────────────
 
     // ── BlockOrdering ─────────────────────────────────────────────────────
@@ -324,18 +312,6 @@ mod tests {
     // ── Concurrent producers contribute all at once ───────────────────────
     // Whitepaper: "validators produce blocks simultaneously" — throughput scales
 
-    #[test]
-    fn concurrent_producers_in_same_round() {
-        let cp = ConcurrentProducers {
-            round: 10,
-            producers: vec![vid(1), vid(2), vid(3), vid(4)],
-            blocks: vec![bh(10), bh(11), bh(12), bh(13)],
-        };
-        // All 4 produce in the same round — no leader bottleneck
-        assert_eq!(cp.producers.len(), cp.blocks.len());
-        assert_eq!(cp.round, 10);
-    }
-
     // ── Fork resolution produces no state reversal ────────────────────────
     // Whitepaper S3: "corrupted branches are isolated — finalized txs never reversed"
 
@@ -345,5 +321,4 @@ mod tests {
     // ── Mathematical consensus — determinism across validators ─────────────
     // Whitepaper: "deterministic algorithms that produce identical results across
     // all validators when provided with the same verified block data"
-
 }

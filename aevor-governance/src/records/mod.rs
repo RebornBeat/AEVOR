@@ -28,17 +28,4 @@ mod tests {
         let r = DecisionRecord { proposal_id: pid(1), decision: "Passed".into(), timestamp: ConsensusTimestamp::new(10, 0, 100) };
         assert_eq!(r.decision, "Passed");
     }
-
-    #[test]
-    fn historical_governance_tracks_total() {
-        let h = HistoricalGovernance { decisions: vec![], total_proposals: 42 };
-        assert_eq!(h.total_proposals, 42);
-    }
-
-    #[test]
-    fn governance_record_stores_type_and_data() {
-        let r = GovernanceRecord { id: pid(5), record_type: "ParameterChange".into(), data: vec![1, 2, 3] };
-        assert_eq!(r.record_type, "ParameterChange");
-        assert!(!r.data.is_empty());
-    }
 }

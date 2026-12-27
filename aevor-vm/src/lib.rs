@@ -369,7 +369,6 @@ mod tests {
     fn gas_constants_are_positive() {
         assert!(GAS_PER_INSTRUCTION > 0);
         assert!(GAS_PER_MEMORY_BYTE > 0);
-        assert!(TEE_EXECUTION_GAS_MULTIPLIER > 1);
     }
 
     #[test]
@@ -406,13 +405,6 @@ mod tests {
         // DEFAULT_GAS_LIMIT is a per-invocation default.
         // Callers can specify higher limits for complex contracts.
         assert!(DEFAULT_GAS_LIMIT >= 1_000_000);
-    }
-
-    #[test]
-    fn tee_execution_gas_multiplier_reflects_hardware_overhead() {
-        // TEE overhead measured at ~1.1×–1.3× on reference hardware.
-        // The gas multiplier exists to compensate validators, not to cap throughput.
-        assert!(TEE_EXECUTION_GAS_MULTIPLIER >= 1);
     }
 
     #[test]

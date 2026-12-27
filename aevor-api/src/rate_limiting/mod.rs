@@ -140,13 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_stores_rpm_and_burst() {
-        let rl = RateLimit { requests_per_minute: 1_000, burst: 100 };
-        assert_eq!(rl.requests_per_minute, 1_000);
-        assert_eq!(rl.burst, 100);
-    }
-
-    #[test]
     fn custom_policy_can_set_unlimited_authenticated() {
         // Operators may configure higher limits than the defaults
         let policy = RateLimitPolicy {

@@ -44,30 +44,4 @@ mod tests {
         am.add(MitigationStrategy::Alert("high anomaly score".into()));
         assert_eq!(am.strategy_count(), 2);
     }
-
-    #[test]
-    fn mitigation_strategy_ban_permanent() {
-        let ban = MitigationStrategy::Ban(BanAction { target: target(5), permanent: true });
-        assert!(matches!(ban, MitigationStrategy::Ban(a) if a.permanent));
-    }
-
-    #[test]
-    fn mitigation_strategy_throttle_rate() {
-        let t = ThrottleAction { target: target(2), rate_limit_pct: 10 };
-        assert_eq!(t.rate_limit_pct, 10);
-    }
-
-    #[test]
-    fn mitigation_result_success_and_failure() {
-        let ok = MitigationResult { action_taken: "isolated validator".into(), success: true };
-        assert!(ok.success);
-        let fail = MitigationResult { action_taken: "throttle".into(), success: false };
-        assert!(!fail.success);
-    }
-
-    #[test]
-    fn no_action_strategy() {
-        let s = MitigationStrategy::NoAction;
-        assert!(matches!(s, MitigationStrategy::NoAction));
-    }
 }

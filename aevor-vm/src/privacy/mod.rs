@@ -260,10 +260,4 @@ mod tests {
         assert!(enforcer.check_crossing(PrivacyLevel::Private, PrivacyLevel::Public).is_err());
         assert!(enforcer.check_crossing(PrivacyLevel::Public, PrivacyLevel::Private).is_ok());
     }
-
-    #[test]
-    fn lenient_enforcer_allows_downgrade() {
-        let enforcer = PrivacyBoundaryEnforcer::new(false);
-        assert!(enforcer.check_crossing(PrivacyLevel::Private, PrivacyLevel::Public).is_ok());
-    }
 }

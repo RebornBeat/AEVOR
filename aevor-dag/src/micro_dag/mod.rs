@@ -189,15 +189,4 @@ mod tests {
         let dag = MicroDag { entries: vec![], parallel_groups: vec![], max_parallelism: 0 };
         assert!((MicroDagAnalyzer::compute_parallelism(&dag) - 1.0).abs() < 1e-9);
     }
-
-    #[test]
-    fn parallel_execution_set_cleared_means_no_conflicts() {
-        let set = ParallelExecutionSet {
-            transactions: vec![tx(1), tx(2), tx(3)],
-            lane: ExecutionLane(0),
-            no_conflicts_verified: true,
-        };
-        assert!(set.no_conflicts_verified);
-        assert_eq!(set.transactions.len(), 3);
-    }
 }

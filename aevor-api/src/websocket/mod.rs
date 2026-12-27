@@ -8,7 +8,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-
 #[derive(Clone, Debug)]
 pub struct WsConfig {
     pub listen_addr: SocketAddr,
@@ -455,12 +454,6 @@ mod tests {
         );
 
         handle.abort();
-    }
-
-    #[test]
-    fn subscription_filter_stores_event_types() {
-        let f = SubscriptionFilter { event_types: vec!["BlockFinalized".into(), "TxConfirmed".into()], addresses: vec![] };
-        assert_eq!(f.event_types.len(), 2);
     }
 
     // ===== §17.145 — the real event bus and matching logic =====

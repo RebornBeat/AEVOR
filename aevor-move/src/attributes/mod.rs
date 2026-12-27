@@ -38,10 +38,4 @@ mod tests {
         let attrs = vec!["#[view]".into(), "#[entry]".into()];
         assert!(AttributeParser::parse_privacy(&attrs).is_none());
     }
-
-    #[test]
-    fn mixed_privacy_attribute_stores_levels() {
-        let mpa = MixedPrivacyAttribute { allowed_levels: vec![PrivacyLevel::Public, PrivacyLevel::Private] };
-        assert_eq!(mpa.allowed_levels.len(), 2);
-    }
 }

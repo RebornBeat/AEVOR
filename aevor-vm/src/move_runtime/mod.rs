@@ -155,19 +155,4 @@ mod tests {
         assert!(matches!(v_u64, MoveValue::U64(42)));
         assert!(matches!(v_addr, MoveValue::Address(_)));
     }
-
-    #[test]
-    fn move_function_is_public_and_entry_flags() {
-        let f = MoveFunction {
-            module: "MyModule".into(),
-            name: "transfer".into(),
-            parameters: vec![MoveType::Address, MoveType::U64],
-            return_types: vec![],
-            is_public: true,
-            is_entry: true,
-        };
-        assert!(f.is_public);
-        assert!(f.is_entry);
-        assert_eq!(f.parameters.len(), 2);
-    }
 }

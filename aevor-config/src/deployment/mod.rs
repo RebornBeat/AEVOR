@@ -197,34 +197,4 @@ mod tests {
         assert!(!DeploymentMode::PublicMainnet.enables_faucet());
         assert!(!DeploymentMode::EnterpriseSubnet.enables_faucet());
     }
-
-    #[test]
-    fn hybrid_deployment_config_fields() {
-        let h = HybridDeploymentConfig {
-            public_participation: true,
-            private_subnet_id: "subnet-abc".into(),
-            partition_policy: "pii-private".into(),
-            enable_bridge: true,
-        };
-        assert!(h.public_participation);
-        assert!(h.enable_bridge);
-        assert_eq!(h.private_subnet_id, "subnet-abc");
-    }
-
-    #[test]
-    fn enterprise_config_audit_and_kyc_defaults() {
-        let e = EnterpriseSubnetConfig {
-            organization_id: "org-1".into(),
-            organization_name: "ACME Corp".into(),
-            compliance_requirements: vec!["SOC2".into()],
-            permitted_jurisdictions: vec!["US".into()],
-            require_audit_log: true,
-            require_kyc_validators: true,
-            data_retention_days: 365,
-        };
-        assert!(e.require_audit_log);
-        assert!(e.require_kyc_validators);
-        assert_eq!(e.data_retention_days, 365);
-        assert_eq!(e.compliance_requirements, vec!["SOC2"]);
-    }
 }

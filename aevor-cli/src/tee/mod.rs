@@ -193,13 +193,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tee_status_display_fields() {
-        let s = TeeStatusDisplay { platform: "IntelSgx".into(), available: true, is_production: true };
-        assert!(s.available);
-        assert_eq!(s.platform, "IntelSgx");
-    }
-
-    #[test]
     fn parse_service_type_accepts_every_real_variant() {
         assert_eq!(parse_service_type("compute").unwrap(), aevor_core::tee::TeeServiceType::Compute);
         assert_eq!(parse_service_type("storage").unwrap(), aevor_core::tee::TeeServiceType::Storage);

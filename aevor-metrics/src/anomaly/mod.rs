@@ -46,10 +46,4 @@ mod tests {
         det.add_threshold(threshold("cpu", 0.8, 0.95));
         assert!(det.check("cpu", 0.70).is_none());
     }
-
-    #[test]
-    fn threat_indicator_stores_confidence() {
-        let t = ThreatIndicator { indicator: "spike".into(), confidence: 0.92 };
-        assert!(t.confidence > 0.9);
-    }
 }

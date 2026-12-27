@@ -53,10 +53,4 @@ mod tests {
         lc.add_event(LifecycleEvent::Destroyed(DestroyRecord { address: addr(1), height: bh(200) }));
         assert_eq!(lc.event_count(), 2);
     }
-
-    #[test]
-    fn upgrade_record_stores_old_and_new_hash() {
-        let r = UpgradeRecord { address: addr(1), old_hash: Hash256([1u8;32]), new_hash: Hash256([2u8;32]), height: bh(150) };
-        assert_ne!(r.old_hash, r.new_hash);
-    }
 }

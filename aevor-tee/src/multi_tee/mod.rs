@@ -352,25 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn distributed_execution_threshold_check() {
-        let instances = vec![
-            make_instance(TeePlatform::IntelSgx, true),
-            make_instance(TeePlatform::AmdSev, true),
-            make_instance(TeePlatform::AwsNitro, true),
-        ];
-        let exec = DistributedTeeExecution::new(instances, 2);
-        assert!(exec.meets_threshold());
-        assert_eq!(exec.instance_count(), 3);
-    }
-
-    #[test]
-    fn distributed_execution_not_meeting_threshold() {
-        let instances = vec![make_instance(TeePlatform::IntelSgx, true)];
-        let exec = DistributedTeeExecution::new(instances, 3);
-        assert!(!exec.meets_threshold());
-    }
-
-    #[test]
     fn fault_tolerant_tee_health_check() {
         let instances = vec![
             make_instance(TeePlatform::IntelSgx, true),

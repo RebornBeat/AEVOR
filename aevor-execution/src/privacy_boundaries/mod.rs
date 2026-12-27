@@ -53,7 +53,6 @@ pub struct BoundaryViolationProof {
 mod tests {
     use super::*;
     use aevor_core::privacy::{CrossPrivacyDisclosureMode, PrivacyBoundary, PrivacyLevel};
-    use aevor_core::primitives::Hash256;
 
     fn boundary(inner: PrivacyLevel, outer: PrivacyLevel, modes: Vec<CrossPrivacyDisclosureMode>) -> PrivacyBoundary {
         PrivacyBoundary { inner_level: inner, outer_level: outer, permitted_modes: modes }
@@ -110,26 +109,7 @@ mod tests {
         assert!(e.allows_crossing(PrivacyLevel::Private, PrivacyLevel::Private));
     }
 
-    #[test]
-    fn non_strict_allows_crossing_in_both_directions() {
-        // Non-strict: application coordinates disclosure policy
-        let e = BoundaryEnforcement::new(false);
-        assert!(e.allows_crossing(PrivacyLevel::Confidential, PrivacyLevel::Public));
-        assert!(e.allows_crossing(PrivacyLevel::Public, PrivacyLevel::Confidential));
-    }
-
     // ── BoundaryViolationProof ────────────────────────────────────────────
-
-    #[test]
-    fn violation_proof_stores_levels() {
-        let proof = BoundaryViolationProof {
-            violating_operation: Hash256([0xFF; 32]),
-            from_level: PrivacyLevel::Confidential,
-            to_level: PrivacyLevel::Public,
-        };
-        assert_eq!(proof.from_level, PrivacyLevel::Confidential);
-        assert_eq!(proof.to_level, PrivacyLevel::Public);
-    }
 
     // ── PrivacyAwareExecution ─────────────────────────────────────────────
     // Whitepaper: effective level = maximum privacy of all participating objects

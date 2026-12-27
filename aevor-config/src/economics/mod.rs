@@ -174,20 +174,6 @@ mod tests {
     // Whitepaper: "economic capabilities provide primitives that enable
     // applications to implement any economic model"
 
-    #[test]
-    fn economics_default_supply_less_than_max() {
-        let cfg = EconomicsConfig::default();
-        assert!(cfg.initial_supply_nano < cfg.max_supply_nano);
-        assert_eq!(cfg.annual_inflation_bps, 500);
-    }
-
-    #[test]
-    fn economics_zero_max_supply_means_uncapped() {
-        // A zero max_supply_nano means no supply cap — explicitly supported
-        let cfg = EconomicsConfig { max_supply_nano: 0, ..EconomicsConfig::default() };
-        assert_eq!(cfg.max_supply_nano, 0);
-    }
-
     // ── FeeConfig — configurable, not a ceiling ───────────────────────────
     // Whitepaper: "eliminate artificial scarcity in transaction processing capacity"
 

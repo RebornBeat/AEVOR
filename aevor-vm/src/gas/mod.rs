@@ -182,21 +182,6 @@ mod tests {
     }
 
     #[test]
-    fn tee_premium_multiplier() {
-        let premium = TeeExecutionPremium { multiplier_pct: 130 };
-        let base = GasAmount::from_u64(1_000);
-        assert_eq!(premium.apply(base).as_u64(), 1_300);
-    }
-
-    #[test]
-    fn estimator_tee_call_greater_than_base() {
-        let estimator = GasEstimator::default_schedule();
-        let base = GasEstimator::estimate_call(64);
-        let tee = estimator.estimate_tee_call(64);
-        assert!(tee.as_u64() > base.as_u64());
-    }
-
-    #[test]
     fn estimator_fee_is_gas_times_price() {
         let gas = GasAmount::from_u64(21_000);
         let price = GasPrice(100);

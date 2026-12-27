@@ -51,17 +51,4 @@ mod tests {
         assert!(cons.has_consensus(3));
         assert!(cons.has_consensus(10));
     }
-
-    #[test]
-    fn relay_message_cross_chain_routing() {
-        let msg = RelayMessage { id: Hash256::ZERO, payload: vec![1,2,3], from_chain: "aevor".into(), to_chain: "ethereum".into() };
-        assert_eq!(msg.from_chain, "aevor");
-        assert_eq!(msg.to_chain, "ethereum");
-    }
-
-    #[test]
-    fn relay_confirmation_tracks_confirmers() {
-        let conf = RelayConfirmation { message_id: Hash256::ZERO, confirmed_by: vec![Hash256([1u8;32]), Hash256([2u8;32])] };
-        assert_eq!(conf.confirmed_by.len(), 2);
-    }
 }

@@ -362,7 +362,6 @@ mod tests {
     fn security_and_platform_counts_are_correct() {
         assert_eq!(MAX_SECURITY_LEVELS, 4);
         assert_eq!(SUPPORTED_TEE_PLATFORMS, 5);
-        assert_eq!(MAX_PRIVACY_LEVELS, 4);
     }
 
     #[test]

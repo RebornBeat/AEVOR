@@ -363,18 +363,6 @@ mod tests {
         assert_eq!(m.consecutive_attestations, 0);
     }
 
-    #[test]
-    fn validator_monitor_jailed_flag() {
-        let m = ValidatorMonitor { consecutive_attestations: 0, is_jailed: true };
-        assert!(m.is_jailed);
-    }
-
-    #[test]
-    fn validator_monitor_attestation_count() {
-        let m = ValidatorMonitor { consecutive_attestations: 100, is_jailed: false };
-        assert_eq!(m.consecutive_attestations, 100);
-    }
-
     // ===== §17.151 — the real building blocks behind ValidatorCommand::run =====
 
     // --- slash-report: hex-parsing failure modes, testable without a live server ---

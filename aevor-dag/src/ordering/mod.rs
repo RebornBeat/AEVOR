@@ -218,22 +218,4 @@ mod tests {
     }
 
     // ── Supporting types ──────────────────────────────────────────────────
-
-    #[test]
-    fn dependency_order_fields() {
-        let d = DependencyOrder { transaction: tx(5), order_index: 3, dependencies_satisfied: true };
-        assert_eq!(d.transaction, tx(5));
-        assert_eq!(d.order_index, 3);
-        assert!(d.dependencies_satisfied);
-    }
-
-    #[test]
-    fn causal_order_roots_and_transactions() {
-        let co = CausalOrder {
-            transactions: vec![tx(1), tx(2), tx(3)],
-            causal_roots: vec![tx(1)],
-        };
-        assert_eq!(co.transactions.len(), 3);
-        assert_eq!(co.causal_roots.len(), 1);
-    }
 }

@@ -63,17 +63,4 @@ mod tests {
         let chain = DelegationChain { chain: vec![] };
         assert!(chain.final_delegate().is_none());
     }
-
-    #[test]
-    fn revoke_delegation_stores_fields() {
-        let r = RevokeDelegation { delegator: addr(1), effective_round: 100 };
-        assert_eq!(r.effective_round, 100);
-    }
-
-    #[test]
-    fn private_delegation_commitment() {
-        use aevor_core::primitives::Hash256;
-        let pd = PrivateDelegation { commitment: Hash256([0xAB; 32]) };
-        assert_eq!(pd.commitment, Hash256([0xAB; 32]));
-    }
 }

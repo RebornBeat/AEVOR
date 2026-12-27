@@ -68,10 +68,4 @@ mod tests {
         let ann = prop.announce(th(2));
         assert!(matches!(ann, PropagationAnnouncement::Transaction(_)));
     }
-
-    #[test]
-    fn broadcast_result_tracks_reached_and_failed() {
-        let r = BroadcastResult { reached: 7, failed: 1 };
-        assert_eq!(r.reached + r.failed, 8);
-    }
 }

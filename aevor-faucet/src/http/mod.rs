@@ -474,13 +474,6 @@ mod tests {
         assert_eq!(server.config().max_concurrent_requests, 100);
     }
 
-    #[test]
-    fn faucet_response_success_fields() {
-        let r = FaucetResponse { success: true, tx_hash: Some("0xABC".into()), error: None };
-        assert!(r.success);
-        assert!(r.tx_hash.is_some());
-    }
-
     fn client(n: u8) -> IpAddr {
         IpAddr::from([10, 0, 0, n])
     }

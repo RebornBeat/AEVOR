@@ -65,10 +65,4 @@ mod tests {
         assert_eq!(set.of_type(RecordType::Mx).len(), 1);
         assert_eq!(set.of_type(RecordType::Txt).len(), 0);
     }
-
-    #[test]
-    fn srv_record_stores_port_and_priority() {
-        let srv = SrvRecord { name: "_aevor._tcp".into(), target: "node1.aevor".into(), port: 4001, priority: 10, weight: 1, ttl: 60 };
-        assert_eq!(srv.port, 4001);
-    }
 }

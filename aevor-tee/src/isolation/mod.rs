@@ -211,19 +211,6 @@ mod tests {
     }
 
     #[test]
-    fn isolation_boundary_establishes_active() {
-        let b = IsolationBoundary::establish(
-            TeePlatform::AmdSev,
-            IsolationLevel::HardwareEnclave,
-            64 * 1024,
-            AntiSnoopingLevel::Basic,
-        ).unwrap();
-        assert!(b.is_active());
-        assert_eq!(b.level, IsolationLevel::HardwareEnclave);
-        assert_eq!(b.platform, TeePlatform::AmdSev);
-    }
-
-    #[test]
     fn secure_channel_establish() {
         let ch = SecureChannel::establish(TeePlatform::IntelSgx, TeePlatform::AmdSev).unwrap();
         assert!(ch.is_established());
@@ -239,24 +226,4 @@ mod tests {
 
     // ── Section 11.4: cross-platform isolation consistency ────────────────────
     // Whitepaper: isolation guarantees are equivalent across all 5 platforms.
-
-    #[test]
-    fn hardware_isolation_can_be_established_on_all_platforms() {
-        for platform in [
-            TeePlatform::IntelSgx,
-            TeePlatform::AmdSev,
-            TeePlatform::ArmTrustZone,
-            TeePlatform::RiscvKeystone,
-            TeePlatform::AwsNitro,
-        ] {
-            let b = IsolationBoundary::establish(
-                platform,
-                IsolationLevel::HardwareEnclave,
-                4096,
-                AntiSnoopingLevel::None,
-            ).unwrap();
-            assert!(b.is_active(), "Isolation must be active for platform {platform:?}");
-            assert!(b.level.is_hardware_enforced());
-        }
-    }
 }

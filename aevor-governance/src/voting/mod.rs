@@ -96,13 +96,6 @@ mod tests {
     }
 
     #[test]
-    fn private_vote_stores_commitment_and_proof() {
-        let pv = PrivateVote { commitment: Hash256([0xAB; 32]), proof: vec![1,2,3] };
-        assert_eq!(pv.commitment, Hash256([0xAB; 32]));
-        assert!(!pv.proof.is_empty());
-    }
-
-    #[test]
     fn tally_proof_includes_zk_proof() {
         let t = VoteTally { yes_weight: 100, no_weight: 0, abstain_weight: 0, veto_weight: 0, total_weight: 100 };
         let tp = TallyProof { tally: t, proof: vec![0xBE; 64] };

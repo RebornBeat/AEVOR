@@ -133,12 +133,4 @@ mod tests {
         let ctx = CliContext::new(nc, PathBuf::from("/tmp/.aevor"), true).unwrap();
         assert!(ctx.no_confirm);
     }
-
-    #[test]
-    fn auth_context_optional_api_key() {
-        let auth = AuthContext { api_key: Some("sk-test-abc".into()) };
-        assert!(auth.api_key.is_some());
-        let no_key = AuthContext { api_key: None };
-        assert!(no_key.api_key.is_none());
-    }
 }

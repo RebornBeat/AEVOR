@@ -126,10 +126,4 @@ mod tests {
             "signature over different data rejected"
         );
     }
-
-    #[test]
-    fn ds_record_stores_digest() {
-        let ds = Ds { key_tag: 1234, algorithm: 13, digest: vec![0xAB; 32] };
-        assert_eq!(ds.digest.len(), 32);
-    }
 }

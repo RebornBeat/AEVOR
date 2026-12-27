@@ -256,14 +256,4 @@ mod tests {
         // Empty bytecode should fail verification
         assert!(!report.security.passed);
     }
-
-    #[test]
-    fn verifier_security_flags_are_consistent() {
-        use crate::verifier::AevorMoveVerifier;
-        let r = AevorMoveVerifier::verify(b"fake bytecode");
-        // Security, privacy_consistent, tee_compatible fields are accessible
-        let _ = r.security;
-        let _ = r.privacy_consistent;
-        let _ = r.tee_compatible;
-    }
 }

@@ -36,12 +36,6 @@ mod tests {
     }
 
     #[test]
-    fn zone_delegate_stores_ns_records() {
-        let d = ZoneDelegate { delegated: "sub.aevor.".into(), ns: vec!["ns1.aevor.".into(), "ns2.aevor.".into()] };
-        assert_eq!(d.ns.len(), 2);
-    }
-
-    #[test]
     fn soa_record_stores_all_timing_fields() {
         let s = soa();
         assert!(s.refresh > 0);

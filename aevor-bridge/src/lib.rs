@@ -212,7 +212,6 @@ pub const MAX_RELAYER_SET_SIZE: usize = 64;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::Hash256;
 
     // ── BridgeError variants ──────────────────────────────────────────────
 
@@ -273,31 +272,6 @@ mod tests {
     }
 
     // ── CrossChainMessage ─────────────────────────────────────────────────
-
-    #[test]
-    fn cross_chain_message_has_payload() {
-        use crate::bridge::CrossChainMessage;
-        let msg = CrossChainMessage {
-            id: Hash256([1u8; 32]),
-            from_chain: "aevor".into(),
-            to_chain: "ethereum".into(),
-            payload: vec![1, 2, 3],
-            nonce: 1,
-        };
-        assert!(!msg.payload.is_empty());
-        assert_eq!(msg.nonce, 1);
-    }
-
-    #[test]
-    fn chain_connection_fields() {
-        use crate::bridge::ChainConnection;
-        let conn = ChainConnection {
-            chain_id: "aevor-1".into(),
-            endpoint: "https://rpc.aevor.io".into(),
-            connected: true,
-        };
-        assert!(conn.connected);
-    }
 
     #[test]
     fn bridge_result_ok_and_err() {

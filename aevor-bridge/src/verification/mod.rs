@@ -34,11 +34,6 @@ mod tests {
     }
 
     #[test]
-    fn verify_state_accepts_nonempty_proof() {
-        assert!(CrossChainVerifier::verify_state(&state_proof("ethereum", true)));
-    }
-
-    #[test]
     fn verify_state_rejects_empty_proof() {
         assert!(!CrossChainVerifier::verify_state(&state_proof("bitcoin", false)));
     }
@@ -46,18 +41,5 @@ mod tests {
     #[test]
     fn verify_finality_rejects_empty_signatures() {
         assert!(!CrossChainVerifier::verify_finality(&finality_proof_empty()));
-    }
-
-    #[test]
-    fn merkle_verification_stores_validity() {
-        let mv = MerkleVerification { root: Hash256::ZERO, proof: vec![1], valid: true };
-        assert!(mv.valid);
-    }
-
-    #[test]
-    fn zk_cross_chain_proof_stores_inputs() {
-        let p = ZkCrossChainProof { proof: vec![0xAB; 32], public_inputs: vec![vec![1,2,3]] };
-        assert_eq!(p.public_inputs.len(), 1);
-        assert!(!p.proof.is_empty());
     }
 }

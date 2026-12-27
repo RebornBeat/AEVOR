@@ -1216,7 +1216,6 @@ pub(crate) fn hex_decode_32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1418,13 +1417,6 @@ mod tests {
         let addr: SocketAddr = "127.0.0.1:9000".parse().unwrap();
         let server = RestServer::new(rest_config(), addr, crate::middleware::MiddlewareStack::default(), crate::network_routing::MultiNetworkApi::default());
         assert_eq!(server.listen_addr().port(), 8080);
-    }
-
-    #[test]
-    fn json_response_stores_data_and_flag() {
-        let r = JsonResponse { data: 42u64, success: true };
-        assert!(r.success);
-        assert_eq!(r.data, 42);
     }
 
     // ===== §6.4q8 (WU-04): the REAL HTTP layer, routed to the bridge =====

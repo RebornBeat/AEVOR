@@ -52,16 +52,3 @@ fn start(args: &StartArgs) -> CliResult<()> {
         Err(crate::CliError::IoError(format!("aevor-node exited with {status}")))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn start_args_default_mode_full() {
-        // clap Parser — construct manually since we are not using the CLI entry point
-        let args = StartArgs { mode: "full".into(), key_file: None, node_config: None };
-        assert_eq!(args.mode, "full");
-        assert!(args.key_file.is_none());
-    }
-}

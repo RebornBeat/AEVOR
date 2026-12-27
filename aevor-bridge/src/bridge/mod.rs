@@ -34,7 +34,6 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aevor_core::primitives::Hash256;
 
     fn config(src: &str, tgt: &str) -> BridgeConfig {
         BridgeConfig { source_chain: src.into(), target_chain: tgt.into(), tee_secured: true, min_confirmations: 12 }
@@ -68,12 +67,5 @@ mod tests {
         let cfg = config("aevor", "ethereum");
         assert!(cfg.tee_secured); // TEE-secured is the default
         assert_eq!(cfg.min_confirmations, 12);
-    }
-
-    #[test]
-    fn cross_chain_message_nonce_is_replay_protection() {
-        let m1 = CrossChainMessage { id: Hash256([1u8;32]), from_chain: "a".into(), to_chain: "b".into(), payload: vec![1], nonce: 1 };
-        let m2 = CrossChainMessage { id: Hash256([2u8;32]), from_chain: "a".into(), to_chain: "b".into(), payload: vec![1], nonce: 2 };
-        assert_ne!(m1.nonce, m2.nonce);
     }
 }
