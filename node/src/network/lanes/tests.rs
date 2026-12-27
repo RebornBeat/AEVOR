@@ -1382,7 +1382,7 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
 }
 
 /// How long somebody waits for a silent validator is what the network needs to answer, without
-/// a least or a most. One late answer is no reason to panic, and silence doubles the patience.
+/// a least or a most. One late answer is no reason to panic.
 #[test]
 fn waiting_follows_how_fast_the_network_answers() {
     let ms = Duration::from_millis;
@@ -1390,10 +1390,6 @@ fn waiting_follows_how_fast_the_network_answers() {
     assert_eq!(answers.patience(), ms(1_000), "only a guess yet");
     [40, 44, 38, 41, 43, 40, 39, 42].into_iter().for_each(|took| answers.note(ms(took)));
     assert!((ms(80)..ms(150)).contains(&answers.patience()), "{answers:?}");
-    let before = answers.patience();
-    answers.miss();
-    answers.miss();
-    assert_eq!(answers.patience(), before * 4);
     answers.note(ms(700));
     assert!(answers.patience() > ms(500), "{answers:?}");
     (0..60).for_each(|_| answers.note(Duration::from_micros(300)));
@@ -1518,8 +1514,19 @@ fn one_validator_cannot_fill_the_memory_of_the_others() {
         c.proof = nodes[3].driver.enclave.sign_checkpoint(c.height, &c.id()).unwrap();
         say(&flood, &Message::Checkpoint(Box::new(c)));
     }
+    // Few, but big: a confirmation that builds on 100,000 checkpoints, and one that names as many lanes.
+    let Message::Confirmation(mut big) = confirmation_of(&keys(3), &nodes[3].driver.enclave, height + 5, [9; 32]) else { unreachable!() };
+    big.above = (0..100_000u64).map(|n| (n, [1; 32])).collect();
+    big.above_signature = keys(3).sign(&big.above_bytes()).0 .0.to_vec();
+    say(&flood, &Message::Confirmation(big));
+    let round = (0..100_000u32).map(|n| (keys(3).public_key_bytes(), std::array::from_fn(|i| n.to_be_bytes().get(i).copied().unwrap_or(1)))).collect();
+    let mut wide = Checkpoint { height: height + 6, base, round, keys: Vec::new(), before: Vec::new(), proposer: keys(3).public_key_bytes(), enclave: nodes[3].driver.enclave.lane_key(), proof: Vec::new() };
+    wide.proof = nodes[3].driver.enclave.sign_checkpoint(wide.height, &wide.id()).unwrap();
+    say(&flood, &Message::Checkpoint(Box::new(wide)));
     nodes[..3].iter_mut().for_each(|node| node.driver.receive(&node.engine));
     for node in &nodes[..3] {
+        assert!(node.driver.confirmations.values().flat_map(BTreeMap::values).all(|c| c.above.len() < 100));
+        assert!(node.driver.checkpoints.values().all(|c| c.round.len() < 2_000));
         let (confirmations, checkpoints) = (node.driver.confirmations.values().map(BTreeMap::len).sum::<usize>(), node.driver.checkpoints.len());
         assert!(confirmations < 120 && checkpoints < 60, "{confirmations} confirmations, {checkpoints} checkpoints");
     }
@@ -1527,14 +1534,13 @@ fn one_validator_cannot_fill_the_memory_of_the_others() {
     run_until_paid(&mut nodes, 72, 5);
 }
 
-/// Strangers may announce enclaves without number, which costs them nothing. They fill no more
-/// than their share of the memory, and do not keep out whoever has stake in the state.
+/// Whoever does not stand in the state as a validator cannot announce an enclave, however often.
 #[test]
-fn strangers_cannot_fill_the_places_of_registered_newcomers() {
-    let (_net, mut nodes) = network("strangers", 4, 4);
+fn strangers_are_not_heard() {
+    let (_net, mut nodes) = network("strangers", 4, 3);
     run(&mut nodes, 2);
     let node = &mut nodes[0];
-    let announce = |node: &mut Node, by: &Ed25519KeyPair| {
+    let mut announce = |by: &Ed25519KeyPair| {
         let (me, key) = (by.public_key_bytes(), Enclave::start().unwrap().lane_key());
         let e = read_lock(&node.engine);
         let data = aevor_client::service::answer_data(&me, &key_question(&e), &key);
@@ -1544,16 +1550,42 @@ fn strangers_cannot_fill_the_places_of_registered_newcomers() {
         node.driver.take_key(ServiceAnswer { answer: key.to_vec(), provider: me, evidence, signature }, &node.engine);
         node.driver.announced.contains_key(&me)
     };
-    let stranger = |n: u8| Ed25519KeyPair::from_seed([n; 32]);
-    let taken = (100..220).filter(|n| announce(node, &stranger(*n))).count();
-    assert!((1..=80).contains(&taken), "{taken} strangers");
-    let newcomer = stranger(230);
-    let address = aevor_core::primitives::PublicKey(newcomer.public_key_bytes()).to_address();
-    let mut e = write_lock(&node.engine);
-    e.fund_all([(address, Amount::from_nano(1_000))]);
-    e.stake(address, Amount::from_nano(1_000)).unwrap();
-    drop(e);
-    assert!(announce(node, &newcomer), "whoever has stake is heard");
+    assert!((100..110).all(|n| !announce(&Ed25519KeyPair::from_seed([n; 32]))));
+    assert!(announce(&keys(3)), "a validator that was silent so far is heard");
+}
+
+/// Enclave keys are in the state root from the first on, before anybody has made a lane.
+#[test]
+fn the_root_covers_the_first_enclave_keys() {
+    // Two networks that differ in nothing but the key.
+    let root = |tag: &'static str| {
+        let one = move || {
+            let (_net, mut nodes) = network(tag, 1, 1);
+            tick_until(&mut nodes, 1);
+            let (e, me) = (read_lock(&nodes[0].engine), nodes[0].driver.me());
+            assert!(e.lane_tip(&me).0 == 0 && e.accepted_lane_key(&me).is_some());
+            (e.height(), e.checkpoint_root())
+        };
+        std::thread::spawn(one).join().unwrap()
+    };
+    let (a, b) = (root("first-key-a"), root("first-key-b"));
+    assert!(a.0 == b.0 && a.1 != b.1, "{a:?} {b:?}");
+}
+
+/// Two of five that are cut off go on at their pace, and a node that has stopped rests.
+#[test]
+fn a_part_that_is_cut_off_does_not_lose_patience() {
+    let mut net = Cut::new("cut-pace", 5);
+    net.go(&[0, 1, 2, 3, 4], "beginning", |n| (0..5).all(|i| n.done(i) >= 2));
+    net.split(&[1, 1, 0, 0, 0]);
+    let (from, usual) = (net.height(0), net.nodes[0].0.answers.usual);
+    net.go(&[0, 1], "apart", |n| n.height(0) > from + 8);
+    assert!(net.nodes[0].0.answers.usual <= usual * 2, "{:?} was {usual:?}", net.nodes[0].0.answers);
+    let (driver, engine) = &mut net.nodes[0];
+    (driver.halted, driver.started) = (true, Instant::now());
+    driver.moved.set(true);
+    driver.tick(engine).unwrap();
+    assert!(!driver.next_look().is_zero());
 }
 
 /// Asking for the same lane again and again gets no more answers than somebody who needs it
@@ -1575,8 +1607,12 @@ fn small_questions_do_not_make_a_node_flood_the_network() {
         say(&asks, &Message::WantLaneCalled(lanes[0].0));
         say(&asks, &Message::WantLane(lanes[0].1, lanes[0].2));
     }
+    // Nor does it remember questions for heights that do not exist.
+    (0..1_000).chain([u64::MAX - 1_000_000]).for_each(|n| say(&asks, &Message::WantDecision(1_000_000 + n)));
     asks.drain_inbound();
     node.driver.receive(&node.engine);
+    let here = read_lock(&node.engine).height();
+    assert!(node.driver.served.keys().all(|height| *height <= here), "{:?} at {here}", node.driver.served.keys());
     let answers = asks.drain_inbound().len();
     assert!((1..=8).contains(&answers), "{answers} answers to 400 questions");
 }

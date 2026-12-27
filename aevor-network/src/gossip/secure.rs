@@ -16,9 +16,9 @@ use std::time::Duration;
 use aevor_crypto::hash::Blake3Hasher;
 use aevor_crypto::signatures::Ed25519KeyPair;
 
-use super::{Bell, 
-    decode_message, encode_message, Inbox, MessageTransport, NetworkMessage, MAX_INBOUND_CONNECTIONS,
-    MAX_MESSAGE_BYTES, MAX_QUEUED_MESSAGES,
+use super::{
+    decode_message, encode_message, Bell, MessageTransport, NetworkMessage, MAX_INBOUND_CONNECTIONS, MAX_MESSAGE_BYTES,
+    MAX_QUEUED_MESSAGES,
 };
 
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -27,6 +27,31 @@ const NOISE_MAX: usize = 65_535;
 const CHUNK: usize = NOISE_MAX - 16;
 /// Messages waiting for one peer; newer ones are dropped beyond this.
 const PEER_QUEUE: usize = 256;
+/// Bytes kept of one validator until they are read, and connections it may hold.
+const PEER_BYTES: usize = 2 * MAX_MESSAGE_BYTES;
+const PEER_CONNECTIONS: usize = 4;
+
+/// What one validator has sent that has not been read yet. Each has a share of its own: whoever
+/// sends too much pushes out only its own oldest messages, never those of others.
+#[derive(Default)]
+struct Share {
+    messages: VecDeque<(usize, NetworkMessage)>,
+    bytes: usize,
+    connections: usize,
+}
+
+impl Share {
+    fn put(&mut self, size: usize, message: NetworkMessage) {
+        self.messages.push_back((size, message));
+        self.bytes += size;
+        while self.messages.len() > MAX_QUEUED_MESSAGES || self.bytes > PEER_BYTES {
+            let Some((size, _)) = self.messages.pop_front() else { break };
+            self.bytes -= size;
+        }
+    }
+}
+
+type Shares = Arc<Mutex<HashMap<[u8; 32], Share>>>;
 
 #[derive(Clone)]
 struct Identity {
@@ -163,9 +188,33 @@ fn timeouts(stream: &TcpStream, read: Duration) -> io::Result<()> {
     stream.set_nodelay(true)
 }
 
-fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox, bell: &Bell) -> io::Result<()> {
+fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Shares, bell: &Bell) -> io::Result<()> {
     timeouts(&stream, Duration::from_secs(5))?;
-    let Link { mut noise, peer } = handshake(&mut stream, identity, false)?;
+    let Link { noise, peer } = handshake(&mut stream, identity, false)?;
+    let shares = || inbox.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut shares = shares();
+        let share = shares.entry(peer).or_default();
+        if share.connections >= PEER_CONNECTIONS {
+            return Err(failed("too many connections of one validator"));
+        }
+        share.connections += 1;
+    }
+    let ended = read_all(stream, noise, peer, identity, inbox, bell);
+    if let Some(share) = shares().get_mut(&peer) {
+        share.connections -= 1;
+    }
+    ended
+}
+
+fn read_all(
+    mut stream: TcpStream,
+    mut noise: snow::TransportState,
+    peer: [u8; 32],
+    identity: &Identity,
+    inbox: &Shares,
+    bell: &Bell,
+) -> io::Result<()> {
     // An authenticated peer may stay quiet for a while.
     timeouts(&stream, Duration::from_secs(120))?;
     loop {
@@ -174,12 +223,7 @@ fn serve(mut stream: TcpStream, identity: &Identity, inbox: &Inbox, bell: &Bell)
             return Err(failed("no longer a validator of this network"));
         }
         if let Some(message) = decode_message(&bytes) {
-            let mut queue = inbox.lock().unwrap_or_else(PoisonError::into_inner);
-            if queue.len() >= MAX_QUEUED_MESSAGES {
-                queue.pop_front();
-            }
-            queue.push_back(message);
-            drop(queue);
+            inbox.lock().unwrap_or_else(PoisonError::into_inner).entry(peer).or_default().put(bytes.len(), message);
             bell.ring();
         }
     }
@@ -216,7 +260,7 @@ pub struct SecureTransport {
     identity: Identity,
     /// What the operator has configured; it stays whatever the state says.
     configured: (HashSet<[u8; 32]>, HashSet<SocketAddr>),
-    inbox: Inbox,
+    inbox: Shares,
     bell: Bell,
     local_addr: SocketAddr,
 }
@@ -239,7 +283,7 @@ impl SecureTransport {
         let local_addr = listener.local_addr()?;
         let trusted: HashSet<[u8; 32]> = trusted.into_iter().collect();
         let identity = Identity { keys, trusted: Arc::new(RwLock::new(trusted.clone())), network };
-        let inbox: Inbox = Arc::new(Mutex::new(VecDeque::new()));
+        let inbox = Shares::default();
         let (inbound, accepting) = (Arc::clone(&inbox), identity.clone());
         let bell = Bell::default();
         let rings = bell.clone();
@@ -286,7 +330,14 @@ impl MessageTransport for SecureTransport {
     }
 
     fn drain_inbound(&self) -> Vec<NetworkMessage> {
-        self.inbox.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
+        let mut shares = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        let read = shares.values_mut().flat_map(|share| {
+            share.bytes = 0;
+            share.messages.drain(..).map(|(_, message)| message)
+        });
+        let read = read.collect();
+        shares.retain(|_, share| share.connections > 0);
+        read
     }
 
     fn set_peers(&self, trusted: &[[u8; 32]], addresses: &[SocketAddr]) {
@@ -361,6 +412,21 @@ mod tests {
         let plain = super::super::TcpTransport::bind(any(), vec![b.local_addr()]).unwrap();
         plain.broadcast(NetworkMessage::Block(vec![3]));
         assert!(receive(&b, Duration::from_millis(800)).is_empty());
+    }
+
+    /// One validator sends far more than is kept. What another has sent before is still there.
+    #[test]
+    fn whoever_floods_pushes_out_only_its_own_messages() {
+        let mut shares: HashMap<u8, Share> = HashMap::new();
+        shares.entry(1).or_default().put(1, NetworkMessage::Block(vec![1]));
+        for _ in 0..3 * MAX_QUEUED_MESSAGES {
+            shares.entry(2).or_default().put(1, NetworkMessage::Block(vec![2]));
+        }
+        assert_eq!((shares[&1].messages.len(), shares[&2].messages.len()), (1, MAX_QUEUED_MESSAGES));
+        for _ in 0..5 {
+            shares.entry(2).or_default().put(MAX_MESSAGE_BYTES, NetworkMessage::Block(vec![3]));
+        }
+        assert_eq!((shares[&2].messages.len(), shares[&2].bytes), (2, PEER_BYTES));
     }
 
     /// A validator joins, is talked to in both directions without a restart, and is

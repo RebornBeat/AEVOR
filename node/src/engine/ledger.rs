@@ -702,7 +702,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-14";
+const LAYOUT: &[u8] = b"accounts-15";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -771,7 +771,7 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
         let rules = (chain.rules != aevor_client::rules::RuleBook::default()).then(|| chain.rules.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
-        let lanes = (!chain.lane_tips.is_empty()).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys, &chain.environments)).unwrap_or_default());
+        let lanes = (!(chain.lane_tips.is_empty() && chain.lane_keys.is_empty() && chain.environments.is_empty())).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys, &chain.environments)).unwrap_or_default());
         let _ = state.set(StateArea::Accounts, &setting_state_key("lanes"), lanes.as_deref());
         // What a checkpoint says besides its lanes, and what later ones go by. If two nodes
         // differed in it, they would decide differently one day; so it is in the root.

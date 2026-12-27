@@ -3177,7 +3177,15 @@ impl NodeEngine {
         let gas = std::mem::take(&mut self.chain.fee_gas) / passed;
         let fee = self.fees();
         let gas = gas.min(fee.block_gas_limit);
-        let next = self.fee_market().after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
+        let mut next = self.fee_market();
+        for _ in 0..passed {
+            let moved = next.after_block(gas, self.target_gas(), fee.fee_adjustment_bps, fee.min_gas_price_nano);
+            // After a long quiet time it has reached its lowest and stays there.
+            if moved == next {
+                break;
+            }
+            next = moved;
+        }
         self.chain.base_fee = match next {
             FeePolicy::MarketBased { base_fee, .. } => Some(base_fee.0),
             _ => None,
@@ -7850,6 +7858,11 @@ mod fee_tests {
         let slow = after("price-slow", 1_000, 1);
         assert!(slow > node("price-start", FEES).0.current_base_fee(), "full seconds make it dearer");
         assert_eq!(after("price-fast", 100, 10), slow);
+        // Eight full seconds in one checkpoint move it as eight checkpoints do.
+        let mut one = node("price-one", FEES).0;
+        one.chain.fee_since = 0;
+        one.advance_fee_market(8 * one.fees().block_gas_limit, 8_000);
+        assert_eq!(one.current_base_fee(), slow);
         // Half as fast is not twice as full.
         assert!(after("price-quiet", 5_000, 1) < slow);
     }

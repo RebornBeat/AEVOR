@@ -93,9 +93,8 @@ const MOST_UNCOVERED: u64 = 256;
 /// Different checkpoints, lanes or confirmations of one validator for one step that are kept. An
 /// honest one makes a single one; two are enough to prove a cheat.
 const MOST_VERSIONS: usize = 2;
-/// Enclaves announced by somebody who does not stand in the state that a node remembers. (The
-/// number is the model's.)
-const MOST_STRANGERS: usize = 64;
+/// How many more open checkpoints than here a confirmation may build on.
+const MOST_OPEN_MORE: usize = 32;
 /// Most validators drawn to check a producer's lanes.
 const CHECKERS: usize = 64;
 
@@ -148,7 +147,8 @@ impl Timing {
 }
 
 /// How long the network takes to answer: from a validator's own confirmation of a checkpoint until
-/// enough others have confirmed it as well. Smoothed as TCP does it (RFC 6298). There is no least
+/// enough others have confirmed something at that height or above, whatever it was: also where they
+/// did not come together, that says how far apart they are. Smoothed as TCP does it (RFC 6298). There is no least
 /// and no most: it is what it is here and now.
 #[derive(Clone, Copy, Debug)]
 struct Answers {
@@ -156,15 +156,13 @@ struct Answers {
     varies: Duration,
     /// Whether anything has been measured yet.
     known: bool,
-    /// How often in a row there was no answer. Each time the patience doubles.
-    missed: u32,
     /// How long this node itself has needed lately for one look around.
     own_work: Duration,
 }
 
 impl Answers {
     fn guess(usual: Duration) -> Self {
-        Self { usual, varies: Duration::ZERO, known: false, missed: 0, own_work: Duration::ZERO }
+        Self { usual, varies: Duration::ZERO, known: false, own_work: Duration::ZERO }
     }
 
     fn note(&mut self, took: Duration) {
@@ -173,11 +171,7 @@ impl Answers {
         } else {
             (took, took / 2)
         };
-        (self.known, self.missed) = (true, 0);
-    }
-
-    fn miss(&mut self) {
-        self.missed = (self.missed + 1).min(20);
+        self.known = true;
     }
 
     fn worked(&mut self, took: Duration) {
@@ -187,7 +181,7 @@ impl Answers {
     /// When to go on without an answer.
     fn patience(&self) -> Duration {
         let most = if self.known { self.usual * 2 + self.varies * 4 } else { self.usual };
-        most.max(self.own_work * 2).saturating_mul(1 << self.missed)
+        most.max(self.own_work * 2)
     }
 }
 
@@ -379,8 +373,8 @@ pub struct LaneDriver<T: MessageTransport> {
     answers: Answers,
     /// Whether the last look around did something. Then there may be more to do at once.
     moved: std::cell::Cell<bool>,
-    /// The checkpoint this validator confirmed last, and when, until enough others have.
-    unanswered: Option<(u64, Hash, Instant)>,
+    /// The heights this validator has confirmed, and when, until enough others have.
+    unanswered: Vec<(u64, Instant)>,
     /// When it last said again what others may have missed, and how often since the present
     /// height began: each time it waits twice as long.
     repeated: Option<Instant>,
@@ -520,7 +514,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             repeats: 0,
             again: true,
             wanted: HashMap::new(),
-            unanswered: None,
+            unanswered: Vec::new(),
             clocks: BTreeMap::new(),
             base: Base::default(),
             validators: Vec::new(),
@@ -775,7 +769,8 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
             }
             Message::Checkpoint(c) => self.take_checkpoint(*c, false, engine),
-            Message::Confirmation(c) => self.take_confirmation(c),
+            Message::Confirmation(c) if self.has_its_size(&c) => self.take_confirmation(c),
+            Message::Confirmation(_) => {}
             Message::Key(answer) => self.take_key(*answer, engine),
             Message::WantLane(producer, number) => {
                 let found = self.lanes.values().find(|h| h.lane.producer() == producer && h.lane.head.number == number);
@@ -788,7 +783,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             }
             Message::WantDecision(height) => {
                 let lately = self.served.get(&height).is_some_and(|when| when.elapsed() < self.step() / 4);
-                if !lately {
+                if !lately && height <= self.present(engine) {
                     self.served.insert(height, Instant::now());
                     self.serve(height, engine);
                 }
@@ -901,21 +896,40 @@ impl<T: MessageTransport> LaneDriver<T> {
         engine.accepted_lane_key(validator) == Some(*key) || self.announced.get(validator).is_some_and(|(announced, _)| announced == key)
     }
 
+    /// Whether somebody stands in the state as a validator: with a seat, one to come, or one it
+    /// can take back. Nobody else is heard.
+    fn is_known(&self, validator: &Hash) -> bool {
+        self.peers.contains_key(validator) || self.lists.iter().any(|list| list.contains_key(validator))
+    }
+
+    /// Whether a confirmation that comes by itself is of a size that can be: it builds on not many
+    /// more open checkpoints than there are here. One that a checkpoint or a decision carries is
+    /// taken as it is: what is open differs a little from node to node, and all have to judge a
+    /// checkpoint alike.
+    fn has_its_size(&self, c: &Confirmation) -> bool {
+        c.above.len() <= self.open.len() + MOST_OPEN_MORE
+    }
+
+    /// Whether a checkpoint names only known validators, and no more of each than there can be.
+    fn names_what_it_may(&self, c: &Checkpoint) -> bool {
+        let mut each: BTreeMap<&Hash, u64> = BTreeMap::new();
+        c.round.iter().for_each(|(validator, _)| *each.entry(validator).or_default() += 1);
+        // A new key or a sign of life besides its lanes; under zeros the time and that enough are named.
+        let fits = |(validator, count): (&&Hash, &u64)| if **validator == [0; 32] { *count <= 2 } else { *count <= 2 * MOST_UNCOVERED + 2 && self.is_known(validator) };
+        let voters: BTreeSet<&Hash> = c.before.iter().map(|c| &c.voter).collect();
+        each.iter().all(fits)
+            && c.keys.len() <= each.len()
+            && voters.len() == c.before.len()
+            && c.before.iter().all(|c| self.is_known(&c.voter))
+    }
+
     /// An enclave says what its key is, with evidence that it runs accepted code.
     fn take_key(&mut self, answer: ServiceAnswer, engine: &RwLock<NodeEngine>) {
         let Some((validator, key)) = new_key(&answer) else { return };
-        if self.announced.get(&validator).is_some_and(|(known, _)| *known == key) {
+        if !self.is_known(&validator) || self.announced.get(&validator).is_some_and(|(known, _)| *known == key) {
             return;
         }
         let e = read_lock(engine);
-        // Whoever has a seat, had one, or has stake is always heard. Strangers may announce
-        // themselves too, but not without number.
-        let stands_in_state = |key: &Hash| {
-            self.weights.contains_key(key) || e.is_away(key) || !e.stake_of(aevor_core::primitives::PublicKey(*key).to_address()).is_zero()
-        };
-        if !stands_in_state(&validator) && self.announced.keys().filter(|key| !stands_in_state(key)).count() >= MOST_STRANGERS {
-            return;
-        }
         let registered = e.declared_platform(&validator).is_none_or(|p| p == answer.evidence.platform());
         let network = e.accepted_code();
         let checked = answer.check(&key_question(&e), &validator, &network.code, &network);
@@ -935,7 +949,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         let present = self.present(engine);
         self.hinted = self.hinted.max(height.min(present + WINDOW));
         let lowest = present.saturating_sub(self.open.len() as u64);
-        if height < lowest || height > present + WINDOW || self.checkpoints.contains_key(&(height, id)) || self.bad.contains(&id) {
+        if height < lowest || height > present + WINDOW || self.checkpoints.contains_key(&(height, id)) || self.bad.contains(&id) || !self.names_what_it_may(&c) {
             return;
         }
         let here = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
@@ -1201,12 +1215,19 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.answers.patience()
     }
 
-    /// Note how long it took until enough had confirmed what this validator did.
+    /// Note how long it took until enough had answered what this validator did.
     fn note_answers(&mut self) {
-        let Some((height, id, at)) = self.unanswered else { return };
-        if self.has_enough(height, &id, &self.lists) {
+        let Some((lowest, _)) = self.unanswered.first().copied() else { return };
+        let mut there: BTreeSet<&Hash> = BTreeSet::new();
+        // From the newest height down, until enough have confirmed one from there on.
+        let answered = self.confirmations.range((lowest, [0; 32])..).rev().find(|(_, by)| {
+            let before = there.len();
+            there.extend(by.keys());
+            there.len() > before && self.lists.iter().all(|list| enough(list.iter().map(|(key, weight)| (*key, *weight)), |key| there.contains(key)))
+        });
+        let Some(up_to) = answered.map(|((height, _), _)| *height) else { return };
+        for (_, at) in self.unanswered.extract_if(.., |(height, _)| *height <= up_to) {
             self.answers.note(at.elapsed());
-            self.unanswered = None;
         }
     }
 
@@ -1365,15 +1386,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         self.save()?;
         self.send(&Message::Confirmation(confirmation.clone()));
-        // Enough are there and did not come together in time: then more time helps. If those who
-        // can be heard are too few, as in a part cut off, no patience does, and it goes on with
-        // what is at home as fast as before.
-        let answered = self.unanswered.replace((height, id, Instant::now())).is_none();
-        let me = self.me();
-        let there = |list: &Weights| enough(list.iter().map(|(key, weight)| (*key, *weight)), |key| *key == me || self.heard.contains(key));
-        if !answered && self.lists.iter().all(there) {
-            self.answers.miss();
-        }
+        self.unanswered.push((height, Instant::now()));
         self.confirmations.entry((height, id)).or_default().insert(confirmation.voter, confirmation);
         Ok(())
     }
@@ -1739,6 +1752,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             });
             let lanes = &self.lanes;
             self.verdicts.retain(|digest, _| lanes.contains_key(digest));
+            self.unanswered.retain(|(at, _)| *at + 2 >= final_height);
             self.given.retain(|digest, _| lanes.contains_key(digest));
             let lists = &self.lists;
             self.shown.retain(|validator, _| lists.iter().any(|list| list.contains_key(validator)));
@@ -1859,6 +1873,8 @@ impl<T: MessageTransport> LaneDriver<T> {
     /// Production and storage failures, and the need to rebuild the state.
     pub fn tick(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<Progress> {
         if self.halted {
+            // It waits for its operator, and does not look around without end meanwhile.
+            self.moved.set(false);
             return Ok(Progress::Waiting(self.validators.len()));
         }
         if self.prepared_for.is_none() {
