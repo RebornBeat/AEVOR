@@ -86,7 +86,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Checkpoint** | The picture of all branches and previews, to look from and to start from | 1.0g, 1.0j |
 | **Flags** | Whoever sees something wrong warns all, and is heard | 1.0j |
 | **Ball of vines** | With every checkpoint all lies tighter; the false is not woven in | 1.0k |
-| **Harmony** | For each pair that would pull apart, a rule that holds it; the future state takes the signatures of the past with it | 1.0o |
+| **Harmony** | For each pair that would pull apart, a rule that holds it; everybody looks forward, and the picture grows with everyone who comes | 1.0o |
 | **Rules** | Settled by governance; whoever does not keep to them is not on the lane | 1.0l |
 | **Proof** | Decides what is true. Never the number, never the order, never the nearness | 1.0a |
 | **Stake** | Lost at once by whoever is proven wrong. It decides nothing else about truth | 1.0d |
@@ -492,8 +492,10 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Look at whoever is aligned, proven and keeps my pace | Factors | *Multi-factor peer scoring, pace-matched peers* |
 | Let go and take in | Pruning the tree of previews | *Pruning and grafting* |
 | Always look at some by lot | Drawn share | *Random exploration* |
-| A later signature confirms all beneath it | The future state takes the past with it | *Transitive (cumulative) attestation* |
-| Having looked, and having only heard | Checked, seen | *Verification, acknowledgement* |
+| Everybody signs where it is; the past is contained in it | Looking forward | *Forward-only, cumulative attestation* |
+| Each has its own part of the picture | Picture | *Partial view* |
+| Laid together they give the whole | The large picture | *Join of partial views (monotone merge)* |
+| As many correct validators in it as attention allows | What pruning is for | *Coverage maximisation under a bounded budget* |
 | All holds each other | Harmony | *Balanced feedback between independent rules* |
 | Find the place that differs and patch only that | Patching | *Merkle reconciliation, delta replay* |
 | Carry the state of others along | Watching | *Shadow replica, watchtower* |
@@ -628,27 +630,32 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Openness and private data | Signed objects that go out and come back (§6.2a) | both on one chain |
 | Letting everybody in and keeping cheats out | Registered once; ignored and slashed on proof (§1.8a, §1.0j) | nobody has to guard the door |
 
-**The future state takes the signatures of the past with it.** Whoever signs off a later place names what lies beneath, and with it confirms it anew. So nobody has to sign the old again:
+**Everybody looks forward.** (Owner, 2026-12-26.) Nobody goes over the past again, and no signature reaches back to it. The fastest signs ahead, the others sign where they are, and all of them move on. What is past is simply *contained* in where somebody is now, because it came through it to get there.
 
-1. A preview shows where somebody is. It is the open edge of the weave (§1.0c).
-2. Somebody signs off a branch at that place, and names the roots of what it has *checked* beneath.
-3. The next one who builds on it takes this in, together with what lies beneath it.
-4. The next checkpoint takes in all of it and lies over it (§1.0k).
+1. **The fastest signs away ahead.** Its previews show where it is.
+2. **Each of the others is at its own place,** at a time of its own, and shows that too. So at any moment the previews together show many places at once: not everything, but always more.
+3. **Each has a picture of its own,** as large as its attention allows and pruned by the rules (§1.0n).
+4. **As more come to a checkpoint, the picture grows.** The pictures of all overlap. Where they overlap they match, by nature, since there is only one true path. Laid together they give the large picture that no one of them has by itself.
+5. **The next state takes in what has come by then,** and all go on. Nothing waits until the picture is complete. The ripple runs on.
 
-**With one signature further up, everything beneath is confirmed once more.** The further it weaves, the more signatures lie on the same old place, without anybody having made them for it. Only the correct path gathers them, because nobody honest builds on another.
+**What the rules for the previews are there for:** that this picture always holds **as many correct validators as it can,** with the attention there is. That is what a limited resource should be spent on.
+
+**The state of the previews is itself a part of the security.** Not only proof and stake protect AEVOR, but also that so many look, from so many places, at the edge where it is growing. A false place does not match in every picture in which it appears, and is seen there and then, not when somebody goes back one day to look.
 
 | Is it sound? | |
 |---|---|
-| **Seen is not checked** | The one condition. Whoever names something says which of the two: *I have checked this* or *I have only seen this*. Only what was checked counts as confirmed. Otherwise a mistake that all merely passed on would look as if all had confirmed it |
-| One and the same signer lies over a place ten times | Counts once for how many; ten times only for how deep (§1.0k) |
-| Somebody signs without having checked | Its signature is worth no more than its proof; if what it signed is false, that is evidence against it (§1.0d) |
-| Does it cost more and more? | No. Each names only the newest roots; those contain all the older ones |
+| Contained is not examined again | Right, and it need not be. Whoever has come through a place has checked it on its way. That stays true. Its later signature says: *I have come this far on this path* |
+| Somebody begins later, from a checkpoint | It has not come through what was before. It counts from the place where it began, and says where that was |
+| Do the pictures together show everything? | Not by themselves. If all looked at the same ones, there would be a hole. That is why few watchers draw more (§1.0g) and a share is always by lot (§1.0n) |
+| Two pictures do not match where they overlap | Then one of them has something false or is missing a piece. The proof shows which (§1.0c) |
+| The same one is seen in many pictures | It counts once |
+| Does it cost more and more? | No. Each names its newest place only. What came before is in it |
 
 **The rules of harmony.** The rules for pruning (§1.0n) are the first that were found by looking for this balance: a budget, letting go, taking in, a part for each, a share by lot, looking again. More will be found. Each has to pass the same questions: *Does it hold up anybody? Can somebody win by it who should not? Does it ever decide what is true?* Only if the answer is no three times does it belong here.
 
 **What this does not say.** It does not say that the trilemma has been proven wrong. It says that its reason does not apply here in the same way. Three things still have to be paid for: every node keeps the whole state for now (§2.2), a validator needs approved hardware, and one has to trust its maker (§1.15). Whether the harmony holds among many separate machines only a model and then a real network can show.
 
-*Terms:* the future state takes along the signatures = *transitive (cumulative) attestation*; seen and checked = *acknowledgement and verification*; harmony = *balanced feedback between independent rules*.
+*Terms:* everybody looks forward = *forward-only, cumulative attestation*; a picture = *partial view*; the large picture = *join of partial views*; as many correct ones as possible = *coverage maximisation under a bounded budget*; harmony = *balanced feedback between independent rules*.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -1025,7 +1032,7 @@ D1–D11 are quoted by checklist items; D12–D28 are the owner's of 2026-12-26.
 | D25 | It tightens by itself: every checkpoint takes in the state of the previews and all branches and lies over what was before. What is false is not woven in. | §1.0k |
 | D26 | The rules are what makes a lane. Whoever does not keep to them is not on it. Broken hardware is out until it is repaired and approved again. | §1.0l |
 | D27 | Attention is limited. It goes to whoever is aligned, proven and at my pace, then near; never blindly to the fastest; nobody gets more than its part; a share is always drawn. | §1.0n |
-| D28 | Whoever signs off a later place confirms anew what it has *checked* beneath. What was only seen is named as seen and does not count. | §1.0o |
+| D28 | Everybody looks forward. Each signs where it is; the past is contained in it and is not gone over again. Whoever began later counts from there. The pictures of all, laid together, give the state of the previews, and that is a part of the security. | §1.0o |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1659,7 +1666,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-31 Ball of vines | Trust as something that tightens with every checkpoint, countable, never finished (§1.0k; owner, 2026-12-26) | A single moment that decides |
 | F-32 The rules carry it | A breach of the rules is dealt with as such, and broken hardware is out until repaired (§1.0l; owner, 2026-12-26) | Treating every breach as a danger of its own with a protection of its own |
 | F-33 Attention | A limited resource, spent by several factors and pruned by rule (§1.0n; owner, 2026-12-26) | The nearest alone: can be surrounded. The fastest alone: the fastest cheater would have all eyes. The aligned alone: whoever is wrong would only be confirmed |
-| F-34 Harmony | A rule for every pair that would pull apart; later signatures carry the earlier ones; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Signing everything again and again |
+| F-34 Harmony | A rule for every pair that would pull apart; everybody looks forward and signs where it is, and the picture grows with each; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Going over the past again |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
