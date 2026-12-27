@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-35 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-36 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-35 (the last fifteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-36 (the last sixteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -23,7 +23,7 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 
 **Canonical (owner, 2026-12-25): this is what AEVOR was from its conception.** Whatever contradicts it is drift.
 
-**AEVOR is secured by hardware.** A validator does its work once, inside a TEE. The hardware signs which code ran, on which state, with which result. Everybody else checks that proof and does not repeat the work. That is Proof of Uncorruption.
+**AEVOR is secured by hardware.** A validator does its work once, inside a TEE. The hardware signs which code ran, on which state, with which result. Everybody else checks that proof and does not repeat the work, except on the branches it follows, which it calculates along (§1.0). That is Proof of Uncorruption.
 
 1. **Same state, same code, same result.** Validators run the same accepted software in sealed environments, so that they can check each other. Within one TEE type the measurements are equal; between types only the results have to be (§3.6).
 2. **The hardware proves and accelerates.** It makes a result trustworthy, and it sets the speed: whoever has the stronger machine does more and earns more (§2.6). Nothing in the consensus may take that away.
@@ -105,7 +105,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 
 1. **Nobody is interfered with.** The fastest validator goes as fast as it can. The network never slows it, never makes it wait for a slower one, and never makes everybody keep step.
 2. **Slow validators hold up nobody.** They work their way up to the checkpoint at their own pace. Once there, they go on with what follows. Slow is not absent: whoever still shows itself keeps its place, and being slow is never punished.
-3. **The fastest is still checked.** Being first proves nothing. The others come after it in the order of their speed. Each follows its own path, by its own calculation, and all of them have to match. They all move the same way, because they all verify the same thing. "Its own calculation" is checking the evidence, merging the changes and working out the root itself, not running the programs again (§1.1).
+3. **The fastest is still checked.** Being first proves nothing. The others come after it in the order of their speed. Each follows its own path, by its own calculation, and all of them have to match. They all move the same way, because they all verify the same thing. **"Its own calculation" is meant literally** (owner, 2026-12-26): whoever follows a branch takes in the same and calculates it itself. Nobody has to follow all branches (§1.0g, §1.0n), so not everybody repeats everything. For the branches one does not follow, one checks the proof, merges the changes and works out the root. (This said that nothing is ever run again. That was the model's reading and too narrow.)
 4. **There is only one true path.** Same state, same code, same result. So whoever calculates truly arrives at the same place as every other true validator, without asking or agreeing. Nobody has to be persuaded, and nobody true can be led off it.
 5. **Trust grows with everyone who arrives.** Each further validator that comes to the same result adds its confirmation, and with it its stake and that of those who delegated to it. The proof makes a result true. The confirmations show how many have seen that it is. Every lane has its own validators, those with the same environment (§1.7), so what happens in one lane takes nothing from another.
 6. **When it is enough is up to the user.** One accepts it at the first proof, another waits for a third of the stake or for a checkpoint. AEVOR shows how far it is and does not decide for them. Checkpoints are there for this: for display and for decisions, never as a gate (§1.13).
@@ -131,7 +131,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 | Tried | Answer |
 |---|---|
 | A false proof | Does not match. Every true validator sees it at once and refuses it |
-| A genuine proof from broken hardware, which looks right to all who have the same hardware | A random 1% of the lanes is run again on another platform (§1.7), and governance can remove the broken platform at once (§7) ☐ |
+| A genuine proof from broken hardware, which looks right to all who have the same hardware | Whoever follows that branch calculates it itself and has another result (§1.15); a random 1% is run again on another platform besides (§1.7); governance can remove a broken platform at once (§7) ☐ |
 | Many staying silent, or leaving things out | They cannot stop or falsify anything. Lanes go on; only what may happen once in the whole network waits until enough are back (§1.0e). The silent leave the list, and whoever holds back loses the work (§1.8, §1.5) ☐ holding back |
 | Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled, or followed by more than half, stays as it is (§1.8, rules 5 to 7; §1.11) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
@@ -157,7 +157,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 
 
 ### 1.0a Is it sound? Each claim with its reason
-Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is sound, and it stands on three things** (☐ the second is not given today against somebody who has the machine in hand; what follows from it is in §1.15): (a) everybody goes by the proof and never by how many agree; (b) the hardware keeps its key, so one validator cannot make two lanes for one number; (c) the accepted code is right. Everything below follows from these three.
+Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is sound, and it stands on three things** (if the second fails at one validator, that validator has a problem and the chain has none: §1.15): (a) everybody goes by the proof and never by how many agree; (b) the hardware keeps its key, so one validator cannot make two lanes for one number; (c) the accepted code is right. Everything below follows from these three.
 
 | Claim | Why it holds | What it needs |
 |---|---|---|
@@ -174,7 +174,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Somebody with more than half | |
 |---|---|
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
-| Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. (☐ A single home with a forged report could, at that home, until somebody calculates again: §1.15) |
+| Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. Whoever forges a report for its own home is seen by those who calculate that branch along (§1.15) |
 | Makes money | **No.** Every node adds up for itself |
 | Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
@@ -248,7 +248,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Reading something private from it | Fingerprints of private objects are made with a key that only the enclaves have, or one could guess contents and compare. What leaves the enclave is "the same" or "not the same" |
 | Drowning others in previews | One for each place and validator, the newest only, within its share (§1.8) |
 
-**How it fits what is there.** To see whether others have the same, nobody has to run their programs again. Every node merges the lanes and has a state at every place anyway; that is what is compared. For the running of the programs there is the proof. Validators with the same environment can also work a lane out themselves if they want to.
+**How it fits what is there.** Every node merges the lanes and has a state at every place; that is what is compared for all branches. For the branches it follows, a validator with the same environment works out the lane itself and compares the *result*. That is why no forged report helps anybody (§1.15).
 
 ### 1.0d The honest path, and why it has nothing to fear
 **Canonical (owner, 2026-12-26).** This is what §1.0 to §1.0c come to.
@@ -667,7 +667,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 *Terms:* everybody looks forward = *forward-only, cumulative attestation*; a picture = *partial view*; the large picture = *join of partial views*; as many correct ones as possible = *coverage maximisation under a bounded budget*; harmony = *balanced feedback between independent rules*.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
-**Canonical.** A verifier establishes correctness by verifying the producer's TEE
+**Canonical, with one addition (owner, 2026-12-26):** for the branches it follows, a validator calculates along (§1.0, §1.15). What this section rules out is that *everybody* repeats *everything*. A verifier establishes correctness by verifying the producer's TEE
 attestation and checking its enclave **code measurement** against a network-agreed
 registry. This costs the same however much the lane did, and requires no re-execution.
 
@@ -874,7 +874,7 @@ is not drawn again until it has answered a trial for one interval, and gets noth
 **Verdicts are made and signed inside the checker's enclave.** Then a dishonest operator can only stay silent. A false certificate needs a broken TEE, not just a majority on a
 small platform. This closes the weakness of small groups, which stake alone cannot: someone could own most of a rarely used platform.
 
-**If a TEE vendor is broken,** checkers of the same platform are of no use. So a random 1% of the lanes is run again in enclaves of **another** platform (starting value; accepted by the owner, 2026-12-25). The draw is not known before the lane is signed. Another result is proof (§1.11); the platform can then be removed at once (§7). Built with P-9.
+**If a TEE vendor is broken,** checkers of the same platform who only look at reports are of no use. The first answer is that whoever follows a branch calculates it itself (§1.0, §1.15; owner, 2026-12-26). Besides a random 1% of the lanes is run again in enclaves of **another** platform (starting value; accepted by the owner, 2026-12-25). The draw is not known before the lane is signed. Another result is proof (§1.11); the platform can then be removed at once (§7). Built with P-9.
 
 **The draw** uses the last checkpoint, the producer and the position, and the random value of §1.7a, so nobody can influence it. (☐ Until that is built it goes by the hash of the last block, which whoever publishes it can influence, R-43.)
 
@@ -1011,7 +1011,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D29 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D30 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -1044,6 +1044,7 @@ D1–D11 are quoted by checklist items; D12–D29 are the owner's of 2026-12-26.
 | D27 | Attention is limited. It goes to whoever is aligned, proven and at my pace, then near; never blindly to the fastest; nobody gets more than its part; a share is always drawn. | §1.0n |
 | D28 | Everybody looks forward. Each signs where it is; the past is contained in it and is not gone over again. Whoever began later counts from there. The pictures of all, laid together, give the state of the previews, and that is a part of the security. | §1.0o |
 | D29 | Weights are found by running and kept up by governance, at most once in an epoch. They steer attention and never a result. | §1.0n |
+| D30 | Whoever follows a public branch calculates it itself. Every branch has somebody who does, some of them drawn. So a stolen key or a forged report is a matter of that validator and not of the chain. | §1.0, §1.15 |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1221,7 +1222,8 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | follows the number and not the proof | It breaks the rule of its lane, shows, and is slashed (§1.0l) |
 | goes first with something wrong | Nobody true follows; slashed (§1.0, §1.0d) |
 | has more than half | Decides on when and who, never on what is true (§1.0a) |
-| has broken hardware, and it is known | Out until it is repaired and approved again (§1.0l). **When it is not known,** no rule helps by itself: see "The hardware and the one who owns it" below |
+| has broken hardware | Out until it is repaired and approved again (§1.0l) |
+| has taken the key out of its own machine and forges reports | Whoever calculates that branch along has another result. Seen in the preview, not woven in, slashed (below) |
 | signs two lanes for one number | Slashed at once; back only with a newly approved environment |
 | floods, or pushes close | A share for each, ignoring, flags that go before everything else (§1.0j) |
 | warns falsely | A flag without proof changes nothing (§1.0j) |
@@ -1250,37 +1252,39 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 #### What really lies outside the design
 Only these. No rule of ours can settle them; one has to know them and take care.
 1. **The accepted code is right.** A fault in it is the same for all, so everything matches, previews included. Care: public source, reviews from outside, notice before new code, withdrawing a version. ☐ There has been no outside review.
-2. **The makers build their chips well, and the chip withstands its own owner.** Today it does not for the most common ones: see below. Care: calculating again (proposal below), several makers, lowest versions.
+2. **What is private is safe only as far as the machine it lies on.** Whoever has the machine in hand can read it out today. Care: §6, and below. (That chips can be broken does not reach what is public: below.)
 3. **Validators are not all in one hand or one place.** With one cloud, one country or one owner all can be true and still be gone or forced at the same moment. Care: conditions of governance. ☐ Nothing shows it today.
 4. **Operators and users look after their own keys.**
 
-#### The hardware and the one who owns it: found 2026-12-26, open
-**This is the weightiest finding of the review.** In §1.0a the design stands on "the hardware keeps its key". Against somebody who has the machine in hand that is **not so today** for the most common chips.
+#### A stolen key: a matter of that validator, not of the chain
+**Owner, 2026-12-26.** The model had called this the weightiest hole of the design. It is none.
 
-- In 2025 researchers showed how to read the memory bus of a running server with parts for under 1,000 dollars, and to take the keys with which Intel SGX and TDX sign their reports. Keys were also taken out of machines with AMD SEV-SNP ([TEE.fail](https://tee.fail/), [report](https://www.bleepingcomputer.com/news/security/teefail-attack-breaks-confidential-computing-on-intel-amd-nvidia-cpus/)). It takes physical access and control of the system. **A validator has both: it is its own machine.**
-- With such a key anybody can forge a report for any code. It looks genuine. Nobody notices, no maker withdraws anything, and it is not one broken chip but whole families of them.
-- Intel holds that attacks with physical access are outside of what its protection is for ([report](https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html)). So it cannot be waited out. In 2026 further attacks followed, one of them by software alone on an older AMD series ([paper](https://arxiv.org/pdf/2605.12990)).
-- Whether AWS Nitro is affected we have not found out. There the operator has no access to the machine, but AWS has.
+**What is known.** In 2025 researchers took the keys with which common Intel and AMD chips sign their reports out of running machines, with parts for under 1,000 dollars ([TEE.fail](https://tee.fail/)). It takes physical access and control of the system, which a validator has over its own machine. With such a key it can forge a report for anything. The makers do not protect against it ([report](https://thehackernews.com/2025/10/new-teefail-side-channel-attack.html)).
 
-**What stays sound in spite of it:** no money can be made, since every node adds up for itself. No transaction can be put into the mouth of a user, since every node checks the users' signatures. Nothing at another home can be touched. Two lanes for one number are seen. Order, homes, neighbourhoods and the ball of vines do not rest on hardware. **What does not:** that the *result* is what follows from those transactions, only because a report says so. A forged lane could state other balances and objects *at its own home* than its transactions give, moving money from one account there to another as long as the sum is right. Nor does it still hold that what is private stays private with the one who works on it.
+**Why it does not reach the chain.** A forged report says "this is right". Whether it *is* right follows from the inputs and the rules, and these lie open to everybody:
+1. Whoever follows that branch has taken in the same and has calculated it itself. It has something else.
+2. That shows in the preview, while it happens (§1.0c). The ripple carries it on. Everybody can check it by calculating.
+3. The honest do not weave it in. They go on and wait for nothing.
+4. It is slashed at once: same inputs, another result, signed with its own key, is the proof (§1.0d).
 
-**The present answer is too weak.** 1% of the lanes run again (§1.7) means that a single false lane gets through 99 times in 100, and one is enough to empty the accounts of a home.
+So the thief of its own key has gained the possibility of being a cheater, like every other. For cheaters the rules are there. **It holds back nobody, and it makes nothing false true.**
 
-**The answer is already in the design; it has to be given more weight.** The owner's principle is that everybody follows by *its own calculation* (§1.0), and lanes are reproducible (§1.0b). For public work the inputs are open. So somebody can calculate it again, and then no forged report helps:
-
-| | Proposal ☐ for the owner |
+| What else holds without any hardware | |
 |---|---|
-| **Proof of the hardware** | Lets a result be taken up *at once*. The fastest goes ahead as before |
-| **Calculated again** | Every public lane by a few that are drawn, on other platforms, while all go on. Whoever finds something else has a proof that anybody can check by calculating. **One honest one is enough** |
-| **What it costs** | With 10 drawn among 1,000 validators, one hundredth of what it would cost if all did it. It holds up nobody |
-| **How sure** | If a third were false: 1 lane in 243 would meet only false ones with 5 drawn, 1 in 59,000 with 10 |
-| **Shown to the user** | *Proven* and *calculated again by so many* as two different things |
-| **To be settled with it** | What happens to what was built on a false lane in the moment before it was noticed (§1.11 knows no taking back) |
-| **Private work** | Cannot be calculated again by others. It needs environments whose operator has no hand on the machine (*proof of cloud*, as other projects have begun, [Secret Network](https://scrt.network/blog/secret-labs-response-to-tee-fail-ddr5-vulnerability/)), or secret sharing |
+| No money can be made | Every node adds up |
+| Nobody can be made to have signed something | Every node checks the users' signatures |
+| Nothing at another home can be touched | Every node checks the homes |
+| Two lanes for one number | Seen, slashed |
 
-**And the code is one for all.** With Ethereum a fault in one program took about a quarter of the validators off in December 2025, and the others went on, because there are several programs ([report](https://cointelegraph.com/news/ethereum-prysm-bug-fusaka-client-diversity-risk)). Here everybody runs the same. ☐ Proposal: calculating again with a second, independently written AevorVM. Then a fault of one shows as well.
+**What it rests on, and has to be built so:** that somebody honest does calculate each public branch along. **One is enough.** The rules see to it: where few watch, more are drawn, and a share is always by lot (§1.0g, §1.0n). If a third were false, only 1 branch in 59,000 would meet nobody honest among 10 that are drawn. ☐ Today the checkers in the running node look at the report and do not calculate; the switch for it exists (`execute_again`), but is off (R-158).
 
-**What it comes to.** The core is sound, and the rules carry it. The hardware as the *only* witness for a result is not, today. The work that is left is to build what is settled, beginning with our own program keeping the rule that the proof decides. ☐ Never tried so far: real hardware, separate machines, a majority that cheats together, and all that is new in §1.0c to §1.0k.
+**What the hardware is for, then:** it lets a result be taken up *at once*, before anybody has calculated it, and so lets the fastest go ahead. It is not the only witness.
+
+**The one place where it matters: private work.** What is private is not open to others, so they cannot calculate it along, and whoever takes the key out of its own machine can *read* what it was given. No preview shows that, because nothing false happens. This too concerns that validator and those who trusted it with their data, and not the chain. It is settled when privacy is built (§6): private lanes only in environments whose operator has no hand on the machine, or split among several. ☐
+
+**And the code is one for all.** With Ethereum a fault in one program took about a quarter of the validators off in December 2025, and the others went on, because there are several programs ([report](https://cointelegraph.com/news/ethereum-prysm-bug-fusaka-client-diversity-risk)). Here everybody runs the same, so calculating along does not show a fault in it. ☐ Later: a second AevorVM, written independently (R-159).
+
+**What it comes to.** The core is sound, and the rules carry it.
 
 ### 1.16 AEVOR beside others
 **Looked up on 2026-12-26.** Compared are designs, not speeds: AEVOR has not run between separate machines, so no number of ours stands beside theirs.
@@ -1294,7 +1298,7 @@ Only these. No rule of ours can settle them; one has to know them and take care.
 | **Nano** | Each account has a chain of its own; representatives vote | The owner of the account | At 67% of the weight ([its documents](https://docs.nano.org/protocol-design/orv-consensus/)) | Two thirds of the weight |
 | **Linera** | More than two thirds sign each block of a small chain | The owner of the small chain | At the certificate ([its documents](https://linera.dev/developers/core_concepts/microchains.html)) | Two thirds |
 | **PoET** (Sawtooth) | Nodes run it again; the chip draws who is next | Whoever waited the shortest | As a chain | Whoever breaks chips; one maker only ([survey](https://arxiv.org/pdf/1904.04098)) |
-| **AEVOR** (by design) | Proof of the hardware at once; calculated again (proposal in §1.15) | The home of each thing | Never declared; tighter with each checkpoint | Nobody by numbers. By forged reports, as long as nobody calculates again |
+| **AEVOR** (by design) | Proof of the hardware at once; whoever follows a branch calculates it itself | The home of each thing | Never declared; tighter with each checkpoint | Nobody by numbers, and nobody by forged reports as long as one honest one calculates along |
 
 #### With Proof of Work in particular
 | | Bitcoin | AEVOR |
@@ -1312,9 +1316,9 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 - a network becomes faster with every machine instead of slower, since nobody repeats everything and nobody waits;
 - a majority is no longer a danger to what is true;
 - hardware is bought to do work, not to win puzzles;
-- private and public work can stand on one chain, as far as its hardware allows.
+- private and public work can stand on one chain; how private it is depends on the machine it lies on.
 
-**What has to be shown first,** in this order: (1) the answer to forged reports, (2) the proof decides in our own program (R-147, 1), (3) a model of ripple, attention and pictures, (4) baselines, (5) a first run between separate machines, (6) real chips, (7) a review from outside. Until then it is a promising design, and nobody should write more than that.
+**What has to be shown first,** in this order: (1) the proof decides in our own program (R-147, 1), (2) whoever follows a branch calculates it (R-158), (3) a model of ripple, attention and pictures, (4) baselines, (5) a first run between separate machines, (6) real chips, (7) a review from outside. Until then it is a promising design, and nobody should write more than that.
 
 ---
 
@@ -1742,6 +1746,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-33 Attention | A limited resource, spent by several factors and pruned by rule (§1.0n; owner, 2026-12-26) | The nearest alone: can be surrounded. The fastest alone: the fastest cheater would have all eyes. The aligned alone: whoever is wrong would only be confirmed |
 | F-34 Harmony | A rule for every pair that would pull apart; everybody looks forward and signs where it is, and the picture grows with each; new rules only if they hold up nobody, cannot be won by abuse, and never decide what is true (§1.0o; owner, 2026-12-26) | Accepting a trilemma as given. Going over the past again |
 | F-35 Weights | Found by running, official values in the state, kept up by governance epoch by epoch, within limits (§1.0n; owner, 2026-12-26) | Numbers guessed once and for all. Weights that only a new release can change |
+| F-36 Calculating along | Meant literally for the branches one follows; the report of the hardware lets others go on at once and is not the only witness (§1.15; owner, 2026-12-26) | Believing a report alone: keys can be taken out of chips. Everybody repeating everything: nobody would gain by more machines |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
