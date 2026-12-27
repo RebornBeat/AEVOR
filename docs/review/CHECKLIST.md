@@ -590,6 +590,29 @@ A second pass found three faults in the new text itself, also corrected: checker
   | Finality by a committee and the like, whole modules no node uses | R-145 | about 150 |
 
   **Order:** ☐ (1) the groups of R-145, which demand what is given up ☐ (2) the tests of the network and the lanes, one by one ☐ (3) all others, by crate ☐ (4) the new ones that have to fail on the present program: the table at the end of `29` §1.17. **A test is never bent to pass, and none is removed because it fails.**
+  **Group 1, read test by test (2026-12-26): 174 tests. Proposed, waiting for the owner's go; nothing has been changed.** The six measurements in `benchmarks.rs` that use `process_block` are not in it; they come with the baselines.
+
+  *Remove: 143*
+
+  | Where | Tests | Why | What shows the same today |
+  |---|---|---|---|
+  | `aevor-consensus/pou` | 26 | Weight up to a security level decides (against D3, §1.0a). The gate never checks the validator's signature | Foreign code, other data, version too low, other platform: `aevor-tee/registry` (6 tests), `false_lanes_are_refused_by_everybody`, `the_software_tee_is_checked_like_any_other_platform`. Debug enclaves: the verifiers of SGX, SEV-SNP and Nitro. Once each: N1. Reason of a refusal: N4 |
+  | `aevor-consensus/attestation` | 13 | A second copy of the report check, and counting reports | `aevor-tee/attestation` (12 tests) and the platform verifiers |
+  | `aevor-consensus/engine`, `finality`, `frontier`, `security_levels` | 34 | "Final" by level (§1.0e, D3); a "proof" out of made-up signatures | Nothing: the rule has ended. The names and percentages for display are tested in `aevor-core/consensus` |
+  | `aevor-consensus/timing` | 12 | A clock of rounds no node has | `consensus_timestamp_precedes`, `logical_sequence_independence` in `aevor-core`; the chain's time: `the_chains_time_is_measured_and_a_false_clock_changes_nothing` |
+  | `aevor-consensus/checkpoint` | 8 | A checkpoint with a proof nobody checks | Checkpoints: `aevor-client/trust` (8 tests). Nothing older than a trusted checkpoint: N3 |
+  | `aevor-consensus/byzantine`, `economics`, `lib` | 19 | Few taking part counts as cheating (against "stake punishes, never blocks"); most only read back a field they have just set | Punishing: `aevor-consensus/slashing` (18, stays), `two_lanes_for_one_number_cost_stake_and_seat`; pay: `the_producer_is_credited_the_fees_of_its_own_lane` |
+  | `aevor-consensus/validator_set` | 4 | A draw whose result depends on the order of a hash map | `enough_checkers_is_two_thirds_of_those_drawn_and_of_nobody_else`; who is out is not drawn: N2 |
+  | `node/src/tee.rs` | 10 | The same gate, for whole blocks | As with `pou`; `a_validator_attests_only_with_the_tee_it_registered` |
+  | `node/src/validator`, `node/src/full_node`, `node_modes_apply_distinct_policies` | 9 | Shells that only switch a state; one finalizes by a committee | Taking part and only following, on the live path: `four_validators_agree_and_apply_each_others_transfers`, `a_follower_replays_every_round_without_a_vote` |
+  | `node/src/sharding`, certificates by number of votes | 6 | The number decides, and nobody asks whether the voter is a validator | `messages_from_outsiders_and_forged_confirmations_are_ignored`, `strangers_are_not_heard` |
+  | `every_lane_has_its_quorum_and_its_certificate_counts_for_that_lane_only` | 1 | The same certificates | `a_lane_is_judged_only_by_validators_of_its_own_platform`; the work is shared out: N5 |
+  | `corruption_detection_produces_slashing_evidence` | 1 | Dangerous: demands a punishment for whoever is *named* in a lane with a forged signature, so anybody could frame anybody | The opposite is right: `lane_cannot_be_attributed_to_a_victim_validator` (its loop over an empty list is put right in group 2) |
+
+  *Write first, before anything goes: 5.* ☐ N1 the same confirmation sent many times counts once ☐ N2 a validator that is out is never drawn ☐ N3 nothing older than a trusted checkpoint is accepted ☐ N4 every refusal of evidence says why (expected to fail today: `check_evidence` has one text for all reasons) ☐ N5 the checking is shared out, nobody has to check every lane. Debug enclaves on TrustZone and Keystone stay with R-82: hardware code is not touched yet.
+  *Move to lanes: 22.* The other tests with `process_block` (17 in `end_to_end`, 5 in `engine/mod.rs`): signatures, failed programs, restart, quantum-safe wallets, fees, subnets, clients, events. What they show stays; the way becomes the one a node takes. Two lose a part: "final" by a committee in `full_pipeline_wallet_to_finality`, and in `fee_market_simulation…` the comparison of x with 150x.
+  *Leave alone: 9.* Sharding and pipelining stay (owner): `node/src/pipeline` (3), the draw among those able to check (1), the four on conflicts by shard, `shard_aware_execution_partitions_work_exactly_once`. To be settled with P-10.
+  *Only tests go with this.* The code they belonged to comes in the code step, with its own go.
 - ◌ **R-163 Comparing versions:** put aside by the owner, 2026-12-26.
 - ☐ **R-162 A fault in the code is no cheat** (`29` §1.17, §1.18). Settled: results that divide by version or platform mean a fault; hold the strand back, flag, slash nobody. ☐ To be built before slashing for false results (R-147, 5).
 - ☐ **R-159 A second AevorVM, written independently,** for calculating again (`29` §1.15). For the owner to decide.
