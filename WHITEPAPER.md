@@ -185,11 +185,13 @@ Neighbours receive mostly the same things in mostly the same order, so their cal
 
 Every home is **a branch of one tree,** and only that home writes to it. Validators follow the branches of others along with their own, and sign off as they go: this branch, checked up to this place. Nobody signs everything, and never all at the same moment. Where few are watching, more are drawn. A checkpoint is the picture of all these branches: everybody sees where everybody is, and nobody waits for it.
 
+**Attention is limited.** Nobody can watch everybody. If all watched whoever is fastest, the fastest cheater would have the eyes of all, and nobody would look elsewhere. So speed counts only as far as it is proven, and compared with one's own. A validator watches first those who have had the same results, keep its pace and are near. Nobody gets more than its part of the attention. And a share is always drawn by lot, because whoever watched only those who agree with it would never notice that all of them are wrong. Attention is not trust: whether something is true is decided by its proof.
+
 **Flags.** Validators warn each other when they see something wrong. Flags are small, signed, and go before everything else, so that no flood can cover them. A cheater is not shut out of the network, because somebody would have to decide and enforce that. Whoever has recognised it ignores it, its stake is taken on proof, and the checkpoint keeps the picture of who was where.
 
 **A ball of interwoven vines.** Every home is a strand that grows at its own pace. Outside, where it grows, there is room. With every checkpoint the strands cross once more, and what lies beneath is drawn tighter, because each new layer names and signs what is under it. To change something old, everything woven over it would have to be made anew by all who signed it. A false strand is not woven in at all. This is why AEVOR needs no moment called final: everything becomes firmer all the time, and how firm can be counted.
 
-**Order without ruling over it.** Many networks spend their effort on agreeing in which order things arrived. A fair order of arrival for everybody cannot be had: it was shown in 2020 that even sensible single orders can contradict each other when put together ([Kelkar et al.](https://iacr.org/archive/crypto2020/12171344/12171344.pdf)). Nor is one needed where every account has a single place that orders its payments ([Guerraoui et al.](https://arxiv.org/pdf/1906.05574)). So AEVOR does not interfere. Within a home, its lane gives the order. Between homes none is needed. And what a validator looks at first follows from who is nearest, which costs nothing because it is there already. In this way as much of the tree as possible is being checked at any moment, by many, while everybody works forward.
+**Order without ruling over it.** Many networks spend their effort on agreeing in which order things arrived. A fair order of arrival for everybody cannot be had: it was shown in 2020 that even sensible single orders can contradict each other when put together ([Kelkar et al.](https://iacr.org/archive/crypto2020/12171344/12171344.pdf)). Nor is one needed where every account has a single place that orders its payments ([Guerraoui et al.](https://arxiv.org/pdf/1906.05574)). So AEVOR does not interfere. Within a home, its lane gives the order. Between homes none is needed. And what a validator looks at first follows from who is closest to it: in results, in pace, and in distance. In this way as much of the tree as possible is being checked at any moment, by many, while everybody works forward.
 
 The parts of this are known from research. Putting them together in this way, on proof by hardware, is AEVOR's own design. It has not been simulated or built yet.
 
@@ -642,6 +644,8 @@ The next internet of value will need to be secure, fast, decentralized, private,
 The plain words are the ones used in this paper; the usual technical term follows in italics. The complete list, with the exact definition of AEVOR and what it promises, is in the design record (`docs/review/29`, §1.0m).
 
 **Attestation** — Cryptographic evidence produced by secure hardware proving that a specific piece of code ran, unmodified, inside a genuine secure environment.
+
+**Attention** — What a validator can watch of others beside its own work. It is limited, goes to whoever is aligned, proven and at its own pace, and always partly by lot. *Bounded verification bandwidth, multi-factor peer scoring.* (designed)
 
 **Ball of vines** — How trust grows in AEVOR: every checkpoint lies over all that was before and draws it tighter, without a last step. *Cumulative, interlocking commitments.*
 

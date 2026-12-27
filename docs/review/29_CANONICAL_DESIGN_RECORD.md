@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-32 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-33 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-32 (the last twelve added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-33 (the last thirteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -81,6 +81,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Dual-DAG** | Within a lane, side by side what does not touch; between lanes, side by side always | 1.3a |
 | **Preview** | Everybody shows where it is while it works | 1.0c |
 | **Neighbourhood** | Near by nature; the ripple; patch what differs | 1.0f |
+| **Attention** | Limited; goes to whoever is aligned, proven and keeps my pace, and always a share by lot | 1.0n |
 | **Tree** | Homes are branches; everybody signs off as it goes | 1.0g |
 | **Checkpoint** | The picture of all branches and previews, to look from and to start from | 1.0g, 1.0j |
 | **Flags** | Whoever sees something wrong warns all, and is heard | 1.0j |
@@ -304,7 +305,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 **An open network in which everybody gossips.** Nobody assigns groups and nobody interferes with how the network finds its ways. Neighbourhoods arise by themselves, as in nature.
 
 1. **Whoever has something new tells a few validators around the world.** Each of them passes it on to those **nearest** to it, they to theirs. That is the ripple effect (*epidemic propagation*).
-2. **Near is whoever reaches you first,** measured all the time and changing with the network. Everybody has a neighbourhood of its own, and they overlap. The rules allow closeness; they do not prescribe it.
+2. **Near is whoever reaches you soon,** measured all the time and changing with the network. Nearness carries the ripple. **Whom one previews goes by more than that:** aligned, proven, at my pace, and near (§1.0n). Everybody has a neighbourhood of its own, and they overlap. The rules allow closeness; they do not prescribe it.
 3. **Neighbours receive mostly the same, in mostly the same order.** Not guaranteed, but far more often than not (*partial order*). So their calculations stay close, and what differs is small.
 4. **Each knows where the others are:** up to which place it has every lane (*frontier*), and a fingerprint of its state there. That is the preview (§1.0c).
 5. **What differs is found and patched, not done all over.** The fingerprints are compared branch by branch down to the place that differs (*Merkle reconciliation*). Only the missing piece is fetched and replayed from there. Seldom does everything differ; mostly it is a section.
@@ -356,10 +357,10 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 |---|---|
 | What comes first **within a home** | Its own lane. One place, one order (§1.4) |
 | What comes first **between homes** | Nothing has to: it comes out the same (§1.5) |
-| Whose work do I look at first | **Nearness.** Whoever is nearest reaches me first, so I see its preview first, and then the next (§1.0f) |
+| Whose work do I look at first | Whoever is **aligned with me, proven, and keeps my pace,** and among those whoever is near. Never simply the fastest or the nearest (§1.0n) |
 | What is true | The proof. No order at all (§1.0a) |
 
-**So there is an order, but of nearness and not of arrival.** Nobody makes it, nobody enforces it, and it costs nothing, because it is there already, like a sense of what is close by. It carries the ripple: everybody goes on with its own work and at the same time looks at what is nearest, signs off that branch, and passes it on. So as much as possible of the tree is being checked at any time, by many, in different places, **while** all work forward (§1.0g).
+**So there is an order, but of closeness and not of arrival:** close in what has been calculated, in pace, and in distance. Nobody makes it and nobody enforces it. It arises by itself, like a sense of what is close by. It carries the ripple: everybody goes on with its own work and at the same time looks at what is closest to it, signs off that branch, and passes it on. So as much as possible of the tree is being checked at any time, by many, in different places, **while** all work forward (§1.0g).
 
 **Is it sound? Checked against what is known** (search of 2026-12-26; read in summaries, not in full):
 
@@ -484,7 +485,12 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | It goes through all by itself | Ripple | *Epidemic (gossip) dissemination* |
 | Near by nature, like DNA | Neighbourhood | *Self-organising, latency-aware overlay network* |
 | Tell a few around the world first | Far connections | *Random long-range links (small-world network)* |
-| Nobody rules what came first | Order by nearness | *No total order; causal order only* |
+| Nobody rules what came first | Order by closeness | *No total order; causal order only* |
+| Attention is a limited resource | Budget of attention | *Bounded verification bandwidth* |
+| The fastest cheater wants all eyes | Attack on attention | *Attention capture by preferential attachment* |
+| Look at whoever is aligned, proven and keeps my pace | Factors | *Multi-factor peer scoring, pace-matched peers* |
+| Let go and take in | Pruning the tree of previews | *Pruning and grafting* |
+| Always look at some by lot | Drawn share | *Random exploration* |
 | Find the place that differs and patch only that | Patching | *Merkle reconciliation, delta replay* |
 | Carry the state of others along | Watching | *Shadow replica, watchtower* |
 | Everybody signs off as it goes, from its own position | Signing off branches | *Incremental, asynchronous attestation* |
@@ -561,6 +567,46 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Block | There is no one chain of blocks | *Lane, checkpoint.* (In the API "block" is a checkpoint) |
 
 (The usual terms are chosen by the model. Where one fits only nearly, the plain words count.)
+
+### 1.0n Attention is limited: whom to preview
+**Canonical (owner, 2026-12-26).** ☐ Not built. Makes §1.0f and §1.0i more exact: nearness is one factor and not the only one.
+
+**Looking costs something.** Nobody can preview everybody all the time. What a validator can follow beside its own work is a valuable and limited resource. So it matters whom it spends it on, and that is exactly where somebody can try to abuse it.
+
+**The attack on attention** (*popularity attack*). Somebody is the fastest, or says so, and all look at it. If everybody previewed whoever is fastest, the fastest cheater would have the attention of all, and nobody would be looking elsewhere. **So speed is taken into account and never trusted blindly.** The same holds for nearness, and for being known.
+
+**What counts, taken together:**
+
+| Factor | Question | How it is known, and not merely claimed |
+|---|---|---|
+| **Aligned** | Has it had the same as I, at the same places? | Compared fingerprints, and proofs that held |
+| **Speed compared with mine** | Does it go at my pace, a little ahead or behind? | From places that are *proven*, over time. What it says of itself does not count |
+| **Height** | Is it where we can compare? | Its place in the lanes and checkpoints |
+| **Status** | Is it present, does it make progress, is there a flag against it? | The state of the previews |
+| **Nearness** | Do I hear it soon? | Measured |
+
+**First comes who is aligned, has been proven, and keeps my pace.** Among those, whoever is near. Neither the fastest nor the nearest has a claim to be looked at.
+
+**The rules for pruning the tree of previews:**
+1. **Each has a budget of attention,** as large as its machine has room for beside its own work. Own work comes first. No fixed number for all.
+2. **Let go** of whoever has something else and cannot prove it, of whoever has shown no progress for long, of whoever has become too far ahead or behind to be compared, and of whoever has a flag that holds.
+3. **Take in** whoever fits better by the factors, and begin with little: a newcomer earns more attention by being right, place by place.
+4. **Nobody gets more than its part.** However good one is, it never takes the attention of the others.
+5. **A share is always drawn,** from all, whatever the factors say. There the very fast, the slow, the far and the new have their turn.
+6. **Looked over again and again,** as the network changes. Nobody has a place for good.
+
+| Is it sound? | |
+|---|---|
+| Somebody is right for long, wins attention, and then cheats | Attention is no trust. At the first place that differs it stands out, and to those who know it best first |
+| Somebody claims to be fast | Only proven places count |
+| **All whom I look at are wrong in the same way as I** | This is the one danger of looking at those who are aligned: whoever is wrong finds those who are wrong as well, and feels confirmed. **The drawn share is what shows it.** That is why it may never fall away |
+| Several cheats confirm each other | They are aligned only among themselves. With the honest they differ at the first false place |
+| Nobody looks at the slow or the unknown | Where few watch, more are drawn (§1.0g), and every lane has its drawn checkers (§1.7). Being seen does not depend on being liked |
+| Two choose differently, do they get different results? | No. Whom I look at is no input of any calculation (§1.0i) |
+
+**So popularity is not a danger to the network,** as long as attention is spent by these rules. ☐ How the factors are weighed, how large the drawn share is, and the most that one may get: from the model (R-151, R-157).
+
+*Terms:* attention budget = *bounded verification bandwidth*; attack on attention = *attention capture by preferential attachment*; whoever keeps my pace = *pace-matched peers*; the factors = *multi-factor peer scoring*; letting go and taking in = *pruning and grafting*; the drawn share = *random exploration*; all wrong alike = *echo chamber, correlated peers*; proven places over time = *verifiable throughput*.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -906,7 +952,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D26 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D27 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -932,10 +978,11 @@ D1–D11 are quoted by checklist items; D12–D26 are the owner's of 2026-12-26.
 | D20 | There is no "final". The chain is only added to; proof makes true, following makes trust. Only what may happen once needs an order. | §1.0e |
 | D21 | Neighbourhoods arise by themselves. Neighbours keep in step, see each other's preview, and patch only what differs. The order of arrival never changes a result. | §1.0f |
 | D22 | One tree of many branches. Everybody signs off branches as it goes, from its own position; a checkpoint is the picture of them. | §1.0g |
-| D23 | Nobody rules over the order of arrival. Within a home its lane orders, between homes nothing has to; what is looked at first goes by nearness. | §1.0i |
+| D23 | Nobody rules over the order of arrival. Within a home its lane orders, between homes nothing has to; what is looked at first goes by closeness (D27). | §1.0i |
 | D24 | Validators warn each other with flags, which are heard before everything else. A cheater is ignored by whoever has recognised it and slashed on proof, but not blocked. The checkpoint keeps the state of the previews. | §1.0j |
 | D25 | It tightens by itself: every checkpoint takes in the state of the previews and all branches and lies over what was before. What is false is not woven in. | §1.0k |
 | D26 | The rules are what makes a lane. Whoever does not keep to them is not on it. Broken hardware is out until it is repaired and approved again. | §1.0l |
+| D27 | Attention is limited. It goes to whoever is aligned, proven and at my pace, then near; never blindly to the fastest; nobody gets more than its part; a share is always drawn. | §1.0n |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1069,7 +1116,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 #### What the Dual-DAG can and cannot do
 | Point | What it means | What helps |
 |---|---|---|
-| The changes of one object come one after the other, in the lane of its home | That is its order, not a limit of the network. **How much something is used slows down nobody else:** all other lanes go on, and all others follow this one by preview and ripple without waiting for it (owner) | — |
+| The changes of one object come one after the other, in the lane of its home | That is its order, not a limit of the network. **How much something is used slows down nobody else:** all other lanes go on, and all others follow this one by preview and ripple without waiting for it (owner). Nor does it draw all eyes to itself (§1.0n) | — |
 | One home is one validator | A contract by itself goes as fast as its home, and the fastest is never held back | A faster machine as its home (P-10); several contracts |
 | A call over several homes takes several steps | Its objects are lent meanwhile, up to 20 seconds, and others wait for them | Keep together what belongs together (P-10) |
 | Everything a transaction touches is declared beforehand | Without it nothing could run side by side safely | A trial run fills it in ☐ (R-104) |
@@ -1118,7 +1165,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | warns falsely | A flag without proof changes nothing (§1.0j) |
 | surrounds somebody | Can withhold, never falsify; far connections and flags show it (§1.0i) |
 | splits the network | Every part goes on; no object gets two homes (§1.0e, §1.8) |
-| is popular | Slows down nobody else |
+| is popular, or the fastest, and draws attention | Attention goes by what is proven and is limited for each; a share is always drawn (§1.0n) |
 
 #### Settled, but still to be built
 | What | Where |
@@ -1564,10 +1611,11 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-26 No finality | True by proof, trusted by following, never declared finished; an order only for what may happen once (§1.0e; owner, 2026-12-26) | A moment at which everything counts as final: everybody would look back and wait for it |
 | F-27 Neighbourhoods | Arise by nearness, keep in step by rule, patch only what differs; always some far connections (§1.0f; owner, 2026-12-26) | Everybody sending to everybody: ends at some 65 validators. Assigned groups: interfere with the network. Only near ones: islands |
 | F-28 One tree, many branches | Everybody signs off branches as it goes; the checkpoint is the picture of them (§1.0g; owner, 2026-12-26) | All signing the same at the same moment. A root over everything for every lane (F-7) |
-| F-29 Order | By nearness, which is there by itself, and never by arrival; nobody interferes with it (§1.0i; owner, 2026-12-26) | One agreed order of arrival for all: cannot be had fairly, costs messages and waiting, and slows the fastest |
+| F-29 Order | By closeness, which arises by itself, and never by arrival; nobody interferes with it (§1.0i; owner, 2026-12-26) | One agreed order of arrival for all: cannot be had fairly, costs messages and waiting, and slows the fastest |
 | F-30 Flags and cheaters | Flags in a share of their own; ignore, slash, do not block; the state of the previews stands in the checkpoint (§1.0j; owner, 2026-12-26) | Shutting somebody out of the network: somebody has to decide and enforce it, alike everywhere |
 | F-31 Ball of vines | Trust as something that tightens with every checkpoint, countable, never finished (§1.0k; owner, 2026-12-26) | A single moment that decides |
 | F-32 The rules carry it | A breach of the rules is dealt with as such, and broken hardware is out until repaired (§1.0l; owner, 2026-12-26) | Treating every breach as a danger of its own with a protection of its own |
+| F-33 Attention | A limited resource, spent by several factors and pruned by rule (§1.0n; owner, 2026-12-26) | The nearest alone: can be surrounded. The fastest alone: the fastest cheater would have all eyes. The aligned alone: whoever is wrong would only be confirmed |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
