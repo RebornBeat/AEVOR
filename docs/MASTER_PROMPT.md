@@ -39,8 +39,8 @@ give it access to the repository. For a session on the web that only tests and m
 > - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
 > - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
 > - **The proof comes first, the number of confirmations second** (`29` §1.0a). A majority decides on when and who, never on what is true. No node and no app may take confirmations for proof.
-> - **Computing and signing are two paths** (`29` §1.0b). A lane is an environment that everybody can reproduce: same objects in, same rules, same result. No result depends on a validator's signature, and taking in objects or lanes never waits for one.
-> - **Costly and private work can leave the public path** (`29` §6.2a, ☐): its objects are locked, it runs on a dedicated lane, and returns at a later checkpoint. It holds up nobody. The object, not the lane, decides what is private.
+> - **Computed on the machine, signed onto the chain** (`29` §1.0b). A lane is an environment that everybody can reproduce: same objects in, same rules, same result. Everything on the chain is signed by whoever made it; nobody waits for the signature of another. Validators on a lane can allow a preview, off the chain (☐).
+> - **Private lanes** (`29` §6.2a, ☐, worked out when privacy is built): costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile. It interferes with nothing. The object, not the lane, decides what is private.
 >
 > **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
 > `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.0–1.8

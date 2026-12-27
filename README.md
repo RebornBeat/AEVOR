@@ -40,7 +40,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
-**Computing and signing are two separate paths.** Computing goes by the inputs alone. Signatures say who has seen a result, and add up afterwards. No result depends on them, and nothing that comes in waits for them. (☐ Within one node, its own signing still takes turns with its own computing.)
+**Computed on the machine, signed onto the chain.** Everybody works on the same data, each in the same environment. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. Validators on a lane can also allow a preview before that, off the chain, in which what is private stays private. ☐ (Previews are not built, and within one node its own signing still takes turns with its own computing.)
 
 **The attack to expect** is somebody who is the fastest and goes the wrong way, hoping to be trusted before anybody has checked. Nobody true follows, and the first true validator to arrive exposes it. Whoever went first with something wrong pays the most. ☐
 
@@ -54,7 +54,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 - **Proof of Uncorruption (PoU).** ☑ Validators run the same accepted code in sealed environments. Those with the same TEE, version and environment check each other's proofs; nobody repeats the work or votes on it. So far with AEVOR's software TEE, on test networks.
 - **Dual-DAG and Execution DAG.** ☑ Transactions that don't touch the same state run in parallel, the others in an order that is fixed before anything runs: no speculation, no rollback (Micro-DAG). Validators work side by side, each in lanes of its own that name what they depend on, so every node gets the same state in whatever order lanes arrive (Macro-DAG). The Execution DAG records which contract called which, and is signed with the result.
-- **Mixed Privacy.** ☐ Privacy is a property of each object, with five levels from fully public to secret-shared. Public tokens, confidential payroll and sealed-bid auctions can live on one chain. Until it is built, anything above Public is refused, so nothing private is ever published by mistake. Private work costs more to compute, so it can leave the public path: its objects are locked, it runs on a lane that a validator offers for it, and it comes back at a later checkpoint. Nobody waits for it.
+- **Mixed Privacy.** ☐ Privacy is a property of each object, with five levels from fully public to secret-shared. Public tokens, confidential payroll and sealed-bid auctions can live on one chain. Until it is built, anything above Public is refused, so nothing private is ever published by mistake. Private work costs more to compute, so it runs on private lanes that validators offer for it. It goes out of the public path and back in as a signed object, its objects locked meanwhile, and interferes with nothing.
 - **One chain, many languages.** ☑ One bytecode, run by AevorVM. ☐ Compilers for Move, a Rust dialect, WebAssembly and EVM languages.
 
 For the vision, technology and economics in full, see the **[Whitepaper](./WHITEPAPER.md)**.

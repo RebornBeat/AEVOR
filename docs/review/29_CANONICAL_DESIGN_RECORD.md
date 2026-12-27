@@ -160,27 +160,30 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 
 ☐ **One place where the running node does not keep (a) yet:** where more than half have confirmed a checkpoint, a node takes it even if it has not accepted the proof of a lane in it, and if its own state differs it stops and asks to be rebuilt from the others. By this design it has to keep to its own path, whatever the number (R-147, first). The same goes for an app that looks only at how many signed a checkpoint.
 
-### 1.0b Two paths of mathematics: computing and signing
-**Canonical (owner, 2026-12-26).** What a lane is for, and why signing never gets in its way.
+### 1.0b Computed on the machine, signed onto the chain
+**Canonical (owner, 2026-12-26).** What a lane is for, what happens off the chain and what on it.
 
-**A lane is the guarantee of an environment that everybody can reproduce.** The approved environment and the rules are fixed beforehand: which objects come in, in which order, and how each is treated. So the path is laid down before anybody walks it. Whoever has the same environment and takes in the same objects can follow the approved lane and arrives at the same result.
+**A lane is the guarantee of an environment that everybody can reproduce.** Everybody works on the same data, each in its own environment, and these environments are the same. The approved code and the rules are fixed beforehand: which objects come in, in which order, and how each is treated. So the path is laid down before anybody walks it, and whoever takes in the same objects arrives at the same result.
 
-| | **Computing** | **Signing** |
+| | **On the machine (off the chain)** | **On the chain** |
 |---|---|---|
-| What it does | Takes in objects and transactions, treats them by the rules, gives the result | Says who has seen or done something |
-| What it goes by | The inputs, their order, the accepted code. Nothing else | The finished result |
-| Who | The lane; then everybody who follows it, each by its own calculation | Each its own: a lane its result, each validator its confirmation. They are collected afterwards and add up |
-| If it is late | Only this lane is late | The result is the same, it is only known to be seen by fewer |
+| What happens | The calculation. It goes by the objects taken in, their order and the rules, and by nothing else | What was calculated is **signed** by whoever made it, and so becomes part of the chain |
+| Who | Everybody for itself, in the same environment | Each signs its own: a lane its result, a validator its confirmation. The signatures add up |
+| What it is worth | A result that anybody with the same environment can work out too | A result that somebody stands by, with its proof, and that everybody can check |
 
 **Rules:**
-1. **No result depends on a signature of a validator,** on how many there are, or on when they come. (Signatures of *users* are something else: they are an input. Whether the owner has signed is checked when a transaction is taken in.)
-2. **Taking in never waits for signing.** Objects, transactions and lanes come in and are worked on while signatures for earlier ones are still being made, sent, checked or collected.
-3. **Collecting signatures is adding up,** in any order, by anybody, at any time later. It can be done together to save space (BLS, §2.1), but nothing waits for that.
-4. **Each signs for itself.** Nobody signs for others, and a missing signature is only missing.
+1. **Everything that goes on the chain is signed.** Nothing unsigned is ever part of it.
+2. **Nobody waits for anybody else's signature.** The fastest is the fastest: it calculates, signs its own and goes on. The others sign when they get there (§1.0).
+3. **Signing does not interfere** with taking in objects, transactions and lanes, nor with calculating.
+4. **No result depends on how many have signed.** Signatures of validators are not an input of the calculation. (Those of users are: whether an owner has signed is checked when a transaction is taken in.)
 
-**Is it sound? Yes.** A result that does not contain signatures cannot be changed by them. That is also why more than half can delay when something counts as final and yet change no result (§1.0a). The one thing that has to be signed before it leaves is a lane's own evidence, once for the whole lane and not for each transaction: without it nobody could tell whose it is.
+**Preview.** Because the environments are the same, the validators on a lane can work out, look at and confirm what another has calculated before it is on the chain. A validator can allow that. It is called **off the chain** because that is what it is: nothing is signed onto the chain by it, and nobody has to wait for it. What is private stays private while it is previewed.
 
-**In the running node:** results, order and state are worked out without looking at confirmations, and nobody waits for the signatures of others to make a lane. ☐ But one thread does everything in turn: taking in, making lanes, checking, publishing, confirming. While a validator writes its own confirmation to disk, which it must before sending it, its own lane does not go on. Signing and confirming belong on a path of their own (R-148).
+How this fits the rest (the model's reading, not the owner's words): a preview is shown as a preview, never as proven. For private objects it takes place inside the sealed environment of the validator that looks; it can say "the same with me" without its operator or anybody else reading the contents (§6). ☐ Previews are not built.
+
+**Is it sound? Yes.** The calculation contains no signatures of validators, so they cannot change it, and more than half of them cannot either (§1.0a). What is on the chain always has somebody who signed it and can be held to it.
+
+**In the running node:** every lane, checkpoint and confirmation is signed by whoever makes it, and nobody waits for the signatures of others to make a lane. ☐ At checkpoints the fastest still waits (R-147). ☐ Within one node a single thread does everything in turn, so its lane pauses while it signs its own confirmation and writes it to disk (R-148).
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -900,14 +903,14 @@ Privacy belongs to each **object** and to each **transaction**: what a transacti
 ### 6.2 The object decides, not the lane
 A transaction follows the levels of the objects it uses, whichever lane it is in. For each object above Public: decrypt, check who may read, run, encrypt again.
 
-**Where the work runs is another question (owner, 2026-12-26).** On 2026-12-23 this said that there are no private lanes and no separate pathways ("it was never my original idea"). That was about lanes deciding what is private, and it stays so: **the object decides.** New is that work which costs more, private work above all, can run on a lane of its own that validators offer for it: §6.2a.
+**Where the work runs is another question (owner, 2026-12-26).** On 2026-12-23 this said that there are no private lanes and no separate pathways ("it was never my original idea"). That was about lanes deciding what is private, and it stays so: **the object decides.** There are private lanes in another sense: work which costs more, private work above all, runs on a lane of its own that validators offer for it, and goes in and out of the public path as a signed object: §6.2a.
 
-### 6.2a The side path: private and other costly work holds up nobody
-**Canonical (owner, 2026-12-26).** The public path is the most open one, and most work takes it. Work on private objects costs more to compute. It is allowed in lanes, but it must not hold them up. So it can leave the public path, run beside it, and come back.
+### 6.2a Private lanes: in and out of the public path as a signed object
+**Canonical (owner, 2026-12-26).** The public path is the most open one, and most work takes it. Work on private objects costs more to compute. It is allowed in lanes, but it must not hold them up. So it leaves the public path, runs beside it, and comes back. **Out and in it goes as a signed object, and interferes with nothing** (owner).
 
-1. **Leaving.** The home of the objects notes in its own lane: these objects go to that lane, under these rules, until this time at the latest. That note is the agreement, and everybody can see it. From then on the objects are **locked**: nobody changes them meanwhile, their home included.
+1. **Leaving.** The home of the objects notes in its own lane, which it signs: these objects go to that lane, under these rules, until this time at the latest. That note is the agreement, and everybody can see it. From then on the objects are **locked**: nobody changes them meanwhile, their home included.
 2. **Beside it.** The work runs on a **dedicated lane** of a validator that offers this, at its own pace. The home goes on with everything else. Other lanes, other objects and all checkpoints go on. Nobody waits.
-3. **Coming back.** The result returns with its proof and the encrypted changes. The home takes it in with its next lane, the lock ends, and the next checkpoint covers it. Which checkpoint that is makes no difference to any other.
+3. **Coming back.** The result returns as a signed object, with its proof and the encrypted changes. The home takes it in with its next lane, the lock ends, and the next checkpoint covers it. Which checkpoint that is makes no difference to any other.
 4. **Not coming back.** When the time is over, the lock ends and the objects are as they were. What comes after that is refused.
 
 | Question | Answer |
@@ -917,11 +920,14 @@ A transaction follows the levels of the objects it uses, whichever lane it is in
 | Can somebody lock what others need? | Only its owner, or a contract as its own rules allow. Locking costs, by its length. Whoever wants the object meanwhile is told at once that it is locked and until when, and does not wait in a queue |
 | Can several objects block each other? | No. They leave in the same order as when lending: from the highest partition down (§1.5) |
 | Is the result right? | Its proof is checked as for any lane, by validators with the same environment, and the check needs no contents (§1.7). It may change only what was locked for it, and no money may come of it |
+| Can others look at it meanwhile? | Validators with the same environment, if the lane allows a preview: off the chain, and without anything private getting out (§1.0b) |
 | Who learns what? | Everybody: that these objects are away, and until when. Contents: only the enclave that works on them. The home's enclave hands it their keys, after both have proven what they are (§6.3), for this work only |
 | What does it cost? | More, because it is more work: the prices of §6.1, and the length of the lock. The validator that did it earns it |
 | Who runs such lanes? | Validators that offer it, with an approved environment like all others. Offering it is a choice, and it is no privilege: its lanes count as much and as little as others |
 
 **It is one mechanism with what exists already:** lending an object to another home (§1.5), only that the owner names the time instead of the 20 seconds that hold for ordinary calls; and requests with signed answers for services (§7). Joint computing among several parties and other long work can take the same path.
+
+**When (owner, 2026-12-26):** this is written down so that it is not lost. It is worked out further when privacy is built, not now.
 
 **Is it sound? Yes,** for the same reason as lending: an object is always in exactly one place, and its home's lane says where. ☐ Not built; it comes with privacy (P-19), after lending has been proven with several machines. Until then everything above Public is refused. Chosen by the model, to be tried first in a model: who may lock, the price by length, and that late results are refused.
 
@@ -939,7 +945,7 @@ Five levels for the user need only **three mechanisms**:
 - **Releasing.** Only the owner may lower a level or show something, or a rule the owner fixed beforehand: at a time, on an event, after a vote (an auction opens its bids). Never the contract by itself.
 - **A private transaction stays encrypted after it has run.** Published are its sender, fee, whether it succeeded, the objects it names, and the encrypted changes. **+** For Confidential, the fee and sizes are rounded up, since the exact gas used can betray what was inside.
 - **+ Private balances.** Every node must still see that no money was made (§1.7). The amount is hidden behind a commitment whose sums can be checked, with the existing range proof. ☐ Open (O-13): these commitments are not safe against quantum computers, which could forge an amount, though not read it.
-- **Keys.** Each partition has a key that only its home enclave holds (for work on the side path it hands over the keys of just those objects, §6.2a); each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
+- **Keys.** Each partition has a key that only its home enclave holds (for work on a private lane it hands over the keys of just those objects, §6.2a); each object's key is derived from it, so there is no list of keys to keep. An owner or allowed person asks the home, which answers encrypted to them. Taking away a permission works for the future, not for what someone has already read.
 - **One way of holding secrets together.** The secret of §1.7a and the keys below use the same mechanism: made or split inside approved enclaves, sent only over connections in which both enclaves have proven what they are, never whole outside, renewed when the holders change. What differs is only who holds the parts and when they are given out.
 - **If the home is lost.** The partition key is split among 16 enclaves on at least two platforms, 11 needed. They give their parts only to the lane key a checkpoint names as the new home, which makes a new partition key. Rejected: one key for the whole network, because one broken enclave would open everything.
 - **Limits, stated openly.** Encrypted data is public for ever: whoever breaks an enclave can read what its partitions held. Confidential does not hide that something happened. The software TEE protects nothing: levels can be tried there on test networks, and the API says so.
@@ -1044,8 +1050,8 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
 | F-19 The path | The fastest goes ahead unhindered, the others follow by checking, users decide when they trust it; being first with something wrong costs most (§1.0; owner, 2026-12-26) | Everybody in step; a vote on what is true; a waiting time that the network imposes |
 | F-20 Majority | Decides on when and who, never on what is true; the proof comes first, for nodes and apps (§1.0a) | Following whatever more than half have confirmed |
-| F-21 Computing and signing | Two paths; no result depends on a validator's signature, and taking in never waits for one (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace |
-| F-22 Side path | Costly and private work can leave the public path, with its objects locked, and return at a later checkpoint; it holds up nobody (§6.2a; owner, 2026-12-26) | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
+| F-21 Machine and chain | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another; previews are off the chain (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace. Anything unsigned on the chain |
+| F-22 Private lanes | Costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile; it interferes with nothing (§6.2a; owner, 2026-12-26). Details when privacy is built | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

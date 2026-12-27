@@ -145,11 +145,15 @@ This works because there is only one true path. The same software on the same st
 
 (Designed. Today lanes go ahead freely, but at checkpoints the fastest still waits for others, a node still follows a checkpoint that more than half have confirmed, and the higher penalty for going first is not built.)
 
-### 3.3b Computing and signing are two paths
+### 3.3b Computed on the machine, signed onto the chain
 
-A lane is an environment that everybody can reproduce. Its rules are fixed before anything runs: which objects come in, in which order, and how each is treated. Whoever takes in the same objects under the same rules gets the same result.
+A lane is an environment that everybody can reproduce. Its rules are fixed before anything runs: which objects come in, in which order, and how each is treated. Everybody works on the same data, each in its own copy of that environment, and gets the same result.
 
-Signing is something else. A signature says who has seen a result; it is not part of the result. So signatures are collected beside the work and add up in any order, and neither objects nor lanes wait for them to come in. This is why a slow signer cannot slow the calculation, and why no number of signatures can change it. (Within a single node today, its own signing still takes turns with its own work; it is to get a path of its own.)
+That calculation happens on the machine. **What goes on the chain is signed,** always, by whoever made it. Nobody waits for the signature of anybody else: the fastest calculates, signs its own work and goes on, and the others add theirs when they get there. Signatures say who stands by a result. They are not part of the calculation, so no number of them can change it.
+
+Because the environments are the same, validators on a lane can also look at and confirm a result before it is on the chain, if its maker allows it. Such a **preview** is off the chain, and what is private stays private in it (designed, not built).
+
+(Within a single node today, its own signing still takes turns with its own work; it is to get a path of its own.)
 
 ### 3.4 What PoU is not
 
@@ -258,9 +262,9 @@ AEVOR supports secure multi-party computation in two distinct modes, which is a 
 
 Keeping these two modes distinct means simple cases are simple (use a Secret-Shared object) while advanced cases remain possible (define an application-level computation).
 
-### 5.3a Private work beside the public path (designed, not built)
+### 5.3a Private lanes beside the public path (designed, not built)
 
-Work on private objects costs more to compute, and nobody else should have to wait for it. So it can leave the public path for a while:
+Work on private objects costs more to compute, and nobody else should have to wait for it. So it runs on a private lane, and goes out of the public path and back in **as a signed object,** without interfering with anything:
 
 1. **It leaves with a note** that everybody can see: these objects are away, until this time at the latest. From then on they are locked.
 2. **It runs beside,** on a lane that a validator offers for such work, at its own pace. Everything else goes on, checkpoints included.
