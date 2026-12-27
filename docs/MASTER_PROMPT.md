@@ -18,12 +18,12 @@ give it access to the repository. For a session on the web that only tests and m
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D11 in §1.9; how the network moves and why that is sound: §1.0 and §1.0a):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D19 in §1.9; how the network moves and why that is sound: §1.0 and §1.0a):
 > - Verify attestations and code measurements; do not re-execute. The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
 >   They never decide what is valid, produced or final. Do not put them in consensus. When a result is trusted enough is the user's decision.
 > - Leaderless per-validator lanes; never make fast validators wait for slow ones.
-> - Per-lane quorum verification with certificates; drop and continue, never halt.
+> - Each lane is checked by validators drawn for it, who sign what they found; whoever is silent is passed over, and nothing halts.
 > - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
 > - **Stake never blocks (owner, 2026-12-25).** It only punishes whoever is proven wrong. A lane or checkpoint is proven by its TEE evidence and waits for nobody;
 >   confirmations add up afterwards. Two thirds of a lane's own checkers settle it. More than half of the previous list agrees only on a new list and on moving a home (`29` §1.8).
@@ -57,7 +57,7 @@ give it access to the repository. For a session on the web that only tests and m
 > **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-25. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
 > `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
 > list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
-> validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
+> validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number"; with step 3 also R-148 (signing on a path of its own); then R-150 (validators in at the same checkpoint, epochs only measure) and R-149 (previews)**; then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
 > **The software TEE is only ever for testnet, never mainnet, devnet or a subnet** (owner, 2026-12-25), and is to be as finished as the others for testnet users.
 > **Test and extend the software TEE; leave the code of the five hardware TEEs as it is** until there are machines to try it on (owner). What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
 > Modules without a user stay until the step that needs them (owner).

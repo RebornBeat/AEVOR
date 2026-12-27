@@ -29,7 +29,8 @@ Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what i
 2. **The hardware proves and accelerates.** It makes a result trustworthy, and it sets the speed: whoever has the stronger machine does more and earns more (§2.6). Nothing in the consensus may take that away.
 3. **Nobody leads and nobody waits.** Validators work side by side, the fastest as fast as it can. The others follow by checking, and confirmations add up afterwards (§1.0, §1.8).
 4. **Stake punishes whoever is proven wrong.** It does not decide what is true and never blocks.
-5. **Like Proof of Work, but light.** Hardware proves work there too, but on puzzles. Here the proven work is the useful work itself, and checking it is cheap.
+5. **The honest path has nothing to fear.** False paths, and all who follow them, do not reach it (§1.0d). Users decide when they trust a result (§1.0).
+6. **Like Proof of Work, but light.** Hardware proves work there too, but on puzzles. Here the proven work is the useful work itself, and checking it is cheap.
 
 | | What makes a result trustworthy | What hardware is for |
 |---|---|---|
@@ -52,6 +53,7 @@ inside one program, not yet between machines. That more hardware makes it faster
 | **Execution DAG** | Calls between contracts, signed with the result (§1.3a) | — |
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |
 | **One chain, many languages** | One bytecode, AevorVM (§1.14), and the common layer `aevor-ir` | Every language: L-1 to L-6. No compiler reaches the VM yet |
+| **The honest path** (§1.0 to §1.0d, §1.8a) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once | The proof decides, never the number; no waiting at checkpoints (R-147); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150) |
 
 **Measured** (one laptop with 2 cores, software TEE, `BENCHMARK_LEDGER.md`; say what each number is about):
 
@@ -465,7 +467,7 @@ small platform. This closes the weakness of small groups, which stake alone cann
 
 **The draw** uses the last checkpoint, the producer and the position, and the random value of §1.7a, so nobody can influence it. (☐ Until that is built it goes by the hash of the last block, which whoever publishes it can influence, R-43.)
 
-**A platform takes part** when a checkpoint has admitted it: at least 4 validators on mainnet, so that one may be away; test networks set their own minimum, 1 included. One rule for
+**A platform takes part** when a checkpoint has admitted it: at least 4 validators on mainnet, so that one may be away (one of the conditions governance sets: until a platform has them, a registration on it is not accepted yet, §1.8a); test networks set their own minimum, 1 included. One rule for
 every size: a single validator is a group of one. There is no upper limit on validators.
 
 **What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions, apart from payments added elsewhere; that old versions match;
@@ -532,6 +534,8 @@ Each checkpoint names the root of the state after the one before. A "height" in 
 - **Chosen by the model and not confirmed by the owner:** networks without a least stake have one vote per validator and a set their operators agree on; without a published fingerprint the first node asked is believed once; live events wait for the signatures.
 - **Still to be lifted:** at most as many validators as `max_validators`, those with the most stake. §1.7 wants none. It goes with R-87 (step 10), because today only about 65 nodes can be connected to each other.
 
+**Two lists, not to be confused.** *Registered* are all validators; that changes only by joining, leaving or a proof (§1.8a). *Present* are those of them who show themselves; that is the list in the rules below.
+
 **Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
 1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true. The first to come is confirmed first; a draw decides only between those that come at the same time, to save work. (☐ Today every validator has a drawn turn, R-147.)
 2. **Final is two in a row** (corrected 2026-12-25). A checkpoint names the confirmations of the one before, if its proposer has more than half of the list. It is final once the next one names them and has more than half itself. This said that more than half once is enough. But nodes may change to another checkpoint, and some may know of the half while others do not: simulated (`models/finality.py`), 79 of 2,000 networks made two different checkpoints final for one height, with two in a row none.
@@ -595,7 +599,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items.
+D1–D11 are quoted by checklist items; D12–D19 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -610,6 +614,14 @@ D1–D11 are quoted by checklist items.
 | D9 | Pipelining: a validator's lanes follow each other without waiting. | §2.5; §17.232 |
 | D10 | Where several enclaves run the same work, their results must be unanimous; divergence is evidence. | guide 06.08 |
 | D11 | A network is as strong as the weakest platform it accepts. | §3.4 |
+| D12 | The fastest goes ahead unhindered. The others follow in the order of their speed, each by its own calculation. Slow ones hold up nobody and are not punished. | §1.0 |
+| D13 | The proof first, the number of confirmations second. A majority decides on when and who, never on what is true. | §1.0a |
+| D14 | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another. | §1.0b |
+| D15 | Validators show each other their state while they work. A difference is the alarm, the proof the judgement. | §1.0c |
+| D16 | A cheater is seen, dropped and slashed at once, on proof. Whoever comes back from a false path has been slashed already. A false path does not reach the honest one. | §1.0d |
+| D17 | Validators are registered once, accepted by the rules of governance, in at that same checkpoint, and do not change. An epoch measures and never limits. | §1.8a |
+| D18 | When a result is trusted enough is up to its user. | §1.0, §1.10 |
+| D19 | Private and other costly work goes out of the public path and back in as a signed object, and interferes with nothing. The object decides what is private, not the lane. | §6.2a |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double

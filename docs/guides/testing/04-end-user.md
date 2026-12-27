@@ -44,7 +44,7 @@ $A status transaction <tx_hash_hex>     # its block, and whether it succeeded
 $A status balance <recipient address>
 ```
 
-The sender pays the amount plus a fee. The recipient can spend it from the following round. With several
+The sender pays the amount plus a fee. The recipient can spend it as soon as its home has taken it in, a moment later. With several
 validators, only the node you sent it to reports the inclusion height; balances are the same everywhere.
 
 On a solo testnet your own account holds the whole initial supply. With a validator list, only the

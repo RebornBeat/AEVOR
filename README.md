@@ -178,7 +178,7 @@ The engineering approach is review-first: the entire codebase has been audited c
 
 **What comes next, in order:**
 
-1. **The path, in full** ([R-147](docs/review/CHECKLIST.md)): the proof decides, never the number; the fastest does not wait at checkpoints; the highest penalty for going first with something wrong; showing how much of the stake has confirmed.
+1. **The path, in full** ([R-147](docs/review/CHECKLIST.md)): the proof decides, never the number; the fastest does not wait at checkpoints; the highest penalty for going first with something wrong; showing how much of the stake has confirmed. With it: signing on a path of its own, validators that are in at the same checkpoint, and previews.
 2. Bids and bets that nobody can backdate, then random values that nobody chooses.
 3. More work for faster machines.
 4. TEE instructions for contracts, then privacy.

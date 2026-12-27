@@ -63,7 +63,7 @@ may need sending again.
 Nobody has to restart. The newcomer starts a node and registers, and leaves by unstaking:
 [5.08](../part05-operations/5.08-stake-register-join-validator-set.md). By design it is in at the checkpoint that takes in its registration. ☐ Today it takes part from the next epoch on: on `testnet` that takes up to 86,400 seconds of the chain's time.
 
-On a subnet the validators themselves decide who votes: [below](#changing-the-rules).
+On a subnet the validators themselves decide who is a validator: [below](#changing-the-rules).
 
 ## Declaring TEE platforms
 
@@ -213,7 +213,7 @@ queries; send transactions to a validator.
   command answers that the node did not admit the transaction, send it to another validator with `-e`.
 - Each node keeps its whole history on disk, in `history/` beside `state.log`. `history_days = 30` (or more) in its config
   file keeps blocks, results, events and decided rounds for that long only. **At least some nodes must keep everything:**
-  until a newcomer can start from a checkpoint, it replays all rounds from the beginning.
+  until a newcomer can start from a checkpoint, it replays all of them from the beginning.
 - What a validator signs is forced to disk before it is sent. On a slow disk that takes some hundredths of a second each time.
 - Local test on one machine: give each node its own `data_dir`, `listen_addr`, `gossip_addr` and key, and
   list all the others in `peers`.
