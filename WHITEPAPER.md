@@ -160,7 +160,7 @@ Within a home everything counts at once. Between homes, everything that crosses 
 1. **Declared:** the user signs, and the sender's home enters it in its lane.
 2. **Locked:** it is away from the sender and not yet with the other side, in exactly one place.
 3. **Looked at:** the other side sees it on its way, and can calculate it along.
-4. **Arrived:** the checkpoint that takes in the sender's lane carries it across. If it does not pass, it is back with the sender.
+4. **Arrived:** the checkpoint that takes in the sender's lane carries it across. A payment always arrives. What asks something of the other side is answered there, or sent back from there; only one home at a time has the word on it.
 
 The same holds for contracts. A program runs to its end at its own home; a call into another home is declared there, arrives at the checkpoint, and goes on at the other side. Each home signs its part of the path, and together they are the Execution DAG.
 

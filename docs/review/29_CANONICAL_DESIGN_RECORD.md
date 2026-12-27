@@ -839,13 +839,13 @@ use an object as soon as they had seen it handed over, 106.) If one call keeps a
 | **2. Locked** | From then on it is away from the sender. It cannot be spent a second time, and the other side has it not yet. It is *on its way*, in exactly one place |
 | **3. Looked at** | The home it goes to sees the declaration in the preview, and so does the person who is to receive it. It can calculate that section along itself, and sees who else has |
 | **4. Arrived** | The checkpoint that weaves in the sender's lane carries it across. From there it counts at the other home and can be used. The lock ends |
-| **5. Not arrived** | If the time is over, or it does not pass the checklist, it is back with the sender as if it had not left |
+| **5. Not used** | A payment always arrives; it asks nothing of the other side. For what asks something (a call, a loan, private work) **the home it went to says so in its own lane:** done, or refused, or time over. Then it goes back the same way. The sender's home never takes it back by itself (§1.17) |
 
 **The checklist before it crosses:** the user has signed it · it was there to be given · it is used once · it comes from the right home and goes to the right one · the sums are right · **somebody honest has calculated the section along** (part of them drawn, §1.0g) · no flag that holds. A lane that nobody has calculated along yet goes into the next checkpoint. It holds up nobody.
 
 | Is it sound? | |
 |---|---|
-| Can it be in two places, or in none? | No. Arriving and going back are both decided at a checkpoint, the same for all, and only one of the two can happen |
+| Can it be in two places, or in none? | No. Once it has been declared, only *one* home has the word on it: the one it went to. It says either "done" or "back", once, in its own lane. If two could say something, both could happen |
 | Can something false reach another home? | It is seen while it is still outside, and is not woven in. So nobody can use it in good faith. (This closes the question of what follows for a home that had used something from a false lane.) |
 | The *lane* was false, but the user's payment in it was right | The payment is not lost. What the user signed is still true and not used yet on the honest path, so it goes into the next lane of its home |
 | Does it hold up the fastest? | No. It goes on with its own home. Only handing over to others waits for the next checkpoint |
@@ -1090,7 +1090,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26; D34 follows from D32.
 
 | # | Principle | Source |
 |---|---|---|
@@ -1127,6 +1127,7 @@ D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26.
 | D31 | A preview is a bookmark and never a fork. From it anybody can calculate a section; sections join where their fingerprints meet. Each says what it has calculated itself and what others have. | §1.0c |
 | D32 | Within a home at once, between homes at the checkpoint, for everything: payments, objects, calls, deployments, looking elsewhere: declared, locked, looked at, arrived. The checkpoint takes in only what somebody honest has calculated along. | §1.5 |
 | D33 | Genesis is a document. Whoever releases it launches the network, at once, and has no special right afterwards. Its fingerprint is the name of the network. | §1.0h |
+| D34 | One home has the word at any time. What was sent somewhere can only be answered or sent back by the home it went to, or its successor. | §1.5, §1.17 |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1406,6 +1407,91 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 - private and public work can stand on one chain; how private it is depends on the machine it lies on.
 
 **What has to be shown first,** in this order: (1) the proof decides in our own program (R-147, 1), (2) whoever follows a branch calculates it (R-158), (3) a model of ripple, attention and pictures, (4) baselines, (5) a first run between separate machines, (6) real chips, (7) a review from outside. Until then it is a promising design, and nobody should write more than that.
+
+### 1.17 Before building: the first four steps thought through
+**Written down 2026-12-26, at the owner's wish, before anything is built.** The rules are those above. What is here is how they fit together when built, what each step needs from the others, and what was found while thinking it through. *Found* marks what follows from the rules and was not said before; it is the model's and is tried in a model first.
+
+#### Step 1: the proof decides, and whoever follows calculates along (R-147 (1), R-158)
+**What a node knows of a lane** is one of four, and it never mixes them up:
+
+| | How it knows | What it does |
+|---|---|---|
+| *Calculated by me* | It took in the same and has the same result | Signs it off as its own confirmation |
+| *Calculated by others* | Drawn ones and others who follow have signed the same result | Takes it in; says that it is from others |
+| *Report only* | The hardware's report holds, nobody has calculated yet | Shows it as proven; it goes into the next checkpoint once somebody has |
+| *False* | Its own calculation gives something else, or a report does not hold | Never takes it in, whatever anybody confirms; flag, slashing |
+
+**A checkpoint with a lane that a node knows to be false is no checkpoint for it,** however many have confirmed it. The node goes on on its own path and does not stop.
+
+**What is needed to calculate a lane along** (*found:* this also solves why the present switch skips lanes on an older base):
+- The state of that home just before the lane. Only the home writes it, so it is given by the lanes before it, in order, and never by what other homes did meanwhile.
+- What the lane has taken in from others, and prices and time: from the checkpoint the lane names. So these few values are kept for each checkpoint.
+- Nothing else. No clock, no order of arrival, no present state of the node.
+
+**The proof of a false lane** is the lane itself, with what it took in, and the place. Whoever doubts it calculates it. No accusation has to be believed.
+
+☐ *Found, to be settled:* **if two honest ones get different results, the code has a fault,** and nobody has cheated. Then nobody may be slashed. How to tell: the difference shows between approved versions or platforms, not between one validator and all others. Such a lane is held back, a flag goes out, and governance looks at it.
+
+#### Step 2: from home to home (R-160)
+**One home has the word at any time.** That is the whole of it:
+
+| | Who has the word |
+|---|---|
+| Before it is declared | The sender's home |
+| Declared, not taken in by a checkpoint yet | The sender's home, but it has bound itself: it cannot use it any more |
+| Arrived | The home it went to |
+| Sent back, and that has arrived | The sender's home again |
+
+- **A payment only adds.** It needs no answer and no time limit. If the sender's lane is true, it arrives with certainty; if the lane is false, it never left.
+- **A call, a loan, private work** need an answer. The home they went to gives it: done, refused, or time over. Time over goes by the chain's time in the checkpoint that home's lane names, so everybody who calculates along comes to the same.
+- **If that home vanishes,** its partitions move with all that waits in them (§1.5, §1.8). The new home has the word and gives the answer. So nothing hangs.
+- **The user sees four words:** *declared · on its way · arrived · came back.*
+- **Fees:** the sender's home earns its part when it declares, the other home when it does the work. What was set aside and not used comes back the same way.
+
+#### Step 3: nobody waits at checkpoints (R-147 (2) to (4), R-148)
+*Found:* when nobody waits, **several checkpoints for one place will be the normal thing** and not the exception, since many are ready at about the same time. Today a node then chooses one and lets go of the other. That would be against §1.0o: both are true, and what one has gathered should not be lost.
+
+**So a checkpoint may name more than one before it** ☐ (proposal of the model). It lays them together:
+
+| | |
+|---|---|
+| Lanes | All that either of them has. Of each home the furthest place, since one contains the other |
+| Balances and objects | Follow from the lanes, in whatever order (§1.5) |
+| Time | The later of the two (§1.8) |
+| Who has followed | All, each once |
+| Flags | All |
+
+That is the ball of vines: the strands cross again and nothing is cut off. **What it needs:** everything a checkpoint states has to follow from *which lanes are in it*, never from the way it came about. For balances this is so. **For the price of gas it is not:** it is worked out step by step from checkpoint to checkpoint, so two ways give two prices. It would have to follow from the work done and the time passed alone. ☐ To be looked through for everything else that a checkpoint keeps (who was absent, epochs, homes).
+
+**Only what may happen once is not laid together:** a change of the list, a home that moves. There the condition of §1.8 rule 2 stays.
+
+**Signing gets a path of its own** beside taking in and calculating. What is signed is on the disk before it is sent, as today.
+
+**The 256 lanes go.** A home keeps its own until they are taken in. Others keep of it what fits its share, and fetch the rest from it when they get there.
+
+☐ **If the model shows that laying together does not hold,** today's way stays: choose one, put the other's lanes on top again. It is slower, but tried.
+
+#### Step 4: baselines, the first run, then weights (R-41, R-157, R-153)
+**In this order** (owner). Nothing is weighed before it has been measured, and nothing is measured before steps 1 to 3 are built; otherwise it would be the old way that is measured.
+
+| | What | What it says, and what not |
+|---|---|---|
+| **Baselines, one machine** | Making a lane; calculating one along; taking in lanes; a checkpoint; signing; each alone, then together | What the parts cost here. Nothing about a network |
+| **Baselines, many nodes in one program** | How long until all have something; how much of the tree is calculated along; how soon a false lane is noticed; how long a crossing takes; bytes sent | How the rules behave. No speed, since all share one machine |
+| **The first run, separate machines** (needs the owner's go) | The same again, with real distances; a validator that leaves and comes back; one that cheats | The first numbers about a network |
+| **Weights** | Set from these, given to governance as first official values, then looked at again (§1.0n) | |
+
+**For every number:** which commit, which machine, how often, median and spread, and one sentence on what it is about. A number that contradicts the design is first doubted itself (Part F, top offense no. 2).
+
+#### What has to be true after each step
+| Step | Tried by |
+|---|---|
+| 1 | A majority confirms a false lane: every honest node goes on without it. One forged report: noticed by whoever calculates along. An old base: calculated all the same |
+| 2 | Cuts, vanishing homes and expired times at random: no sum ever changes, nothing is in two places or in none |
+| 3 | Checkpoints laid together in every order: always the same state. The fastest is never held up by a slow or silent one |
+| 4 | Every baseline can be repeated and gives about the same |
+
+These are written first and have to fail on the present program, as with the attacks of R-144. **A test is never bent to pass.**
 
 ---
 

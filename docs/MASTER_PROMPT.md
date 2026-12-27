@@ -18,7 +18,7 @@ give it access to the repository. For a session on the web that only tests and m
 > and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
 >
 > **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D33 in §1.9; AEVOR on one page: §0.2; the exact definition, all terms, and words not to use: §1.0m; what lies outside the design: §1.15; how the network moves and why that is sound: §1.0 and §1.0a):
+> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D34 in §1.9; **the first four steps thought through before building: §1.17, read it before touching the code;** AEVOR on one page: §0.2; the exact definition, all terms, and words not to use: §1.0m; what lies outside the design: §1.15; how the network moves and why that is sound: §1.0 and §1.0a):
 > - Verify attestations and code measurements; not everybody repeats everything (but see "calculates it itself" below). The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
 > - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
 >   They never decide what is valid or produced. Do not put them in consensus. When a result is trusted enough is the user's decision.

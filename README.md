@@ -43,7 +43,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
-**From one home to another, nothing can get lost or be doubled.** ☐ That holds for payments, objects, calls between contracts, deployments and private work alike. The sender's home declares it and locks it, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it does not, it is back with the sender. Within a home everything counts at once. So something false is seen while it is still outside, and never reaches anybody.
+**From one home to another, nothing can get lost or be doubled.** ☐ That holds for payments, objects, calls between contracts, deployments and private work alike. The sender's home declares it and locks it, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it asks something of the other side that is not done in time, that side sends it back. Only one home ever has the word on it, so it is never in two places. Within a home everything counts at once. So something false is seen while it is still outside, and never reaches anybody.
 
 **Computed on the machine, signed onto the chain.** Each validator calculates its own home first, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
 
