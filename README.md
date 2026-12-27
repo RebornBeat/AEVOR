@@ -43,7 +43,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
-**From one home to another, nothing can get lost or be doubled.** ☐ The sender's home declares it and locks it, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it does not, it is back with the sender. Within a home everything counts at once. So something false is seen while it is still outside, and never reaches anybody.
+**From one home to another, nothing can get lost or be doubled.** ☐ That holds for payments, objects, calls between contracts, deployments and private work alike. The sender's home declares it and locks it, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it does not, it is back with the sender. Within a home everything counts at once. So something false is seen while it is still outside, and never reaches anybody.
 
 **Computed on the machine, signed onto the chain.** Each validator calculates its own home first, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
 
@@ -62,6 +62,8 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 **The honest path has nothing to fear.** A false validator, and everybody who follows it, is on a path that exists only for them. It takes nothing from the honest one, which does not have to fight it or outvote it. It simply goes on. A cheater is seen, dropped and slashed at once, on proof, by the honest validators on that lane. If it tries to come back, it has been slashed already. An honest validator cannot be punished as a cheater, because there is nothing to show. **One honest validator is as right as a thousand, and a thousand false ones are no more right than one.**
 
 **The rules carry it.** Governance settles what makes a lane: its environment, its version, how data is handled, and that the proof decides. Whoever breaks these rules is not on the lane; it shows, and it costs stake. Broken hardware is out until it is repaired and approved again.
+
+**Genesis is a document.** Whoever releases it launches the network, at once, and anybody can. Its fingerprint is the name of the network, and everybody works out the same first state from it.
 
 **Validators are registered once and stay.** Governance settles what is needed. Whoever is accepted is in at that same checkpoint. An epoch only measures how long something lasts, and gives governance its rhythm; no lane and no validator ever waits for one. (☐ Today a newcomer still waits for the next epoch.)
 
@@ -197,7 +199,7 @@ The engineering approach is review-first: the entire codebase has been audited c
 
 **What comes next, in order:**
 
-1. **The path, in full** ([R-147](docs/review/CHECKLIST.md)): the proof decides, never the number; the fastest does not wait at checkpoints; the highest penalty for going first with something wrong; showing how much of the stake has confirmed. With it: signing on a path of its own, validators that are in at the same checkpoint, previews, neighbourhoods that pass things on, signing off branches of the tree, and a genesis among strangers.
+1. **The path, in full** ([R-147](docs/review/CHECKLIST.md)): the proof decides, never the number; the fastest does not wait at checkpoints; the highest penalty for going first with something wrong; showing how much of the stake has confirmed. With it: signing on a path of its own, validators that are in at the same checkpoint, previews, neighbourhoods that pass things on, signing off branches of the tree, and the crossing from home to home at the checkpoint.
 2. Bids and bets that nobody can backdate, then random values that nobody chooses.
 3. More work for faster machines.
 4. TEE instructions for contracts, then privacy.

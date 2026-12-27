@@ -162,6 +162,8 @@ Within a home everything counts at once. Between homes, everything that crosses 
 3. **Looked at:** the other side sees it on its way, and can calculate it along.
 4. **Arrived:** the checkpoint that takes in the sender's lane carries it across. If it does not pass, it is back with the sender.
 
+The same holds for contracts. A program runs to its end at its own home; a call into another home is declared there, arrives at the checkpoint, and goes on at the other side. Each home signs its part of the path, and together they are the Execution DAG.
+
 A checkpoint takes in only what somebody has calculated along. So something false is seen while it is still outside, and nobody can have relied on it. The price is small: whoever receives something can use it one checkpoint later. (Today a home uses what another has sent as soon as it has seen its proof.)
 
 ### 3.3c Preview: honesty that can be seen (designed, not built)
@@ -212,7 +214,7 @@ Every home is **a branch of one tree,** and only that home writes to it. Validat
 
 The parts of this are known from research. Putting them together in this way, on proof by hardware, is AEVOR's own design. It has not been simulated or built yet.
 
-The tree begins at genesis, the one place with no neighbours and nothing before it. How a network begins among strangers is still to be worked out in full.
+The tree begins at genesis, and genesis is a document. It says which rules and environments hold, who has what, and who is a validator first. Whoever releases it launches the network, at once; anybody can, and one validator is enough. Its fingerprint is the name of the network, and everybody works out the same first state from it. Whoever released it has no special right afterwards.
 
 (Today every validator sends to all others itself, which works for some 65 of them, and confirms whole checkpoints.)
 
@@ -597,7 +599,7 @@ A running multi-validator network does not yet do everything that Section 3 desc
 
 The sequence that follows from the above is straightforward:
 
-1. **The path, in full** (Sections 3.3a to 3.3f): the proof decides whatever the number, the fastest does not wait at checkpoints, slashing for a false proof, validators that are in at once, previews, neighbourhoods and flags, signing off branches of the tree. Then a beginning among strangers.
+1. **The path, in full** (Sections 3.3a to 3.3f): the proof decides whatever the number, the fastest does not wait at checkpoints, slashing for a false proof, validators that are in at once, previews, neighbourhoods and flags, signing off branches of the tree.
 2. **Fairness:** bids that cannot be backdated, random values nobody chooses, more work for faster machines.
 3. **Privacy and money:** the five levels and private lanes; contracts that hold money; keys that can be changed.
 4. **Real machines:** several validators on independent hardware, and lanes on real TEEs of several makers. Only then are speed and behaviour measured in a way that can be quoted.

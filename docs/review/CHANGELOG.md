@@ -1,9 +1,9 @@
 # AEVOR — Remediation Changelog
 
-- **MILESTONE 129 — the design is locked in (2026-12-26).** On this day the owner thought the design through to the end; everything is in `29`, decisions F-1 to F-34, rules D1 to D28.
+- **MILESTONE 129 — the design is locked in (2026-12-26).** On this day the owner thought the design through to the end; everything is in `29`, decisions F-1 to F-39, rules D1 to D33.
   Before it, in the code: independent lanes without a vote, the chain's own time, no fixed waits, a share for each validator against flooding, enclave keys in the state root (`PROTOCOL_RULES_VERSION` 34, layout `accounts-15`).
   New in the design, not built yet: the fastest goes ahead and the others follow by checking (§1.0); the proof decides, never the number (§1.0a); previews (§1.0c); the honest path and slashing at once (§1.0d); no "final" (§1.0e); neighbourhoods (§1.0f); one tree of many branches (§1.0g); order by closeness (§1.0i); flags, and cheaters ignored but not blocked (§1.0j); the ball of vines (§1.0k); the rules carry it (§1.0l); attention as a limited resource (§1.0n); harmony, everybody looks forward (§1.0o); validators registered once, epochs only measure (§1.8a); private lanes (§6.2a).
-  Exact definition and all terms: §1.0m. What the rules settle, what is still to be built, what lies outside the design: §1.15. Order of work: CHECKLIST §0.0. Still to be worked out: genesis (§1.0h).
+  Exact definition and all terms: §1.0m. What the rules settle, what is still to be built, what lies outside the design: §1.15. Order of work: CHECKLIST §0.0. Genesis is a document (§1.0h); from home to home everything crosses at the checkpoint (§1.5).
 - **MILESTONE 128 — three live defects fixed; the review reopened (2026-12-23).** R-46: transactions that touch the same object run one after another
   instead of being refused (`DependencyAnalyzer::execution_waves`; the `pre_execution` module that refused them is gone). R-45: slashing reaches stake being
   withdrawn, the reporter gets a tenth, the rest goes to an address nobody holds (`PROTOCOL_RULES_VERSION` 13). R-42: signatures are checked once, in parallel. Also: one account can

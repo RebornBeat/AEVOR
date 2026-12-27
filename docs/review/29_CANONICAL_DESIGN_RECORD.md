@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-38 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-39 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read through again at the end of that day,** for places where earlier insights contradicted later ones (a cheater's seat; what a checkpoint gathers). **Before that read once more against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-38 (the last eighteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-39 (the last nineteen added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -54,7 +54,7 @@ inside one program, not yet between machines. That more hardware makes it faster
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |
 | **One chain, many languages** | One bytecode, AevorVM (§1.14), and the common layer `aevor-ir` | Every language: L-1 to L-6. No compiler reaches the VM yet |
 | **The honest path** (§1.0 to §1.0d, §1.8a) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once | The proof decides, never the number; no waiting at checkpoints (R-147); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150) |
-| **Neighbourhoods and one tree** (§1.0e to §1.0i) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); genesis among strangers (R-153); the word "final" out of programs and answers (R-147, 2) |
+| **Neighbourhoods and one tree** (§1.0e to §1.0i) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); a beginning between separate machines (R-153); the word "final" out of programs and answers (R-147, 2) |
 
 **Measured** (one laptop with 2 cores, software TEE, `BENCHMARK_LEDGER.md`; say what each number is about):
 
@@ -366,8 +366,18 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 
 **It fits what is there.** The state is already one tree over 65,536 partitions, each with one home (§4.1); the branch of a home is its partitions. **What it is not:** a root over everything for every lane. That was rejected because it took 89% of a node's time (F-7), and stays rejected. ☐ What signing off branches costs is to be tried with a model first, and how often. (The names in italics are the usual terms.)
 
-### 1.0h Genesis: where the tree begins ☐
-**To come back to (owner, 2026-12-26).** Genesis is the one place without neighbours, without previews and with nothing before it. The first validators, the approved environments, the rules, the beginning of time and the first roots are set there, and all that follows is checked against it. In our tests one program starts everybody at once; a beginning among strangers has never been tried. What has to be settled there is a subject of its own.
+### 1.0h Genesis is a document
+**Canonical (owner, 2026-12-26).** Not more than this.
+
+1. **A document says how it begins:** rules, approved environments, who has what, who is a validator first.
+2. **Whoever releases it launches the network. Anybody can.** One validator is enough.
+3. **It holds at once.** With its release it is there, the chain's time begins, and everything in this record applies from the first moment. There is no phase before, no phase in between and no special right for whoever released it.
+4. **Its fingerprint is the name of the network.** Same document, same fingerprint, same first state: everybody works it out by itself. A document that does not match the source is simply not this network. There is nothing to be repaired or decided about it.
+5. **All else grows as designed:** validators register and are in at the same checkpoint (§1.8a), neighbourhoods arise (§1.0f), and whatever has to be found by running is found by running, baselines first (§1.0n).
+
+**Is it sound? Yes,** because nobody has to be believed: the document is open, and from it on everybody can calculate along. What one has to know from outside is only *which* fingerprint is meant. That is so with every network.
+
+**In the running node:** ☑ the first state comes from the document alone, its fingerprint is compared, and nodes with another do not connect; ☑ a single validator can begin. ☐ Beginning between separate machines has not been tried (R-153).
 
 ### 1.0i Order: what nobody can rule over, and what we do instead
 **Canonical (owner, 2026-12-26).** This is what holds §1.0 to §1.0g together.
@@ -533,7 +543,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | In once and accepted, no change with time | Registered once | *Standing validator set, no epoch rotation* |
 | An epoch only measures | Epoch | *Unit of logical time* |
 | Out of the public path and back as a signed object | Private lane | *Off-chain execution with state locks and attested commit* |
-| Where it all begins | Genesis | *Trust anchor, bootstrap* |
+| Where it all begins: a document, released by anybody | Genesis | *Genesis configuration, trust anchor* |
 
 #### All other terms of AEVOR
 | Group | Term | What it is | Usual term |
@@ -735,14 +745,28 @@ attestation.
 |---|---|---|
 | **Micro-DAG** | Transactions within a lane, by the objects they declare. Independent ones run side by side, dependent ones one after the other | `DependencyAnalyzer::execution_waves`, used by `aevor-execution/src/composed`. Programs, deployed contracts included. Payments since 2026-12-25: they depend only on their sender's account, so different senders run side by side (`node/src/engine/payments.rs`). ☐ Staking, deployments, and payments of senders who also do something else in the lane run one after the other |
 | **Execution DAG** | Which transaction called which contract, and which contract that one called | AevorVM records each call as it happens (`CrossContractTracer`). The hash (`flow_commitment`) is signed with the result: the same result by another path is not the same lane. What depends on what between transactions is not repeated there; it follows from their order in the lane and the objects they declare, and both are signed |
-| **Macro-DAG** | Lanes of all validators: each names the lane before it and the lanes whose payments and calls it uses (§1.5) | `LaneHead.previous` and `names`. `in_order` follows it, so all nodes get the same state in whatever order lanes arrive. Lanes are merged in that order, each of them on all cores: accounts lie in 16 parts that are changed side by side. `aevor-dag/src/macro_dag` is an earlier form and not used for it |
+| **Macro-DAG** | Lanes of all validators: each names the lane before it and the lanes whose payments, objects and calls it uses (§1.5) | `LaneHead.previous` and `names`. `in_order` follows it, so all nodes get the same state in whatever order lanes arrive. Lanes are merged in that order, each of them on all cores: accounts lie in 16 parts that are changed side by side. `aevor-dag/src/macro_dag` is an earlier form and not used for it |
 
 **Conflicts are never refused, only ordered.** Several crates and guides still said that the second of two is rejected; that was the rule before R-46 (§1.11).
 
 **Signatures are checked once,** by the accepted code, before a transaction is put on the waiting list; the list belongs inside the TEE like the lane key. What comes from anywhere else is checked again.
 
-**A validator and the state of the chain are two things.** A validator runs only what is at home with it and waits for nobody; more lanes do not slow it. The state of the chain is what all lanes together changed. Every node merges it, without running anything again.
+**A validator and the state of the chain are two things.** A validator runs only what is at home with it and waits for nobody; more lanes do not slow it. The state of the chain is what all lanes together changed. Every node merges it, and calculates along only what it follows (§1.0).
 **The Uncorrupted Frontier** is the newest checkpoint with the lanes on top of it.
+
+**What crosses from home to home, seen by each graph** (owner, 2026-12-26: not only payments). The one way across is in §1.5: declared, locked, looked at, arrived at the checkpoint.
+
+| | Within a home: at once | Between homes: at the checkpoint |
+|---|---|---|
+| **Micro-DAG** | All of it. It never reaches beyond one lane | — |
+| **Macro-DAG** | — | It is the crossing itself: what a lane names of others is what a checkpoint has carried across |
+| **Execution DAG** | Calls between contracts of one home, as one signed graph | A call into another home ends the graph here with *declared* and goes on there from *arrived*. Each home signs its part; put together they are the whole path |
+| **AevorVM** | A program reads and writes what is at home, runs to its end and never waits in the middle | Calls, deployments, upgrades, lent objects and values go across. The program there runs once they have arrived |
+| **Looking elsewhere** (`LookAt`, `LookInfo`) | — | Shows the state of the last checkpoint. So it can be a moment old, and never false |
+| **Payments, objects, private lanes** | At once at home | The same way |
+| **Staking, registration, rules** | — | Booked with the checkpoint anyway (§1.8a) |
+
+☐ Today a lane uses what another has sent as soon as it names it, and looks at the newest accepted version (R-160).
 
 ### 1.4 Everything has one home
 **Canonical (final review).** Every account and object belongs to one of 65,536 **partitions**, given by the first two bytes of its address or id. Each partition is assigned
@@ -775,8 +799,8 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 2. Lanes state additions and subtractions, not totals. Additions can be applied in any order.
 3. A lane may spend a payment from another lane only if it names that lane. **Every node judges it by the payments it names, never by the balance the node happens to see.** Otherwise a lane
    that spends too much is refused on one node and accepted on another.
-4. **A program reads and writes only what is at home.** To look at something elsewhere it uses a separate instruction, which gives the newest certified
-   version and may be out of date. The lane names that version. (Built 2026-12-26: `LookAt`, `LookInfo`; the transaction declares such objects apart, and does not wait for their home.)
+4. **A program reads and writes only what is at home.** To look at something elsewhere it uses a separate instruction, which gives the version of the last checkpoint (☐ today the newest accepted one)
+   and may be out of date. The lane names that version. (Built 2026-12-26: `LookAt`, `LookInfo`; the transaction declares such objects apart, and does not wait for their home.)
 
 Rule 4 corrects this document. It used to say that a lane is refused if something it read has changed since. Two lanes that each read what the other
 writes would then be judged by arrival order: one node refuses the first, another node the second, and the chain splits. Versions are still recorded, for one purpose:
@@ -1066,7 +1090,7 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D32 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
@@ -1101,7 +1125,8 @@ D1–D11 are quoted by checklist items; D12–D32 are the owner's of 2026-12-26.
 | D29 | Weights are found by running and kept up by governance, at most once in an epoch. They steer attention and never a result. | §1.0n |
 | D30 | Whoever follows a public branch calculates it itself. Every branch has somebody who does, some of them drawn. So a stolen key or a forged report is a matter of that validator and not of the chain. | §1.0, §1.15 |
 | D31 | A preview is a bookmark and never a fork. From it anybody can calculate a section; sections join where their fingerprints meet. Each says what it has calculated itself and what others have. | §1.0c |
-| D32 | Within a home at once, between homes at the checkpoint: declared, locked, looked at, arrived. The checkpoint takes in only what somebody honest has calculated along. | §1.5 |
+| D32 | Within a home at once, between homes at the checkpoint, for everything: payments, objects, calls, deployments, looking elsewhere: declared, locked, looked at, arrived. The checkpoint takes in only what somebody honest has calculated along. | §1.5 |
+| D33 | Genesis is a document. Whoever releases it launches the network, at once, and has no special right afterwards. Its fingerprint is the name of the network. | §1.0h |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1208,6 +1233,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 |---|---|---|
 | Order fixed before anything runs, nothing undone (§1.11) | `execution_waves`, from declared objects alone. Writes stay in the transaction's own buffer until it succeeds | ☑ |
 | All cores (§2.6) | Every wave runs in parallel, without a lock. A wave waits for its slowest program; one after another are only putting away what a wave wrote and collecting results | ☑ |
+| What comes from or goes to another home crosses at the checkpoint (§1.3a, §1.5) | Used as soon as a lane names it | ☐ R-160 |
 | A program touches only what it declared, at home (§1.5) | `GatedObjectStore` refuses the rest at run time; every node checks the homes of what changed | ☑ |
 | Failed: stores nothing, pays its gas | Yes | ☑ |
 | Order and time are those of the checkpoint the lane names (§1.8) | `CurrentHeight`, `BlockRound` and `BlockHashAt` go by `LaneHead.base`, `CurrentTime` by `LaneHead.time` | ☑ |
@@ -1304,7 +1330,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 | ☐ Private data does not show by size, time or use | P-19 |
 | ☐ Confirmations also safe against quantum computers | O-11, O-13 |
 | ☐ Governance of the public network with its notice, so that bad code can be seen and refused in time | §7 |
-| ☐ Genesis among strangers; a client that was away for long compares the fingerprint (built) | R-153 |
+| ☐ A beginning between separate machines tried; a client that was away for long compares the fingerprint (built) | R-153 |
 
 #### What really lies outside the design
 Only these. No rule of ours can settle them; one has to know them and take care.
@@ -1810,6 +1836,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-36 Calculating along | Meant literally for the branches one follows; the report of the hardware lets others go on at once and is not the only witness (§1.15; owner, 2026-12-26) | Believing a report alone: keys can be taken out of chips. Everybody repeating everything: nobody would gain by more machines |
 | F-37 Bookmarks | Branches are looked at in sections, many at once, beside one's own work (§1.0c; owner, 2026-12-26) | Following a branch from its beginning or not at all: attention would never be enough |
 | F-38 Crossing | One way for all that goes from home to home, with a lock at the sender and a checklist, across at the checkpoint (§1.5; owner, 2026-12-26). Changes the decision of 2026-12-25 that nothing waits for a checkpoint | Using what another lane sent as soon as one names it: something false could be used in good faith before it is seen |
+| F-39 Genesis | A document, released by anybody, holding at once (§1.0h; owner, 2026-12-26) | A founding phase, special rights for a time, rules for how founders are spread: not needed |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
