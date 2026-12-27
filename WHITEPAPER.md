@@ -151,9 +151,15 @@ A lane is an environment that everybody can reproduce. Its rules are fixed befor
 
 That calculation happens on the machine. **What goes on the chain is signed,** always, by whoever made it. Nobody waits for the signature of anybody else: the fastest calculates, signs its own work and goes on, and the others add theirs when they get there. Signatures say who stands by a result. They are not part of the calculation, so no number of them can change it.
 
-Because the environments are the same, validators on a lane can also look at and confirm a result before it is on the chain, if its maker allows it. Such a **preview** is off the chain, and what is private stays private in it (designed, not built).
-
 (Within a single node today, its own signing still takes turns with its own work; it is to get a path of its own.)
+
+### 3.3c Preview: honesty that can be seen (designed, not built)
+
+The rules for handling data are the same for everybody. So a validator can show, while it is still working, what it works on, how far it has come, and a fingerprint of the state it has reached. Others compare it with their own. If it matches, they know that it is right, because they have the same result themselves. If it does not, it stands out at once.
+
+This changes *when* a cheater is caught. Elsewhere, and in AEVOR today, a wrong result is found when it arrives. With previews it shows while it is being made, before it is on the chain and before anybody could trust it. The first to notice tells the others, each checks for itself and passes it on, and the news runs through the network as fast as messages travel. Nobody has to vote, and nobody is in charge.
+
+A preview is off the chain. Nobody waits for it, and what is private stays private in it. It is an alarm and not a judgement: only the proof decides who is right, a false alarm goes no further than the first who checks it, and nobody is punished on a preview alone.
 
 ### 3.4 What PoU is not
 

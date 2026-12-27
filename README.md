@@ -40,7 +40,9 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **A lane is an environment that everybody can reproduce.** The rules are fixed beforehand: what comes in, in which order, how it is treated. Same objects in, same result out.
 
-**Computed on the machine, signed onto the chain.** Everybody works on the same data, each in the same environment. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. Validators on a lane can also allow a preview before that, off the chain, in which what is private stays private. ☐ (Previews are not built, and within one node its own signing still takes turns with its own computing.)
+**Computed on the machine, signed onto the chain.** Everybody works on the same data, each in the same environment. Everything that goes on the chain is signed by whoever made it, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
+
+**Honesty can be seen, in real time.** ☐ Because the rules are the same for all, validators can show each other a preview while they work: what they are working on, how far they are, and a fingerprint of their state. If it matches yours, you know they are right, because you have the same. If it does not, a cheater stands out *while* it cheats, before anything is on the chain, and word of it runs through the network as fast as messages travel. Nobody waits for it, private contents stay private, and the proof has the last word.
 
 **The attack to expect** is somebody who is the fastest and goes the wrong way, hoping to be trusted before anybody has checked. Nobody true follows, and the first true validator to arrive exposes it. Whoever went first with something wrong pays the most. ☐
 

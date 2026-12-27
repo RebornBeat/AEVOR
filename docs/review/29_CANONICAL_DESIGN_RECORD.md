@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 and F-22 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-23 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-22 (the last two added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-23 (the last three added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -89,7 +89,7 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | | |
 |---|---|
 | **Why it leads nowhere** | No true validator follows, because its own calculation gives something else. Only those who are broken themselves, or act together with the attacker, go along |
-| **How it is noticed** | By the first true validator that checks it. A false path does not have to be voted down; it does not match |
+| **How it is noticed** | By the first true validator that checks it. A false path does not have to be voted down; it does not match. With previews this happens while it is still being made, before it is on the chain (§1.0c ☐) |
 | **Who can be hurt** | Only somebody who trusted before anybody true had checked. So everything that shows a result shows how many have confirmed it, and at the very front it says so plainly |
 | **What it costs** | Stake. **Whoever was at the front is punished more heavily** than one who followed, because the front is where a wrong path does harm |
 
@@ -177,13 +177,47 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 3. **Signing does not interfere** with taking in objects, transactions and lanes, nor with calculating.
 4. **No result depends on how many have signed.** Signatures of validators are not an input of the calculation. (Those of users are: whether an owner has signed is checked when a transaction is taken in.)
 
-**Preview.** Because the environments are the same, the validators on a lane can work out, look at and confirm what another has calculated before it is on the chain. A validator can allow that. It is called **off the chain** because that is what it is: nothing is signed onto the chain by it, and nobody has to wait for it. What is private stays private while it is previewed.
-
-How this fits the rest (the model's reading, not the owner's words): a preview is shown as a preview, never as proven. For private objects it takes place inside the sealed environment of the validator that looks; it can say "the same with me" without its operator or anybody else reading the contents (§6). ☐ Previews are not built.
+**Preview.** Before a result is on the chain, validators on a lane can show each other how far they are and what they have: §1.0c.
 
 **Is it sound? Yes.** The calculation contains no signatures of validators, so they cannot change it, and more than half of them cannot either (§1.0a). What is on the chain always has somebody who signed it and can be held to it.
 
 **In the running node:** every lane, checkpoint and confirmation is signed by whoever makes it, and nobody waits for the signatures of others to make a lane. ☐ At checkpoints the fastest still waits (R-147). ☐ Within one node a single thread does everything in turn, so its lane pauses while it signs its own confirmation and writes it to disk (R-148).
+
+### 1.0c Preview: everybody sees the honest state of the others, in real time
+**Canonical (owner, 2026-12-26).** ☐ Not built.
+
+**The idea.** There are rules for how data is handled, and they are the same for all. So a validator can show, while it works, what state it is in and how far it has come. Everybody else is aware of it in real time. Whoever works on the same data and has the same result as you is seen to be right by you at once, because you have it yourself. Whoever has something else stands out at once.
+
+| What a preview shows | What it tells you |
+|---|---|
+| What it is working on: which objects and lanes it has taken in, up to which place | Whether you are looking at the same thing |
+| How far it is | Who is ahead, who follows, who has stopped |
+| A fingerprint of its state at that place | Whether it has the same as you, without sending the data |
+
+**Why this matters so much:**
+1. **Honesty can be seen.** Not as a promise and not afterwards: the state of everybody lies open while they work, and it can be compared by everybody.
+2. **A cheater is noticed while it cheats,** not when its result has been passed on. The attack that matters most, to be the fastest and go the wrong way (§1.0), loses its head start: the wrong path shows before it is on the chain and before anybody could trust it.
+3. **It spreads by itself.** The first who sees a difference tells the others, each checks for itself and tells the next. It runs through the network as fast as messages travel, without a vote and without anybody in charge.
+4. **Matching is quick.** Comparing two fingerprints costs next to nothing, however much work lies behind them.
+5. **Trust starts earlier.** When a result comes onto the chain, those who follow already know it. They sign at once instead of beginning to look.
+6. **Slow and stopped can be told apart.** Whoever makes progress is seen to make it, so slowness is never mistaken for absence (§1.0).
+7. **It interferes with nothing.** It is off the chain, nobody waits for it, and no result depends on it. If previews are missing, everything goes on as without them.
+
+**What a difference means.** Two who took in the same and have something else cannot both be right. Who is wrong is settled by the rules and the proof, never by which of them has more on its side (§1.0a). So a preview is the alarm; the proof is the judgement.
+
+**Is it sound? Yes, with these rules** (added by the model, so that the preview itself cannot be used to cheat):
+
+| Tried | Answer |
+|---|---|
+| Showing the right thing and then signing something else | The preview is signed by the enclave of its maker, for the other validators and not for the chain. If the lane then says something else for the same place, both together prove it |
+| Copying the preview of another without working | It shows the same result, not that somebody has done the work. The proof of the hardware shows that. So a preview earns nothing and counts as no confirmation |
+| False alarm, to harm somebody | Nobody believes an alarm. Everybody compares for itself, and an alarm that does not hold goes no further |
+| Punishing on a preview alone | Never. Only what is signed and contradicts itself, or a false proof, costs stake |
+| Comparing different things | A fingerprint names its place: which lane, which number, what was taken in. Only the same place is compared. Being further ahead is no difference |
+| Reading something private from it | Fingerprints of private objects are made with a key that only the enclaves have, or one could guess contents and compare. What leaves the enclave is "the same" or "not the same" |
+| Drowning others in previews | One for each place and validator, the newest only, within its share (§1.8) |
+
+**How it fits what is there.** To see whether others have the same, nobody has to run their programs again. Every node merges the lanes and has a state at every place anyway; that is what is compared. For the running of the programs there is the proof. Validators with the same environment can also work a lane out themselves if they want to.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -920,7 +954,7 @@ A transaction follows the levels of the objects it uses, whichever lane it is in
 | Can somebody lock what others need? | Only its owner, or a contract as its own rules allow. Locking costs, by its length. Whoever wants the object meanwhile is told at once that it is locked and until when, and does not wait in a queue |
 | Can several objects block each other? | No. They leave in the same order as when lending: from the highest partition down (§1.5) |
 | Is the result right? | Its proof is checked as for any lane, by validators with the same environment, and the check needs no contents (§1.7). It may change only what was locked for it, and no money may come of it |
-| Can others look at it meanwhile? | Validators with the same environment, if the lane allows a preview: off the chain, and without anything private getting out (§1.0b) |
+| Can others look at it meanwhile? | Validators with the same environment, if the lane allows a preview: off the chain, and without anything private getting out (§1.0c) |
 | Who learns what? | Everybody: that these objects are away, and until when. Contents: only the enclave that works on them. The home's enclave hands it their keys, after both have proven what they are (§6.3), for this work only |
 | What does it cost? | More, because it is more work: the prices of §6.1, and the length of the lock. The validator that did it earns it |
 | Who runs such lanes? | Validators that offer it, with an approved environment like all others. Offering it is a choice, and it is no privilege: its lanes count as much and as little as others |
@@ -1050,8 +1084,9 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-18 TEE instructions | Kept, refused until each does what it says (§1.14; owner, 2026-12-26) | Removing them: contracts could never ask where they run. Leaving them: they claim what they do not do |
 | F-19 The path | The fastest goes ahead unhindered, the others follow by checking, users decide when they trust it; being first with something wrong costs most (§1.0; owner, 2026-12-26) | Everybody in step; a vote on what is true; a waiting time that the network imposes |
 | F-20 Majority | Decides on when and who, never on what is true; the proof comes first, for nodes and apps (§1.0a) | Following whatever more than half have confirmed |
-| F-21 Machine and chain | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another; previews are off the chain (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace. Anything unsigned on the chain |
+| F-21 Machine and chain | Calculated on the machine, each in the same environment; everything on the chain is signed by whoever made it; nobody waits for the signature of another (§1.0b; owner, 2026-12-26) | Signatures as a step of the calculation: the slowest signer would set the pace. Anything unsigned on the chain |
 | F-22 Private lanes | Costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile; it interferes with nothing (§6.2a; owner, 2026-12-26). Details when privacy is built | Private work in the middle of a lane for all: everybody behind it would wait. Lanes that decide what is private: the object does |
+| F-23 Preview | Everybody sees in real time what state the others are in, so honesty shows and a cheater stands out while it cheats; off the chain, the proof judges (§1.0c; owner, 2026-12-26) | Waiting for the finished lane to notice anything. Treating a preview as a confirmation or as proof |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
