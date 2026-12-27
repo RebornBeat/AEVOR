@@ -6927,16 +6927,22 @@ mod event_pipeline_tests {
         )
     }
 
+    /// As a running node does it: a lane, and a checkpoint that takes it in.
+    fn take_in(node: &mut NodeEngine, tx: SignedTransaction) {
+        let lane = node.make_lane(&mut aevor_tee::enclave::Enclave::start().unwrap(), 0, vec![tx]).unwrap();
+        node.take_unconfirmed(&[Arc::new(lane)]).unwrap();
+    }
+
     // --- CAPABILITY ---
 
     #[test]
-    fn process_block_publishes_a_real_block_finalized_event() {
+    fn a_checkpoint_publishes_its_event_once() {
         let (mut node, bus) = open_with_bus("block-finalized");
         let mut rx = bus.subscribe();
         let wallet = Ed25519KeyPair::from_seed([90u8; 32]);
         let tx = a_tx(&mut node, &wallet);
         let before_height = node.chain.height;
-        node.process_block(vec![tx]).unwrap();
+        take_in(&mut node, tx);
         let event = rx.try_recv().expect("a BlockFinalized event must have been published");
         match event {
             Event::BlockFinalized { height, .. } => assert_eq!(height, before_height + 1, "the event must carry the REAL new height, not a placeholder"),
@@ -6945,22 +6951,22 @@ mod event_pipeline_tests {
     }
 
     #[test]
-    fn process_block_publishes_a_real_tx_confirmed_event_with_the_real_sender() {
+    fn a_transaction_is_reported_once_with_its_sender() {
         let (mut node, bus) = open_with_bus("tx-confirmed");
         let mut rx = bus.subscribe();
         let wallet = Ed25519KeyPair::from_seed([91u8; 32]);
         let expected_addr = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
         let tx = a_tx(&mut node, &wallet);
-        node.process_block(vec![tx]).unwrap();
-        // Drain until we find the TxConfirmed (BlockFinalized publishes too).
-        let mut found = false;
+        take_in(&mut node, tx);
+        // The checkpoint reports itself, too.
+        let mut found = 0;
         while let Ok(event) = rx.try_recv() {
             if let Event::TxConfirmed { address_hex, .. } = event {
                 assert_eq!(address_hex, Some(hex::encode(expected_addr.0)), "must carry the REAL sender, not a placeholder or omitted address");
-                found = true;
+                found += 1;
             }
         }
-        assert!(found, "a TxConfirmed event must have been published for the accepted transaction");
+        assert_eq!(found, 1, "once, although its lane was made on trial first");
     }
 
     #[test]
@@ -6995,7 +7001,7 @@ mod event_pipeline_tests {
         };
         let wallet = Ed25519KeyPair::from_seed([93u8; 32]);
         let tx = a_tx(&mut node, &wallet);
-        node.process_block(vec![tx]).unwrap();
+        take_in(&mut node, tx);
         let mut matched_count = 0;
         while let Ok(event) = rx.try_recv() {
             if event.matches(&filter) {
@@ -7019,7 +7025,8 @@ mod event_pipeline_tests {
         .unwrap();
         let wallet = Ed25519KeyPair::from_seed([94u8; 32]);
         let tx = a_tx(&mut node, &wallet);
-        assert!(node.process_block(vec![tx]).is_ok(), "no event bus configured (the default) must be a harmless no-op, not a failure");
+        take_in(&mut node, tx);
+        assert_eq!(node.height(), 1);
     }
 }
 
@@ -7381,7 +7388,7 @@ mod genesis_and_height_persistence_tests {
         let open = || NodeEngine::open(dir.clone(), Address::from_bytes([1; 32]), PrivacyLevel::Public, SecurityLevel::Minimal);
         let mut node = open().unwrap();
         for _ in 0..3 {
-            node.process_block(Vec::new()).unwrap();
+            node.take_unconfirmed(&[]).unwrap();
         }
         drop(node);
         assert_eq!(open().unwrap().height(), 3);

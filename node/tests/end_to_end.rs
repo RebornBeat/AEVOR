@@ -3,18 +3,18 @@
 //! This is NOT an isolated unit test — it drives a real `NodeEngine` through the
 //! whole pipeline with real subsystems: wallet key generation, transaction
 //! signing, signature verification, order by the Micro-DAG, VM bytecode
-//! execution, durable log-structured persistence, authenticated Merkle state
-//! commitment + proofs, and a real finality proof over a validator committee.
+//! execution in lanes, checkpoints, durable log-structured persistence, and an
+//! authenticated Merkle state with proofs.
 
 use aevor_core::consensus::SecurityLevel;
 use aevor_core::primitives::{Address, Hash256, ObjectId};
 use aevor_core::privacy::PrivacyLevel;
 use aevor_crypto::agility::Signer;
-use aevor_crypto::signatures::{BlsKeyPair, Ed25519KeyPair};
+use aevor_crypto::signatures::Ed25519KeyPair;
 use aevor_vm::bytecode::BytecodeCodec;
 use aevor_vm::instructions::Instruction::{Add, Div, Ld};
 
-use node::engine::{CommitteeMember, LaneBlock, NodeEngine, SignedTransaction};
+use node::engine::{NodeEngine, SignedTransaction};
 
 /// A contract that everyone may write to, in every test node from the start: it
 /// stores its first argument at the key in the next four.
@@ -172,253 +172,128 @@ fn open_node(dir: &std::path::Path) -> NodeEngine {
     node
 }
 
+/// The whole way of three transactions: signed, run, taken in, and provable.
 #[test]
-fn full_pipeline_wallet_to_finality() {
-    let dir = temp_dir("full");
-    let mut node = open_node(&dir);
-
-    // A wallet = a keypair.
+fn from_a_wallet_to_a_state_that_can_be_proven() {
+    let mut node = open_node(&temp_dir("full"));
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    let good_program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]); // computes 5
-
-    // Three disjoint, well-signed transactions.
-    let block = vec![
-        signed_tx(&wallet, 1, &[], &[10], good_program.clone()),
-        signed_tx(&wallet, 2, &[], &[20], good_program.clone()),
-        signed_tx(&wallet, 3, &[], &[30], good_program.clone()),
-    ];
-
-    let out = node.process_block(block).expect("block processes");
-    assert_eq!(out.accepted, 3, "all three well-signed disjoint txs accepted");
-    assert_eq!(out.rejected, 0);
-    assert_eq!(out.bad_signature, 0);
-    assert!(out.gas_used > 0, "the VM actually executed the programs");
-    assert_eq!(out.height, 1);
-    assert_ne!(out.state_root, aevor_core::storage::MerkleRoot::EMPTY);
-
-    // The written object is committed and provable against the state root.
-    let proof = node.prove_object(&obj(10)).unwrap();
-    assert!(proof.is_inclusion);
-    assert!(NodeEngine::verify_proof(&proof), "Merkle inclusion proof verifies");
-
-    // Finalize over a 3-validator committee — produces a real finality proof.
-    let v1 = Ed25519KeyPair::from_seed([1; 32]);
-    let v2 = Ed25519KeyPair::from_seed([2; 32]);
-    let v3 = Ed25519KeyPair::from_seed([3; 32]);
-    let (b1, b2, b3) = (BlsKeyPair::from_ikm([1; 32]), BlsKeyPair::from_ikm([2; 32]), BlsKeyPair::from_ikm([3; 32]));
-    let committee = vec![
-        CommitteeMember { keypair: &v1, bls: &b1, weight: 40 },
-        CommitteeMember { keypair: &v2, bls: &b2, weight: 40 },
-        CommitteeMember { keypair: &v3, bls: &b3, weight: 40 },
-    ];
-    let fin = node.finalize_block(out.block_hash, &committee).unwrap();
-    assert!(fin.finalized, "committee weight clears the security level");
-    assert!(fin.bls_verified, "aggregated BLS finality signature verifies (O(1))");
-    assert!(!fin.aggregate_signature.is_empty(), "real BLS aggregate produced");
-    assert_eq!(fin.signature_count, 3, "finality proof carries all 3 signatures");
-    assert_eq!(fin.signed_weight, 120);
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+    let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+    let before = node.state_root();
+    let txs = (1..=3u8).map(|n| signed_tx(&wallet, n, &[], &[n * 10], program.clone())).collect();
+    let done = run(&mut node, &mut enclave(), txs);
+    assert_eq!((done.worked, done.failed, node.height()), (3, 0, 1));
+    assert!(done.fees > 0, "work is paid for");
+    assert_ne!(node.state_root(), before);
+    for n in 1..=3u8 {
+        let proof = node.prove_object(&obj(n * 10)).unwrap();
+        assert!(proof.is_inclusion && NodeEngine::verify_proof(&proof));
+        assert_eq!(word_in(&proof), 1);
+    }
 }
 
 #[test]
-fn bad_signature_is_dropped_before_execution() {
-    let dir = temp_dir("badsig");
-    let mut node = open_node(&dir);
-    let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-
-    let mut tx = signed_tx(&wallet, 1, &[], &[10], Vec::new());
-    // Tamper with the write set AFTER signing → signature no longer matches.
+fn what_was_changed_after_signing_gets_in_nowhere() {
+    let mut node = open_node(&temp_dir("badsig"));
+    let mut tx = signed_tx(&Ed25519KeyPair::from_seed([9u8; 32]), 1, &[], &[10], Vec::new());
     tamper(&mut tx);
-
-    let out = node.process_block(vec![tx]).unwrap();
-    assert_eq!(out.bad_signature, 1);
-    assert_eq!(out.accepted, 0);
-    // Nothing was committed.
-    assert!(!node.prove_object(&obj(10)).unwrap().is_inclusion);
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+    refused_everywhere(&mut node, tx, obj(10));
 }
 
 #[test]
 fn transactions_on_one_object_all_run() {
-    let dir = temp_dir("conflict");
-    let mut node = open_node(&dir);
+    let mut node = open_node(&temp_dir("conflict"));
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    let prog = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
-
+    let program = BytecodeCodec::encode(&[Ld(1), Ld(1), Add]);
     // Both name object 10, so the second runs after the first.
-    let block = vec![
-        signed_tx(&wallet, 1, &[], &[10], prog.clone()),
-        signed_tx(&wallet, 2, &[], &[10], prog.clone()),
-    ];
-    let out = node.process_block(block).unwrap();
-    assert_eq!((out.accepted, out.rejected), (2, 0));
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+    let txs = (1..=2u8).map(|n| signed_tx(&wallet, n, &[], &[10], program.clone())).collect();
+    let done = run(&mut node, &mut enclave(), txs);
+    assert_eq!((done.worked, done.failed), (2, 0));
 }
 
 #[test]
-fn failed_program_rejects_and_commits_no_state() {
-    let dir = temp_dir("failprog");
-    let mut node = open_node(&dir);
+fn a_failed_program_changes_nothing_and_pays() {
+    let mut node = open_node(&temp_dir("failprog"));
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    // Division by zero aborts in the VM → transaction rejected, no state write.
-    let bad = BytecodeCodec::encode(&[Ld(1), Ld(0), Div]);
-
-    let out = node.process_block(vec![signed_tx(&wallet, 1, &[], &[10], bad)]).unwrap();
-    assert_eq!(out.accepted, 0);
-    assert_eq!(out.rejected, 1);
-    // Object 10 was never committed.
+    let by_zero = BytecodeCodec::encode(&[Ld(1), Ld(0), Div]);
+    let done = run(&mut node, &mut enclave(), vec![signed_tx(&wallet, 1, &[], &[10], by_zero)]);
+    assert_eq!((done.worked, done.failed), (0, 1));
+    assert!(done.fees > 0);
     assert!(!node.prove_object(&obj(10)).unwrap().is_inclusion);
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
 }
 
 #[test]
-fn state_reconstructs_from_durable_log_on_restart() {
-    // Real durability at the node level: after a restart, the node rebuilds its
-    // authenticated Merkle state from the durable log, so the object survives
-    // and stays provable against the SAME reconstructed root.
+fn the_state_is_the_same_after_a_restart() {
     let dir = temp_dir("reconstruct");
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    let prog = BytecodeCodec::encode(&[Ld(7)]);
-
-    let root_after_first;
-    {
-        let mut node = open_node(&dir);
-        let out = node
-            .process_block(vec![signed_tx(&wallet, 1, &[], &[42], prog.clone())])
-            .unwrap();
-        assert_eq!(out.accepted, 1);
-        assert!(node.prove_object(&obj(42)).unwrap().is_inclusion);
-        root_after_first = node.state_root();
-    }
-
-    // Reopen: state is reconstructed from the durable LogBackend.
-    {
-        let node = open_node(&dir);
-        let proof = node.prove_object(&obj(42)).unwrap();
-        assert!(proof.is_inclusion, "object 42 reconstructed from durable storage");
-        assert!(NodeEngine::verify_proof(&proof), "reconstructed proof verifies");
-        assert_eq!(
-            node.state_root(),
-            root_after_first,
-            "reconstructed state root matches pre-restart root"
-        );
-    }
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+    let mut node = open_node(&dir);
+    let done = run(&mut node, &mut enclave(), vec![signed_tx(&wallet, 1, &[], &[42], BytecodeCodec::encode(&[Ld(7)]))]);
+    assert_eq!(done.worked, 1);
+    let (root, height) = (node.state_root(), node.height());
+    drop(node);
+    let node = open_node(&dir);
+    assert_eq!((node.state_root(), node.height()), (root, height));
+    let proof = node.prove_object(&obj(42)).unwrap();
+    assert!(proof.is_inclusion && NodeEngine::verify_proof(&proof));
 }
 
+/// What `29` §1.0b rests on: whoever works out the same comes to the same, and whoever takes it
+/// in from somebody else too.
 #[test]
-fn two_independent_nodes_converge_to_identical_state() {
-    // Determinism (a core canonical property): two independent nodes given the
-    // same block compute byte-identical state roots and block hashes — the basis
-    // for consensus agreement across a network.
-    let dir_a = temp_dir("detA");
-    let dir_b = temp_dir("detB");
+fn whoever_works_out_the_same_comes_to_the_same() {
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-
-    let make_block = || {
-        vec![
-            signed_tx(&wallet, 1, &[], &[10], prog.clone()),
-            signed_tx(&wallet, 2, &[], &[20], prog.clone()),
-            signed_tx(&wallet, 3, &[], &[30], prog.clone()),
-        ]
-    };
-
-    let mut node_a = open_node(&dir_a);
-    let mut node_b = open_node(&dir_b);
-    let out_a = node_a.process_block(make_block()).unwrap();
-    let out_b = node_b.process_block(make_block()).unwrap();
-
-    assert_eq!(out_a.accepted, 3);
-    assert_eq!(out_b.accepted, 3);
-    assert_eq!(
-        out_a.state_root, out_b.state_root,
-        "independent nodes converge to identical state root"
-    );
-    assert_eq!(
-        out_a.block_hash, out_b.block_hash,
-        "and identical block hash"
-    );
-
-    let _ = std::fs::remove_file(dir_a.join("state.log"));
-    let _ = std::fs::remove_file(dir_b.join("state.log"));
+    let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+    let txs: Vec<_> = (1..=3u8).map(|n| signed_tx(&wallet, n, &[], &[n * 10], program.clone())).collect();
+    let made = ["detA", "detB"].map(|tag| {
+        let mut node = open_node(&temp_dir(tag));
+        node.set_attestation_key(Ed25519KeyPair::from_seed([1; 32]));
+        lane_of(&mut node, txs.clone())
+    });
+    assert_eq!(made[0].txs.included.len(), 3);
+    assert_eq!(made[0].lane.delta, made[1].lane.delta);
+    assert_eq!(made[0].lane.attestation.tx_commitment, made[1].lane.attestation.tx_commitment);
+    let taken = ["detC", "detD"].map(|tag| {
+        let mut node = open_node(&temp_dir(tag));
+        node.take_unconfirmed(std::slice::from_ref(&made[0])).unwrap();
+        (node.state_root(), node.block_hash_at_height(node.height()), node.time())
+    });
+    assert_eq!(taken[0], taken[1]);
+    assert!(taken[0].1.is_some());
 }
 
 #[test]
-fn hybrid_wallet_transacts_end_to_end() {
-    // A hybrid (Ed25519 + ML-DSA-65) wallet transacts through the node — the
-    // same pipeline verifies its packed dual signature.
-    use aevor_crypto::post_quantum::HybridKeyPair;
-    let dir = temp_dir("hybridwallet");
-    let mut node = open_node(&dir);
-
-    let wallet = HybridKeyPair::generate().unwrap();
-    // Randomly generated — fund its real derived address explicitly, before
-    // any block processing advances height past genesis.
-    node.fund(
-        aevor_crypto::agility::derive_address(&wallet.public_key_multi()),
-        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
-    );
-    let prog = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
-
-    let out = node
-        .process_block(vec![signed_tx(&wallet, 1, &[], &[10], prog)])
-        .unwrap();
-    assert_eq!(out.accepted, 1, "hybrid-signed tx accepted end-to-end");
-    assert_eq!(out.bad_signature, 0);
-
-    // Tampering after signing is rejected (both halves are bound to the message).
-    let mut bad = signed_tx(&wallet, 2, &[], &[20], Vec::new());
-    tamper(&mut bad);
-    let out2 = node.process_block(vec![bad]).unwrap();
-    assert_eq!(out2.bad_signature, 1, "tampered hybrid tx dropped");
-    assert_eq!(out2.accepted, 0);
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+fn a_hybrid_wallet_pays_and_cannot_be_forged() {
+    let wallet = aevor_crypto::post_quantum::HybridKeyPair::generate().unwrap();
+    let mut node = open_node(&temp_dir("hybrid_wallet"));
+    let account = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(account, aevor_core::primitives::Amount::from_nano(u128::MAX / 2));
+    let program = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
+    let done = run(&mut node, &mut enclave(), vec![signed_tx(&wallet, 1, &[], &[10], program)]);
+    assert_eq!((done.worked, done.failed), (1, 0));
+    assert!(node.prove_object(&obj(10)).unwrap().is_inclusion);
+    let mut forged = signed_tx(&wallet, 2, &[], &[20], Vec::new());
+    tamper(&mut forged);
+    assert!(!node.submit(forged));
 }
 
 #[test]
-fn post_quantum_wallet_transacts_end_to_end() {
-    // A post-quantum (ML-DSA-65) wallet signs a transaction; the node verifies
-    // the PQ signature through the same agility path and processes it fully.
-    use aevor_crypto::post_quantum::ml_dsa::MlDsa65KeyPair;
-    let dir = temp_dir("pqwallet");
-    let mut node = open_node(&dir);
-
-    let pq_wallet = MlDsa65KeyPair::generate().unwrap();
-    node.fund(
-        aevor_crypto::agility::derive_address(&pq_wallet.public_key_multi()),
-        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
-    );
-    let prog = BytecodeCodec::encode(&[Ld(4), Ld(5), Add]);
-
-    let out = node
-        .process_block(vec![signed_tx(&pq_wallet, 1, &[], &[10], prog)])
-        .unwrap();
-    assert_eq!(out.accepted, 1, "ML-DSA-signed tx accepted end-to-end");
-    assert_eq!(out.bad_signature, 0);
-
-    // A tampered PQ transaction is rejected by signature verification.
-    let mut bad = signed_tx(&pq_wallet, 2, &[], &[20], Vec::new());
-    tamper(&mut bad);
-    let out2 = node.process_block(vec![bad]).unwrap();
-    assert_eq!(out2.bad_signature, 1, "tampered ML-DSA tx dropped");
-    assert_eq!(out2.accepted, 0);
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+fn a_post_quantum_wallet_pays_and_cannot_be_forged() {
+    let wallet = aevor_crypto::post_quantum::ml_dsa::MlDsa65KeyPair::generate().unwrap();
+    let mut node = open_node(&temp_dir("post_quantum_wallet"));
+    let account = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    node.fund(account, aevor_core::primitives::Amount::from_nano(u128::MAX / 2));
+    let program = BytecodeCodec::encode(&[Ld(1), Ld(2), Add]);
+    let done = run(&mut node, &mut enclave(), vec![signed_tx(&wallet, 1, &[], &[10], program)]);
+    assert_eq!((done.worked, done.failed), (1, 0));
+    assert!(node.prove_object(&obj(10)).unwrap().is_inclusion);
+    let mut forged = signed_tx(&wallet, 2, &[], &[20], Vec::new());
+    tamper(&mut forged);
+    assert!(!node.submit(forged));
 }
 
 #[test]
 fn transaction_propagates_across_nodes_and_they_converge() {
-    // Real multi-node propagation: a tx submitted to node A is broadcast over a
-    // (wire-serialized) transport, received by node B, and both nodes — building
-    // blocks independently from their mempools — converge to an identical state
-    // root. This exercises mempool + gossip + deterministic execution together.
+    // A transaction given to one node reaches another over the wire. Both work it out for
+    // themselves, as the same validator would, and come to the same.
     use aevor_network::gossip::{LocalNetwork, MessageTransport, NetworkMessage};
 
     let dir_a = temp_dir("propA");
@@ -449,46 +324,43 @@ fn transaction_propagates_across_nodes_and_they_converge() {
     assert_eq!(node_a.pending_count(), 1);
     assert_eq!(node_b.pending_count(), 1, "tx propagated to node B");
 
-    // Both build a block from their mempools and converge.
-    let out_a = node_a.produce_block().unwrap();
-    let out_b = node_b.produce_block().unwrap();
-    assert_eq!(out_a.accepted, 1);
-    assert_eq!(out_b.accepted, 1);
-    assert_eq!(
-        out_a.state_root, out_b.state_root,
-        "propagated tx yields identical state on both nodes"
-    );
-    assert_eq!(out_a.block_hash, out_b.block_hash);
-    assert_eq!(node_a.pending_count(), 0, "mempool drained after block");
+    let [a, b] = [&mut node_a, &mut node_b].map(|node| {
+        node.set_attestation_key(Ed25519KeyPair::from_seed([1; 32]));
+        let lane = node.make_lane_of_waiting(&mut enclave(), 0).unwrap().unwrap();
+        assert_eq!((node.pending_count(), lane.txs.included.len()), (0, 1));
+        lane
+    });
+    assert_eq!(a.lane.delta, b.lane.delta);
+    assert_eq!(a.lane.attestation.new_root, b.lane.attestation.new_root);
+    // And both take in the same lane, whoever of them made it.
+    let lane = std::sync::Arc::new(a);
+    node_a.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    node_b.take_unconfirmed(&[lane]).unwrap();
+    assert_eq!(node_a.state_root(), node_b.state_root());
 
     let _ = std::fs::remove_file(dir_a.join("state.log"));
     let _ = std::fs::remove_file(dir_b.join("state.log"));
 }
 
 #[test]
-fn multi_block_height_advances_and_root_evolves() {
-    let dir = temp_dir("multiblock");
-    let mut node = open_node(&dir);
+fn every_checkpoint_goes_on_from_the_one_before() {
+    let mut node = open_node(&temp_dir("multiblock"));
     let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
-    let prog = BytecodeCodec::encode(&[Ld(1)]);
-
-    let r0 = node.state_root();
-    node.process_block(vec![signed_tx(&wallet, 1, &[], &[1], prog.clone())]).unwrap();
-    let r1 = node.state_root();
-    node.process_block(vec![signed_tx(&wallet, 2, &[], &[2], prog.clone())]).unwrap();
-    let r2 = node.state_root();
-
-    assert_eq!(node.height(), 2);
-    assert_ne!(r0, r1, "state root changes after first block");
-    assert_ne!(r1, r2, "state root changes after second block");
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
+    let mut enclave = enclave();
+    let mut roots = vec![node.state_root()];
+    for n in 1..=3u8 {
+        run(&mut node, &mut enclave, vec![signed_tx(&wallet, n, &[], &[n], BytecodeCodec::encode(&[Ld(1)]))]);
+        assert_eq!(node.height(), u64::from(n));
+        assert!(!roots.contains(&node.state_root()));
+        roots.push(node.state_root());
+        assert!((1..=n).all(|n| node.prove_object(&obj(n)).unwrap().is_inclusion), "the past is contained in it");
+    }
 }
 
 #[test]
 fn client_submits_and_queries_verified_state() {
     // The full user path: a client builds+signs a tx, submits it over a
-    // connection, the node produces a block, and the client queries the object
+    // connection, the node makes a lane of it, and the client queries the object
     // back and VERIFIES its Merkle proof before trusting the data.
     use aevor_client::exec::Client;
     use node::engine::EngineConnection;
@@ -498,7 +370,7 @@ fn client_submits_and_queries_verified_state() {
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
 
     // Client submits over the connection (into the node's mempool). Scoped so
-    // the mutable borrow of `node` is released before we produce a block.
+    // the mutable borrow of `node` is released before the lane is made.
     {
         let wallet = Ed25519KeyPair::from_seed([9u8; 32]);
         let mut client = Client::new(wallet, EngineConnection::new(&mut node)).fast();
@@ -506,9 +378,7 @@ fn client_submits_and_queries_verified_state() {
         assert!(resp.admitted, "node admitted the client's transaction");
     }
 
-    // Node builds a block from its mempool.
-    let out = node.produce_block().unwrap();
-    assert_eq!(out.accepted, 1);
+    assert_eq!(run_waiting(&mut node).worked, 1);
 
     // Client queries the object and verifies the proof.
     {
@@ -523,53 +393,6 @@ fn client_submits_and_queries_verified_state() {
     let _ = std::fs::remove_file(dir.join("state.log"));
 }
 
-#[test]
-fn node_modes_apply_distinct_policies() {
-    // Both modes drive the same NodeEngine and differ only in policy: a full node
-    // executes and produces blocks, a validator also finalizes over a committee.
-    use node::full_node::FullNode;
-    use node::validator::ValidatorNode;
-
-    // --- Full node: executes and produces a block (full state), no finalize ---
-    let dir = temp_dir("mode-full");
-    let mut engine = open_node(&dir);
-    let wallet = Ed25519KeyPair::from_seed([7u8; 32]);
-    assert!(engine.submit(signed_tx(&wallet, 1, &[], &[10], BytecodeCodec::encode(&[Ld(2), Ld(3), Add]))));
-
-    let mut full = FullNode::new();
-    assert!(full.produce_block(&mut engine).is_err(), "unstarted full node cannot produce");
-    full.start().unwrap();
-    let outcome = full.produce_block(&mut engine).unwrap();
-    assert_eq!(outcome.accepted, 1, "full node executed and produced a block");
-
-    // --- Validator: executes, produces, AND finalizes over a committee ---
-    let dir2 = temp_dir("mode-val");
-    let mut engine2 = open_node(&dir2);
-    assert!(engine2.submit(signed_tx(&wallet, 2, &[], &[11], BytecodeCodec::encode(&[Ld(1), Ld(1), Add]))));
-    let v1 = Ed25519KeyPair::from_seed([21u8; 32]);
-    let v2 = Ed25519KeyPair::from_seed([22u8; 32]);
-    let v3 = Ed25519KeyPair::from_seed([23u8; 32]);
-    let (b1, b2, b3) = (BlsKeyPair::from_ikm([21u8; 32]), BlsKeyPair::from_ikm([22u8; 32]), BlsKeyPair::from_ikm([23u8; 32]));
-    let committee = [
-        CommitteeMember { keypair: &v1, bls: &b1, weight: 40 },
-        CommitteeMember { keypair: &v2, bls: &b2, weight: 40 },
-        CommitteeMember { keypair: &v3, bls: &b3, weight: 40 },
-    ];
-
-    let mut validator = ValidatorNode::new();
-    assert!(
-        validator.produce_and_finalize(&mut engine2, &committee).is_err(),
-        "inactive validator cannot finalize"
-    );
-    validator.activate().unwrap();
-    let (vout, finality) = validator.produce_and_finalize(&mut engine2, &committee).unwrap();
-    assert_eq!(vout.accepted, 1, "validator executed and produced a block");
-    assert!(finality.finalized, "validator finalized over the committee");
-    assert!(finality.bls_verified, "validator's BLS aggregate finality verifies");
-
-    let _ = std::fs::remove_file(dir.join("state.log"));
-    let _ = std::fs::remove_file(dir2.join("state.log"));
-}
 
 #[test]
 fn client_submits_and_queries_over_real_socket() {
@@ -597,11 +420,9 @@ fn client_submits_and_queries_over_real_socket() {
         assert!(resp.admitted, "node admitted the client's transaction over TCP");
     }
 
-    // Node produces a block from its mempool (locking the shared engine).
     {
         let mut eng = engine.write().unwrap();
-        let out = eng.produce_block().unwrap();
-        assert_eq!(out.accepted, 1);
+        assert_eq!(run_waiting(&mut eng).worked, 1);
     }
 
     // Client queries the object back over the socket and verifies its proof.
@@ -704,99 +525,6 @@ fn lanes_of_several_validators_give_one_state_in_whatever_order_they_arrive() {
     assert_eq!(node.state_root(), before, "nothing of either stays");
 }
 
-#[test]
-fn every_lane_has_its_quorum_and_its_certificate_counts_for_that_lane_only() {
-    use aevor_dag::macro_dag::LaneAssignment;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let (validators, quorum) = (6usize, 2usize);
-    let lanes: Vec<Lane> = (0..12u8).map(|v| lane_by(v, &prog, v * 4, 4)).collect();
-    let blocks: Vec<LaneBlock> = lanes.iter().map(|lane| lane.lane.clone()).collect();
-    let together = NodeEngine::lane_set_commitment(&blocks);
-    let mut work = vec![0usize; validators];
-    for lane in &blocks {
-        let who = LaneAssignment::quorum_for_lane(&Hash256(lane.attestation.tx_commitment), validators, quorum);
-        assert_eq!(who.len(), quorum, "each lane is covered by a quorum of validators");
-        let mut certificate = node::sharding::LaneVerificationCertificate {
-            lane_set_commitment: together,
-            lane_id: lane.lane_id,
-            tx_commitment: lane.attestation.tx_commitment,
-            platform: aevor_core::tee::TeePlatform::Simulation,
-            verdicts: Vec::new(),
-        };
-        for index in who {
-            work[index] += 1;
-            assert!(!certificate.is_valid_for(lane.attestation.tx_commitment, together, quorum));
-            certificate.record_verdict(&Ed25519KeyPair::from_seed([index as u8; 32]), true);
-        }
-        assert!(certificate.is_valid_for(lane.attestation.tx_commitment, together, quorum));
-        assert!(!certificate.is_valid_for([9; 32], together, quorum) && !certificate.is_valid_for(lane.attestation.tx_commitment, [9; 32], quorum));
-    }
-    assert_eq!(work.iter().sum::<usize>(), blocks.len() * quorum);
-    assert!(work.iter().all(|lanes| *lanes < blocks.len()), "nobody checks all of them");
-}
-
-#[test]
-fn corruption_detection_produces_slashing_evidence() {
-    // F-A3: the corruption -> slashing loop. A verifier that finds a lane's PoU
-    // attestation does not verify emits InvalidAttestation evidence naming the
-    // producer, which the graduated slashing policy turns into a stake penalty.
-    // "valid until proven corrupted", backed by an economic consequence.
-    use aevor_consensus::slashing::{
-        GraduatedSlashingPolicy, SlashingEvidenceType, SlashingMechanism,
-    };
-    use aevor_core::primitives::Amount;
-
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    fn ln(prog: &[u8], lane_id: u32, base: u8) -> LaneBlock {
-        let dir = temp_dir(&format!("corrupt-src-{lane_id}"));
-        let mut eng = open_node(&dir);
-        eng.set_attestation_key(aevor_crypto::signatures::Ed25519KeyPair::from_seed([lane_id as u8; 32]));
-        let sender_wallet = Ed25519KeyPair::from_seed([(lane_id as u8).wrapping_add(1); 32]);
-        let sender = aevor_crypto::agility::derive_address(&sender_wallet.public_key_multi());
-        assert!(eng.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-        let txs: Vec<_> = (0..4u8)
-            .map(|i| signed_tx(&sender_wallet, i, &[], &[base + i], prog.to_vec()))
-            .collect();
-        let (_o, attestation, delta) = eng.produce_attested_batch(txs).unwrap();
-        let _ = std::fs::remove_file(dir.join("state.log"));
-        LaneBlock {
-            lane_id,
-            producer: attestation.producer,
-            attestation,
-            delta,
-        }
-    }
-
-    let verifier = open_node(&temp_dir("corrupt-verifier"));
-
-    let honest_a = ln(&prog, 1, 0);
-    let honest_b = ln(&prog, 2, 50);
-    let mut corrupt = ln(&prog, 3, 100);
-    corrupt.attestation.signature = vec![0u8; 64]; // forged -> attestation.verify() fails
-
-    // Detection over a mixed round: exactly one piece of evidence, against the
-    // corrupt producer.
-    let evidence =
-        verifier.detect_lane_corruption(&[honest_a.clone(), corrupt.clone(), honest_b.clone()]);
-    assert_eq!(evidence.len(), 1, "only the corrupt lane produces evidence");
-    assert_eq!(evidence[0].offender, corrupt.producer, "evidence names the offender");
-    assert_eq!(evidence[0].evidence_type, SlashingEvidenceType::InvalidAttestation);
-
-    // The graduated slashing policy converts it to a real stake penalty.
-    let policy = GraduatedSlashingPolicy::new(SlashingMechanism::new(500, 10));
-    let stake = Amount::from_nano(1_000_000);
-    let penalty = policy.compute(evidence[0].evidence_type, stake);
-    assert!(penalty.slash_amount.as_nano() > 0, "corruption is slashed");
-    assert_eq!(
-        penalty.slash_amount.as_nano(),
-        10_000,
-        "InvalidAttestation is Moderate = 1% of 1,000,000 nano"
-    );
-
-    // An all-honest round produces no evidence and no slash.
-    let clean = verifier.detect_lane_corruption(&[honest_a, honest_b]);
-    assert!(clean.is_empty(), "honest lanes produce no evidence");
-}
 
 /// Like `signed_tx` but spreads `object_id` across all 32 id bytes (distinct
 /// ids give distinct objects) rather than using a single byte via `obj(n)`.
@@ -824,7 +552,7 @@ fn signed_tx_from_id(
 #[test]
 fn feeless_subnet_charges_no_fee_fee_subnet_charges_gas() {
     // F-C1: the same batch pays zero on a feeless subnet and gas*price on a fee
-    // subnet — feeless economics enforced end-to-end through block production.
+    // subnet: the same work, and only the policy differs.
     use node::subnet::SubnetPolicy;
     let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
     let batch = |seed: u8| -> Vec<SignedTransaction> {
@@ -843,27 +571,25 @@ fn feeless_subnet_charges_no_fee_fee_subnet_charges_gas() {
         SecurityLevel::Minimal,
     )
     .unwrap();
-    let fout = fnode.process_block(batch(7)).unwrap();
-    assert!(fout.gas_used > 0, "the batch really consumed gas");
-    assert_eq!(fout.fee_charged.as_nano(), 0, "feeless subnet charges nothing");
+    let free = run(&mut fnode, &mut enclave(), batch(7));
+    assert_eq!((free.worked, free.fees), (4, 0), "feeless subnet charges nothing");
 
-    // Fee-charging subnet at 2 nano/gas over an identical batch.
-    let mut pnode = NodeEngine::open_on_subnet(
-        temp_dir("fee-subnet"),
-        Address::from_bytes([1u8; 32]),
-        SubnetPolicy::fee_public(2, PrivacyLevel::Public),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    genesis_fund(&mut pnode);
-    let pout = pnode.process_block(batch(7)).unwrap();
-    assert_eq!(pout.gas_used, fout.gas_used, "same batch, same gas");
-    assert_eq!(
-        pout.fee_charged.as_nano(),
-        u128::from(pout.gas_used) * 2,
-        "fee subnet charges gas * price"
-    );
+    // The same at 1 and at 2 nano for each gas: the same work, so exactly twice the fee.
+    let [one, two] = [1, 2].map(|price| {
+        let mut node = NodeEngine::open_on_subnet(
+            temp_dir("fee-subnet"),
+            Address::from_bytes([1u8; 32]),
+            SubnetPolicy::fee_public(price, PrivacyLevel::Public),
+            PrivacyLevel::Public,
+            SecurityLevel::Minimal,
+        )
+        .unwrap();
+        genesis_fund(&mut node);
+        let done = run(&mut node, &mut enclave(), batch(7));
+        assert_eq!(done.worked, 4);
+        done.fees
+    });
+    assert!(one > 0 && two == 2 * one, "{one} and {two}");
 }
 
 #[test]
@@ -912,256 +638,107 @@ fn permissioned_subnet_admits_only_permitted_senders() {
     assert!(!node.submit(other_tx), "non-permitted sender is rejected");
 }
 
+/// The price rises with the work and falls without it, what is larger pays more, and all of it
+/// goes to whoever did the work.
 #[test]
-fn fee_market_simulation_congestion_pq_price_rewards() {
-    // Full economic simulation through the real engine: a congestion-based fee
-    // that rises under load and falls when idle, post-quantum bloat pricing,
-    // token-price independence, and validator rewards accruing from usage.
+fn the_price_follows_the_work_and_size_costs() {
     use aevor_crypto::post_quantum::ml_dsa::MlDsa65KeyPair;
     use node::subnet::SubnetPolicy;
-
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
-
-    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
-    let ed = Ed25519KeyPair::from_seed([7u8; 32]);
-
-    // --- Congestion: a small-budget subnet (20000 gas/block, target 10000). ---
-    let subnet = SubnetPolicy::public_with_congestion(1_000, 20_000, 5_000, 1_250, 100);
-    let mut node = NodeEngine::open_on_subnet(
-        temp_dir("sim-congestion"),
-        owner,
-        subnet,
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    genesis_fund(&mut node);
-    let base0 = node.current_base_fee();
-    assert_eq!(base0, 1_000, "starts at the configured base fee");
-
-    // A congested block (5 txs, well over the target) raises the fee.
-    let congested: Vec<_> =
-        (0..5u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
-    let cong_out = node.process_block(congested).unwrap();
-    assert!(cong_out.gas_used > 10_000, "the block was over target");
-    let base_hot = node.current_base_fee();
-    assert!(base_hot > base0, "congestion raised the base fee ({base0} -> {base_hot})");
-
-    // Idle blocks (1 small tx each, under target) lower the fee back down.
-    for i in 0..6u8 {
-        node.process_block(vec![signed_tx(&ed, 100 + i, &[], &[50 + i], prog.to_vec())])
-            .unwrap();
-    }
-    let base_cool = node.current_base_fee();
-    assert!(base_cool < base_hot, "idle blocks lowered the base fee ({base_hot} -> {base_cool})");
-
-    // --- Rewards: the validator accrued the fees from those blocks. ---
-    assert!(node.validator_reward().as_nano() > 0, "validator earned fees as its reward");
-
-    // --- Post-quantum bloat: a PQ tx costs more than an Ed25519 tx. ---
-    // Identical uncongested subnets (huge budget) so both price at the base fee.
-    let big = || SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100);
-    let mut n_ed = NodeEngine::open_on_subnet(
-        temp_dir("sim-ed"),
-        owner,
-        big(),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    let mut n_pq = NodeEngine::open_on_subnet(
-        temp_dir("sim-pq"),
-        owner,
-        big(),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    genesis_fund(&mut n_ed);
-    let ed_fee = n_ed
-        .process_block(vec![signed_tx(&ed, 0, &[], &[0], prog.to_vec())])
-        .unwrap()
-        .fee_charged;
-    genesis_fund(&mut n_pq);
-    let pq = MlDsa65KeyPair::generate().unwrap();
-    n_pq.fund(
-        aevor_crypto::agility::derive_address(&pq.public_key_multi()),
-        aevor_core::primitives::Amount::from_nano(u128::MAX / 2),
-    );
-    let pq_fee = n_pq
-        .process_block(vec![signed_tx(&pq, 0, &[], &[0], prog.to_vec())])
-        .unwrap()
-        .fee_charged;
-    assert!(
-        pq_fee.as_nano() > ed_fee.as_nano(),
-        "post-quantum tx pays more for its bloat (pq {} > ed {})",
-        pq_fee.as_nano(),
-        ed_fee.as_nano()
-    );
-
-    // --- Token-price independence: the protocol fee is congestion-based, not
-    // price-based. The native fee is identical at any token price; only the fiat
-    // conversion differs (the protocol never reads a token price). ---
-    #[allow(clippy::cast_precision_loss)]
-    let native_avr = ed_fee.as_nano() as f64 * 1e-9;
-    let fiat_at_1 = native_avr * 1.0;
-    let fiat_at_150 = native_avr * 150.0;
-    assert!(fiat_at_150 > fiat_at_1, "fiat cost scales with token price");
-    // Same batch on a second node yields the identical native fee regardless.
-    let mut n_ed2 = NodeEngine::open_on_subnet(
-        temp_dir("sim-ed2"),
-        owner,
-        big(),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    genesis_fund(&mut n_ed2);
-    let ed_fee2 = n_ed2
-        .process_block(vec![signed_tx(&ed, 0, &[], &[0], prog.to_vec())])
-        .unwrap()
-        .fee_charged;
-    assert_eq!(ed_fee2.as_nano(), ed_fee.as_nano(), "native fee is price-independent");
-}
-
-#[test]
-fn balance_settlement_debits_senders_credits_validator_and_guards_abuse() {
-    // Real settlement: funded senders are debited their fee, the validator is
-    // credited the same, conservation holds, and an unfunded sender is rejected
-    // by the abuse guard before execution.
-    use node::subnet::SubnetPolicy;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
-
-    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
-    let ed = Ed25519KeyPair::from_seed([7u8; 32]);
-
-    // Fee subnet (uncongested, large budget so the base fee stays put).
-    let subnet = SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100);
-    let mut node = NodeEngine::open_on_subnet(
-        temp_dir("settle"),
-        owner,
-        subnet,
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-
-    // Fund ed's real derived sender address (§17.136's sender-binding fix —
-    // sender is now genuinely derived from the signing key, not a shared
-    // zero placeholder) with a known, modest amount.
-    let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
-    let start = aevor_core::primitives::Amount::from_nano(10_000_000_000_000);
-    node.fund(ed_addr, start);
-    assert_eq!(node.balance_of(ed_addr).as_nano(), start.as_nano());
-
-    // Process a block of 4 transactions.
-    let txs: Vec<_> = (0..4u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
-    let out = node.process_block(txs).unwrap();
-    assert_eq!(out.accepted, 4);
-    assert_eq!(out.insufficient_funds, 0);
-    assert!(out.fee_charged.as_nano() > 0, "a fee was charged");
-
-    // CONSERVATION: the sender's balance dropped by exactly the fee charged, and
-    // the validator's reward rose by exactly the same amount.
-    let spent = start.as_nano() - node.balance_of(ed_addr).as_nano();
-    assert_eq!(spent, out.fee_charged.as_nano(), "sender debited exactly the block fee");
-    assert_eq!(
-        node.validator_reward().as_nano(),
-        out.fee_charged.as_nano(),
-        "validator credited exactly the block fee"
-    );
-
-    // ABUSE GUARD: a brand-new, unfunded sender cannot transact on a fee subnet.
-    let drain = node.balance_of(ed_addr);
-    assert!(node.balance_of(ed_addr).as_nano() > 0);
-    // Spend the rest by funding a second node with nothing and trying to transact.
-    let mut broke = NodeEngine::open_on_subnet(
-        temp_dir("settle-broke"),
-        owner,
-        SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    // No funding at all.
-    let out2 = broke.process_block(vec![signed_tx(&ed, 0, &[], &[0], prog.to_vec())]).unwrap();
-    assert_eq!(out2.accepted, 0, "unfunded sender cannot execute");
-    assert_eq!(out2.insufficient_funds, 1, "dropped by the abuse guard");
-    assert_eq!(out2.fee_charged.as_nano(), 0, "nothing settled");
-    assert_eq!(broke.validator_reward().as_nano(), 0, "no reward from a rejected tx");
-    let _ = drain;
-
-    // FEELESS: a feeless subnet moves no balances even for an unfunded sender.
-    let mut free = NodeEngine::open_on_subnet(
-        temp_dir("settle-free"),
-        owner,
-        SubnetPolicy::feeless_permissioned(
-            vec![aevor_crypto::agility::derive_address(&ed.public_key_multi())],
-            PrivacyLevel::Public,
-        ),
-        PrivacyLevel::Public,
-        SecurityLevel::Minimal,
-    )
-    .unwrap();
-    let out3 = free.process_block(vec![signed_tx(&ed, 0, &[], &[0], prog.to_vec())]).unwrap();
-    assert_eq!(out3.accepted, 1, "feeless subnet needs no funds");
-    assert_eq!(out3.fee_charged.as_nano(), 0);
-    assert_eq!(out3.insufficient_funds, 0);
-}
-
-#[test]
-fn independent_nodes_settle_identically_same_rules_same_result() {
-    // The finalized economics are deterministic RULES: two independent validators
-    // that process the identical block must reach byte-identical balances, fees,
-    // validator reward, and state root. This is what "every node follows the same
-    // finalized rules" means operationally — no node can settle differently and
-    // still agree. (Enforcement against a node that RUNS different rules is the
-    // PROTOCOL_RULES_VERSION folded into the attestation; enforcement against a
-    // node that claims a different post-state is the shared state root.)
-    use node::subnet::SubnetPolicy;
-    let prog = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
-    let owner_wallet = Ed25519KeyPair::from_seed([1; 32]);
-
-    let owner = aevor_crypto::agility::derive_address(&owner_wallet.public_key_multi());
-    let ed = Ed25519KeyPair::from_seed([7u8; 32]);
-    let ed_addr = aevor_crypto::agility::derive_address(&ed.public_key_multi());
-    let mk = || {
-        let mut n = NodeEngine::open_on_subnet(
-            temp_dir("determinism"),
-            owner,
-            SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100),
-            PrivacyLevel::Public,
-            SecurityLevel::Minimal,
-        )
-        .unwrap();
-        assert!(n.fund(ed_addr, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
-        n
+    let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+    let wallet = Ed25519KeyPair::from_seed([7u8; 32]);
+    let open = |tag: &str, limit: u64| {
+        let policy = SubnetPolicy::public_with_congestion(1_000, limit, 5_000, 1_250, 100);
+        let mut node = NodeEngine::open_on_subnet(temp_dir(tag), Address([1; 32]), policy, PrivacyLevel::Public, SecurityLevel::Minimal).unwrap();
+        genesis_fund(&mut node);
+        node
     };
-    let mut a = mk();
-    let mut b = mk();
+    let mut node = open("sim-congestion", 20_000);
+    let mut enclave_here = enclave();
+    assert_eq!(node.current_base_fee(), 1_000);
+    let busy = (0..5u8).map(|i| signed_tx(&wallet, i, &[], &[i], program.clone())).collect();
+    let mut earned = run(&mut node, &mut enclave_here, busy).fees;
+    let dear = node.current_base_fee();
+    assert!(dear > 1_000, "{dear}");
+    for i in 0..6u8 {
+        earned += run(&mut node, &mut enclave_here, vec![signed_tx(&wallet, 100 + i, &[], &[50 + i], program.clone())]).fees;
+    }
+    assert!(node.current_base_fee() < dear);
+    assert!(earned > 0);
+    assert_eq!(node.validator_reward().as_nano(), earned);
+    assert_eq!(node.balance_of(node.attestation_address()).as_nano(), earned, "it has the money, too");
 
-    let batch: Vec<_> = (0..6u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
-    let oa = a.process_block(batch.clone()).unwrap();
-    let ob = b.process_block(batch).unwrap();
+    // The same work at the same price, signed with a small key and with a large one.
+    let small = run(&mut open("sim-ed", 30_000_000), &mut enclave(), vec![signed_tx(&wallet, 0, &[], &[0], program.clone())]).fees;
+    let again = run(&mut open("sim-ed2", 30_000_000), &mut enclave(), vec![signed_tx(&wallet, 0, &[], &[0], program.clone())]).fees;
+    assert_eq!(small, again);
+    let quantum_safe = MlDsa65KeyPair::generate().unwrap();
+    let mut node = open("sim-pq", 30_000_000);
+    let account = aevor_crypto::agility::derive_address(&quantum_safe.public_key_multi());
+    node.fund(account, aevor_core::primitives::Amount::from_nano(u128::MAX / 2));
+    let large = run(&mut node, &mut enclave(), vec![signed_tx(&quantum_safe, 0, &[], &[0], program)]).fees;
+    assert!(large > small, "{large} and {small}");
+}
 
-    assert_eq!(oa.gas_used, ob.gas_used, "same gas");
-    assert_eq!(oa.fee_charged.as_nano(), ob.fee_charged.as_nano(), "same fee");
-    assert_eq!(oa.accepted, ob.accepted);
-    assert_eq!(a.validator_reward().as_nano(), b.validator_reward().as_nano(), "same reward");
-    assert_eq!(
-        a.balance_of(ed_addr).as_nano(),
-        b.balance_of(ed_addr).as_nano(),
-        "same sender balance after settlement"
-    );
-    assert_eq!(oa.state_root.0 .0, ob.state_root.0 .0, "same authenticated state root");
-    assert_eq!(a.current_base_fee(), b.current_base_fee(), "same next base fee");
+/// What the sender pays is what the validator gets, to the last unit. Who has nothing gets in
+/// nowhere, except where nothing is charged.
+#[test]
+fn every_fee_goes_from_the_sender_to_the_validator() {
+    use node::subnet::SubnetPolicy;
+    let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+    let wallet = Ed25519KeyPair::from_seed([7u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    let open = |tag: &str, policy| {
+        NodeEngine::open_on_subnet(temp_dir(tag), Address([1; 32]), policy, PrivacyLevel::Public, SecurityLevel::Minimal).unwrap()
+    };
+    let charging = || SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100);
+    let start = 10_000_000_000_000;
+    let mut node = open("settle", charging());
+    node.fund(sender, aevor_core::primitives::Amount::from_nano(start));
+    let done = run(&mut node, &mut enclave(), (0..4u8).map(|i| signed_tx(&wallet, i, &[], &[i], program.clone())).collect());
+    assert_eq!(done.worked, 4);
+    assert!(done.fees > 0);
+    assert_eq!(start - node.balance_of(sender).as_nano(), done.fees);
+    assert_eq!(node.balance_of(node.attestation_address()).as_nano(), done.fees);
+    assert_eq!(node.validator_reward().as_nano(), done.fees);
 
-    // Post-genesis mint is impossible: fund() is rejected once a block exists.
-    // (Holds for any address, not specifically the sender's — Address::ZERO is
-    // fine here as an arbitrary target.)
-    assert!(!a.fund(Address::ZERO, aevor_core::primitives::Amount::from_nano(1)), "no minting after genesis");
+    let tx = signed_tx(&wallet, 0, &[], &[0], program);
+    let mut poor = open("settle-broke", charging());
+    assert!(!poor.submit(tx.clone()));
+    let done = run(&mut poor, &mut enclave(), vec![tx.clone()]);
+    assert_eq!((done.worked, done.failed, done.fees), (0, 0, 0));
+    assert!(!poor.prove_object(&obj(0)).unwrap().is_inclusion);
+
+    let mut free = open("settle-free", SubnetPolicy::feeless_permissioned(vec![sender], PrivacyLevel::Public));
+    let done = run(&mut free, &mut enclave(), vec![tx]);
+    assert_eq!((done.worked, done.fees), (1, 0));
+}
+
+/// The same lane gives the same balances, pay and next price on every node, and nobody makes
+/// money after the beginning.
+#[test]
+fn every_node_settles_the_same() {
+    use node::subnet::SubnetPolicy;
+    let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
+    let wallet = Ed25519KeyPair::from_seed([7u8; 32]);
+    let sender = aevor_crypto::agility::derive_address(&wallet.public_key_multi());
+    let open = |tag: &str| {
+        let policy = SubnetPolicy::public_with_congestion(1_000, 30_000_000, 5_000, 1_250, 100);
+        let mut node = NodeEngine::open_on_subnet(temp_dir(tag), Address([1; 32]), policy, PrivacyLevel::Public, SecurityLevel::Minimal).unwrap();
+        assert!(node.fund(sender, aevor_core::primitives::Amount::from_nano(10_000_000_000_000)));
+        node
+    };
+    let mut maker = open("settle-maker");
+    let lane = lane_of(&mut maker, (0..6u8).map(|i| signed_tx(&wallet, i, &[], &[i], program.clone())).collect());
+    let (earned, home) = (lane.lane.attestation.settled_fees, maker.attestation_address());
+    let mut other = open("settle-other");
+    for node in [&mut maker, &mut other] {
+        node.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+        assert_eq!(node.balance_of(home).as_nano(), earned);
+        assert!(!node.fund(sender, aevor_core::primitives::Amount::from_nano(1)), "no money after the beginning");
+    }
+    assert_eq!(maker.balance_of(sender), other.balance_of(sender));
+    assert_eq!(maker.state_root(), other.state_root());
+    assert_eq!(maker.current_base_fee(), other.current_base_fee());
 }
 
 #[test]
@@ -1196,9 +773,8 @@ fn verifier_stays_balance_consistent_on_fast_path() {
     // The verifier can now produce correctly: its abuse guard sees the debited
     // balance, not a stale one. (Sanity: it still has funds and can settle again.)
     let more: Vec<_> = (10..12u8).map(|i| signed_tx(&ed, i, &[], &[i], prog.to_vec())).collect();
-    let out2 = verifier.process_block(more).unwrap();
-    assert_eq!(out2.accepted, 2, "verifier produces from a correct balance view");
-    assert_eq!(out2.insufficient_funds, 0);
+    verifier.set_attestation_key(Ed25519KeyPair::from_seed([2; 32]));
+    assert_eq!(run(&mut verifier, &mut enclave(), more).worked, 2, "verifier produces from a correct balance view");
 }
 
 #[test]
@@ -2371,6 +1947,43 @@ fn fund_lane_senders(node: &mut NodeEngine, count: u32) {
 }
 
 type Lane = std::sync::Arc<node::engine::lanes::ChainLane>;
+
+fn enclave() -> aevor_tee::enclave::Enclave {
+    aevor_tee::enclave::Enclave::start().unwrap()
+}
+
+/// What became of the transactions that a node was given.
+struct Done {
+    /// How many did what they say, and how many were run, failed and paid.
+    worked: usize,
+    failed: usize,
+    fees: u128,
+}
+
+/// The way of a running node: `node` makes a lane of these transactions, checks it like one of
+/// somebody else, and takes it in with a checkpoint.
+fn run(node: &mut NodeEngine, enclave: &mut aevor_tee::enclave::Enclave, txs: Vec<SignedTransaction>) -> Done {
+    let lane = std::sync::Arc::new(node.make_lane(enclave, 0, txs).unwrap());
+    node.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    Done { worked: lane.txs.included.len(), failed: lane.txs.failed.len(), fees: lane.lane.attestation.settled_fees }
+}
+
+/// The same for what waits at `node`.
+fn run_waiting(node: &mut NodeEngine) -> Done {
+    let lane = std::sync::Arc::new(node.make_lane_of_waiting(&mut enclave(), 0).unwrap().expect("something waits"));
+    node.take_unconfirmed(std::slice::from_ref(&lane)).unwrap();
+    Done { worked: lane.txs.included.len(), failed: lane.txs.failed.len(), fees: lane.lane.attestation.settled_fees }
+}
+
+/// A transaction that is not what its sender signed gets in nowhere: not at the node it is sent
+/// to, and not in the lane of a validator that puts it there.
+fn refused_everywhere(node: &mut NodeEngine, tx: SignedTransaction, id: aevor_core::primitives::ObjectId) {
+    assert!(!node.submit(tx.clone()));
+    let lane = lane_of(node, vec![tx]);
+    assert!(lane.txs.included.is_empty() && lane.txs.failed.is_empty());
+    assert!(node.take_unconfirmed(&[lane]).is_err());
+    assert!(!node.prove_object(&id).unwrap().is_inclusion);
+}
 
 /// A lane of `node` with these transactions, by a new enclave.
 fn lane_of(node: &mut NodeEngine, txs: Vec<aevor_core::transaction::SignedTransaction>) -> Lane {

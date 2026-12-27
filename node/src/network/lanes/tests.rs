@@ -2081,3 +2081,158 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// A confirmation counts once for each validator, however often it is sent.
+#[test]
+fn a_confirmation_counts_once_however_often_it_is_sent() {
+    let (_net, mut nodes) = network("once", 4, 1);
+    let Node { driver, engine } = &mut nodes[0];
+    driver.prepare(engine).unwrap();
+    let (height, id) = (driver.present_height(), [9; 32]);
+    let clock = Enclave::start().unwrap();
+    // With exactly half, the first on the list decides (`29` §1.8). So: everybody but it.
+    let first = driver.weights.keys().next().copied();
+    let others: Vec<u8> = (0..4).filter(|i| Some(keys(*i).public_key_bytes()) != first).collect();
+    let mut say = |i: u8, times: usize| {
+        let (time, signature) = clock.sign_time(height, &id);
+        let mut c = Confirmation {
+            clock: Reading { time, enclave: clock.lane_key(), signature },
+            height,
+            id,
+            names_enough: false,
+            voter: keys(i).public_key_bytes(),
+            signature: keys(i).sign(&vote_bytes(height, 0, 1, Some(id))).0 .0.to_vec(),
+            above: Vec::new(),
+            above_signature: Vec::new(),
+        };
+        c.above_signature = keys(i).sign(&c.above_bytes()).0 .0.to_vec();
+        for _ in 0..times {
+            driver.handle(Message::Confirmation(c.clone()), engine);
+        }
+        (driver.confirmations.get(&(height, id)).map_or(0, BTreeMap::len), driver.has_enough(height, &id, &driver.lists))
+    };
+    assert_eq!(say(others[0], 50), (1, false));
+    assert_eq!(say(others[1], 50), (2, false), "two of four are not more than half");
+    assert_eq!(say(others[2], 1), (3, true));
+}
+
+/// Whoever checks is drawn by stake, for each producer anew. So nobody has to check every
+/// lane, however many validators there are, and whoever is not on the list is never drawn.
+#[test]
+fn the_checking_is_shared_out_among_those_on_the_list() {
+    let (_net, mut nodes) = network("shared", 1, 1);
+    let Node { driver, engine } = &mut nodes[0];
+    let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, Vec::new()).unwrap();
+    driver.prepare(engine).unwrap();
+    let listed: Vec<Hash> = (0..200u32).map(|n| sha(&[&n.to_le_bytes()])).collect();
+    driver.weights = listed.iter().map(|v| (*v, 10)).collect();
+    driver.environments.insert(lane.head.lane_key, [7; 32]);
+    let gone = listed[17];
+    let mut work: BTreeMap<Hash, usize> = BTreeMap::new();
+    let draw = |driver: &LaneDriver<LocalEndpoint>, producer: Hash| {
+        let mut lane = lane.clone();
+        lane.lane.attestation.producer = aevor_core::primitives::Hash256(producer);
+        let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
+        assert_eq!(checkers.drawn.len(), CHECKERS);
+        assert!(!checkers.drawn.contains_key(&producer), "nobody checks itself");
+        assert!(checkers.drawn.keys().all(|v| driver.weights.contains_key(v)));
+        checkers.drawn
+    };
+    for producer in &listed {
+        for checker in draw(driver, *producer).into_keys() {
+            *work.entry(checker).or_default() += 1;
+        }
+    }
+    assert!(work.contains_key(&gone));
+    let (least, most) = (work.values().min().unwrap(), work.values().max().unwrap());
+    // 64 of 200 each. Far from all, and nobody is left out.
+    assert!(work.len() == 200 && *least > 30 && *most < 110, "{least} to {most} of 200 lanes");
+    // Off the list: never drawn again, for no producer.
+    driver.weights.remove(&gone);
+    assert!(listed.iter().filter(|v| **v != gone).all(|producer| !draw(driver, *producer).contains_key(&gone)));
+}
+
+/// Nothing replaces what lies far enough back, even if every validator signs another past.
+#[test]
+fn a_past_that_all_sign_anew_replaces_nothing() {
+    let (net, mut nodes) = network("past", 4, 4);
+    let at = home(&nodes);
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    run_until_paid(&mut nodes, 5, 7);
+    run(&mut nodes, 6);
+    let blocks = |node: &Node| (1..=5).map(|h| read_lock(&node.engine).block_hash_at_height(h).unwrap()).collect::<Vec<_>>();
+    let before = blocks(&nodes[0]);
+    let old = read_lock(&nodes[0].engine).decided_round(2).unwrap();
+    let mut other: Decision = bincode::deserialize(&old).unwrap();
+    let real = other.checkpoint.id();
+    // Another content for that height, proven by its enclave and confirmed by all four.
+    other.checkpoint.round.retain(|(validator, _)| *validator == [0; 32]);
+    other.checkpoint.keys.clear();
+    other.lanes.clear();
+    let id = other.checkpoint.id();
+    assert_ne!(id, real);
+    let proposer = set(4).iter().position(|v| *v == other.checkpoint.proposer).unwrap();
+    let enclave = &mut nodes[proposer].driver.enclave;
+    enclave.forget_for_test();
+    other.checkpoint.proof = enclave.sign_checkpoint(2, &id).unwrap();
+    let names_enough = other.checkpoint.names_enough();
+    other.confirmations = (0..4u8)
+        .map(|i| {
+            let clock = &nodes[usize::from(i)].driver.enclave;
+            let (time, signature) = clock.sign_time(2, &id);
+            let mut c = Confirmation {
+                clock: Reading { time, enclave: clock.lane_key(), signature },
+                height: 2,
+                id,
+                names_enough,
+                voter: keys(i).public_key_bytes(),
+                signature: keys(i).sign(&vote_bytes(2, u32::from(names_enough), 1, Some(id))).0 .0.to_vec(),
+                above: Vec::new(),
+                above_signature: Vec::new(),
+            };
+            c.above_signature = keys(i).sign(&c.above_bytes()).0 .0.to_vec();
+            assert!(c.is_genuine());
+            c
+        })
+        .collect();
+    let end = net.connect();
+    for _ in 0..3 {
+        end.broadcast(NetworkMessage::Block(bincode::serialize(&Message::Decision(Box::new(other.clone()))).unwrap()));
+        for node in &mut nodes {
+            node.driver.tick(&node.engine).unwrap();
+        }
+    }
+    for node in &nodes {
+        assert_eq!(blocks(node), before);
+        assert_eq!(read_lock(&node.engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(7));
+        assert!(!node.driver.checkpoints.contains_key(&(2, id)));
+    }
+}
+
+/// `29` §1.0j: a flag says what is wrong, so a refusal does too. One text for all reasons helps
+/// nobody who has to find out what broke.
+#[test]
+#[ignore = "version 3, R-161: a refusal of evidence has one text for all reasons"]
+fn every_refusal_of_evidence_says_why() {
+    use aevor_tee::evidence::AttestationEvidence;
+    let (maker, checker) = (validator("why-maker", 1, 2), validator("why-checker", 0, 2));
+    let lane = write_lock(&maker).make_lane(&mut Enclave::start().unwrap(), 1, Vec::new()).unwrap();
+    let checker = read_lock(&checker);
+    checker.check_evidence(&lane.lane).unwrap();
+    let Some(AttestationEvidence::Simulation { report }) = &lane.lane.attestation.tee_evidence else { panic!("no report") };
+    let data = report.user_data.clone();
+    let reasons: BTreeSet<String> = [
+        None,
+        Some(AttestationEvidence::Simulation { report: aevor_tee::software::attest(&[1; 32], &data).unwrap() }),
+        Some(AttestationEvidence::Simulation { report: aevor_tee::software::attest(&report.measurement, &[0; 64]).unwrap() }),
+        Some(AttestationEvidence::Keystone { report: vec![7; 1352] }),
+    ]
+    .into_iter()
+    .map(|evidence| {
+        let mut other = lane.lane.clone();
+        other.attestation.tee_evidence = evidence;
+        checker.check_evidence(&other).unwrap_err().to_string()
+    })
+    .collect();
+    assert_eq!(reasons.len(), 4, "no report, other code, other content, not readable: {reasons:?}");
+}
