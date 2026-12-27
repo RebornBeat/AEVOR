@@ -90,7 +90,9 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Stake** | Lost at once by whoever is proven wrong. It decides nothing else about truth | 1.0d |
 | **User** | Decides when the trust is enough | 1.10 |
 
-All of it in the right words: §1.0m. What the rules settle, what is still to be built, and what really lies outside the design: §1.15.
+**In one line:** *validity by proof, order by ownership, convergence by gossip, confidence by accumulation.*
+
+The exact definition, what it promises, and all terms: §1.0m. What the rules settle, what is still to be built, and what really lies outside the design: §1.15.
 
 ---
 
@@ -432,7 +434,42 @@ One flag from each sender for each matter; the same again is dropped. Whoever se
 - **To follow the number instead of the proof is such a breach.**
 - **Hardware that is broken is out until it is repaired** and approved again. The same holds for whoever has signed two lanes for one number: its hardware no longer keeps its key. It can come back with a newly approved environment and not before. (This settles the question left open in §1.0j.)
 
-### 1.0m The right words for all of it
+### 1.0m AEVOR in exact terms
+**Put together 2026-12-26 from all that is settled.** For whoever wants to examine, cite or build it. The plain words stay the ones we use; here is what each is called elsewhere.
+
+#### The definition
+> **AEVOR is a leaderless, asynchronous, append-only distributed ledger. Its state is partitioned among single writers, and its transitions are deterministic and executed in attested trusted execution environments. A transition is valid by its proof and not by a quorum. The writers' hash chains form a directed acyclic graph, a partial order without a total one. Replicas that have taken in the same lanes hold the same state (strong eventual consistency). Validators exchange digests of their state over a self-organising, latency-aware gossip network with random long-range links, find differences by Merkle reconciliation and mend them by delta replay. They attest subtrees of the state incrementally and asynchronously; checkpoints gather these into cumulative, interlocking commitments. So confidence grows monotonically, and there is no finality. Membership is a standing set admitted by governance. Misbehaviour is attributable, proven by self-contained evidence, and slashed.**
+
+In one line: ***validity by proof, order by ownership, convergence by gossip, confidence by accumulation.***
+
+**How much of it runs today:** leaderless, single writers, hash chains in a graph, attested and deterministic transitions, the same state from the same lanes, slashing for two lanes for one number: built, with the software TEE. ☐ Still designed only: the self-organising gossip, reconciliation, attesting subtrees, interlocking commitments as a whole, and that the node goes by the proof whatever the number (R-147, 1).
+
+| | Decided by | Not by |
+|---|---|---|
+| **What is true** (validity) | The proof of the hardware over accepted code | Votes, stake, majority |
+| **What comes first** (order) | The one home of a thing | A leader, time of arrival, agreement of all |
+| **That all have the same** (convergence) | Taking in the same lanes | Moving in step |
+| **How sure one can be** (confidence) | How many have woven over it, and how often | A moment called final |
+| **Who takes part** (membership) | The conditions of governance | Rotation, epochs |
+| **Who pays for a cheat** (accountability) | Evidence that stands by itself | Accusation, votes |
+
+#### What it promises, by the names research uses
+| Property | In plain words | Rests on | |
+|---|---|---|---|
+| **Validity** | Nothing false becomes part of it | Attestation, accepted code | Built, ☐ R-147 (1) |
+| **Determinism** | Same inputs, same result | One bytecode, no clock or order of arrival as input | Built |
+| **Non-equivocation** | One lane for one number | Lane key in the enclave; checkers approve one only | Built for the software TEE |
+| **Convergence** (*strong eventual consistency*) | Same lanes, same state | One writer for each thing; additions in any order | Built, tried in many random orders |
+| **Conservation** | No money comes or goes | Every node adds up for itself | Built |
+| **Durability** (*monotonicity*) | What is true is not taken back | Append-only, hash links | Built; ☐ §1.0k |
+| **Accountability** | Whoever cheats can be named and proven | Signatures that name network, place and thing | Built for two lanes; ☐ false proofs |
+| **Progress of each home** (*non-blocking*) | Nobody can hold up another | Lanes need nobody's answer | Built for lanes; ☐ checkpoints |
+| **Dissemination** | Whatever one honest one has reaches all | Gossip with far connections | Built from each to all; ☐ §1.0f |
+| **Uniqueness of a home** | Nothing ever has two homes | More than half of those present before | Built |
+
+**What is assumed** (the *system model*): messages may be late, lost or in any order, but whoever is honest can in the end reach the honest (*asynchronous network, eventual delivery*). Any number of validators may cheat without making something false true (*Byzantine faults, no bound for validity*). For what may happen only once in the network, more than half of those present have to be honest and reachable. The hardware keeps its key, the accepted code is right, and signatures and hashes cannot be forged.
+
+#### All insights of 2026-12-26 and their terms
 | What is meant | Term used here | Usual term in research and engineering |
 |---|---|---|
 | Everybody has the same sealed environment and can work out the same | Reproducible environment | *Deterministic replicated execution in attested enclaves* |
@@ -460,6 +497,70 @@ One flag from each sender for each matter; the same again is dropped. Whoever se
 | An epoch only measures | Epoch | *Unit of logical time* |
 | Out of the public path and back as a signed object | Private lane | *Off-chain execution with state locks and attested commit* |
 | Where it all begins | Genesis | *Trust anchor, bootstrap* |
+
+#### All other terms of AEVOR
+| Group | Term | What it is | Usual term |
+|---|---|---|---|
+| **Base** | Validator | Registered, with stake and an approved environment; has homes, checks and signs off | *Replica, node operator* |
+| | Follower, full node | Keeps the whole state and checks it, confirms nothing | *Full node, observer* |
+| | Client | Checks answers against proofs without keeping the state | *Light client* |
+| | Producer | The validator whose lane it is | *Proposer of its own chain* |
+| | Checkers | Those drawn to look at the proof of a lane | *Sampled committee, attesters* |
+| | Certificate, settled | Two thirds of the checkers have found the proof good | *Quorum certificate on evidence, not on results* |
+| **State** | Partition | One of 65,536 parts of the state | *Shard key range* |
+| | Object, account | What has an owner, a version and a place | *Resource, owned object* |
+| | Maker | The contract that made an object and sets its rules | *Type issuer* |
+| | State root | One hash for the whole state | *Merkle root, state commitment* |
+| | Named view | What a home counts of others: only what its lane has named | *Causal cut* |
+| **Execution** | Micro-DAG | What may run side by side within a lane | *Dependency graph, conflict graph* |
+| | Macro-DAG | Lanes and what they name | *Block DAG* |
+| | Execution DAG | Which contract called which | *Call graph, trace commitment* |
+| | Declaration | What a transaction says beforehand that it touches | *Access list, read-write set* |
+| | Lending | An object goes to another home for one call | *Distributed lock with a time limit* |
+| | Order of lending | From the highest partition down | *Deadlock avoidance by resource ordering* |
+| | AevorVM, `aevor-ir` | The machine for the one bytecode; the layer for the languages | *Virtual machine; intermediate representation* |
+| | Trial run ☐ | Finds out what a transaction touches | *Simulation, access-list generation* |
+| **Proof** | Evidence, report | What the chip signs about code and result | *Attestation quote* |
+| | Measurement | Fingerprint of the code that runs | *Enclave measurement* |
+| | Accepted code | What governance has approved | *Allow-list of measurements* |
+| | Security version | Below it, hardware is not accepted | *SVN* |
+| | Lane key | Made in the enclave, never leaves it, signs each place once | *Enclave-bound ephemeral key, monotonic counter* |
+| | Software TEE | AEVOR's own, for testnet only | *Simulated TEE* |
+| **Time** | The chain's time | Measured in the enclaves, counted from a third of the stake up | *Byzantine-tolerant logical clock* |
+| | Checkpoint | The picture of all branches and previews | *Consistent snapshot* |
+| | Height | The number of a checkpoint; order and nothing else | *Sequence number* |
+| | Covered | A checkpoint has taken it in | *Included* |
+| **Network** | Present | Registered validators that show themselves | *Live view, membership view* |
+| | Share | What of each validator may wait to be read | *Per-peer quota, back-pressure* |
+| | Two in a row | The condition for what may happen only once | *Two-chain commit rule* |
+| **Trust** | Level: 2, 10, 33, 67% | How much of the stake has followed; for users only | *Confirmation depth by stake* |
+| | Corruption, uncorrupted | A result that is not what the rules give; one that is | *Safety violation; integrity* |
+| | Uncorrupted Frontier | The newest checkpoint with the proven lanes on top | *Verified frontier* |
+| **Economy** | Gas, fee | Work done, bytes signed, bytes stored; price by the second | *Metered execution, dynamic base fee* |
+| | Bound stake | Cannot be taken out for 14 epochs | *Unbonding period* |
+| | Share of work ☐ | Homes move to whoever has shown that it can do more | *Capacity-weighted load balancing* |
+| **Randomness** ☐ | Value of a checkpoint | Made by all enclaves together, fixed before, known after | *Threshold verifiable random beacon* |
+| **Privacy** ☐ | Five levels | Belongs to the object | *Per-object confidentiality labels* |
+| | Mixed privacy | Several levels in one transaction | *Information-flow control (highest level wins)* |
+| | Secret-shared | No enclave ever holds the whole | *Threshold secret sharing, MPC* |
+| **Governance** | Environment | TEE, version, settings: approved as one | *Trusted computing base* |
+| | Subnet | A network of its own with the same software | *Sovereign chain, app-chain* |
+| | Rules by version | Every place goes by the rules of its time | *On-chain versioned configuration* |
+
+#### Words we do not use, and what to say instead
+| Not | Why | Instead |
+|---|---|---|
+| Final, finality | There is no such moment (§1.0e) | *True by proof; followed by so many; how tight* |
+| Vote on a result, quorum | Results are not voted on | *Confirmation, signing off* |
+| Leader, elected proposer | There is none | *Whoever is ready first* |
+| Round | Nobody moves in step | *Place in a lane; checkpoint* |
+| Majority decides | Not on what is true | *Decides on when and who* |
+| Validator rotation | Validators do not change | *Registered, present* |
+| Days | Epochs measure | *Epochs* |
+| Groups of validators | Nobody assigns them | *Neighbourhood* |
+| Block | There is no one chain of blocks | *Lane, checkpoint.* (In the API "block" is a checkpoint) |
+
+(The usual terms are chosen by the model. Where one fits only nearly, the plain words count.)
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE

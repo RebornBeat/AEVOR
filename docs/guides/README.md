@@ -22,4 +22,6 @@ The finalized documentation set, produced in the build phase alongside the code 
 
 **Co-creation rule.** Each guide ships together with its functionality and its e2e tests (capability **and** security/negative), per `00b_INDEX_1x1_E2E_COVERAGE.md`. A guide is only written when the capability it documents is real — no doc describes something that does not exist and is not tested.
 
+**Words.** Every term, what it is called elsewhere, and which words not to use: `docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.0m.
+
 **Status is tracked in** `docs/review/CHECKLIST.md` and the index; an item's code, e2e, and doc flip together.

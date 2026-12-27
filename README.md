@@ -28,6 +28,8 @@
 
 Like Proof of Work, but light: the proven work is the useful work itself. Nobody leads, no result is voted on, and stake only punishes whoever is proven wrong.
 
+**In one line:** *validity by proof, order by ownership, convergence by gossip, confidence by accumulation.* The exact definition, what AEVOR promises and rests on, and every term are in [`29` §1.0m](docs/review/29_CANONICAL_DESIGN_RECORD.md).
+
 ## How it moves
 
 **The fastest goes ahead, the others follow by checking.**
@@ -61,7 +63,7 @@ Like Proof of Work, but light: the proven work is the useful work itself. Nobody
 
 **What about 51%?** Elsewhere the majority is the truth. Here nobody asks it: the proof is there or it is not. More than half can slow how quickly trust grows, and have their say in who is on the list. They cannot make a wrong result right, take or create money, or stop the others. **A majority decides on when and who, never on what is true.**
 
-**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md); what the rules settle, what is still to be built, and what really lies outside the design, in §1.15; the usual terms for all of it in §1.0m.
+**What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. The reasoning, claim by claim, is in [`29` §1.0 and §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md); what the rules settle, what is still to be built, and what really lies outside the design, in §1.15; the exact terms in §1.0m.
 
 ☐ *Not yet as designed:* at checkpoints the fastest still waits for others, and a node still follows a checkpoint that more than half have confirmed. That is what is built next.
 

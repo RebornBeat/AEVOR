@@ -197,6 +197,12 @@ The tree begins at genesis, the one place with no neighbours and nothing before 
 
 (Today every validator sends to all others itself, which works for some 65 of them, and confirms whole checkpoints.)
 
+### 3.3g AEVOR in exact terms
+
+For readers who want to place it: *AEVOR is a leaderless, asynchronous, append-only distributed ledger. Its state is partitioned among single writers, and its transitions are deterministic and executed in attested trusted execution environments. A transition is valid by its proof and not by a quorum. The writers' hash chains form a directed acyclic graph, a partial order without a total one, and replicas that have taken in the same lanes hold the same state.* By design, validators also exchange digests of their state over a self-organising gossip network and attest parts of it as they go, and checkpoints gather these into interlocking commitments.
+
+In one line: **validity by proof, order by ownership, convergence by gossip, confidence by accumulation.**
+
 ### 3.4 What PoU is not
 
 PoU does not ask you to trust any single hardware vendor blindly. AEVOR verifies attestations against the published trust roots of each platform (for example, the platform's certified signing chain), supports multiple independent hardware families so that no one vendor is a single point of failure, and can require agreement *across* different platforms for the strongest assurance. The security argument rests on the combination of well-understood cryptography, published hardware roots of trust, and cross-platform corroboration — not on faith in one company.
@@ -633,33 +639,61 @@ The next internet of value will need to be secure, fast, decentralized, private,
 
 ## Appendix B: Glossary
 
+The plain words are the ones used in this paper; the usual technical term follows in italics. The complete list, with the exact definition of AEVOR and what it promises, is in the design record (`docs/review/29`, §1.0m).
+
 **Attestation** — Cryptographic evidence produced by secure hardware proving that a specific piece of code ran, unmodified, inside a genuine secure environment.
+
+**Ball of vines** — How trust grows in AEVOR: every checkpoint lies over all that was before and draws it tighter, without a last step. *Cumulative, interlocking commitments.*
 
 **Bytecode** — A compact, low-level instruction format that the network executes. AEVOR uses a single canonical bytecode that all supported programming languages compile down to.
 
-**Consensus** — The process by which a decentralized network agrees on a single shared history.
+**Checkpoint** — The picture of where every lane and every validator is. A place to look from and to start from, not a gate. *Consistent snapshot.*
+
+**Consensus** — In other networks, all agreeing on one shared history. In AEVOR nobody has to agree on results: a result is valid by its proof, each thing has one home that orders it, and whoever takes in the same lanes has the same state.
 
 **DAG (Directed Acyclic Graph)** — A structure of items connected by one-way links with no cycles. AEVOR uses three, at three different granularities: a **Micro-DAG** of transactions within a block (which transactions may run concurrently), a **Macro-DAG** of blocks across concurrent producers (how blocks are ordered) — together, the **Dual-DAG** — and an **Execution DAG** of calls within one transaction's own bytecode execution (which cross-contract call caused which). The third is inherently specific to the VM, since nothing outside bytecode execution makes a call.
 
 **Enclave / TEE (Trusted Execution Environment)** — A secure, isolated region of a processor that protects a computation from everything else on the machine, including the machine's operator, and can attest what ran inside it.
 
+**Epoch** — A measure of how long something lasts. Nothing begins, ends or waits because of it.
+
 **Finality** — In other networks, the point at which a transaction is declared irreversible. AEVOR has no such point: a result is true by its proof at once, it is not taken back, and trust in it keeps growing (Section 3.2).
+
+**Flag** — A small, signed warning between validators that goes before everything else. *Prioritised alert.* (designed)
 
 **Gas** — The unit measuring the computational cost of a transaction; users pay fees in proportion to the gas they consume.
 
+**Genesis** — Where a network begins, with nothing before it. *Trust anchor.*
+
+**Home** — The one place where an account or object is changed, and which orders its changes. *Single-writer partition.*
+
+**Lane** — What a home has done, one after the other, signed with proof. *Per-writer hash chain.*
+
 **MPC (Multi-Party Computation)** — A cryptographic method for several parties to jointly compute a result over private inputs without any party revealing its input to the others.
+
+**Neighbourhood** — The validators whose messages reach one first. It arises by itself. *Self-organising, latency-aware overlay network.* (designed)
 
 **Object** — AEVOR's unit of state (a balance, a contract's data, an NFT). Each object carries a privacy level.
 
 **Post-quantum cryptography** — Cryptography designed to remain secure against future quantum computers.
 
+**Preview** — What a validator shows of its state while it works, off the chain. *Speculative state digest.* (designed)
+
+**Private lane** — Where private or costly work runs beside the public path, going out and coming back as a signed object. *Off-chain execution with state locks and attested commit.* (designed)
+
 **Proof of Uncorruption (PoU)** — AEVOR's consensus: hardware signs which code ran, on which state, with which result; everybody checks that proof and nobody repeats the work or votes on it.
 
-**Slashing** — The penalty mechanism that reduces a misbehaving validator's stake, graded by the severity of the offense.
+**Ripple** — How something new goes through the network from neighbour to neighbour. *Epidemic (gossip) dissemination.*
+
+**Signing off** — Saying "I have checked this branch up to here", each from its own position. *Incremental, asynchronous attestation.* (designed)
+
+**Slashing** — Taking stake from a validator that is proven to have cheated, at once, on evidence that stands by itself.
 
 **Subnet** — A configurable deployment of AEVOR with its own fee model, membership rules, and privacy baseline, sharing the same core technology.
 
-**Validator** — A participant that helps run the network by producing blocks, verifying attestations, and maintaining state, and is rewarded for doing so.
+**Uncorrupted** — A result that is what the rules give for these inputs, proven by hardware.
+
+**Validator** — A registered participant with stake and an approved environment. It has accounts and objects at home with it, makes lanes, checks those of others and signs off what it has checked.
 
 ---
 
