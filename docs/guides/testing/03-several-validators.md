@@ -47,8 +47,8 @@ runs again and has caught up, it asks for its seat.
 | Vanishing for the third time within 14 epochs, or staying away for more than one epoch | Costs a validator 1% of its own stake, never that of others. How many others are gone makes no difference |
 | To leave for good | Unstake |
 
-**If more than half vanish at the same moment,** the others go on with everything that is at home with them, but nothing new
-becomes final until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
+**If more than half vanish at the same moment,** the others go on with everything that is at home with them, but what
+may happen only once (a new list, a move to another home) waits until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
 parts of a split network could both spend the same money. Taking the silent off the list after 14 epochs in that case
 (`29` §1.8, rule 6) is not built yet.
 

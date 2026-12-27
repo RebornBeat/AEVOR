@@ -4,12 +4,12 @@
 [`CHECKLIST.md`](CHECKLIST.md), not a new design; a measurement or finding can change this document, a shortcut in
 the code cannot. It wins over the whitepaper, the README, the guides and the older review documents.
 
-**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-25 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
+**Final review, 2026-12-23.** After every crate and document had been read, the decisions known then (F-1 to F-14) were weighed together; F-14 was restated and F-15 to F-19 were added since, with the owner; F-20 follows from F-19; F-21 to F-28 are the owner's of the same day. The result is in this text. The eleven questions that remained were answered the same day (§9.1).
 §9 lists each decision with what was rejected. What is built and what is not: §0.1; the order of work: `CHECKLIST.md` §0.0.
 
 **Read again from beginning to end on 2026-12-26** and compared with the running code, AevorVM and the execution included. What still described the time of the vote, or used figures from before, is corrected in place. **Read once more the same day against §1.0,** the path as the owner described it; what contradicted it is corrected too.
 
-**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-25 (the last five added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
+**Locked in on 2026-12-26 (owner):** everything has been gone over; this is the design, F-1 to F-28 (the last eight added by the owner the same day). From here on it is built. It changes only with new evidence and the owner's word, and what is marked ☐ is work to be done. Two questions are still open, both for later: keys of the state out of memory (O-12) and private balances that are safe against quantum computers (O-13).
 
 Order of authority: the owner's decisions, this document, `CHECKLIST.md` (what is built), everything else.
 
@@ -54,6 +54,7 @@ inside one program, not yet between machines. That more hardware makes it faster
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |
 | **One chain, many languages** | One bytecode, AevorVM (§1.14), and the common layer `aevor-ir` | Every language: L-1 to L-6. No compiler reaches the VM yet |
 | **The honest path** (§1.0 to §1.0d, §1.8a) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once | The proof decides, never the number; no waiting at checkpoints (R-147); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150) |
+| **Neighbourhoods and one tree** (§1.0e to §1.0h) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); genesis among strangers (R-153); the word "final" out of programs and answers (R-147, 2) |
 
 **Measured** (one laptop with 2 cores, software TEE, `BENCHMARK_LEDGER.md`; say what each number is about):
 
@@ -63,7 +64,7 @@ inside one program, not yet between machines. That more hardware makes it faster
 | More cores, for the signatures and programs of a lane | 1.9 times with two threads, 2.2 times with four, on 2 cores |
 | Checking a lane's proof instead of running it again | Half a millisecond against 45 to 1,300 |
 | One **node's own copy of the state** takes in | 132,000 to 155,000 payments a second, in one lane or in 32 (73,000 to 81,000 before the change of the same day) |
-| A payment is final | After 0.2 seconds with four validators, 0.55 with eight, 5.4 with sixteen, all on this one laptop, a message taking 30 ms (2 seconds before the fixed pause went, §1.8) |
+| More than half have followed a payment (once called "final") | After 0.2 seconds with four validators, 0.55 with eight, 5.4 with sixteen, all on this one laptop, a message taking 30 ms (2 seconds before the fixed pause went, §1.8) |
 
 A validator and the state of the chain are two things (§1.3a). Whoever mixes them concludes that more validators make AEVOR slower; that was measured and is wrong.
 
@@ -103,8 +104,8 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 |---|---|
 | A false proof | Does not match. Every true validator sees it at once and refuses it |
 | A genuine proof from broken hardware, which looks right to all who have the same hardware | A random 1% of the lanes is run again on another platform (§1.7), and governance can remove the broken platform at once (§7) ☐ |
-| Many staying silent, or leaving things out | They cannot stop or falsify anything. Lanes go on; only counting as final waits until enough are back. The silent leave the list, and whoever holds back loses the work (§1.8, §1.5) ☐ holding back |
-| Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled or covered by a final checkpoint stays as it is (§1.8, rules 5 to 7; §1.11) |
+| Many staying silent, or leaving things out | They cannot stop or falsify anything. Lanes go on; only what may happen once in the whole network waits until enough are back (§1.0e). The silent leave the list, and whoever holds back loses the work (§1.8, §1.5) ☐ holding back |
+| Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled, or followed by more than half, stays as it is (§1.8, rules 5 to 7; §1.11) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
 
 **What is punished, and how much** (seen at once and slashed at once, on proof: §1.0d):
@@ -147,9 +148,9 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Turns a wrong result into a right one | **No.** The proof is missing or does not match, and that does not change with numbers |
 | Takes somebody's money | **No.** It takes the owner's signature, and the accepted code to have run on it |
 | Makes money | **No.** Every node adds up for itself |
-| Rewrites what is final | **No.** Whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
+| Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on with what is at home |
-| Is slow to confirm, or stays silent | It can delay when something counts as *final*, not whether it is true |
+| Is slow to confirm, or stays silent | It delays how quickly trust grows, and what may happen only once (§1.0e). Not whether something is true |
 | Leaves lanes of others out of its own checkpoints | For a while. Anybody may publish one that covers them, and they are proven without it |
 | Has a say in who is on the list, and in homes that move | Yes, that is what agreement is for. A false result does not come of it |
 | Two thirds of the stake: decide on new accepted code | Yes, openly and with 14 epochs of notice, in which everybody can leave (§7). This is governance and not an attack on the path, and it is why (c) is watched so closely |
@@ -254,6 +255,69 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 **Is it sound? Yes.** It follows from the three things in §1.0a. What an honest operator has to see to itself: that its own key is not stolen, since whoever has it could sign in its name, and that its hardware is not broken. Being away for long costs a little (1% the third time, §1.8). That has nothing to do with cheating, and nobody is called a cheater for it.
 
 **In the running node:** ☑ Two lanes for one number: whoever sees them puts both on the chain; with that, 5% of the stake and the seat are gone, for good. ☑ Whoever was punished while away does not come back. ☐ The same for a false proof, which is only refused today (R-147, 5). ☐ A node still follows a checkpoint that more than half have confirmed (R-147, 1); until that is changed, a false majority can still reach the honest path.
+
+### 1.0e There is no "final"
+**Canonical (owner, 2026-12-26).** Replaces every rule that calls something final.
+
+**The chain goes forward and does not look back.** It is only ever added to. A result is **true** by its proof, from the first moment. **Trust** in it grows with everybody who follows, and it goes on growing. There is no moment at which anybody declares it finished, and nothing waits for such a moment.
+
+| Asked | Answer |
+|---|---|
+| Is it true? | Its proof says so, at once |
+| How sure can I be? | See how many have followed, and decide yourself (§1.0, §1.10) |
+| Can it be taken back? | What is true is not taken back (§1.11). Not because it was declared final, but because nothing honest leads elsewhere |
+| When are two nodes the same? | When they have taken in the same lanes. Whoever has less is behind, not different (*eventual consistency*) |
+
+**What may happen only once still needs a clear order:** a partition moving to another home, a change of who is registered or present. An object must never have two homes. For these, and only for these, there is the condition of §1.8 rule 2: more than half have followed. That is a rule of order for these few cases. It is no verdict on lanes or payments, and nobody waits for it.
+
+**The word in older text and in the code.** Where "final" still stands there, it means: *more than half have followed it.*
+
+### 1.0f Neighbourhoods: near by nature, in step by rule
+**Canonical (owner, 2026-12-26).** ☐ Not built: today every validator sends to all others itself.
+
+**An open network in which everybody gossips.** Nobody assigns groups and nobody interferes with how the network finds its ways. Neighbourhoods arise by themselves, as in nature.
+
+1. **Whoever has something new tells a few validators around the world.** Each of them passes it on to those **nearest** to it, they to theirs. That is the ripple effect (*epidemic propagation*).
+2. **Near is whoever reaches you first,** measured all the time and changing with the network. Everybody has a neighbourhood of its own, and they overlap. The rules allow closeness; they do not prescribe it.
+3. **Neighbours receive mostly the same, in mostly the same order.** Not guaranteed, but far more often than not (*partial order*). So their calculations stay close, and what differs is small.
+4. **Each knows where the others are:** up to which place it has every lane (*frontier*), and a fingerprint of its state there. That is the preview (§1.0c).
+5. **What differs is found and patched, not done all over.** The fingerprints are compared branch by branch down to the place that differs (*Merkle reconciliation*). Only the missing piece is fetched and replayed from there. Seldom does everything differ; mostly it is a section.
+6. **All of it is open.** Anybody can look at the preview of anybody, replay it, follow and confirm it, near or far.
+
+**What governance settles** is the frame: lanes, versions, environments, and the rule by which neighbours keep in step. Everything else the network does by itself.
+
+| So that it is sound | Why |
+|---|---|
+| **The order of arrival never changes a result** | Everybody hears things in another order. Within a lane its home sets the order; between lanes it makes no difference (§1.5). Clock, neighbours and order of arrival are no input of any calculation |
+| **Behind is not false** | Missing pieces are filled in. Only *the same taken in and another result* points to a cheater, and the proof decides (§1.0c) |
+| **There are always a few far connections too** | Whoever had only near ones could be surrounded by cheaters, or be on an island without noticing |
+| **Near means heard first, not trusted more** | Anybody can seem near by answering quickly. It gains nothing by it |
+| **Nobody is checked by its neighbours alone** | Every lane is also checked by validators that are drawn (§1.7). The draw makes sure that somebody looks; it keeps nobody else from looking |
+
+(The reasons, and the far connections, are the model's; so is "near is whoever reaches you first" as a measure.)
+
+### 1.0g One tree of many branches: everybody signs off as it goes
+**Canonical (owner, 2026-12-26).** ☐ Not built.
+
+**A home is a home; it has its own DNA.** Every home is a branch of one tree. Only it writes to its branch (§1.4), and the branch has a root of its own.
+
+1. **Everybody follows branches of others along with its own** and keeps their state beside it (*watching*). So it can confirm theirs whenever that is needed.
+2. **Everybody signs off as it progresses:** "I have checked this branch up to this place, and this is its root." Not everybody signs everything, and never all at the same moment. Each signs from its own position (*incremental attestation*).
+3. **Branches come together at the root.** Whoever holds the tree can check the branch of anybody quickly, by the way from that branch up, without working out the rest.
+4. **Positions move, validators do not.** Who is registered stays as it is (§1.8a). What changes is who is near whom and which branches it follows. Where few are watching, more are drawn. Roots are kept where they are needed most and have the most effect (*adaptive coverage*). So the whole stays in harmony without anybody arranging it.
+5. **A checkpoint is the picture of all branches that have been signed off.** Everybody sees in it where everybody is. It is a place to look from and to start from, not a moment for which anybody waits.
+
+| So that it is sound | Why |
+|---|---|
+| **Every signature names the branch and the place** | Otherwise "further ahead" would look like "different" |
+| **At the same place a branch has the same root for everybody** | Only its home writes it, and payments from elsewhere count there once its chain has named them (§1.5). So it does not matter in which order anybody heard of anything |
+| **Every branch always has some far watchers, drawn and not chosen** | Friends of a cheater could otherwise cover its branch among themselves |
+| **Watching confirms, the proof decides** | As everywhere (§1.0a) |
+
+**It fits what is there.** The state is already one tree over 65,536 partitions, each with one home (§4.1); the branch of a home is its partitions. **What it is not:** a root over everything for every lane. That was rejected because it took 89% of a node's time (F-7), and stays rejected. ☐ What signing off branches costs is to be tried with a model first, and how often. (The names in italics are the usual terms.)
+
+### 1.0h Genesis: where the tree begins ☐
+**To come back to (owner, 2026-12-26).** Genesis is the one place without neighbours, without previews and with nothing before it. The first validators, the approved environments, the rules, the beginning of time and the first roots are set there, and all that follows is checked against it. In our tests one program starts everybody at once; a beginning among strangers has never been tried. What has to be settled there is a subject of its own.
 
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical.** A verifier establishes correctness by verifying the producer's TEE
@@ -506,7 +570,7 @@ Therefore a contract does not ask for "a random number now". It asks for the val
 
 - **What counts:** a checkpoint carries the readings of more than half of the list. The chain's time becomes the latest that validators with **more than a third of the whole stake** have reached. It never goes back. One of them at least is honest, so time can be late, never early. The middle reading would not do: whoever publishes a checkpoint chooses which readings it carries. Simulated (`models/chain_clock.py`, 60 validators): with 30% liars the middle puts the chain a year ahead, this rule less than a second. With clocks set from outside it could be 34 minutes ahead.
 - **The chips differ.** AMD SEV-SNP can keep its timer from the operator (Secure TSC), ARM TrustZone has a secure one, Intel SGX has had none since 2020; AWS Nitro and RISC-V Keystone are to be checked when there are machines. So the rule above holds for all, and a chip's own timer makes lying harder where there is one.
-- **While nothing becomes final, time stands still,** and catches up when it does again. Stake is bound longer meanwhile, never shorter.
+- **While fewer than half follow, time stands still,** and catches up when it does again. Stake is bound longer meanwhile, never shorter.
 - **A lane may build on an older checkpoint** (today up to one epoch old, ☐ that limit goes, §1.8a; meant for slow validators and networks that were split). So the time a lane claims is no proof of when it was made. What must not be backdated, a bid or a bet, goes by the checkpoint that **covers** it. A contract can ask which one that was for an object, and its time.
 - **Built 2026-12-26** (rules version 32): readings signed by the enclaves in every confirmation, worked out again by every node, in the state root and in every block; epochs, bound stake, notice, commitments, jail, absence and loans go by it; contracts read it with `CurrentTime`. A validator is absent after 10 seconds without a sign, and at least three checkpoints (chosen by the model: in a quiet network 10 seconds are only two). Before, an epoch was 86,400 checkpoints: a day only if one came every second, five days in a quiet network. Tried with one of four validators whose clock is a year ahead. ☐ The covering checkpoint of an object, for bids and bets.
 
@@ -514,7 +578,7 @@ A person sees a transaction by its lane and position, and which checkpoint cover
 
 **How often (owner, 2026-12-26; replaces "at least 1 second apart"):** no fixed wait, and nobody waits for anybody. Whoever has finished one checkpoint goes on to the next. The fastest is first, the others confirm in the order of their speed, and whoever is late can still confirm older ones (§1.0; rule 3 below).
 **Built so far, and not yet that:** the next begins as soon as more than half have confirmed the last and there is something to cover, and whose turn it is to publish it is drawn (☐ R-147). What arrives while one checkpoint is under way goes into the next. **No wait is limited by a fixed value** (owner, 2026-12-26: it takes as long as confirming takes). Every validator measures how long the network needs to answer it. If the validator whose turn it is stays silent, the next takes over after what is usual here and now; each further one after twice as long. Measured is the time until more than half have confirmed anything at that height, so it is right also where they did not come together, and a part that is cut off keeps its pace. How far the network is counts only when validators with more than a third of the stake show it. So a network that becomes slow, or spans continents, finds its own pace. A node is woken by what arrives and does not look around at intervals. Only where nothing happens at all a checkpoint notes every 5 seconds who is there; that holds up nobody.
-**Built 2026-12-26** (rules version 34); what the review of the same day found and repaired is in R-146. Measured with all validators on one laptop, a message taking 30 ms: a payment is final after 0.22 seconds with four validators, 0.55 with eight, and 5.4 with sixteen, where the old pause of a second gave 3.9. Sixteen programs share four threads there; it says nothing about sixteen machines. Chosen by the model: one second as the first guess, until something has been measured; waiting no longer doubles after the eighth silent validator, or it would take hours when many vanish at once.
+**Built 2026-12-26** (rules version 34); what the review of the same day found and repaired is in R-146. Measured with all validators on one laptop, a message taking 30 ms: more than half have followed a payment after 0.22 seconds with four validators, 0.55 with eight, and 5.4 with sixteen, where the old pause of a second gave 3.9. Sixteen programs share four threads there; it says nothing about sixteen machines. Chosen by the model: one second as the first guess, until something has been measured; waiting no longer doubles after the eighth silent validator, or it would take hours when many vanish at once.
 
 **Who is heard, and when** (built 2026-12-26 after the owner's remark that only accepted validators work here):
 - *At the door:* only validators that stand in the state, or that the operator has listed, are connected, encrypted and with proof of who they are. **Each has a share of its own** for what waits to be read. Whoever sends too much pushes out only its own messages. This is what stops flooding.
@@ -538,13 +602,13 @@ Each checkpoint names the root of the state after the one before. A "height" in 
 
 **Nothing waits (accepted by the owner, 2026-12-25; replaces the vote by two thirds of the stake).** Stake never blocks. It is there to punish whoever is proven wrong.
 1. **Proven at once, and nobody leads.** Any validator can publish the next checkpoint. It is worked out inside its enclave from lanes that are proven already, and carries TEE evidence like a lane, so it cannot say anything false and nobody has to be waited for. If several come for one number, all are true. The first to come is confirmed first; a draw decides only between those that come at the same time, to save work. (☐ Today every validator has a drawn turn, R-147.)
-2. **Final is two in a row** (corrected 2026-12-25). A checkpoint names the confirmations of the one before, if its proposer has more than half of the list. It is final once the next one names them and has more than half itself. This said that more than half once is enough. But nodes may change to another checkpoint, and some may know of the half while others do not: simulated (`models/finality.py`), 79 of 2,000 networks made two different checkpoints final for one height, with two in a row none.
-   For the same reason nobody confirms on another branch than the one it last saw confirmed, unless that branch has been confirmed since. It costs no message and holds up nobody; only being final comes one checkpoint later.
-   ☐ **When the fastest does not wait (R-147):** more than half have often not confirmed the last checkpoint yet when it publishes the next. So a checkpoint names the newest earlier one that more than half have confirmed, however many lie between. That one, with all before it, is final once more than half have also confirmed the checkpoint that names it. It is the same rule of two, only no longer tied to neighbours. To be tried with the model before it is built.
+2. **When something that may happen only once counts** (a move to another home, a change of the list; §1.0e. Until 2026-12-26 this was called "final" and held for everything). It is two in a row (corrected 2026-12-25): a checkpoint names the confirmations of the one before, if its proposer has more than half of the list. The condition is met once the next one names them and has more than half itself. This said that more than half once is enough. But nodes may change to another checkpoint, and some may know of the half while others do not: simulated (`models/finality.py`), 79 of 2,000 networks counted two different checkpoints for one height, with two in a row none.
+   For the same reason nobody confirms on another branch than the one it last saw confirmed, unless that branch has been confirmed since. It costs no message and holds up nobody.
+   ☐ **When the fastest does not wait (R-147):** more than half have often not confirmed the last checkpoint yet when it publishes the next. So a checkpoint names the newest earlier one that more than half have confirmed, however many lie between. For that one, with all before it, the condition is met once more than half have also confirmed the checkpoint that names it. It is the same rule of two, only no longer tied to neighbours. To be tried with the model before it is built.
    **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
 3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, lane or checker holds up another.
 4. **Each checkpoint lists who is there.** Whoever is missing leaves this list, so work and checks are given only to those present. It stays registered (§1.8a) and comes back by saying so.
-   *A new list counts from the first checkpoint from which it is certain that the change itself is final. For the next one both lists have to agree, the old and the new.* (2026-12-25)
+   *A new list counts from the first checkpoint from which it is certain that more than half have followed the change itself (rule 2). For the next one both lists have to agree, the old and the new.* (2026-12-25)
 5. **Only what may happen once in the whole network needs agreement:** a new list, and moving a partition to another home. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two halves of a split network can never both do it.
 6. **More than half vanish at once:** all others go on with what is at home; only moves wait. After 14 epochs of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only moves go on waiting. Clients show such a step ("continued with 41% of the list"). A split that lasts longer than that can end as two networks.
 7. **A partition that comes back to an earlier home starts there anew.** What that home had not settled is given back and runs again where the partition was meanwhile. The home does so with a new enclave key, because its enclave never signs a number twice.
@@ -552,7 +616,7 @@ Each checkpoint names the root of the state after the one before. A "height" in 
 
 Simulated (`models/lanes_never_wait.py`, 1,200 networks of 12 in each of seven cases): no settled position ever got a second result, except where a split lasted longer than the limit in 6. Without rule 7 it happened in 74 of 400 networks; when whoever is left simply takes over, in all of 3,000 (`models/live_list.py`).
 
-**Built (2026-12-25):** all of the above except rule 6 (14 epochs). Of rule 1, the enclave signs a checkpoint with its lane key; it does not carry evidence of its own, that of the key stands in the state. The vote on every height is deleted. If more than half vanish at once, the others go on with what is at home, and nothing becomes final until enough are back. Confirmations are signed by the operator's key, outside the TEE.
+**Built (2026-12-25):** all of the above except rule 6 (14 epochs). Of rule 1, the enclave signs a checkpoint with its lane key; it does not carry evidence of its own, that of the key stands in the state. The vote on every height is deleted. If more than half vanish at once, the others go on with what is at home, and what may happen only once waits until enough are back. Confirmations are signed by the operator's key, outside the TEE.
 
 **Whoever vanishes is punished (owner, 2026-12-25).** Starting values, chosen by the model: out of the list and without income until it is back; 1% of its own stake the third time within 14 epochs, or when it stays away for more than one epoch without having unstaked. Those who delegated to it lose nothing. How many others are gone makes no difference (owner, 2026-12-25: no exception for outages).
 
@@ -590,7 +654,7 @@ round. That treated the symptom. §1.4 to §1.6 removed the causes. `prior_root`
 
 **Is it sound? Yes.**
 - *At once is safe,* because nobody can make something false true (§1.0a), a newcomer as little as anybody. What it can do harm with is what everybody can: cheat, and then it is slashed at once. Its stake is there from the first moment.
-- *Everybody has the same list,* because the registration stands in a checkpoint like everything else. The checkpoint that takes it in is confirmed by those who were there before; from the next one on it counts itself. As long as that checkpoint is not final, a list change needs the old and the new to agree (§1.8, rule 4). Nobody waits for that.
+- *Everybody has the same list,* because the registration stands in a checkpoint like everything else. The checkpoint that takes it in is confirmed by those who were there before; from the next one on it counts itself. As long as fewer than half have followed that checkpoint, a list change needs the old and the new to agree (§1.8, rule 4). Nobody waits for that.
 - *Many joining at once* gain a say in when and who, never in what is true. They need stake for it, and it is bound.
 - *Nobody is pushed out.* With a highest number of validators, somebody with more stake would push out another. That is a change of validators nobody asked for, and one more reason why that number goes (§1.7).
 
@@ -599,15 +663,15 @@ The model's reading, where the owner's words leave it open: governance settles t
 **In the running node** (☐ R-150): a newcomer counts from the next epoch on, and leaving counts then too. At most `max_validators` take part, those with the most stake. A lane that builds on a checkpoint more than one epoch old is refused, though what is true should not become too old; what may stay is that nothing it touches has moved since.
 
 ### 1.9 The rules by number
-D1–D11 are quoted by checklist items; D12–D19 are the owner's of 2026-12-26.
+D1–D11 are quoted by checklist items; D12–D22 are the owner's of 2026-12-26.
 
 | # | Principle | Source |
 |---|---|---|
 | D1 | Correctness comes from verifying the producer's TEE attestation and code measurement, not from re-execution. Sampled re-execution is an optional backstop. | §1.1; `22` §2–5, §8; guide 02.02 |
 | D2 | A validator's weight counts only if its attestation is for this lane, not a repeat, fresh, with a real measurement, and binds the outcome. | guide 02.02c; `aevor-consensus::pou` |
-| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how much of the stake has confirmed a transaction, so a client can decide how long to wait. They never decide what is valid, produced or final. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
+| D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how much of the stake has confirmed a transaction, so a client can decide how long to wait. They never decide what is valid or produced. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
 | D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
-| D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, finalized results are not reverted (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
+| D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, what is true is not taken back (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
 | D6 | No leader. Validators produce concurrently on their own lanes; throughput ≈ lanes × per-lane rate. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
 | D7 | Everything has one home lane. Conflicts are settled before execution: ordered within a lane, impossible between lanes. | §1.4, §1.11; `22` §7 |
 | D8 | Verification is spread: verifiers drawn by stake from the lane's own platform, two thirds of them certify from inside their enclaves, drop and continue on timeout, never halt (§1.7). | CHECKLIST §17.230, §17.242, §17.245; §2.3 |
@@ -622,6 +686,9 @@ D1–D11 are quoted by checklist items; D12–D19 are the owner's of 2026-12-26.
 | D17 | Validators are registered once, accepted by the rules of governance, in at that same checkpoint, and do not change. An epoch measures and never limits. | §1.8a |
 | D18 | When a result is trusted enough is up to its user. | §1.0, §1.10 |
 | D19 | Private and other costly work goes out of the public path and back in as a signed object, and interferes with nothing. The object decides what is private, not the lane. | §6.2a |
+| D20 | There is no "final". The chain is only added to; proof makes true, following makes trust. Only what may happen once needs an order. | §1.0e |
+| D21 | Neighbourhoods arise by themselves. Neighbours keep in step, see each other's preview, and patch only what differs. The order of arrival never changes a result. | §1.0f |
+| D22 | One tree of many branches. Everybody signs off branches as it goes, from its own position; a checkpoint is the picture of them. | §1.0g |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -651,7 +718,7 @@ It gives no measurement.
 |---|---|---|
 | Evidence | A lane states one result, once | Fine only if every guess is settled *before* the enclave signs. Undoing signed work would make evidence worthless |
 | Between lanes | A refused lane affects only its own producer | Undoing one lane undoes every lane built on it, on every node |
-| Finality | Final means final | An application must handle a result that disappears |
+| Taking back | What is true stays | An application must handle a result that disappears |
 | Busy objects | Calls run in order | Repeated re-runs, slowest exactly when load is highest |
 | **What the user must supply** | **Every object, in advance** | Nothing. **This is the real advantage of the other side** |
 | Contracts that choose at run time | Fail if they touch something undeclared, and the sender pays | Work |
@@ -673,16 +740,16 @@ of running them in order (§1.5). Whether that is faster than today's way is a q
 | A called contract fails | The whole transaction fails | No |
 | Two lanes write the same object | Impossible: only the home lane may (§1.4). A lane that tries is refused by every node | No. That lane was never applied |
 | A call fails at the contract's home | The payment and the unused fee go back to the sender as an ordinary credit | No |
-| A producer goes on before its last lane is certified (§2.5) | If that lane is refused, the producer drops it and its own later lanes, and its transactions wait for a new lane | Only unpublished-as-final work in the producer's memory. No other node had applied it |
+| A producer goes on before its last lane is certified (§2.5) | If that lane is refused, the producer drops it and its own later lanes, and its transactions wait for a new lane | Only work in the producer's memory. No other node had applied it |
 | A node stops while saving | It finds the last complete height | No, once a height is saved as one unit (R-58) |
 | A lane is proven, not yet settled | Its producer stands by it | Only if its partition was moved while the network was split: then it runs again at the new home (§1.8) |
-| A lane is settled | It is final on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
-| A checkpoint covers it, confirmed by more than half of the list | Final without exception | Never |
+| A lane is settled | It stays, on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
+| A checkpoint covers it, followed by more than half of the list | It stays, without exception | Never |
 
 **Why not refuse the second transaction?** It uses no less work in total, since the sender must send it again, and a popular contract would serve one call per
 lane while its other users see failures that are not their fault. The cost of ordering is that calls to one object do not run in parallel, which is true either way.
 
-**Three words, used strictly.** *Refused*: never ran, costs nothing. *Failed*: ran, stored nothing, pays gas. *Final*: is not undone. "Rolled back" is not used for transactions.
+**Three words, used strictly.** *Refused*: never ran, costs nothing. *Failed*: ran, stored nothing, pays gas. *Stays*: is not taken back. "Final" is not used any more (§1.0e), and "rolled back" is not used for transactions.
 
 ### 1.12 Objects
 **Canonical. Approved by the owner on 2026-12-24, built the same day (R-106).** It restores the design of April 2025 (`84c6db1`, `cd6b182`) and adds what is marked +. ☐ Two consequences were not put to the owner at the time: handing over contract code also hands over the right to upgrade it, and a person's objects live in that person's partition.
@@ -785,15 +852,15 @@ Measured 2026-12-26 on one laptop, 32,000 payments in 1 and in 32 lanes:
 | Handing the one before to the disk | 33 to 58 | Mostly waiting until the disk has the one before that, since here they follow each other at once |
 
 ### 2.4 One root per checkpoint
-See §4.1. It is what lets every node keep up with many lanes.
+See §4.1. It is what lets every node keep up with many lanes. It is put together from the roots of the branches (§1.0g).
 
 ### 2.5 Cross-round pipelining applies to both modes
 **Canonical.** Pipelining is a round-*lifecycle* property, independent of state
 partitioning: a validator makes its next lane on top of its last one without waiting for a checkpoint.
-Work advances at the speed of production; being final trails by about two checkpoints.
+Work advances at the speed of production; those who follow come after.
 
 **Corrected 2026-12-23.** Only the producer goes ahead, in memory, on its own lanes. Every other node applies a lane when its evidence is accepted (§1.5),
-so no node ever has to undo another's lane. "Applied before final" above holds for the producer alone (§1.11).
+so no node ever has to undo another's lane. Going ahead of the others holds for the producer alone (§1.11).
 
 ---
 
@@ -824,7 +891,7 @@ the enclave cannot count what its operator never gives it, so holding back also 
 
 ### 2.7 How lanes travel (O-5)
 The producer cuts a lane into pieces with the existing Reed-Solomon code, one per receiver, and each receiver passes its piece to the others; a third of the pieces is enough. The producer sends about three times the lane's size however many validators there are, not once per validator. Small lanes are sent whole. The checkers get the full lane, everyone else the
-changes and the certificate (P-17). Up to 500 validators everybody is connected to everybody; above that in two steps through groups. Missing pieces are asked for by hash. Limits are per validator, in bytes (R-87).
+changes and the certificate (P-17). **Who passes it to whom follows from the neighbourhoods (§1.0f; owner, 2026-12-26).** This said: up to 500 validators everybody is connected to everybody, above that through groups. No fixed groups and no fixed number. Missing pieces are asked for by hash. Shares are per validator, in bytes (R-87).
 
 ---
 
@@ -945,7 +1012,7 @@ AEVOR writes far more than anything else, so the log is the right kind of store.
 - Only the keys of the newest file (at most 256 MB or a million entries) are in memory. Full files have a sorted index on disk.
 - **Each node chooses** `history_days`, at least 30, or keeps everything, the default. Hashes of blocks, the list of blocks, changes of validators and punishments stay in any case: contracts and clients may ask for them, and every node must answer alike. ☐ That the network as a whole keeps everything (§1.8, Reed-Solomon pieces) comes with step 6; until then some nodes must keep all.
 - **What a validator has signed is forced to disk before it is sent.** Else a power cut could make it sign twice. **With it the checkpoint itself and its lanes** (2026-12-25): if all validators restart at once, nobody else has them, and none may confirm anything else for that height. Without this the network stood still for good (found by a test). After a restart every validator goes on from there.
-- **A final checkpoint is written in the background** (2026-12-25), one after the other, each whole or not at all. Until it is on disk it is read from memory, and what the validator confirmed stays beside it. So a power cut loses nothing: what was not written yet is applied again from there.
+- **A checkpoint that more than half have followed is written in the background** (2026-12-25), one after the other, each whole or not at all. Until it is on disk it is read from memory, and what the validator confirmed stays beside it. So a power cut loses nothing: what was not written yet is applied again from there.
 - A commitment to a subnet's rules stands with the account that made it, and is proven with it. Growing lists have one record per entry.
 - **"Which objects are mine?"** Every node answers it, page by page, from an index in memory that follows the stored state. Each object is proven; that the node names all of them cannot be.
 
@@ -1163,6 +1230,9 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-23 Preview | Everybody sees in real time what state the others are in, so honesty shows and a cheater stands out while it cheats; off the chain, the proof judges (§1.0c; owner, 2026-12-26) | Waiting for the finished lane to notice anything. Treating a preview as a confirmation or as proof |
 | F-24 The honest path | A cheater is seen, dropped and slashed at once by the honest on that lane; if it tries to come back, it has been slashed already. False paths, however many follow them, do not reach the honest one, and whoever is honest has nothing to fear (§1.0d; owner, 2026-12-26) | Waiting before punishing: the proof does not get better, and the cheater could come back as if nothing had been. Punishing without proof |
 | F-25 Validators | Registered once, accepted by the rules of governance, in at that same checkpoint; they do not change. An epoch measures and never limits (§1.8a; owner, 2026-12-26) | A new set for every epoch: whoever is accepted would wait for a date that means nothing. A highest number: the richer push out the others |
+| F-26 No finality | True by proof, trusted by following, never declared finished; an order only for what may happen once (§1.0e; owner, 2026-12-26) | A moment at which everything counts as final: everybody would look back and wait for it |
+| F-27 Neighbourhoods | Arise by nearness, keep in step by rule, patch only what differs; always some far connections (§1.0f; owner, 2026-12-26) | Everybody sending to everybody: ends at some 65 validators. Assigned groups: interfere with the network. Only near ones: islands |
+| F-28 One tree, many branches | Everybody signs off branches as it goes; the checkpoint is the picture of them (§1.0g; owner, 2026-12-26) | All signing the same at the same moment. A root over everything for every lane (F-7) |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 
