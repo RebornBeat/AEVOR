@@ -11,70 +11,87 @@ give it access to the repository. For a session on the web that only tests and m
 > You are taking over AEVOR, a Rust blockchain workspace (23 crates plus `node`). Your job is to finish it
 > to a production standard: no placeholders, no TODOs, no omissions.
 >
-> **What AEVOR is** (`29` §0, read it first; §0.1 is the state of each part). **A blockchain secured by hardware.** A validator does its work once inside a TEE, the hardware signs what ran and what came out, and
-> everybody else checks that proof instead of repeating the work: Proof of Uncorruption. The hardware proves the result **and** makes the network faster. Nobody leads, nobody
-> waits, no result is voted on, and stake only punishes. It was so from its conception; lockstep and voting were added by models (CHECKLIST Part F). In detail: PoU (without the hardware,
-> AEVOR's own software TEE); a macro-DAG of per-validator lanes
-> and a micro-DAG of non-conflicting transactions; object-level privacy with five levels; its own VM and IR.
+> **The design is locked in** (owner, 2026-12-26 and 27): `docs/review/29_CANONICAL_DESIGN_RECORD.md`, decisions F-1 to F-44, rules D1 to D37. **You build it; you do not redesign it.** It changes only with new evidence and the owner's word. The program is version 2, the design is version 3 (§0.3).
 >
-> **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional
-> protocol.** The finalized rules (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1, rules D1–D37 in §1.9; the open questions answered: §1.18; versions: §0.3 (the program is version 2, the design is version 3; no comparing now); **the first four steps thought through before building: §1.17, read it before touching the code;** AEVOR on one page: §0.2; the exact definition, all terms, and words not to use: §1.0m; what lies outside the design: §1.15; how the network moves and why that is sound: §1.0 and §1.0a):
-> - Verify attestations and code measurements; not everybody repeats everything (but see "calculates it itself" below). The software TEE (Simulation) is AEVOR's own TEE for machines without the hardware and takes exactly the same path; never give it separate rules. `[tee] execute_again` is an optional extra check on any platform.
-> - Security levels (2/10/33/67%) only tell dapps and wallets how much of the stake has confirmed a transaction.
->   They never decide what is valid or produced. Do not put them in consensus. When a result is trusted enough is the user's decision.
-> - Leaderless per-validator lanes; never make fast validators wait for slow ones.
-> - Each lane is checked by validators drawn for it, who sign what they found; whoever is silent is passed over, and nothing halts.
-> - One lane per position is guaranteed by a key that exists only inside the producer's enclave, not by voting (`29` §1.6).
-> - **Stake never blocks (owner, 2026-12-25).** It only punishes whoever is proven wrong. A lane or checkpoint is proven by its TEE evidence and waits for nobody;
->   confirmations add up afterwards. Today two thirds of a lane's own checkers settle it; ☐ in version 3 lanes and checkpoints know no such number.
-> - **The candidate line (`29` §1.8c, F-43, ☐ R-169):** the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; whoever crosses it first leads, the others trail and hold it against their own calculation, never blindly; head to head is picked at random; competing knowingly is slashed. Confirmations add up by themselves; the picture of the previews is locked in with the checkpoint. Never bring back a count of signatures, or of finished sections, as a condition.
-> - **Governance runs on the same path (§1.8d, F-44):** votes are objects in the lanes, 80% for now (☐ the program counts two thirds). They settle which rule holds from now on, never what is true. That is no 51% attack.
->   More than half of the previous list agrees only when absent ones leave it and their homes move (`29` §1.8).
-> - Nobody can end mainnet, governance included. Validators that vanish leave the list, are punished, and come back; the others go on.
-> - **A test is no proof of the design.** One demanded that the network stands still with two of four away. If a test and `29` differ, `29` is right.
-> - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because
->   something it read elsewhere has changed since: nodes would disagree (`29` §1.5, `docs/review/models/lane_order.py`).
-> - Anything that comes from another lane, a payment or a lent object, counts for a home only once its own chain has named that lane (so today). **By design (`29` §1.5, F-38, ☐ R-160): within a home at once, between homes at the checkpoint:** declared, locked at the sender, looked at, arrived. A checkpoint takes in only what has been calculated along. It holds for payments, objects, calls, deployments, lending and looking elsewhere alike (`29` §1.3a).
-> - **Genesis is a document** (`29` §1.0h): whoever releases it launches the network at once. Add no founding phase, no special rights, no rules for founders.
-> - When you change a part, read its tests, check each against `29`, correct or remove it, and note it in CHECKLIST Part E.
-> - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong.
-> - A lane is checked by validators with the same TEE, version and environment; all others accept that group's signed certificate instead of the foreign evidence (`29` §3.6). Never compare measurements across platforms.
-> - Valid until proven corrupted: audit, attribute, slash.
-> - **The fastest goes ahead unhindered; the others follow by checking, each by its own calculation** (`29` §1.0). There is one true path, so all true validators meet on it. Slow ones hold up nobody. Users decide when they trust a result; checkpoints show, they do not gate.
-> - The main attack is to be the fastest and set a wrong path. No true validator follows it. Whoever was at the front pays most (☐ not built, R-147).
-> - **The proof comes first, the number of confirmations second** (`29` §1.0a). A majority decides on when and who, never on what is true. No node and no app may take confirmations for proof.
-> - **Computed on the machine, signed onto the chain** (`29` §1.0b). A lane is an environment that everybody can reproduce: same objects in, same rules, same result. Each calculates its **own home** first and follows others beside it, near and far; never write that all calculate the same. Everything on the chain is signed by whoever made it; nobody waits for the signature of another.
-> - **Preview** (`29` §1.0c, ☐): validators show each other their state while they work. Same data and same rules, so a match shows that somebody is right and a difference shows a cheater in real time. It is the alarm; the proof is the judgement. Off the chain, nobody waits for it. A preview is a bookmark, never a fork: others calculate sections from it, many at once, beside their own work, and say which they have calculated themselves.
-> - **Sections** (§1.8b, F-42, ☐): those drawn for a home share out its lanes; every section is calculated by several, never the whole lane by each. **Epochs ground** (F-41, ☐): what governance settles holds for a whole epoch; checkpoints are fast. **One price** for a whole network, subnets their own (§5.1, F-10).
-> - **The honest path has nothing to fear** (`29` §1.0d). A cheater is seen, dropped and slashed at once, on proof, by the honest on that lane; if it tries to come back, it has been slashed already. False paths and all who follow them never reach the honest one. Never slash without a proof, and never let safety depend on a majority. Durations are counted in epochs, not in days.
-> - **Validators are registered once and do not change** (`29` §1.8a). Governance settles the conditions; an accepted registration is in at that same checkpoint. An epoch is a measure and never a limit: nothing begins, ends or waits because of one (☐ R-150).
-> - **There is no "final"** (`29` §1.0e). The chain only goes forward. The proof makes a result true, following makes trust. Never add a rule that waits for finality. Only what may happen once (a move to another home, a change of the list) needs a condition of order. In older text and code "final" means "more than half have followed".
-> - **Neighbourhoods** (`29` §1.0f, ☐): arise by nearness, never assigned; neighbours keep in step and patch only what differs; a share of far connections, drawn, always remains. **Never try to rule over the order of arrival** (`29` §1.0i): within a home its lane orders, between homes nothing has to, and what is looked at first goes by closeness.
-> - **Attention is limited** (`29` §1.0n, ☐): preview whoever is aligned, proven and at one's own pace, then near. Never blindly the fastest (attack on attention), never only the aligned (all could be wrong alike): a share is always drawn. The weights are found by running and kept up by governance, at most once in an epoch; never write them down as fixed. Whom one looks at is never an input of a calculation. Behind is not false.
-> - **Flags** (`29` §1.0j, ☐): warnings between validators, heard before everything else. A cheater is ignored and slashed, not blocked; the checkpoint keeps the state of the previews.
-> - **The ball of vines** (`29` §1.0k): every checkpoint lies over what was before and tightens it; what is false is not woven in.
-> - **Harmony** (`29` §1.0o): a rule for every pair that would pull apart. Everybody looks forward: each signs where it is, the past is contained in it and never gone over again; the pictures of all together are the state of the previews, itself a part of the security. A new rule only if it holds up nobody, cannot be won by abuse, and never decides what is true. Never write that the trilemma is solved or disproven.
-> - **Whoever follows a public branch calculates it itself** (`29` §1.0, §1.15, F-36, ☐ R-158). So a stolen key or a forged report is a matter of that validator, not of the chain. The report lets others go on at once; it is not the only witness. Every branch needs somebody who calculates it, part of them drawn. Comparison with other networks: §1.16.
-> - **The rules carry it** (`29` §1.0l): whoever breaks them is not on the lane. Do not treat a breach as a danger of the design, and do not build a protection of its own for each.
-> - **One tree of many branches** (`29` §1.0g, ☐): each home is a branch; everybody signs off branches as it goes, naming branch and place; a checkpoint is the picture of them.
-> - **Do not limit the network by fixed numbers** (of validators, connections, lanes, groups) where a rule does it.
-> - **Private lanes** (`29` §6.2a, ☐, worked out when privacy is built): costly and private work goes out of the public path and back in as a signed object, its objects locked meanwhile. It interferes with nothing. The object, not the lane, decides what is private.
+> **What AEVOR is** (`29` §0, §0.2 on one page, §1.0m exactly):
+> > **AEVOR is a hardware-secured, leaderless, asynchronous, append-only distributed ledger.**
+> >
+> > **State and execution.** Its state is partitioned among single writers, the homes. Each home runs deterministic transitions of one bytecode inside an attested trusted execution environment, and signs them as a hash chain, its lane. Within a lane a dependency graph (*Micro-DAG*) settles before anything runs what runs in parallel, without speculation and without rollback. The lanes, each naming what it uses of others, form the *Macro-DAG*: a partial order without a total one. The *Execution DAG* records which contract called which and is signed with the result. Together they are the Dual-DAG with its Execution DAG. Whoever has taken in the same lanes has the same state (strong eventual consistency).
+> >
+> > **Validity.** A transition is valid by its proof and never by a quorum. The hardware attests it at once; whoever follows a branch calculates it along, live, in segments, beside its own work.
+> >
+> > **Between homes.** What goes from one writer to another is declared, locked, looked at, and takes effect with a checkpoint. One writer at a time has the word on it.
+> >
+> > **Network.** Validators exchange signed digests of their state while they work (previews) over a self-organising, latency-aware gossip network with random long-range links. They find differences by Merkle reconciliation and mend them by delta replay. Their attention is bounded: spent on whoever is aligned, proven and keeps their pace, and always in part by lot. They attest subtrees of the state incrementally and asynchronously.
+> >
+> > **Checkpoints.** A checkpoint is established by the first validator to reach it on a verifiable path. A line shortly before it settles who goes ahead; the others trail and verify it against their own calculation. No votes are counted; confirmations aggregate by themselves. Each checkpoint locks in the picture of all previews and branches and commits to everything before it. So confidence grows monotonically, and there is no finality.
+> >
+> > **Membership and rules.** Validators are a standing set, admitted by the conditions of governance. Governance runs on the same path as everything else: its votes are objects in the lanes, and what it settles holds from an epoch on. Misbehaviour is attributable, proven by self-contained evidence, and slashed at once. Privacy is a property of each object.
 >
-> **The vote on every height is gone** (2026-12-25, owner). An earlier model had added it as a patch (`29` §1.8). The node runs `LaneDriver` in
-> `node/src/network/lanes.rs`: independent lanes, checkpoints without a leader. Never bring a vote or a common step back. The design is `29` §1.0–1.8
-> and the order of work is CHECKLIST §0.0. The old benchmarks (`node/tests/benchmarks.rs`) are broken and must not be run or quoted before step 11 there. AEVOR is measured live, against Sui and others; there is no comparison with the vote (owner, 2026-12-25).
-> **Measured once on the new network** (`node/src/multipliers.rs`, `docs/review/BENCHMARK_LEDGER.md`): checking a lane is 35 times cheaper than running it again on one core, but the checkpoint takes about 60% of a node's time, which is each node's own copy of the state of the chain.
-> **Validators are not slowed by more lanes** (measured; Part F, top offense no. 2). Say what a number measures before drawing a conclusion from it. On a laptop one validator makes 32,000 payments a second, signatures included, and validators add up; each node's copy of the state takes 132,000 to 155,000. More than half have followed a payment after 0.2 seconds with four validators on one laptop, 5.4 with sixteen programs on its four threads (`29` §0.1). Never quote "lanes times speed". Sharding and pipelining stay. Storing faster (R-136) is done but for what is listed there. Four real nodes on testnet are still to be run and need the owner's go.
-> `29` §9 has the decisions and what was rejected. Do not reopen them without new evidence. Governance approves environments; invent no further rule for upgrades.
-> Check `29` before changing consensus, and say so when something is built but not reachable from a started node.
+> In one line: *validity by proof, order by ownership, convergence by gossip, confidence by accumulation.* It was so from its conception; lockstep and voting were added by models (CHECKLIST Part F).
+> **Consensus is Proof of Uncorruption, and it is hardware-based. Do not replace it with a conventional protocol.** (☐ = designed, not built.)
 >
-> **Where things stand (2026-12-26). The design is locked in** (owner): `29`, F-1 to F-44. Change it only with new evidence and the owner's word. Done: steps 0a (R-119 moved to 8a), 0b and 2 (storage) of CHECKLIST §0.0, and the design of 1 (§1.7, §1.8, §7 of `29`, simulated in
-> `docs/review/models/`). In the running node: accepted TEE code and the rules of a network stand on the chain and change there; validators that vanish leave the
-> list, are punished and come back; history has files of its own. The software TEE makes and checks reports like hardware, and the TEE a
-> validator **registered** decides, never its machine. Every node checks the homes of accounts. Steps 4 to 7 are built for the software TEE. Step 3 is finished but for contracts that call each other in one home (P-10). **Next, in this order:** the chain's own time (☑) and no fixed pause between checkpoints (☑, R-141; R-146 repaired); **the tests are done (R-164); now R-147, the path, steps 1 to 7, beginning with "the proof decides, never the number" together with R-158 and then R-160 (crossing from home to home); with step 3 also R-148 (signing on a path of its own); then R-150 (validators in at the same checkpoint, epochs only measure), R-149 (previews), R-151 with R-154 and R-157 (neighbourhoods, flags, attention), R-152 with R-156 (signing off branches, the ball of vines)**, with R-153 (a beginning between separate machines); then what must not be backdated (R-141, 3), random values made by the enclaves together (R-142), work for faster machines (P-10), TEE instructions that do what they say (R-143), then privacy (P-19), whose keys are held like the secret of R-142. The table "State on 2026-12-26" in CHECKLIST §0.0 says what is missing.
-> **The software TEE is only ever for testnet, never mainnet, devnet or a subnet** (owner, 2026-12-25), and is to be as finished as the others for testnet users.
-> **Test and extend the software TEE; leave the code of the five hardware TEEs as it is** until there are machines to try it on (owner). What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G.
-> Modules without a user stay until the step that needs them (owner).
+> **1. What is true**
+> - **The proof decides, never a number** (§1.0a, D13). No node and no app may take confirmations for proof. Numbers count in two places only, and never on truth: the votes of governance, and when absent validators leave the list and their homes move (§1.8, rule 5).
+> - **Whoever follows a public branch calculates it itself,** live, in **sections** between bookmarks, beside its own work (§1.0, §1.8b, F-36, F-42 ☐ R-158, R-167). For each home some are drawn from **all** validators, whatever their TEE; every section by several, never the whole lane by each. That is no second check afterwards and no hurdle: nothing waits until a number of sections is done. So a stolen key or a forged report is a matter of that validator and not of the chain (§1.15).
+> - The report of the hardware is checked by validators with the same TEE, version and environment; others accept their signed word instead of the foreign evidence (§1.7, §3.6). Never compare measurements across platforms.
+> - One lane for a number is guaranteed by a key that exists only inside the producer's enclave, not by voting (§1.6).
+> - If results divide by version or platform, the code has a fault: hold the lane back, flag it, slash nobody (§1.18 ☐ R-162).
+>
+> **2. How it moves**
+> - **The fastest goes ahead unhindered; the others follow, each by its own calculation** (§1.0). Slow ones hold up nobody and are not punished. Each calculates its **own home** first and follows others beside it; never write that all calculate the same.
+> - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because something it read elsewhere has changed since: nodes would disagree (§1.5).
+> - **Within a home at once, between homes at the checkpoint** (§1.5, §1.3a, F-38 ☐ R-160; today: as soon as a lane names the other): declared, locked at the sender, looked at, arrived. For payments, objects, calls, deployments, lending and looking elsewhere alike. One home has the word at any time.
+> - **Computed on the machine, signed onto the chain** (§1.0b): everything on the chain is signed by whoever made it; nobody signs for another, nobody waits for a signature.
+> - **There is no "final"** (§1.0e). Never add a rule that waits for it. In older text and code it means "more than half have followed".
+> - **Never rule over the order of arrival** (§1.0i). It is never an input of a calculation; behind is not false.
+>
+> **3. Checkpoints**
+> - **The candidate line** (§1.8c, F-43 ☐ R-169): the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; the first across goes ahead. The others trail and watch it like hawks, each against its own calculation, never blindly. Head to head is picked at random. Competing knowingly is slashed, on proof. Only the race for the checkpoint slows down, never anybody's own lane.
+> - **Confirmations add up by themselves and are never a condition.** Never bring back a count of signatures, a vote on a result, a drawn turn, or a common step. The vote on every height, a patch by an earlier model, went on 2026-12-25.
+> - The checkpoint **locks in the picture of the previews**: rails for whoever is behind and for what branches off later (§1.0j ☐ R-154). Every checkpoint lies over what was before and tightens it, **the ball of vines** (§1.0k ☐ R-156).
+> - Security levels (2, 10, 33, 67%) only show users how much of the stake has followed. When it is enough is the user's decision (§1.10).
+>
+> **4. Seeing each other** (☐)
+> - **Preview** (§1.0c, R-149): validators show their state while they work. A bookmark, never a fork. A match shows that somebody is right, a difference is the alarm; the proof is the judgement.
+> - **Attention is limited** (§1.0n, R-157): whoever is aligned, proven and at one's own pace, then near. Never blindly the fastest, never only the aligned: a share is always drawn. Whom one looks at never changes a result.
+> - **Neighbourhoods** (§1.0f, R-151) arise by nearness and are never assigned; some far connections, drawn, always remain. **One tree of many branches** (§1.0g, R-152): everybody signs off as it goes, naming branch and place.
+> - **Flags** (§1.0j, R-154) are heard before everything else. A cheater is ignored and slashed, not blocked.
+> - **Harmony** (§1.0o): a rule for every pair that would pull apart. Everybody looks forward; the past is contained and never gone over again. A new rule only if it holds up nobody, cannot be won by abuse, and never decides what is true. Never write that the trilemma is solved.
+>
+> **5. Rules, validators, stake**
+> - **Governance runs on the same path** (§1.8d, F-44 ☐ R-170): votes are objects in the lanes, 80% for now (the program counts two thirds). They settle which rule holds from now on, never what is true; that is no 51% attack. A true fork is a true fork. Nobody can end mainnet.
+> - **Checkpoints weave, epochs ground** (§1.8b, F-41 ☐): what governance settles holds for a whole epoch. An epoch never limits: nothing begins, ends or waits because of one. Durations are counted in epochs, not days.
+> - **Validators are registered once and do not change** (§1.8a ☐ R-150): in at the same checkpoint, no highest number. Those that vanish leave the list, are punished, and come back; the others go on.
+> - **Stake never blocks.** It only punishes whoever is proven wrong: 10% for a false result ☐, 5% for two lanes with one number, 1% for signing off something false ☐ or vanishing again and again. Never slash without a proof. **The honest path has nothing to fear** (§1.0d).
+> - **The rules carry it** (§1.0l): whoever breaks them is not on the lane. Build no protection of its own for each breach. Do not limit the network by fixed numbers where a rule does it.
+> - Governance approves environments; invent no further rule for upgrades. **Genesis is a document** (§1.0h): no founding phase, no special rights.
+>
+> **6. Execution, privacy, price**
+> - Micro-DAG within a lane, Macro-DAG between lanes, Execution DAG signed with the result (§1.3a). Order is fixed before anything runs: no speculation, no rollback. One bytecode, AevorVM; `aevor-ir` for the languages (§1.14).
+> - Hardware must make a validator faster. If a change makes fast machines wait or take equal shares, it is wrong (§2.6).
+> - **One price for a whole network,** by how full all of it is; subnets their own. In a lane the price and the time of the checkpoint it names (§5.1, F-10 ☐ R-165). A share for those who calculate along ☐ R-166. No new coins.
+> - Privacy belongs to the object, in five levels (§6 ☐ P-19). **Private lanes** (§6.2a ☐) go out of the public path and back in as a signed object.
+> - **The software TEE** (Simulation) is AEVOR's own TEE for machines without the hardware. It takes exactly the same path, has no rules of its own, and is only ever for testnet. The TEE a validator **registered** decides, never its machine. Leave the code of the five hardware TEEs as it is until there are machines to try it on.
+>
+> **Where things stand (2026-12-27).**
+> - **Runs:** independent lanes with evidence, Dual-DAG and Execution DAG, checkpoints without a leader (drawn turn), the chain's own time, no fixed pauses, one state tree with proofs, accepted code and subnet rules on the chain, staking, vanishing and coming back, the software TEE. The node runs `LaneDriver` in `node/src/network/lanes.rs`.
+> - **Tests:** 2,175 pass. **41 fail on purpose** and say what version 3 demands (`cargo test -p node --lib -- --ignored`, one more in `aevor-tee`; which rule has which: CHECKLIST R-164, group 4). When you build an item, its tests lose the mark and must pass unchanged. Those marked ○ there ask questions that stand together in `mod ask` in `node/src/network/lanes/tests/version3.rs`: connect the question to the program. If such a test says something else than `29`, `29` decides, and you write the change down.
+> - **Three gaps that are open today and come first:** a node takes in a false lane if more than half confirm it; nobody calculates along, so money sent elsewhere goes unnoticed; a lane may charge twice the price.
+>
+> **Order of building** (CHECKLIST §0.0; thought through in `29` §1.17, read that before touching the code):
+> 1. **The proof decides, and whoever follows calculates along:** R-147 (1) with R-158, R-167 (sections), R-162 (a fault in the code is no cheat).
+> 2. **Crossing at the checkpoint:** R-160.
+> 3. **No "final", no waiting at checkpoints:** R-147 (2) and (3) with R-169 (candidate line; its announcement is the first piece of R-149), R-161, R-148 (signing on a path of its own).
+> 4. R-147 (4) to (7): no fixed number of open lanes, punishment, showing how much has followed.
+> 5. R-150 (validators, epochs), R-170 (governance), R-165 and R-166 (price, share).
+> 6. R-149 (previews), R-151 with R-154 and R-157 (neighbourhoods, flags, attention), R-152 with R-156 (branches, vines), R-153 (a beginning between separate machines).
+> 7. Baselines, the first run with the owner's go, then the weights. Then R-141 (3), R-142 (random values), P-10, R-143, P-19 (privacy).
+>
+> R-168 lists code that says yes to anything: never connect it as it is.
+> **Numbers:** say what each one measures (`29` §0.1, `docs/review/BENCHMARK_LEDGER.md`). Validators are not slowed by more lanes. Never quote "lanes times speed", nor the old benchmarks in `node/tests/benchmarks.rs`. AEVOR is measured live, against Sui and others; there is no comparison between versions now.
+> `29` §9 has the decisions and what was rejected. What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G. Modules without a user stay until the step that needs them (owner).
+> **A test is no proof of the design.** When you change a part, read its tests, check each against `29`, and note it in CHECKLIST Part E.
 >
 > **How the owner wants to work.**
 > - In batches. First review each item against the code, `29`, and all documents, deleted ones in git included. Then show the owner every decision with a recommended path A and an

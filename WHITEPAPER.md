@@ -226,7 +226,21 @@ The tree begins at genesis, and genesis is a document. It says which rules and e
 
 ### 3.3g AEVOR in exact terms
 
-For readers who want to place it: *AEVOR is a leaderless, asynchronous, append-only distributed ledger. Its state is partitioned among single writers, and its transitions are deterministic and executed in attested trusted execution environments. A transition is valid by its proof and not by a quorum. The writers' hash chains form a directed acyclic graph, a partial order without a total one, and replicas that have taken in the same lanes hold the same state.* By design, validators also exchange digests of their state over a self-organising gossip network and attest parts of it as they go, and checkpoints gather these into interlocking commitments.
+For readers who want to place it. This is the design (version 3); what of it runs today is in Section 13.
+
+> **AEVOR is a hardware-secured, leaderless, asynchronous, append-only distributed ledger.**
+>
+> **State and execution.** Its state is partitioned among single writers, the homes. Each home runs deterministic transitions of one bytecode inside an attested trusted execution environment, and signs them as a hash chain, its lane. Within a lane a dependency graph (*Micro-DAG*) settles before anything runs what runs in parallel, without speculation and without rollback. The lanes, each naming what it uses of others, form the *Macro-DAG*: a partial order without a total one. The *Execution DAG* records which contract called which and is signed with the result. Together they are the Dual-DAG with its Execution DAG. Whoever has taken in the same lanes has the same state (strong eventual consistency).
+>
+> **Validity.** A transition is valid by its proof and never by a quorum. The hardware attests it at once; whoever follows a branch calculates it along, live, in segments, beside its own work.
+>
+> **Between homes.** What goes from one writer to another is declared, locked, looked at, and takes effect with a checkpoint. One writer at a time has the word on it.
+>
+> **Network.** Validators exchange signed digests of their state while they work (previews) over a self-organising, latency-aware gossip network with random long-range links. They find differences by Merkle reconciliation and mend them by delta replay. Their attention is bounded: spent on whoever is aligned, proven and keeps their pace, and always in part by lot. They attest subtrees of the state incrementally and asynchronously.
+>
+> **Checkpoints.** A checkpoint is established by the first validator to reach it on a verifiable path. A line shortly before it settles who goes ahead; the others trail and verify it against their own calculation. No votes are counted; confirmations aggregate by themselves. Each checkpoint locks in the picture of all previews and branches and commits to everything before it. So confidence grows monotonically, and there is no finality.
+>
+> **Membership and rules.** Validators are a standing set, admitted by the conditions of governance. Governance runs on the same path as everything else: its votes are objects in the lanes, and what it settles holds from an epoch on. Misbehaviour is attributable, proven by self-contained evidence, and slashed at once. Privacy is a property of each object.
 
 In one line: **validity by proof, order by ownership, convergence by gossip, confidence by accumulation.**
 
