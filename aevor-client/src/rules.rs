@@ -103,9 +103,6 @@ pub struct TeePolicy {
     pub keystone_device_keys: Vec<String>,
     /// ARM initial attestation keys (SEC1 P-256), hex, one per machine.
     pub trustzone_keys: Vec<String>,
-    /// Execute every validator's lanes again as an extra check. A node's own choice, not
-    /// part of the rules.
-    pub execute_again: bool,
 }
 
 impl TeePolicy {
@@ -322,17 +319,18 @@ pub struct Voters<'a> {
     pub notice: u64,
     /// What each validator's approval counts.
     pub voices: &'a BTreeMap<Address, u128>,
-    /// What two thirds are needed of.
+    /// What 80% are needed of.
     pub whole: u128,
     /// Whether anyone with stake may be a validator there; then only TEE code is changed
     /// this way.
     pub open: bool,
 }
 
-/// Whether `part` is two thirds of `whole` or more, without overflowing.
+/// Whether `part` is 80% of `whole` or more, without overflowing: what a decision needs for now
+/// (`29` §1.8d, D37). It settles which rule holds from now on, and never what is true.
 #[must_use]
-pub fn at_least_two_thirds(part: u128, whole: u128) -> bool {
-    whole > 0 && part >= whole / 3 * 2 + whole % 3
+pub fn at_least_four_fifths(part: u128, whole: u128) -> bool {
+    whole > 0 && part >= whole / 5 * 4 + (whole % 5 * 4).div_ceil(5)
 }
 
 /// All versions of the rules, and what is under way. The state holds it, so every node has
@@ -465,7 +463,7 @@ impl RuleBook {
         proposal.approved_by.insert(account);
         let voices = proposal.approved_by.iter().filter_map(|by| voters.voices.get(by));
         let part = voices.fold(0u128, |sum, voice| sum.saturating_add(*voice));
-        if at_least_two_thirds(part, voters.whole) {
+        if at_least_four_fifths(part, voters.whole) {
             if let Some(proposal) = self.proposals.remove(&id) {
                 self.decided.insert(id, proposal.change);
             }
@@ -585,6 +583,8 @@ mod tests {
     fn decide(book: &mut RuleBook, height: u64, change: &Change) {
         act(book, height, 101, Action::Propose(Box::new(change.clone()))).unwrap();
         act(book, height, 102, Action::Approve(change.id())).unwrap();
+        // All three, since 80% are needed (`29` §1.8d). Where two were enough it is refused.
+        let _ = act(book, height, 103, Action::Approve(change.id()));
         assert!(book.decided.contains_key(&change.id()));
     }
 
@@ -651,7 +651,10 @@ mod tests {
         for (by, change) in [(101, &first), (102, &second)] {
             book.act(account(by), Action::Propose(Box::new(change.clone())), &voters, two).unwrap();
         }
-        book.act(account(103), Action::Approve(first.id()), &voters, two).unwrap();
+        for by in [102, 103] {
+            let _ = book.act(account(by), Action::Approve(first.id()), &voters, two);
+        }
+        let _ = book.act(account(101), Action::Approve(second.id()), &voters, two);
         assert_eq!(book.act(account(103), Action::Approve(second.id()), &voters, two), Err("not both"));
         assert_eq!(book.decided.len(), 1);
     }
@@ -664,17 +667,20 @@ mod tests {
         assert!(book.commitment(account(1), mine, (1, 400), 2).is_err(), "it is committed for longer already");
     }
 
+    /// `29` §1.8d, D37: 80% of the stake on the list, for now.
     #[test]
-    fn two_thirds_are_rounded_up() {
-        for whole in 1u128..200 {
-            let least = (1..=whole).find(|part| at_least_two_thirds(*part, whole)).unwrap();
-            assert_eq!(least, (whole * 2).div_ceil(3), "of {whole}");
+    fn four_fifths_is_the_least_that_decides() {
+        for (voice, decides) in [(79, false), (80, true)] {
+            let voices = [(account(101), voice)].into();
+            let voters = Voters { now: 1, notice: 10, voices: &voices, whole: 100, open: false };
+            let mut book = RuleBook::begin(rules(0, &[1]));
+            book.act(account(101), Action::Propose(Box::new(change(50, rules(3, &[1]), Earlier::Keep))), &voters, |_| None).unwrap();
+            assert_eq!(book.decided.len(), usize::from(decides), "{voice} of 100");
         }
-        assert!(!at_least_two_thirds(0, 0) && at_least_two_thirds(u128::MAX, u128::MAX));
     }
 
     #[test]
-    fn two_thirds_of_the_validators_decide_with_notice() {
+    fn four_fifths_of_the_validators_decide_with_notice() {
         let mut book = RuleBook::begin(rules(0, &[1]));
         let next = change(50, rules(3, &[1]), Earlier::Keep);
         let propose = |change: &Change| Action::Propose(Box::new(change.clone()));
@@ -686,6 +692,8 @@ mod tests {
         assert!(act(&mut book, 39, 102, Action::Approve(Hash256::ZERO)).is_err());
         // The same change from another validator is an approval.
         act(&mut book, 39, 102, propose(&next)).unwrap();
+        assert!(book.decided.is_empty(), "two of three are not 80%");
+        act(&mut book, 39, 103, propose(&next)).unwrap();
         assert_eq!((book.decided.len(), book.proposals.len()), (1, 0));
         assert!(act(&mut book, 39, 103, propose(&change(50, rules(4, &[1]), Earlier::Keep))).is_err(), "one per height");
 
@@ -709,14 +717,14 @@ mod tests {
 
     #[test]
     fn public_networks_change_only_tee_code_this_way() {
-        let voices = [(account(101), 70)].into();
+        let voices = [(account(101), 80)].into();
         let voters = Voters { now: 1, notice: 10, voices: &voices, whole: 100, open: true };
         let mut book = RuleBook::default();
         let subnet = change(50, rules(3, &[1]), Earlier::Keep);
         assert!(book.act(account(101), Action::Propose(Box::new(subnet.clone())), &voters, |_| None).is_err());
         let tee = Change { subnet: None, tee: Some(AcceptedCode::default()), ..subnet };
         book.act(account(101), Action::Propose(Box::new(tee)), &voters, |_| None).unwrap();
-        assert_eq!(book.decided.len(), 1, "70 of 100");
+        assert_eq!(book.decided.len(), 1, "80 of 100");
         assert_eq!(book.turn(50, 10, |_| None).len(), 1);
         assert_eq!((book.number(), book.subnet(), book.standing(&account(5), None, 60)), (2, None, Standing::Member));
     }

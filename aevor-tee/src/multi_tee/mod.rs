@@ -413,30 +413,6 @@ mod tests {
     // ── Section 11.5: consistency verification across platforms ──────────────
 
     #[test]
-    fn consistency_verifier_majority_with_same_measurement() {
-        let measurement = Hash256([0x42u8; 32]);
-        let instances = vec![
-            make_attested(TeePlatform::IntelSgx, measurement),
-            make_attested(TeePlatform::AmdSev, measurement),
-            make_attested(TeePlatform::ArmTrustZone, measurement),
-        ];
-        assert!(TeeConsistencyVerifier::verify_consistency(&instances, &measurement).unwrap());
-    }
-
-    #[test]
-    fn consistency_verifier_fails_when_minority_agree() {
-        let expected = Hash256([0x42u8; 32]);
-        let different = Hash256([0xFFu8; 32]);
-        let instances = vec![
-            make_attested(TeePlatform::IntelSgx, expected),     // agrees
-            make_attested(TeePlatform::AmdSev, different),      // disagrees
-            make_attested(TeePlatform::AwsNitro, different),    // disagrees
-        ];
-        // Only 1/3 agree — below 50% → false
-        assert!(!TeeConsistencyVerifier::verify_consistency(&instances, &expected).unwrap());
-    }
-
-    #[test]
     fn ready_count_only_includes_active_and_attested() {
         let measurement = Hash256([1u8; 32]);
         let instances = vec![

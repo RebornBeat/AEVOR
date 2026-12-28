@@ -43,17 +43,17 @@ inside one program, not yet between machines. That more hardware makes it faster
 
 **How it was lost and found again:** `CHECKLIST` Part F. In July 2026 all validators were made to start from the same state and so to wait for each other; in December a vote on every height was added to repair that. The proofs stayed; the waiting hid what they are for.
 
-### 0.1 State on 2026-12-27
+### 0.1 State on 2026-12-28
 
 | Part of the headline | In the running node | Missing |
 |---|---|---|
-| **Secured by hardware: Proof of Uncorruption** | Every lane carries evidence; validators in the same approved environment check it; nobody votes on a result (§1.5 to §1.8) | That a node keeps to its own proofs whatever the number of confirmations (§1.0a); a run on real TEE hardware; the split for SGX, TrustZone and Keystone (§1.6) |
+| **Secured by hardware: Proof of Uncorruption** | Every lane carries evidence; validators in the same approved environment check it; nobody votes on a result (§1.5 to §1.8) | A run on real TEE hardware; the split for SGX, TrustZone and Keystone (§1.6) |
 | **The processor makes it fast** | All cores check signatures, run programs, make payments of different senders, check lanes and merge each of them. Lanes of different validators add up; no fixed waits | That the fastest does not wait at checkpoints (§1.0); more work for the faster machine (§2.6); accelerators; the serial rest of making a lane |
 | **Dual-DAG** | Micro-DAG in every lane, Macro-DAG between lanes (§1.3a) | Staking and deployments in the Micro-DAG |
 | **Execution DAG** | Calls between contracts, signed with the result (§1.3a) | — |
 | **Mixed Privacy** | Levels exist as a property of objects; anything above Public is refused, so nothing private becomes public by mistake | The mechanisms (§6, step 8b) |
 | **One chain, many languages** | One bytecode, AevorVM (§1.14), and the common layer `aevor-ir` | Every language: L-1 to L-6. No compiler reaches the VM yet |
-| **The honest path** (§1.0 to §1.0d, §1.8a to §1.8d) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once; votes on accepted code are transactions | The proof decides, never the number (R-147, 1); calculating along in sections (R-158, R-167); crossing at the checkpoint (R-160); the candidate line instead of a drawn turn (R-169); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150); 80%, and numbers that hold for an epoch (R-170, R-167) |
+| **The honest path** (§1.0 to §1.0d, §1.8a to §1.8d) | Lanes go ahead freely; time of its own; two lanes for one number are slashed at once; votes on accepted code are transactions | ☑ The proof decides (R-147, 1), whole lanes are calculated along (R-158), crossing at the checkpoint (R-160). Missing: sections (R-167); the candidate line and its trail (R-169, R-172, ◌); beacons and the gap (R-173); coming in side by side (R-176); signing on a path of its own (R-148); previews (R-149); validators in at the same checkpoint (R-150); 80%, and numbers that hold for an epoch (R-170, R-167) |
 | **Economy** (§5.1) | One price for the whole network, by the second; subnets with their own | Room that grows with the validators, the price of the checkpoint a lane names, measured gas (R-165); a share for those who calculate along (R-166) |
 | **Neighbourhoods and one tree** (§1.0e to §1.0i) | One state tree over partitions with one home each; every validator sends to all others itself | Passing on through neighbours (R-151); signing off branches (R-152); a beginning between separate machines (R-153); the word "final" out of programs and answers (R-147, 2) |
 
@@ -85,7 +85,8 @@ A validator and the state of the chain are two things (§1.3a). Whoever mixes th
 | **Neighbourhood** | Near by nature; the ripple; patch what differs | 1.0f |
 | **Bookmarks and sections** | A preview marks a place; from there anybody can calculate a section, many at once, live beside its own work. Some are always drawn for it | 1.0c, 1.8b |
 | **Attention** | Limited; goes to whoever is aligned, proven and keeps my pace, and always a share by lot | 1.0n |
-| **Candidate line** | Shortly before a checkpoint it is settled who goes ahead: the first on the true path. The others trail and watch it like hawks | 1.8c |
+| **Candidate line, trail** | Shortly before a checkpoint it is settled who goes ahead: the first on the true path. The others fall in behind, one list for all, and watch it like hawks. Nobody leads, nobody follows | 1.8c |
+| **Beacons, baggage, gap** | The fastest is never unchecked, and those behind never slow it. Whoever drops out stays in the picture | 1.0p |
 | **Tree** | Homes are branches; everybody signs off as it goes | 1.0g |
 | **Checkpoint** | Established by the first on the true path. Locks in the picture of all branches and previews, to look from and to start from. Confirmations add up afterwards | 1.0g, 1.8c |
 | **Flags** | Whoever sees something wrong warns all, and is heard | 1.0j |
@@ -112,7 +113,7 @@ The exact definition, what it promises, and all terms: §1.0m. What the rules se
 |---|---|---|---|
 | **Version 1** | Independent lanes without a vote, with a fixed pause of one second between checkpoints | `d495ec0` (`aevor-v1`) | Was built; measured |
 | **Version 2** | The same without the fixed pause, each with its own share, keys always in the state root | `a6b2ad0` (`aevor-v2`) | **This is what the program is today.** Measured at `22cbb01`, before its last changes |
-| **Version 3** | The design of this record | tag `aevor-v3-design` marks it at F-39; locked in at F-44 on 2026-12-27 | Design, and 41 tests that demand it. No line of the program is built to it yet |
+| **Version 3** | The design of this record | tag `aevor-v3-design` marks it at F-39; locked in at F-44 on 2026-12-27 | Design, and the tests that demand it (§1.19). Steps 1 and 2 of §1.17 are built since 2026-12-28; the rest is not |
 
 (The time before, when every height was voted on, has no number: it was never the design, and the owner wants no comparison with it.)
 
@@ -147,9 +148,49 @@ That is not the length of a checkpoint: with four validators and nothing else to
 
 **No comparing now** (owner, 2026-12-26). Version 2 is put aside; its tag stays only as a mark. The design is captured and the tests are put right (2026-12-27); now comes the code. Measuring comes after that.
 
+### 0.4 What is finalized, and what it is worth (2026-12-28)
+**All insights in one place.** ☑ in the committed program · ◌ written, not yet passing all tests and not committed · ☐ design only.
+
+| | The insight | Whose, when | § | State |
+|---|---|---|---|---|
+| 1 | **The proof decides,** never a number. One true path: same state, same code, same result | owner, 12-26 | 1.0, 1.0a | ☑ built, tested |
+| 2 | **The rules are the agreement.** Governance settles them, they hold for an epoch, everybody works by them. Nothing else is agreed on, voted on or waited for | owner, 12-28 | 1, 1.0l | design; ☐ 80% and epochs |
+| 3 | **Whoever follows calculates it itself.** So a stolen key or a forged report is a matter of that validator, not of the chain | owner, 12-26 | 1.0, 1.15 | ☑ whole lanes; ☐ sections |
+| 4 | **One home for each thing** gives the order, so nobody has to agree on what came first | 12-23, 12-26 | 1.4, 1.0i | ☑ |
+| 5 | **From home to home everything crosses at the checkpoint:** declared, on its way, arrived, came back. One home has the word at any time | owner, 12-26 | 1.5, 1.17 | ☑ built, tested |
+| 6 | **Previews and bookmarks:** everybody sees the honest state of the others while they work; a cheat shows while it cheats | owner, 12-26 | 1.0c | ☐ |
+| 7 | **The candidate line.** The checkpoint chooses nobody: it records who was the fastest on the true path. The candidate is dropped the moment it proves false | owner, 12-27, 12-28 | 1.8c | ◌ written, not finished |
+| 8 | **The trail.** All who come on the true path fall in behind and say so: one list for all, no chaos at the line, the next is there already | owner, 12-28 | 1.8c | ◌ written, not finished |
+| 9 | **Coming in side by side.** A checkpoint holds nobody up. Each lays the strands it has checked on its way on the rails; only what is missing is calculated, in parallel | owner, 12-28 | 1.8e | ☐ model |
+| 10 | **Beacons, baggage and the gap.** The fastest is never unchecked and never slowed. Whoever drops out slows nobody and stays in the picture | owner, 12-28 | 1.0p | ☐ |
+| 11 | **Attention is limited** and pruned by rules, always with a drawn share; so popularity is no attack | owner, 12-26 | 1.0n | ☐ |
+| 12 | **The ball of vines.** Every checkpoint takes in the picture and tightens what is there. There is no "final" | owner, 12-26 | 1.0e, 1.0k | ☐ as a whole |
+| 13 | **A cut halts nobody.** Each part goes on along the true path. Nothing a home has done is lost | owner, 12-26, 12-28 | 1.0, 1.8 | ◌ written, not finished |
+| 14 | **Cheats are ignored, not blocked,** and slashed at once, on proof. A fault in the code is no cheat | owner, 12-26 | 1.0d, 1.0j, 1.18 | ☑ the telling apart; ☐ slashing for a false result |
+| 15 | **Checkpoints weave, epochs ground.** Validators are registered once; an epoch measures and never limits | owner, 12-26, 12-27 | 1.8a, 1.8b | ☐ |
+| 16 | **Weights come from baselines and running,** and governance keeps them up | owner, 12-26 | 1.0n | ☐ |
+| 17 | **Tests do not make the design.** A test is of a version only if its helpers and what it waits for are | owner, 12-28 | CHECKLIST F | ☐ all to be gone over again, R-177 |
+
+**Is it a breakthrough? What can be said today.** *Sound* by reasoning, under the three assumptions of §1.0a: everybody goes by the proof, the hardware keeps its key, the accepted code is right. *Tried* with small models, and for what is built with tests inside one program. *New,* as far as we have found, in the combination: proof by hardware instead of agreement, homes instead of an order for all, previews as rails, the candidate line and its trail, coming in side by side, trust that only tightens (§1.0i, §1.16; not searched exhaustively). *Not shown:* that it holds between separate machines, on real chips, or before reviewers from outside. **So: a design that holds together and has not been refuted, not yet a proven breakthrough.** The way there is in §1.15: baselines, a first run, real chips, an outside review.
+
+**Are the payments per second still the same? No, and no number of version 3 has been measured.** What follows is worked out from the numbers of version 2 (§0.1), on the same laptop with 2 cores:
+
+| | Version 2, measured | What version 3 changes |
+|---|---|---|
+| One validator makes its lane | 32,000 payments a second, signatures included | By design the same work. ☐ Not measured since |
+| One node takes in the lanes of others | 132,000 to 155,000 a second, by checking the proof | **With calculating along as built today (every node every lane, whole) only about 31,500 a second, and that is for all lanes together:** calculating 5,000 payments took 158 ms, checking their proof half a millisecond. So more validators bring no more payments for now. This is the price of the safety won in step 1, and it is known |
+| Many validators | Their lanes add up, until each node's copy of the state is full | Sections bring that back (R-167): with 12 for each section and 1,000 validators the network does about 77 times the work of one machine (§1.8b, calculated). Then the copy of the state is the limit again, 132,000 to 155,000 a second here, until the state is split (P-10) |
+| A payment within one home | Proven at once | The same |
+| A payment to another home | After about 35 ms, as soon as it is known | Later: with the next checkpoint |
+| More than half have followed | 0.2 s with four validators, 5.4 s with sixteen on one laptop | No wait for half, no drawn turn; should be quicker with many, slow or silent validators. ☐ Not measured |
+
+**None of these numbers may be quoted for version 3,** nor multiplied by validators. The baselines come once steps 3 to 6 are built (§1.17, step 4).
+
 ---
 
 ## 1. Consensus and state
+
+> **The rules are the agreement (owner, 2026-12-28).** Nothing is agreed on in the network, by voting, by confirming or by waiting. Governance settles the rules, and they hold for their epoch (§1.0l, §1.8b, §1.8d). Everybody works by them, each along its own path, and so all arrive at the same. Nothing that waits for others to agree belongs into the path. Where a text or a test still asks for it, it is a remainder of version 2.
 
 ### 1.0 The path: the fastest goes ahead, the others follow by checking
 **Canonical (owner, 2026-12-26).** This is how the network moves. The sections below say how each part is done; where they differ from this, this holds.
@@ -184,7 +225,7 @@ That is not the length of a checkpoint: with four validators and nothing else to
 | A false proof | Does not match. Every true validator sees it at once and refuses it |
 | A genuine proof from broken hardware, which looks right to all who have the same hardware | Whoever follows that branch calculates it itself and has another result (§1.15); a random 1% is run again on another platform besides (§1.7); governance can remove a broken platform at once (§7) ☐ |
 | Many staying silent, or leaving things out | They cannot stop or falsify anything. Lanes go on; only what may happen once in the whole network waits until enough are back (§1.0e). The silent leave the list, and whoever holds back loses the work (§1.8, §1.5) ☐ holding back |
-| Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. What is settled, or followed by more than half, stays as it is (§1.8, rules 5 to 7; §1.11) |
+| Splitting the network | Each part goes on along the true path with what is at home there. When they are together again, what one home had not settled runs again at the home that took over. Nothing is lost, though the result of such a transaction can be another one, which is why it is shown as proven and not yet as settled. A cut halts nobody. Where both parts established checkpoints of their own, that is head to head (§1.8c, point 5): one picture is picked, the same for everybody, and all lanes of both are laid on it, so nothing true is taken back. How many have followed one of them plays no part. Only a path on which something moved that may do so only once is never laid aside (§1.8, rules 2 and 5) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
 
 **What is punished, and how much** (seen at once and slashed at once, on proof: §1.0d):
@@ -241,7 +282,7 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 
 **How far it has been tried:** order of lanes, splits, vanishing and returning, false lanes, a false clock and flooding, with models and with the real code inside one program. Not tried: real TEE hardware, separate machines, and a majority that cheats together.
 
-☐ **One place where the running node does not keep (a) yet:** where more than half have confirmed a checkpoint, a node takes it even if it has not accepted the proof of a lane in it, and if its own state differs it stops and asks to be rebuilt from the others. By this design it has to keep to its own path, whatever the number (R-147, first). The same goes for an app that looks only at how many signed a checkpoint.
+☑ **The running node keeps (a) since 2026-12-28** (R-147, 1): it takes only what holds against its own calculation, however many have confirmed something else, and it neither stops nor rebuilds for that. ☐ An app that looks only at how many signed a checkpoint does not yet.
 
 ### 1.0b Computed on the machine, signed onto the chain
 **Canonical (owner, 2026-12-26).** What a lane is for, what happens off the chain and what on it.
@@ -584,6 +625,9 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | Tell a few around the world first | Far connections | *Random long-range links (small-world network)* |
 | Nobody rules what came first | Order by closeness | *No total order; causal order only* |
 | A place in the calculation from which others can go on | Bookmark | *State anchor, resumable snapshot* |
+| A bookmark as others see it, who come to that place later | Beacon | *Progress announcement*. Not the random value of a checkpoint, which research calls a *random beacon* |
+| Those behind who watch and calculate | Baggage | *Trailing verifiers* |
+| How far the fastest is ahead, and how far one can compare | Gap, margin | *Lead; comparison window* |
 | The way between two bookmarks | Section, splice | *Segment; segmented parallel verification* |
 | Attention is a limited resource | Budget of attention | *Bounded verification bandwidth* |
 | The fastest cheater wants all eyes | Attack on attention | *Attention capture by preferential attachment* |
@@ -608,7 +652,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | An epoch only measures | Epoch | *Unit of logical time* |
 | Out of the public path and back as a signed object | Private lane | *Off-chain execution with state locks and attested commit* |
 | Where it all begins: a document, released by anybody | Genesis | *Genesis configuration, trust anchor* |
-| Shortly before the checkpoint it is known who leads it | Candidate line | *Contention avoidance by early announcement, random tie-break* |
+| Shortly before the checkpoint it is known who is the fastest | Candidate line | *Contention avoidance by early announcement, random tie-break* |
 
 #### All other terms of AEVOR
 | Group | Term | What it is | Usual term |
@@ -618,7 +662,7 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | | Client | Checks answers against proofs without keeping the state | *Light client* |
 | | Producer | The validator whose lane it is | *Proposer of its own chain* |
 | | Checkers | Those drawn to look at the proof of a lane | *Sampled committee, attesters* |
-| | Certificate, settled | Two thirds of the checkers have found the proof good | *Quorum certificate on evidence, not on results* |
+| | Certificate, settled | **Version 2's words,** used by the running node: two thirds of the checkers have found the proof good. In version 3 nothing waits for a number (§1.7) | *Quorum certificate on evidence, not on results* |
 | **State** | Partition | One of 65,536 parts of the state | *Shard key range* |
 | | Object, account | What has an owner, a version and a place | *Resource, owned object* |
 | | Maker | The contract that made an object and sets its rules | *Type issuer* |
@@ -642,7 +686,12 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 | | Software TEE | AEVOR's own, for testnet only | *Simulated TEE* |
 | **Time** | The chain's time | Measured in the enclaves, counted from a third of the stake up | *Byzantine-tolerant logical clock* |
 | | Checkpoint | The picture of all branches and previews | *Consistent snapshot* |
-| | Candidate line, trail | Shortly before a checkpoint; the first to cross it on the true path leads it, the others go behind and hold it against their own path | *Pre-announcement window, leader hint without election* |
+| | Candidate line | A line shortly before a checkpoint, two ripples as a first value (§1.8c) | *Pre-announcement window without election* |
+| | Candidate | Whoever comes to that line first on the true path. The fastest, chosen by nobody, dropped as soon as it proves false | *First ready proposer* |
+| | Trail | All who come to the line with the same state, each behind those it has found there. One list, the same for everybody; nobody follows it | *Signed arrival list* |
+| | Head to head | Several came together, before they could hear of each other. A value fixed beforehand settles which stands first | *Random tie-break* |
+| | Tree of previews | What one watches of others beside its own path, as far as its attention goes (§1.0n). Not the tree of branches, which is the state (§1.0g) | *Peer sampling view* |
+| | Pruning | Letting go in the tree of previews: whoever has something else and cannot prove it, shows no progress, or cannot be compared any more. Never in the state | *Pruning and grafting* |
 | | Height | The number of a checkpoint; order and nothing else | *Sequence number* |
 | | Covered | A checkpoint has taken it in | *Included* |
 | **Network** | Present | Registered validators that show themselves | *Live view, membership view* |
@@ -769,6 +818,43 @@ In one line: ***validity by proof, order by ownership, convergence by gossip, co
 
 *Terms:* everybody looks forward = *forward-only, cumulative attestation*; a picture = *partial view*; the large picture = *join of partial views*; as many correct ones as possible = *coverage maximisation under a bounded budget*; harmony = *balanced feedback between independent rules*.
 
+### 1.0p Beacons, baggage and the gap: why being the fastest is no threat
+**Canonical (owner, 2026-12-28).** ☐ Not built, but for the trail at the candidate line (§1.8c). It brings together §1.0, §1.0c, §1.0n, §1.0o and §1.8c.
+
+**The fastest does not go unchecked.** Everybody is interwoven by the rules, and all move alongside the one true path. Whoever goes ahead has others behind it who watch its state and calculate. That is its **baggage**: acknowledged, and no burden. It slows nobody down, neither the one ahead nor those behind. Nobody trusts the fastest blindly, and nobody follows it.
+
+**Everybody sets beacons as it goes.** A beacon is a bookmark (§1.0c) as others see it: *here I was, with this state.* Those behind take it into their own picture. When they reach that place themselves they hold their own state against it. So whoever is behind does not stall anybody and is not lost either: it brings its own picture along, with what it saw, true ones and caught cheaters alike, and lays it to the others at the checkpoint.
+
+**Dropped baggage.** Whoever is slow, drops out, stands still or is caught cheating slows nobody down. It stays in the state of the previews with what it had accomplished up to then.
+
+| Who | What becomes of it |
+|---|---|
+| Slow, and true | Keeps its place and stays in order. Arrives later and confirms then |
+| Dropped out or standing still | Is let go from the attention. Its last beacon stays in the picture, and what it did stays true. Takes hold again there when it is back |
+| Caught cheating | Is let go at once and slashed on proof. Its false beacon stays in the picture, with the proof |
+| True, and still in order | Knows the others who are. They are the trail (§1.8c) |
+
+**The gap.** Between the fastest and the others on the true path lies a gap. The rules for it:
+1. **The fastest may be as far ahead as it can.** The gap never makes it wait (§1.0, point 1).
+2. **It leaves beacons all along the gap,** so that everybody behind, at whatever place, has something to hold its state against.
+3. **The gap has a margin.** Within it one can compare, and there one looks. Whoever is beyond it, ahead or behind, is let go from the attention for as long as that lasts (§1.0n, rule 2). That is **no judgement**: it says that one cannot compare at the moment, not that something is wrong.
+4. **Some always look beyond the margin,** drawn by lot (§1.0n, rule 5). So whoever runs far ahead is never without eyes.
+5. **What lies in the gap is shown as it is:** proven, and calculated along by so many so far. Whoever uses it decides (D18).
+
+**So the rules define, constrain and interweave, and all weave on towards the checkpoint.** Pruning is what keeps this light. It lets go of baggage that no longer helps to see, and never of anything in the state.
+
+| Is it sound? | |
+|---|---|
+| A cheat runs far ahead, beyond the margin, so that nobody compares | The drawn ones look there, its beacons lie open, and everybody who gets to that place finds them. At the checkpoint it counts for a node only if that node's own calculation gives the same (§1.0a) |
+| A cheat sets no beacons | Then it shows no progress and is let go. A lane without them can be calculated from its beginning all the same |
+| An honest one is let go because it is slow | It loses attention, not its place, its stake or its work. The drawn share finds it, and it is taken in again when it can be compared |
+| Does the margin decide what is true, or who the candidate is? | Neither. It is no input of any calculation (§1.0n) |
+| Can the margin differ from node to node? | Yes. It steers attention only |
+
+**The margin, how close beacons lie, and all other weights come from the baselines,** then the first run, and governance keeps them up (§1.0n, §1.17 step 4). None is written down before it has been measured. (Points 3 to 5 of the gap and the table are the model's reading of the owner's words.)
+
+*Terms:* beacon = *checkpointed progress announcement*; baggage = *trailing verifiers*; dropped baggage = *pruned peers, retained last state*; gap = *lead over the verifying set*; margin = *comparison window*.
+
 ### 1.1 Corruption detection is attestation verification — NOT re-execution
 **Canonical, with one addition (owner, 2026-12-26):** for the branches it follows, a validator calculates along (§1.0, §1.15). What this section rules out is that *everybody* repeats *everything*. A verifier establishes correctness by verifying the producer's TEE
 attestation and checking its enclave **code measurement** against a network-agreed
@@ -847,8 +933,8 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 
 ---
 
-### 1.5 Lanes are independent; agreement is only for checkpoints
-**Canonical. Built 2026-12-25** (`node/src/engine/lanes.rs`, `node/src/network/lanes.rs`). What others send to a home counts there only once its chain has named it (☐ by design once a checkpoint has carried it across, "From one home to another" below); so the table of balances is the named view.
+### 1.5 Lanes are independent; nobody agrees on anything, the rules carry it
+**Canonical. Built 2026-12-25** (`node/src/engine/lanes.rs`, `node/src/network/lanes.rs`). What others send to a home counts there once a checkpoint has carried it across ("From one home to another" below; ☑ 2026-12-28); so the table of balances is the named view.
 
 | Question | Rule |
 |---|---|
@@ -865,7 +951,7 @@ only its partitions move. **Known weakness:** whoever tries enough keys before j
 2. Lanes state additions and subtractions, not totals. Additions can be applied in any order.
 3. A lane may spend a payment from another lane only if it names that lane. **Every node judges it by the payments it names, never by the balance the node happens to see.** Otherwise a lane
    that spends too much is refused on one node and accepted on another.
-4. **A program reads and writes only what is at home.** To look at something elsewhere it uses a separate instruction, which gives the version of the last checkpoint (☐ today the newest accepted one)
+4. **A program reads and writes only what is at home.** To look at something elsewhere it uses a separate instruction, which gives the version of the last checkpoint (☑ 2026-12-28)
    and may be out of date. The lane names that version. (Built 2026-12-26: `LookAt`, `LookInfo`; the transaction declares such objects apart, and does not wait for their home.)
 
 Rule 4 corrects this document. It used to say that a lane is refused if something it read has changed since. Two lanes that each read what the other
@@ -879,7 +965,7 @@ the balance they saw, they differed in 343 networks; with the old rule of refusi
 **A call to a contract.** The sender's lane checks the signature, uses the nonce and sets aside the fee limit and any payment. The contract's home lane runs the call, and returns what is left over.
 If both are the same lane it is one step, otherwise two. If the call needs objects with different homes, it goes from the **highest partition down to the lowest**: each lends its objects, and the lowest runs the call at once. The objects go back when it is done.
 **Corrected 2026-12-25:** this said the others hand over in order of id and the lowest comes last. Then one call holds 2 and waits for 3 while another holds 3 and waits for 2. Simulated (`models/lending_order.py`): 2,978 of 3,000 networks stood still for ever; from the highest down, none.
-**Built 2026-12-25** (`node/src/engine/calls.rs`), for calls, deployments and upgrades. A step to another home takes one lane there: it runs what a lane sent as soon as it names that lane (☐ by design now once a checkpoint has carried it across, below). Waiting calls and loans are part of the partition's state. Each home earns the gas it used; what is left of the money set aside goes back to the sender. A program sees the balance its sender had when the call set out.
+**Built 2026-12-25** (`node/src/engine/calls.rs`), for calls, deployments and upgrades. A step to another home takes one lane there: it runs what has arrived with a checkpoint (☑ 2026-12-28, below). Waiting calls and loans are part of the partition's state. Each home earns the gas it used; what is left of the money set aside goes back to the sender. A program sees the balance its sender had when the call set out.
 Every node refuses a lane that takes, sends or lends what is not its own, or changes an object that is neither at home with it nor lent to a call it runs. If one call holds an object for more than 20 seconds of the chain's time, those who wait for it fail and are paid back. **A long queue that moves on fails nobody:** counting each call's own waiting time, as first written, made busy contracts refuse honest users (found by a test).
 **The price of calls with several homes:** while an object is lent, nobody else can use it, and each home on the way is one step. In the test one contract used by 24 such calls served about one every four heights, when a step still took a whole height; not measured since. Contracts that call each other often belong in one home (§2.6).
 
@@ -895,7 +981,7 @@ use an object as soon as they had seen it handed over, 106.) If one call keeps a
 - **Holding back is noticed.** A user may give a transaction to any validator, which lists its hash in its own lane. An enclave that names that lane must include the transaction or state a valid reason. If one is still missing after a while, the home loses the partition. No further penalty, since a bad connection looks the same. (☐ This said "two checkpoints later". Without a pause these can be less than a second, and a slow validator would lose its work for being slow, against §1.0. It is 20 seconds of the chain's time, as for loans; to be built with O-1.)
 
 
-**From one home to another: declared, locked, looked at, arrived (owner, 2026-12-26).** ☐ Not built in this form. One way for everything that crosses: payments, objects, calls, and private lanes going out and coming back (§6.2a).
+**From one home to another: declared, locked, looked at, arrived (owner, 2026-12-26).** ☑ Built 2026-12-28 (`node/src/engine/lanes.rs`, `along.rs`), except: ☐ looking at it in the preview (R-149) ☐ private work (P-19) ☐ clients ask for the four words (`word_of` in the engine). One way for everything that crosses: payments, objects, calls, and private lanes going out and coming back (§6.2a).
 
 *Within a home everything counts at once. Between homes it crosses at the checkpoint.*
 
@@ -1030,6 +1116,22 @@ every size: a single validator is a group of one. There is no upper limit on val
 
 **What every node checks itself, on every lane, without running anything:** certificate and position; that everything changed belongs to this lane's partitions, apart from payments added elsewhere; that old versions match;
 that no money is created; that the changes match the signed commitments; that price and fees are right.
+
+### 1.7b Environments have versions
+**The owner, 2026-12-27:** lanes are approved, replicable environments with versions; they can be upgraded, and a version can stop being valid; governance records this. The rows put together what §1.0b, §1.0l, §1.7, §1.8, §3.6 and §7 say already. **No new rule for upgrades** (§1.7).
+
+| | Rule | From |
+|---|---|---|
+| E1 | An environment is a TEE platform, a version, its settings and the accepted code, approved as one. The same goes in and the same comes out, for everybody who has it | §1.0b, §1.0m |
+| E2 | Which environments exist is governance's decision, recorded in the state. Only an approved one makes lanes that count | §1.7 |
+| E3 | Several versions of one platform may be approved at once. **An upgrade is the approval of the next one;** a validator moves when it likes, and each version has its own checkers meanwhile | §3.6 |
+| E4 | A version can stop being valid: governance takes it off the list, or raises the lowest security version. Removing what is unsafe holds at once, every other change from an epoch on | §3.6, §1.8b, §7 |
+| E5 | A validator whose version is no longer valid makes no lane that counts. It stays registered, follows, and is back as soon as it runs an approved one. Being out of date is no cheat and costs no stake | §1.0l, §1.8a, §1.0d |
+| E6 | What was done in a version while it was approved stays: every checkpoint goes by the rules of its time, and a mistake is put right by a next version, never by changing what was | §1.8, §1.11 |
+| E7 | The state names the environment behind every enclave key, so that everybody who calculates along gets the same answer about it | §1.7, §1.14 |
+| E8 | A report is checked by those who have the same environment. Measurements of different platforms are never compared; only results are | §1.7, §3.6 |
+
+☐ **The model's reading, for the owner:** a lane made in a version that was removed as unsafe before any checkpoint wove it in is not woven in. What its users signed is still true and goes into the next lane of its home (§1.5).
 
 ### 1.7a Random values that nobody chooses and nobody knows beforehand
 **Accepted by the owner, 2026-12-26** (the idea of fixing them in advance inside the shared environment is the owner's). Replaces "from the proposer's enclave", where whoever publishes could give up its turn if the value did not suit it.
@@ -1201,9 +1303,16 @@ The model's reading, where the owner's words leave it open: governance settles t
 1. A checkpoint lies at a certain height. Shortly before it lies its line.
 2. **The fastest on the true path that crosses the line is the candidate.** It is only that. Being a candidate does not say that it is right.
 3. **The line makes a trail: the others go behind it.** They do not overtake it at the checkpoint and do not compete with it. **They do not follow blindly, and not because it is popular: they watch it like hawks.** Each goes on calculating its own path and holds the candidate against it, all the way to the checkpoint. That somebody trails does not say either that it is honest: everybody goes on being looked at.
-4. **If the candidate is honest, it leads the checkpoint,** and the checkpoint is established. If it is false, nobody honest follows; if it vanishes, the next behind it is there already.
+4. **If the candidate is honest, it establishes the checkpoint,** with the first signature on it, its proofs and the state of the previews. **Nobody is chosen, nobody leads and nobody agrees** (owner, 2026-12-28): the line only says who was the fastest, so that there is no dispute later. The candidate can be dropped at any time. The moment it proves false all go on along their own path, and the next fastest is the candidate. There is always a true path.
 5. **Head to head:** if several cross together, one is picked, quickly and at random, each with the same chance. Which one does not matter to anybody. All trail behind that one.
 6. **Whoever breaks this and competes all the same is slashed.**
+
+**The trail** (owner, 2026-12-28). As they come to the line, each on its own path, all whose state is the same declare it, with their preview, and fall in behind those who are there already. So there is one list, the same for everybody, and no chaos at the line or at the checkpoint. *Nobody leads it and nobody follows it.* Each has calculated its way there itself.
+- **Who is in it:** whoever comes with the same state (its preview says so, by the fingerprint). Whoever has another state is not on this path and not in the list, however fast it is.
+- **The order:** each says whom it has found there. Who found nobody is the fastest. If several found nobody, or the same ones, it is head to head (point 5).
+- **What it is for:** if the candidate proves false or falls silent, the next in the trail is there already. Nobody has to look for it or decide on it.
+- **What it is not:** a vote, a condition or a wait. The checkpoint is established whether all have come or not.
+- **Pruning** (§1.0n) does the rest beforehand: whoever has something else and cannot prove it, or shows no progress, is let go from the tree of previews. So whom one watches at the line are mostly those who are on the true path, and always some who were drawn.
 
 **The previews are the rails** (owner).
 - *Before the line:* everybody sees who is where, so it is known who comes first, and whoever is on another path stands out.
@@ -1226,12 +1335,12 @@ The model's reading, where the owner's words leave it open: governance settles t
 | The place of the candidate is checked like any other | Somebody might say it has crossed and has not |
 | If nothing more is coming, whoever has something makes the checkpoint | In a quiet network a payment must not wait for a height that is not reached |
 | Only the race for the checkpoint slows down, never anybody's own lane | §1.0, point 1: nobody is interfered with |
-| Leading a checkpoint earns nothing extra. *The same chance* is about being picked, not about a reward to be shared | So there is nothing to be won by pushing |
+| Establishing a checkpoint earns nothing extra. *The same chance* is about being picked, not about a reward to be shared | So there is nothing to be won by pushing |
 
 | Is it sound? | |
 |---|---|
 | The candidate leaves out lanes of others | They are proven without it, and the next checkpoint covers them |
-| One is always the fastest | It leads often and decides nothing by it: neither what is true nor what a lane contains |
+| One is always the fastest | It establishes often and decides nothing by it: neither what is true nor what a lane contains |
 | A candidate falls silent | The next takes over. With a third of all silent, half a ripple is lost on average |
 | The network is divided for longer than the line is ahead | Then each part goes on and establishes its own checkpoints, true in themselves (§1.17). They come together again as before (§1.8) |
 | **Somebody with broken hardware signs two lanes for one number,** both calculated correctly | Normally one of them is woven in and the other shows in the previews, and that is the proof for slashing. Only somebody who is cut off for longer than the line is ahead could be shown the other one meanwhile. It is seen as soon as the parts hear each other. No share of the stake helps or prevents it. Against it: drawn far connections (§1.0f), and for large sums waiting until more is woven over it |
@@ -1252,6 +1361,36 @@ The model's reading, where the owner's words leave it open: governance settles t
 | Settle a rule, also a bad one, such as bad code. That is a real decision and no attack on the path. Against it stands that everybody sees it coming and has notice (§7) | Make a false payment true, take money, rewrite what has been |
 
 **A true fork is a true fork.** Whoever does not accept a decision can go on by the old rules. Then there are two networks with two sets of rules, each true by its own, for everybody to see. Nobody has been deceived and nothing past has been changed.
+
+### 1.8e Coming in at the checkpoint: side by side, on the rails
+**Canonical (owner, 2026-12-28).** ☐ Not built.
+
+**Does a checkpoint hold others up while they calculate? No.** Whoever establishes it is ahead because it is the first with the records. In that sense it leads, and nobody follows it blindly. The trail is woven in, and the constraints tighten towards the checkpoint (§1.0k). All others come in as they get there, **in parallel and not in order**. The order in the trail (§1.8c) says only who is the candidate and who would be next. It is no queue.
+
+**Nobody arrives with empty hands.** On its way each has already checked strands of others: sections it has calculated, with the fingerprint at which each ends (§1.0c, §1.8b). So at the checkpoint nothing has to be gone over again. What is left is putting the strands together, and that completes the rails.
+
+**How they are put together:**
+1. **The first lays the rails.** The established checkpoint names the lanes it has woven in, the root, and for each home the places at which its sections join, each with its fingerprint. From then on what it contains is fixed.
+2. **Whoever comes in lays its own strands on them.** For each section it has calculated it compares one fingerprint. That costs next to nothing. The same: its strand is part of the rails.
+3. **What is missing** it takes from others who have calculated it, and says so (*by others*, never *by me*). If nobody it knows has, it calculates that section itself, all missing ones side by side, on as many cores as it has. Each begins at a joint, so none waits for another.
+4. **It goes on at once.** It takes in the changes with their proofs, holds the root against the checkpoint's, and works on from there. Whatever it still wants to look at runs beside that.
+5. **It signs what it stands for:** which strands it has calculated itself. That is laid to those of all others.
+6. **Something else at one place:** that one strand is held back, a flag goes out, and the proof decides (§1.0c, §1.0j). All other strands stand, and everybody goes on.
+
+**Why it can go on side by side.** Laying strands together is a union: for each place the fingerprints, and for each fingerprint who has calculated it. It gives the same in whatever order they come, however they are grouped, and if something is heard twice. So nobody has to come in before anybody else, nobody is asked for its turn, and whoever has heard of the same strands has the same picture.
+
+| Is it sound? | |
+|---|---|
+| Does the checkpoint change when somebody comes in later? | No. What it has woven in is fixed. What grows is how much of it has been calculated by how many. What somebody brings besides, lanes of its own and its picture, goes into the next one (§1.0o) |
+| Is it a condition that all strands are there? | No. It is shown how far it is, and the user decides (D18, V9) |
+| Does taking over the strands of others weaken "own calculation"? | No, as long as it says which is which (V5). A confirmation covers only what one has calculated oneself |
+| All take over from each other, and nobody has calculated a strand | A strand nobody has calculated is shown as that. Some are drawn for every section (§1.8b), and a checkpoint takes in only lanes that somebody honest has calculated along (D32) |
+| Somebody lays down a strand it has not calculated | It says no more than that one has said it. If the strand is false, its signature speaks against it (1%, §1.0d) |
+| A false strand among many true ones | Shows as two fingerprints at one place as soon as one other has calculated it. Nothing else is touched |
+
+**Tried with a small model** (`models/weaving_in.py`): 2,000 random networks, each laid together in six random orders, with strands heard twice. Never another result, no false strand missed that somebody else had, no true one doubted. In steps of one strand, with 100 validators, 400 strands and 8 cores, the last one is in after 7 steps if each has 90% already, and after 50 if it has nothing; one validator after the other would take 545 and 5,000. *What it does not say:* anything about time. A step is a strand, comparing is free, and messages take none. The real numbers come from the baselines (§1.17, step 4).
+
+*Terms:* strand = a section of a home's lane that somebody has calculated, *verified segment*; rails = the joints of all sections with their fingerprints, *segment commitments*; laying together = *join of a semilattice, conflict-free merge*; coming in = *parallel catch-up*.
 
 ### 1.9 The rules by number
 D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26; D34 follows from D32.
@@ -1293,8 +1432,10 @@ D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26;
 | D33 | Genesis is a document. Whoever releases it launches the network, at once, and has no special right afterwards. Its fingerprint is the name of the network. | §1.0h |
 | D34 | One home has the word at any time. What was sent somewhere can only be answered or sent back by the home it went to, or its successor. | §1.5, §1.17 |
 | D35 | One price for a whole network, by how full all of it is; that of the checkpoint the lane names. Each subnet as its own rules say. | §5.1 |
-| D36 | A checkpoint is established by the first on a verifiable path. Shortly before it lies the candidate line: the first across leads, the others trail and hold it against their own path. Confirmations add up by themselves and are never waited for. No number of signatures decides which one counts. | §1.8c |
+| D36 | A checkpoint is established by the first on a verifiable path. Shortly before it lies the candidate line: the fastest across is the candidate, for as long as it is true; nobody follows it, everybody goes along its own path and holds the candidate against that. Confirmations add up by themselves and are never waited for. No number of signatures decides which one counts. | §1.8c |
 | D37 | Governance runs on the same path. Votes are objects, counted by whoever calculates along; 80% for now. They settle which rule holds from now on and never what is true. | §1.8d |
+| D38 | The fastest is never unchecked. All are interwoven by the rules alongside the one true path. Everybody sets beacons as it goes, and those behind hold their state against them. Whoever is slow, drops out or is caught slows nobody and stays in the picture with what it did. The gap has a margin for attention, never for what counts. | §1.0p |
+| D39 | A checkpoint holds nobody up. All come in side by side and lay the strands they have calculated on its rails; what is missing is calculated in parallel. The order in which they come changes nothing. | §1.8e |
 
 
 **Superseded:** Tendermint voting; any text that makes security levels a consensus rule; `16` where it says a signature prevents double
@@ -1351,7 +1492,7 @@ of running them in order (§1.5). Whether that is faster than today's way is a q
 | A node stops while saving | It finds the last complete height | No, once a height is saved as one unit (R-58) |
 | A lane is proven, not yet settled | Its producer stands by it | Only if its partition was moved while the network was split: then it runs again at the new home (§1.8) |
 | A lane is settled | It stays, on every node | **One exception:** a broken vendor TEE that signed two lanes for one position (§1.6). It can only concern lanes after the last checkpoint |
-| A checkpoint covers it, followed by more than half of the list | It stays, without exception | Never |
+| A checkpoint covers it | It stays. After a split the checkpoint can be laid aside for another true one; the lane is laid on that one | No. What its lane did stays true |
 
 **Why not refuse the second transaction?** It uses no less work in total, since the sender must send it again, and a popular contract would serve one call per
 lane while its other users see failures that are not their fault. The cost of ordering is that calls to one object do not run in parallel, which is true either way.
@@ -1602,6 +1743,12 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 
 *Found:* **if two honest ones get different results, the code has a fault,** and nobody has cheated. Then nobody may be slashed. How to tell: the results divide by version or platform, and not with one validator on one side and all others on the other (§1.18). Such a lane is held back, a flag goes out, and governance looks at it.
 
+**Built 2026-12-28** (`node/src/engine/along.rs`): a lane names the checkpoint it builds on by height and block. Whoever calculates it goes back to that very state, puts the home's own lanes since on top, runs it and compares everything, the Execution DAG too. A node can go back 64 checkpoints. *Found while building:*
+- What was lent to another home is changed there meanwhile. Whoever only looks at it has to see it as the checkpoint has it, or two nodes see two things. (`whole_contracts_and_looks_elsewhere_are_the_same_on_every_node`)
+- "I could not calculate it" is not "it is false". A node without its TEE took honest lanes for false until the two were kept apart.
+- A lane that names a checkpoint nobody here knows (after a split) is judged on the state of the checkpoint that weaves it in, so all come to the same; if something else comes out, its home makes it anew.
+- Its own lanes a producer weaves in once somebody else has calculated them. If nobody else is there, it goes on alone.
+
 #### Step 2: from home to home (R-160)
 **One home has the word at any time.** That is the whole of it:
 
@@ -1628,7 +1775,7 @@ Single parts exist elsewhere: a chain for each account (Nano), small chains with
 | Is it right? | One's own calculation from the bookmark | As soon as the section is calculated |
 | Is it the one that counts? | The established checkpoint: what it has woven in is on the path (§1.8c) | With that checkpoint |
 
-One's own calculation alone is not enough: a cheater could show one lane to me and another to somebody else, both calculated correctly. The checkpoint, led by one candidate, holds one of them. **So whoever needs something waits, for this one thing, and goes on with all else.** Nobody else waits.
+One's own calculation alone is not enough: a cheater could show one lane to me and another to somebody else, both calculated correctly. The checkpoint, established by one candidate, holds one of them. **So whoever needs something waits, for this one thing, and goes on with all else.** Nobody else waits.
 
 **To look at when it is built** (owner: be aware of it):
 1. **How far before the checkpoint the line lies:** two ripples as a first value, measured (§1.8c). No number of signatures is needed.
@@ -1649,7 +1796,7 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | | What | What it says, and what not |
 |---|---|---|
 | **Baselines, one machine** | Making a lane; calculating one along; taking in lanes; a checkpoint; signing; each alone, then together | What the parts cost here. Nothing about a network |
-| **Baselines, many nodes in one program** | How long until all have something; how much of the tree is calculated along; how soon a false lane is noticed; how long a crossing takes; bytes sent | How the rules behave. No speed, since all share one machine |
+| **Baselines, many nodes in one program** | How large the gap gets, and how many still compare at which distance (the margin); how close beacons have to lie; how much each has calculated when it comes to a checkpoint, and how long the last one takes to come in; how long until the trail is whole; how long until all have something; how much of the tree is calculated along; how soon a false lane is noticed; how long a crossing takes; bytes sent | How the rules behave. No speed, since all share one machine |
 | **The first run, separate machines** (needs the owner's go) | The same again, with real distances; a validator that leaves and comes back; one that cheats | The first numbers about a network |
 | **Weights** | Set from these, given to governance as first official values, then looked at again (§1.0n) | |
 
@@ -1663,7 +1810,7 @@ One's own calculation alone is not enough: a cheater could show one lane to me a
 | 3 | Several checkpoints at once, seen in every order: whoever needs a strand always gets the same. A home that shows two different lanes is noticed before anybody uses one. The fastest is never held up by a slow or silent one |
 | 4 | Every baseline can be repeated and gives about the same |
 
-These are written first and have to fail on the present program, as with the attacks of R-144. 41 are written and wait (`cargo test -p node --lib -- --ignored`); which rule has which test: CHECKLIST R-164, group 4. **A test is never bent to pass.**
+These are written first and have to fail on the present program, as with the attacks of R-144. Which rule has which test, and which of them still wait: §1.19. **A test is never bent to pass.**
 
 ### 1.18 The open questions, answered
 **2026-12-26.** The owner asked the model to answer all that was still open, so that the tests and then the code can be gone through. Each answer follows from a rule that stands already; which one is named. Numbers are first values, kept up by governance (§1.0n).
@@ -1671,7 +1818,7 @@ These are written first and have to fail on the present program, as with the att
 | Question | Answer | Follows from |
 |---|---|---|
 | **Is a strand true?** | Its path says so, to everybody who calculates it. Whoever trails calculates sections of it live, and some are always drawn, so that every section has somebody who looks (§1.8b). **Nobody waits until a number of them is done.** One whose result differs is enough: it is shown, on proof, and nobody honest weaves it in | F-36, F-37, F-42 |
-| **Which lane counts?** (§1.17, step 3; owner, 2026-12-27) | The one that the established checkpoint has woven in. One candidate leads it and all others hold it against their own path meanwhile (§1.8c). No signatures are counted and nobody waits | F-43 |
+| **Which lane counts?** (§1.17, step 3; owner, 2026-12-27) | The one that the established checkpoint has woven in. The fastest establishes it and all others hold it against their own path meanwhile (§1.8c). No signatures are counted and nobody waits | F-43 |
 | Does a number decide anywhere? | Not on what is true, and not on which checkpoint counts. Governance counts votes inside an object (§1.8d). One place is left: when absent ones leave the list and their homes move, more than half of those before have to agree, or both parts of a divided network would do it (§1.8, rule 5) | D13, F-44 |
 | **What if drawn ones do not answer?** | Others are drawn in their place. That strand waits; nothing else does | §1.7, D12 |
 | **A fault in the code or a cheat?** (§1.17, step 1) | If those who calculate agree among themselves and only the producer has something else: a cheat, or its machine is broken. Slashed. If the results divide *by version or by platform*: a fault in the code. Then the strand is held back, a flag goes out, governance looks at it, and nobody is slashed | D26, F-32 |
@@ -1690,6 +1837,124 @@ These are written first and have to fail on the present program, as with the att
 **Left for later on purpose,** and in nobody's way: keys of the state out of memory (O-12), private balances that are safe against quantum computers (O-13).
 
 **What is next:** the tests. They have to demand version 3 before the program can be changed to it (CHECKLIST R-164).
+
+### 1.19 The rules register
+**Put together 2026-12-27** (owner: identify all rules, for the rails, the preview states, the handling of objects, the validators on the path, the lanes). It adds no rule: each row points at the section that says it. The last column names the test that demands it. *Waits* means the test is written for version 3 and left out of the usual run until it is built. Since 2026-12-27 every row has a test (CHECKLIST R-171).
+
+#### Lanes and homes
+| | Rule | § | Test |
+|---|---|---|---|
+| L1 | Every account and object has one home, and only the home's lane changes it; every node checks that | 1.4 | `a_lane_cannot_touch_calls_or_objects_of_another_home` |
+| L2 | A lane is a hash chain: each names the one before, and a producer signs a number once | 1.3, 1.6 | `signing_twice_is_punished_and_a_restart_is_not` |
+| L3 | A lane states changes, never totals, and makes no money | 1.2, 1.7 | `false_lanes_are_refused_by_everybody` |
+| L4 | Everything a lane did is bound by what it signs | 1.3 | `a_lane_does_in_every_part_what_it_attests` |
+| L5 | A lane belongs to one network | 1.15 | `a_lane_belongs_to_one_network` |
+| L6 | A home goes on however many of its lanes no checkpoint has woven in | 1.17 | `a_home_goes_on_with_more_than_256_open_lanes` (waits) |
+| L7 | A lane is never too old because time or an epoch has passed | 1.8a | `no_lane_is_too_old_because_an_epoch_has_passed` |
+| L8 | The same lanes give the same state in whatever order they arrive | 1.5 | `nodes_agree_in_whatever_order_lanes_arrive` |
+| L9 | Within a lane, what does not touch runs side by side with the result of running in order | 1.3a, 1.11 | `payments_side_by_side_do_what_they_do_one_after_the_other` |
+
+#### Validity and calculating along
+| | Rule | § | Test |
+|---|---|---|---|
+| V1 | The proof decides, never a number: a false lane is never taken in, whoever confirms it | 1.0a, 1.17 | `a_majority_does_not_make_a_false_lane_true`, for apps `an_app_believes_no_false_lane_however_many_have_confirmed_it` (waits) |
+| V2 | No node stops or rebuilds because others confirm something else: it goes on on its own path | 1.0a, 1.17 | `a_node_keeps_to_its_own_path_whatever_others_confirm` (waits) |
+| V3 | Whoever follows a public branch calculates it itself; this is not a switch | 1.0, 1.15 | `whoever_follows_finds_a_false_result`, `every_node_calculates_without_being_told_to` |
+| V4 | A lane on an older checkpoint is calculated all the same, with that checkpoint's price and time | 1.17 | `a_false_result_is_found_on_an_older_checkpoint_too` |
+| V5 | A node knows a lane as calculated by me, by others, report only, or false, and never mixes them | 1.17 | `a_node_knows_of_each_lane_how_it_knows_it` |
+| V6 | A lane nobody has calculated goes into a later checkpoint; it holds up nothing else | 1.5, 1.17 | `a_lane_that_nobody_has_calculated_waits_and_holds_up_nothing` |
+| V7 | Each home's lanes are looked at in sections between bookmarks; sections join where fingerprints meet | 1.0c, 1.8b | `sections_join_where_their_fingerprints_meet` (waits) |
+| V8 | At most 64 are drawn for a home, from all validators whatever their TEE; every section by several; nobody has all | 1.8b | `every_section_has_several_and_nobody_has_them_all` (waits) |
+| V9 | No count of sections, signatures or checkers is a condition for anything | 1.7, 1.8c | `a_lane_is_taken_in_by_calculating_and_not_by_anybodys_word` |
+| V10 | Results that divide by version or platform are a fault in the code: held, flagged, nobody slashed | 1.18 | `a_fault_in_the_code_punishes_nobody`, `a_cheat_is_not_taken_for_a_fault_in_the_code` |
+
+#### Objects and crossing
+| | Rule | § | Test |
+|---|---|---|---|
+| X1 | An object is changed by its maker's rules, by its home, and keeps its home when handed over | 1.12 | `objects_live_and_change_hands_identically_everywhere` |
+| X2 | A transaction touches only what it declared | 1.5 | `whole_contracts_and_looks_elsewhere_are_the_same_on_every_node` |
+| X3 | Within a home everything counts at once; between homes at the checkpoint that weaves in the sender's lane | 1.5 | `what_comes_from_another_home_counts_at_the_checkpoint` |
+| X4 | Declared and locked at the sender: never spent twice, never in two places or in none | 1.5, 1.17 | `whatever_crosses_is_never_in_two_places_or_in_none` |
+| X5 | One home has the word at any time; only the home it went to answers or sends back | 1.17 | `only_the_home_it_went_to_answers_for_it` |
+| X6 | A payment always arrives | 1.5 | `a_payment_arrives_though_its_home_is_silent` |
+| X7 | A true payment in a false lane goes into the next lane of its home | 1.5 | `what_a_user_signed_in_a_false_lane_is_still_paid` |
+| X8 | The user sees four words: declared, on its way, arrived, came back | 1.17 | `whatever_crosses_is_never_in_two_places_or_in_none` |
+| X9 | Looking elsewhere shows the last checkpoint: a moment old, never false | 1.3a | `looking_elsewhere_shows_the_last_checkpoint` |
+| X10 | A call over several homes borrows from the highest partition down and gives back | 1.5 | `a_call_runs_at_the_home_of_its_contract` |
+| X11 | A call that waits 20 seconds of the chain's time for a borrowed object fails and is paid back | 1.5 | `a_call_that_waits_too_long_fails_and_is_paid_back` |
+| X12 | Private work leaves as a signed object, locked until its own named time, and interferes with nothing | 6.2a | `a_private_lane_takes_an_object_out_and_brings_it_back_once` (waits) |
+
+#### Previews, the rails
+| | Rule | § | Test |
+|---|---|---|---|
+| P1 | A preview names its place (home, lane, step, what was taken in) and the fingerprint of the state there, signed in the enclave | 1.0c | `previews_show_where_everybody_is_and_match` (waits) |
+| P2 | A preview is a bookmark, never a fork and never a confirmation or a proof | 1.0c | `a_preview_changes_no_balance_and_confirms_nothing` (waits) |
+| P3 | A difference is the alarm and costs nothing by itself; the proof is the judgement | 1.0c | `a_preview_that_differs_raises_the_alarm_and_takes_no_stake` (waits) |
+| P4 | One preview per place and validator, the newest, within its share | 1.0c | `many_previews_of_one_place_are_kept_as_one` (waits) |
+| P5 | Fingerprints of private objects are made with a key only enclaves have | 1.0c | `a_private_fingerprint_cannot_be_made_outside_an_enclave` (waits) |
+| P6 | Nobody waits for a preview and no result depends on one | 1.0c | `whom_one_looks_at_changes_no_result` (waits) |
+| P7 | The checkpoint keeps the picture: each validator's last place and fingerprint, and the flags with their proofs | 1.0j | `a_checkpoint_keeps_where_everybody_was` (waits) |
+| P8 | Whoever is behind holds its own state against the locked picture at each place | 1.8c | `whoever_is_behind_compares_itself_with_the_picture` (waits) |
+| P9 | Every checkpoint lies over what was before and tightens it; how much followed is shown and only grows | 1.0k, 1.10 | `trust_grows_and_is_shown_as_it_is` (waits) |
+| P10 | Pictures laid together give the whole; the same one counts once; nothing waits for completeness | 1.0o | `pictures_laid_together_show_everybody_once` (waits) |
+| P11 | Each signs off branches from its own place, naming branch and place | 1.0g | `branches_are_signed_off_each_from_its_own_place` (waits) |
+| P12 | Everybody sets beacons as it goes; whoever comes to that place holds its own state against them, however long ago it was | 1.0p | `whoever_gets_there_later_finds_the_beacons_of_those_ahead` (waits) |
+| P13 | Whoever is slow, drops out or is caught slows nobody, and its last beacon stays in the picture | 1.0p | `dropped_baggage_slows_nobody_and_stays_in_the_picture` (waits) |
+
+#### Checkpoints and the validators on the path
+| | Rule | § | Test |
+|---|---|---|---|
+| C1 | No leader and no drawn turn; whoever is ready goes ahead, with no fixed wait | 1.0, 1.8 | `whoever_is_ready_publishes_at_once` (waits) |
+| C2 | A line shortly before a checkpoint says who is the fastest on the true path. It is the candidate until it proves false or falls silent; nobody is chosen and nobody leads | 1.8c | `the_fastest_is_the_candidate_and_the_others_trail` |
+| C3 | The others hold it against their own path; a false one is dropped at once and all go on along their own path | 1.8c | `a_false_candidate_is_watched_and_not_followed` |
+| C4 | All who come on the true path fall in behind the fastest and say so: one trail, the same for everybody. A silent or false candidate is passed by the next in it | 1.8c | `all_who_come_on_the_true_path_fall_in_behind_the_fastest`, `the_next_in_line_takes_over_from_a_silent_candidate` |
+| C5 | Only those who crossed together are picked from, at random, by a value fixed beforehand; the pick never goes before the fastest | 1.8c, 1.7a | `head_to_head_everybody_picks_the_same_and_not_always_the_same_one`, `the_pick_never_goes_before_the_fastest` |
+| C6 | Whoever competes knowingly is slashed on its own signed preview; not having heard costs nothing | 1.8c | `competing_knowingly_costs_stake_and_not_having_heard_does_not` (waits) |
+| C7 | What counts is what the established checkpoint has woven in; confirmations add up and are never a condition | 1.8c | `a_checkpoint_counts_without_anybody_confirming_it` (waits) |
+| C8 | Only the strand counts: whoever needs something asks about that home's lane | 1.17 | `what_one_needs_from_a_home_waits_for_no_other` |
+| C9 | A cut halts nobody and nothing true is lost. Only what may happen once (a new list, a moved home) needs more than half of those before, two in a row | 1.0, 1.8 | `cuts_at_random_halt_nobody_and_nothing_true_is_lost`, `a_split_network_goes_on_in_both_parts_and_comes_together_again` |
+| C10 | There is no final: no program or answer says it | 1.0e | `no_status_of_a_transaction_says_final` (waits), `no_event_says_final` (waits) |
+| C11 | Signing has a path of its own; what is signed is on disk before it is sent | 1.0b, 1.17 | `a_slow_disk_holds_up_no_lane` (waits) |
+| C12 | Validators come in at a checkpoint side by side; in whatever order they lay down their strands, the picture is the same | 1.8e | `strands_laid_together_in_any_order_give_the_same_picture` (waits) |
+| C13 | What one has calculated on its way is not calculated again at the checkpoint; what is missing goes side by side, and nobody waits for another to come in | 1.8e | `whoever_comes_in_calculates_only_what_is_missing` (waits) |
+
+#### Attention, flags, neighbourhoods
+| | Rule | § | Test |
+|---|---|---|---|
+| F1 | What one has reaches all from neighbour to neighbour; a drawn share of far connections stays | 1.0f, 1.0i | `a_payment_goes_round_from_neighbour_to_neighbour` (waits) |
+| F2 | Attention goes to the aligned, proven, pace-matched, then near; nobody gets all; some is always drawn | 1.0n | `nobody_gets_all_the_attention_and_some_is_drawn` (waits) |
+| F3 | A flag goes first, in a share of its own, one per sender and matter; without a proof it costs nobody anything | 1.0j | `a_flag_is_heard_in_a_flood_and_harms_nobody_by_itself` (waits), `every_refusal_of_evidence_says_why` (waits) |
+| F4 | A cheat is ignored and not blocked; its true work goes on | 1.0j | `a_cheat_is_ignored_and_not_blocked` (waits) |
+| F5 | The gap has a margin for attention only: beyond it one lets go, some are always drawn to look there, and the fastest never waits | 1.0p | `whoever_is_far_ahead_is_not_held_back_and_never_without_eyes` (waits) |
+
+#### Validators, governance, time
+| | Rule | § | Test |
+|---|---|---|---|
+| R1 | A validator is registered once and is in with the checkpoint that takes it in | 1.8a | `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in` (waits) |
+| R2 | No highest number of validators | 1.8a | `however_many_validators_there_are_all_of_them_are_in` (waits) |
+| R3 | Absent is not gone; 1% for vanishing again and again, never from delegators | 1.8 | `vanishing_again_and_again_or_for_long_costs_the_validator_and_nobody_else` |
+| R4 | An environment approved or removed changes for everyone at one place (§1.7b) | 1.7b | `accepted_code_changes_for_everyone_at_one_height`, `several_versions_of_a_platform_are_approved_at_once_and_one_can_stop` |
+| R5 | A validator on a removed version makes no lane that counts, keeps its place and stake, and is back with an approved one | 1.7b | `a_lane_of_a_removed_version_is_refused_and_costs_no_stake` |
+| R6 | What was done in a version while approved stays after its removal | 1.7b | `what_was_done_in_a_version_stays_after_it_is_removed` |
+| G1 | Votes are objects on the same path; 80% of the stake on the list, for now | 1.8d | `three_quarters_do_not_decide_and_four_fifths_do` (waits), `four_fifths_of_the_validators_decide_with_notice` (waits), `four_fifths_is_the_least_that_decides` (waits) |
+| G2 | What governance settles holds from an epoch on, for everybody at once; removing the unsafe at once | 1.8b, 7 | `what_governance_settles_holds_for_a_whole_epoch` (waits) |
+| G3 | Every place goes by the rules of its time | 1.8 | `validators_decide_who_votes_and_newcomers_learn_it_from_the_chain` |
+| T1 | Order is the checkpoint number; durations the chain's own time, which never goes back | 1.8 | `the_chains_time_is_measured_and_a_false_clock_changes_nothing` |
+| T2 | Random values nobody chooses or knows beforehand | 1.7a | `what_else_is_in_a_lane_does_not_change_a_random_value` (waits) |
+
+#### Money and punishment
+| | Rule | § | Test |
+|---|---|---|---|
+| M1 | One price for a whole network, that of the checkpoint the lane names | 5.1 | `a_lane_that_charges_another_price_than_its_checkpoint_had_is_refused` |
+| M2 | More validators bring more room; calculating and keeping are counted, the fuller moves the price | 5.1 | `the_same_work_costs_less_where_more_validators_share_it` (waits) |
+| M3 | Gas is counted by the enclave and stated by the lane | 5.1 | `a_lane_states_the_gas_it_used_and_the_gas_it_keeps` (waits) |
+| M4 | Whatever is kept is paid for | 5.1 | `a_payment_that_creates_an_account_pays_for_keeping_it` (waits) |
+| M5 | A share of the fees for those who calculate along, credited in the producer's next lane | 5.1 | `those_who_calculate_along_get_a_share_of_the_fees` (waits), `what_a_sender_pays_arrives_at_those_who_worked` |
+| S1 | 10% for a false result, at once, only on proof | 1.0, 1.18 | `a_false_result_costs_a_tenth_of_the_stake` (waits), `a_false_result_costs_a_tenth_and_no_time` (waits) |
+| S2 | 5% for two lanes with one number, and out until a newly approved environment | 1.0, 1.0l | `two_lanes_for_one_number_cost_stake_and_seat`, `broken_hardware_is_out_until_it_is_approved_again` (waits) |
+| S3 | 1% for signing off something false | 1.0 | `signing_off_something_false_costs_a_hundredth` (waits) |
+| S4 | Never without proof; a preview, an alarm or a number is none | 1.0d | `nothing_but_a_proof_takes_stake` |
+| K1 | A level of privacy is kept or the transaction refused; nothing private is published | 6 | `a_private_transaction_is_taken_and_never_published` (waits) |
 
 ---
 
@@ -2155,8 +2420,10 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | F-40 | Withdrawn 2026-12-27. F-43 took its place | Counting signatures, of those drawn or of all: somebody would wait for a number |
 | F-41 Epochs ground | Checkpoints weave quickly, one after the other; the epoch is the ground governance stands on: what it settles holds for a whole epoch (§1.8b; owner, 2026-12-27) | Numbers that may change at any checkpoint: two who calculate the same could have other rules |
 | F-42 Sections | Those drawn for a home take sections of its lanes; every section is calculated by several of them, all together cover the lane (§1.8b; owner, 2026-12-26 and 27). First value 12 (`models/sections.py`) | Every drawn one calculates the whole lane (the model's, 2026-12-26): the same work more than 40 times, and more machines would bring little |
-| F-43 Candidate line | The first on a verifiable path establishes the checkpoint; a line before it settles who leads, the others trail and watch it like hawks; confirmations add up by themselves; head to head is picked at random; whoever competes knowingly is slashed (§1.8c; owner, 2026-12-27) | Counting signatures: somebody waits for a number. A drawn turn: the fastest waits for a slower one. No line: at the checkpoint several compete |
+| F-43 Candidate line | The first on a verifiable path establishes the checkpoint; a line before it says who is the fastest, the others trail and watch it like hawks; confirmations add up by themselves; head to head is picked at random; whoever competes knowingly is slashed (§1.8c; owner, 2026-12-27) | Counting signatures: somebody waits for a number. A drawn turn: the fastest waits for a slower one. No line: at the checkpoint several compete |
 | F-44 Governance | Votes are objects on the same path; 80% for now; holds from an epoch on (§1.8d; owner, 2026-12-27) | Two thirds (2026-12-25). A way of its own beside the path |
+| F-45 The trail; beacons, baggage and the gap | All who come to the line on the true path fall in behind the fastest and say so, one list for everybody (§1.8c). The fastest carries baggage that never slows it; dropped baggage stays in the picture; the gap has a margin (§1.0p; owner, 2026-12-28) | Trusting the fastest blindly. Slowing it down so that others can check. Forgetting who dropped out |
+| F-46 Coming in side by side | Each brings the strands it has checked on its way; they are laid together on the rails of the checkpoint, in any order (§1.8e; owner, 2026-12-28) | Coming in one after the other. Going over everything again at the checkpoint |
 
 ### 9.1 The eleven open questions, answered 2026-12-23
 

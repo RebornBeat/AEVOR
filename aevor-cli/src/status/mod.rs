@@ -62,7 +62,7 @@ pub struct WatchArgs {
     /// Only transactions sent by this address (64 hex characters).
     #[arg(long)]
     pub address: Option<String>,
-    /// Only this kind: `BlockFinalized`, `TxConfirmed` or `TxFailed`. Repeatable.
+    /// Only this kind: `CheckpointEstablished`, `TxConfirmed` or `TxFailed`. Repeatable.
     #[arg(long = "type")]
     pub types: Vec<String>,
     /// API key, if the server requires one.

@@ -94,7 +94,6 @@ gets no connection, and clients check which code is accepted instead of believin
 accepted_code = ["aws-nitro:<PCR0>,<PCR1>,<PCR2>"]   # "<platform>:<measurement>[,<measurement>]", hex
 permitted_platforms = ["aws-nitro", "simulation"]    # testnet; leave out to allow all. Elsewhere "simulation" is refused
 minimum_versions = ["intel-sgx:3", "amd-sev:2"]      # optional: refuse older enclave versions
-execute_again = false                                # true: also run every lane again as an extra check
 ```
 
 | Platform | Measurements, in order | Also needed in `[tee]` |

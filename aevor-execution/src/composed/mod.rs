@@ -289,6 +289,14 @@ impl ComposedExecutor {
         self.store.put_stored(id, state).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
     }
 
+    /// Take an object out of the store as if it had never been.
+    ///
+    /// # Errors
+    /// The backend refuses.
+    pub fn forget_object(&mut self, id: &ObjectId) -> crate::ExecutionResult<()> {
+        self.store.delete(id).map_err(|e| crate::ExecutionError::VmFailed(format!("storage write failed: {e}")))
+    }
+
     /// The stored form of an object.
     ///
     /// # Errors

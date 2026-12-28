@@ -264,6 +264,22 @@ mod tests {
         assert!(check_policy(&e, &r, b"body", 1_500, 1_000).is_err());
     }
 
+    /// `29` §1.7b E3 and E4: several versions of one platform may be approved at once, and
+    /// raising the lowest one ends the older.
+    #[test]
+    fn several_versions_of_a_platform_are_approved_at_once_and_one_can_stop() {
+        let mut r = CodeRegistry::new();
+        let [old, new] = [(1, 5), (2, 6)].map(|(code, version)| {
+            r.allow(CodeIdentity::new(TeePlatform::IntelSgx, vec![vec![code; 32]]));
+            VerifiedEnclave { security_version: Some(version), ..enclave(TeePlatform::IntelSgx, vec![vec![code; 32]]) }
+        });
+        let holds = |e: &VerifiedEnclave, r: &CodeRegistry| check_policy(e, r, b"body", 1_500, 1_000).is_ok();
+        assert!(holds(&old, &r) && holds(&new, &r));
+        assert_ne!(old.environment(), new.environment());
+        r.require_version(TeePlatform::IntelSgx, 6);
+        assert!(!holds(&old, &r) && holds(&new, &r));
+    }
+
     #[test]
     fn registry_is_platform_scoped() {
         let mut r = CodeRegistry::new();

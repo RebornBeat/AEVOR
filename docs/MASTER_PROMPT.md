@@ -41,13 +41,15 @@ give it access to the repository. For a session on the web that only tests and m
 > **2. How it moves**
 > - **The fastest goes ahead unhindered; the others follow, each by its own calculation** (§1.0). Slow ones hold up nobody and are not punished. Each calculates its **own home** first and follows others beside it; never write that all calculate the same.
 > - Every account and object has one home lane, and every node checks that. Lanes state changes, never totals. Never refuse a lane because something it read elsewhere has changed since: nodes would disagree (§1.5).
-> - **Within a home at once, between homes at the checkpoint** (§1.5, §1.3a, F-38 ☐ R-160; today: as soon as a lane names the other): declared, locked at the sender, looked at, arrived. For payments, objects, calls, deployments, lending and looking elsewhere alike. One home has the word at any time.
+> - **Within a home at once, between homes at the checkpoint** (§1.5, §1.3a, F-38 ☑ R-160): declared, locked at the sender, looked at, arrived. For payments, objects, calls, deployments, lending and looking elsewhere alike. One home has the word at any time.
 > - **Computed on the machine, signed onto the chain** (§1.0b): everything on the chain is signed by whoever made it; nobody signs for another, nobody waits for a signature.
 > - **There is no "final"** (§1.0e). Never add a rule that waits for it. In older text and code it means "more than half have followed".
 > - **Never rule over the order of arrival** (§1.0i). It is never an input of a calculation; behind is not false.
 >
 > **3. Checkpoints**
-> - **The candidate line** (§1.8c, F-43 ☐ R-169): the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; the first across goes ahead. The others trail and watch it like hawks, each against its own calculation, never blindly. Head to head is picked at random. Competing knowingly is slashed, on proof. Only the race for the checkpoint slows down, never anybody's own lane.
+> - **The candidate line** (§1.8c, F-43 ☐ R-169): the first on a verifiable path establishes a checkpoint. Shortly before it lies a line; the fastest across is the candidate. **Nobody is chosen, nobody leads, nobody follows and nobody agrees; the rules are the agreement** (owner, 2026-12-28). All who come there on the true path fall in behind and say so: one *trail*, the same for everybody. They watch like hawks, each against its own calculation. A candidate is dropped the moment it proves false or falls silent, and the next in the trail is there already. A pick only settles head to head, never against somebody faster. Competing knowingly is slashed, on proof. Only the race for the checkpoint slows down, never anybody's own lane.
+> - **Coming in side by side** (§1.8e, F-46 ☐ R-176): a checkpoint holds nobody up. Each lays the strands it has calculated on its way on the rails; what is missing is calculated in parallel. The order of the trail is no queue. Never go over everything again at a checkpoint, and never let one wait for another to come in.
+> - **Beacons, baggage and the gap** (§1.0p, F-45 ☐ R-173): the fastest is never unchecked. Those behind watch it and never slow it; whoever drops out slows nobody and stays in the picture. The gap has a margin for attention only. Its numbers come from the baselines.
 > - **Confirmations add up by themselves and are never a condition.** Never bring back a count of signatures, a vote on a result, a drawn turn, or a common step. The vote on every height, a patch by an earlier model, went on 2026-12-25.
 > - The checkpoint **locks in the picture of the previews**: rails for whoever is behind and for what branches off later (§1.0j ☐ R-154). Every checkpoint lies over what was before and tightens it, **the ball of vines** (§1.0k ☐ R-156).
 > - Security levels (2, 10, 33, 67%) only show users how much of the stake has followed. When it is enough is the user's decision (§1.10).
@@ -74,10 +76,14 @@ give it access to the repository. For a session on the web that only tests and m
 > - Privacy belongs to the object, in five levels (§6 ☐ P-19). **Private lanes** (§6.2a ☐) go out of the public path and back in as a signed object.
 > - **The software TEE** (Simulation) is AEVOR's own TEE for machines without the hardware. It takes exactly the same path, has no rules of its own, and is only ever for testnet. The TEE a validator **registered** decides, never its machine. Leave the code of the five hardware TEEs as it is until there are machines to try it on.
 >
-> **Where things stand (2026-12-27).**
+> **Where things stand (2026-12-28).**
+> - **The design is finalized:** all insights in one table in `29` §0.4; what was settled after the Eternal Review stands in its addition. Order of authority: the owner's word, the Eternal Review with its addition, `29`, then everything else.
+> - **Next is R-177, before any building:** every test, every helper it calls, and the code are gone over again against these documents. Report what you find before you change it.
+> - **Not committed yet:** step 3 (candidate line, trail, coming together after a split, 80%, no "final"). The random-cut test still fails in some runs. In the committed program parts come together after a split by what more than half have followed, which is version 2.
+> - **No speed of version 3 is known** (`29` §0.4). Every node calculates every lane whole for now, so lanes do not add up until there are sections (R-167). Never quote the numbers of version 2 for it. Never call it a proven breakthrough: sound by reasoning and models, not shown between machines.
 > - **Runs:** independent lanes with evidence, Dual-DAG and Execution DAG, checkpoints without a leader (drawn turn), the chain's own time, no fixed pauses, one state tree with proofs, accepted code and subnet rules on the chain, staking, vanishing and coming back, the software TEE. The node runs `LaneDriver` in `node/src/network/lanes.rs`.
-> - **Tests:** 2,175 pass. **41 fail on purpose** and say what version 3 demands (`cargo test -p node --lib -- --ignored`, one more in `aevor-tee`; which rule has which: CHECKLIST R-164, group 4). When you build an item, its tests lose the mark and must pass unchanged. Those marked ○ there ask questions that stand together in `mod ask` in `node/src/network/lanes/tests/version3.rs`: connect the question to the program. If such a test says something else than `29`, `29` decides, and you write the change down.
-> - **Three gaps that are open today and come first:** a node takes in a false lane if more than half confirm it; nobody calculates along, so money sent elsewhere goes unnoticed; a lane may charge twice the price.
+> - **Tests:** 2,194 pass. **48 fail on purpose** and say what version 3 demands (`cargo test --workspace --lib -- --ignored --skip multipliers --skip what_a_new_list_costs`, one more in `aevor-tee` waits for real hardware; which rule has which: `29` §1.19). When you build an item, its tests lose the mark and must pass unchanged. Those marked ○ there ask questions that stand together in `mod ask` in `node/src/network/lanes/tests/version3.rs`: connect the question to the program. If such a test says something else than `29`, `29` decides, and you write the change down.
+> - **The three worst gaps are closed (2026-12-28):** a node never takes in a false lane, however many confirm it; whoever follows calculates along; a lane that charges another price is refused. Next after R-177: the candidate line (R-147 (2) and (3), R-169, R-172, R-161, R-148).
 >
 > **Order of building** (CHECKLIST §0.0; thought through in `29` §1.17, read that before touching the code):
 > 1. **The proof decides, and whoever follows calculates along:** R-147 (1) with R-158, R-167 (sections), R-162 (a fault in the code is no cheat).
@@ -88,10 +94,12 @@ give it access to the repository. For a session on the web that only tests and m
 > 6. R-149 (previews), R-151 with R-154 and R-157 (neighbourhoods, flags, attention), R-152 with R-156 (branches, vines), R-153 (a beginning between separate machines).
 > 7. Baselines, the first run with the owner's go, then the weights. Then R-141 (3), R-142 (random values), P-10, R-143, P-19 (privacy).
 >
+> With 6 come beacons and the gap (R-173) and coming in side by side (R-176, after R-167).
+>
 > R-168 lists code that says yes to anything: never connect it as it is.
 > **Numbers:** say what each one measures (`29` §0.1, `docs/review/BENCHMARK_LEDGER.md`). Validators are not slowed by more lanes. Never quote "lanes times speed", nor the old benchmarks in `node/tests/benchmarks.rs`. AEVOR is measured live, against Sui and others; there is no comparison between versions now.
 > `29` §9 has the decisions and what was rejected. What the owner has accepted, and what waits for a decision, is in CHECKLIST Part G. Modules without a user stay until the step that needs them (owner).
-> **A test is no proof of the design.** When you change a part, read its tests, check each against `29`, and note it in CHECKLIST Part E.
+> **A test is no proof of the design.** When you change a part, read its tests **and every helper they call**, check each against the Eternal Review and `29`, and note it in CHECKLIST Part E. A test is version 3 only if what it waits for is. When the owner asks for a review, answer before running anything.
 >
 > **How the owner wants to work.**
 > - In batches. First review each item against the code, `29`, and all documents, deleted ones in git included. Then show the owner every decision with a recommended path A and an
@@ -157,7 +165,7 @@ The repository has to be pushed first; such a session sees only what is on GitHu
 >
 > 1. **Set up.** `protoc` (`sudo apt-get install -y protobuf-compiler`) and Rust stable, 1.89 or newer. Note the processor, the number of threads and the memory (`lscpu`, `free -g`).
 >    Compile with as many jobs as there are 2 GB of memory (`-j`).
-> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,175 passed on 2026-12-27, none failed. 41 more say what version 3 demands and wait until it is built: `cargo test -p node --lib -- --ignored` (which rule has which test: CHECKLIST R-164). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
+> 2. **All tests:** `cargo test --workspace --no-fail-fast`. 2,194 passed on 2026-12-28, none failed. 48 more say what version 3 demands and wait until it is built: `cargo test --workspace --lib -- --ignored --skip multipliers --skip what_a_new_list_costs` (which rule has which test: `29` §1.19). When an item is built, its tests lose the mark and must pass unchanged. Report every failure with its output. Correct nothing to make a test pass; compare it with `29` first.
 > 3. **The network with real programs:** `cargo build -p node -p aevor-cli`, then `python3 try_network.py`. It has not been run in this form yet; an earlier form of it passed. If the script itself is wrong, correct the script.
 > 4. **Write down** what passed and what failed, with commit and machine, in `docs/review/CHECKLIST.md`, then commit. No measurements: AEVOR is measured live, against Sui and others.
 
@@ -168,6 +176,7 @@ The repository has to be pushed first; such a session sees only what is on GitHu
 | Remaining work and history | `docs/review/CHECKLIST.md`; history in `CHECKLIST_REVIEW_ARCHIVE.md` and `CHANGELOG.md` |
 | Working method | this file, `docs/review/31_REVIEW_METHOD_AND_INTERFACE_GAP.md` |
 | Design | `docs/review/29_CANONICAL_DESIGN_RECORD.md`; background in `WHITEPAPER.md`, `README.md` |
+| The review the building goes by, with the order of work (§11) and every open item (§12) | `docs/review/ETERNAL_REVIEW.md`; a dated snapshot, `29` decides |
 | Document catalogue and coverage | `docs/mainnet/00_…INDEX.md`, `00b_…E2E_COVERAGE.md`, `00c_…ITEM_AUDIT.md` |
 | Invariants and threat model | `docs/guides/part09-security/09.00`, `09.07`, `09.xx` |
 | Consensus and DAGs | `docs/guides/part02-concepts/` (2.01–2.08 are the clearest statement of PoU), `part10-protocol/`, `docs/review/22`–`27` |

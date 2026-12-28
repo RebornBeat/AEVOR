@@ -11,7 +11,7 @@ pub struct BlockRecord {
     pub height: BlockHeight,
     pub size_bytes: u32,
     pub transaction_count: u32,
-    pub is_finalized: bool,
+    pub is_established: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +81,7 @@ impl BlockStore {
     pub fn mark_finalized(&mut self, hash: &BlockHash) -> StorageResult<()> {
         let record = self.records.get_mut(&hash.0)
             .ok_or_else(|| StorageError::NotFound { key: hex::encode(hash.0) })?;
-        record.is_finalized = true;
+        record.is_established = true;
         Ok(())
     }
 
@@ -107,7 +107,7 @@ mod tests {
             height: height(h),
             size_bytes: 1024,
             transaction_count: 10,
-            is_finalized: false,
+            is_established: false,
         }
     }
 

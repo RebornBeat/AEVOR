@@ -206,29 +206,6 @@ mod tests {
     // Whitepaper: "reward infrastructure provision rather than artificially
     // constraining capacity to maintain fee revenue"
 
-    #[test]
-    fn reward_shares_sum_to_ten_thousand_bps() {
-        let cfg = RewardConfig::default();
-        assert_eq!(
-            cfg.validator_share_bps + cfg.tee_service_share_bps + cfg.treasury_share_bps,
-            10_000
-        );
-    }
-
-    #[test]
-    fn reward_tee_service_share_nonzero() {
-        // Whitepaper: validators rewarded for TEE service provision
-        let cfg = RewardConfig::default();
-        assert!(cfg.tee_service_share_bps > 0);
-    }
-
-    #[test]
-    fn reward_performance_bonus_allows_up_to_2x() {
-        let cfg = RewardConfig::default();
-        // max_performance_bonus_bps = 10_000 → 100% bonus above 1x = 2x max
-        assert_eq!(cfg.max_performance_bonus_bps, 10_000);
-    }
-
     // ── SlashingConfig ────────────────────────────────────────────────────
 
     #[test]

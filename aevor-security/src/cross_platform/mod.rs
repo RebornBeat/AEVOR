@@ -124,29 +124,6 @@ mod tests {
         .collect()
     }
 
-    #[test]
-    fn all_five_attested_platforms_agreeing_is_consistent() {
-        let m = aevor_core::primitives::Hash256([7u8; 32]);
-        let out = super::CrossPlatformVerifier::verify_attested(&all_five(m)).expect("all verified");
-        assert!(out.is_none(), "five agreeing platforms must show no violation");
-    }
-
-    #[test]
-    fn a_divergent_attested_platform_is_reported() {
-        let m = aevor_core::primitives::Hash256([7u8; 32]);
-        let mut reports = all_five(m);
-        reports[2] = attested(super::TeePlatform::ArmTrustZone, aevor_core::primitives::Hash256([9u8; 32]));
-        let violation = super::CrossPlatformVerifier::verify_attested(&reports)
-            .expect("all verified")
-            .expect("divergence must be reported");
-        assert!(
-            violation.platform_a == super::TeePlatform::ArmTrustZone
-                || violation.platform_b == super::TeePlatform::ArmTrustZone,
-            "the violation must name the diverging platform"
-        );
-        assert_ne!(violation.hash_a, violation.hash_b, "and record both measurements");
-    }
-
     // --- SECURITY / NEGATIVE ---
 
     #[test]

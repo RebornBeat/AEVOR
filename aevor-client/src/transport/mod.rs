@@ -146,7 +146,7 @@ pub struct NodeStatusReply {
     pub network_rules: u64,
     /// The height of the newest checkpoint: a state the validators have signed.
     /// Today every height becomes one with the vote on the next.
-    pub signed_height: Option<u64>,
+    pub followed_height: Option<u64>,
     /// The present epoch, counted from 0.
     pub epoch: u64,
     /// Seconds of the present epoch that have passed, of [`Self::epoch_length`].

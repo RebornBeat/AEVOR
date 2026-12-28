@@ -541,21 +541,36 @@ pub struct TransactionOutcome {
     pub metadata: Vec<(String, Vec<u8>)>,
 }
 
+/// Where something is that goes from one home to another. One home has the word on it at any time
+/// (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Word {
+    /// Signed and waiting at the sender's home.
+    Declared,
+    /// In a lane of the sender's home and away from the sender. No checkpoint has woven it in yet, so it
+    /// is not there either.
+    OnItsWay,
+    /// The home it went to has it.
+    Arrived,
+    /// It was not carried out. What was set aside for it is the sender's again.
+    CameBack,
+}
+
 /// The lifecycle status of a submitted transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TransactionStatus {
     /// Received and validated by the node, pending inclusion in DAG.
     Pending,
-    /// Included in the Micro-DAG, awaiting finality.
+    /// In a lane and proven by its evidence. How many have followed is shown besides, for users to judge.
     Included,
-    /// Achieved Minimal security level finality (20–50ms).
-    FinalizedMinimal,
-    /// Achieved Basic security level finality (100–200ms).
-    FinalizedBasic,
-    /// Achieved Strong security level finality (500–800ms).
-    FinalizedStrong,
-    /// Achieved Full security level finality (<1s).
-    FinalizedFull,
+    /// 2% of the stake have followed it.
+    FollowedByMinimal,
+    /// 10% of the stake have followed it.
+    FollowedByBasic,
+    /// 33% of the stake have followed it.
+    FollowedByStrong,
+    /// 67% of the stake have followed it.
+    FollowedByFull,
     /// It ran and failed: none of its writes were stored, only its nonce and its fee.
     Failed,
     /// Dropped from the mempool (gas too low, nonce too old, etc.).
@@ -563,18 +578,18 @@ pub enum TransactionStatus {
 }
 
 impl TransactionStatus {
-    /// Returns `true` if the transaction has reached any finality level.
-    pub fn is_finalized(&self) -> bool {
+    /// Whether at least the lowest share of the stake that is shown has followed it. It was true before.
+    pub fn is_followed(&self) -> bool {
         matches!(
             self,
-            Self::FinalizedMinimal
-                | Self::FinalizedBasic
-                | Self::FinalizedStrong
-                | Self::FinalizedFull
+            Self::FollowedByMinimal
+                | Self::FollowedByBasic
+                | Self::FollowedByStrong
+                | Self::FollowedByFull
         )
     }
 
-    /// Returns `true` if the transaction is still in-flight (not finalized, failed, or dropped).
+    /// Returns `true` if the transaction is still in-flight (not yet followed, failed, or dropped).
     pub fn is_pending(&self) -> bool {
         matches!(self, Self::Pending | Self::Included)
     }
@@ -587,10 +602,10 @@ impl TransactionStatus {
     /// The security level achieved, if any.
     pub fn achieved_security_level(&self) -> Option<SecurityLevel> {
         match self {
-            Self::FinalizedMinimal => Some(SecurityLevel::Minimal),
-            Self::FinalizedBasic => Some(SecurityLevel::Basic),
-            Self::FinalizedStrong => Some(SecurityLevel::Strong),
-            Self::FinalizedFull => Some(SecurityLevel::Full),
+            Self::FollowedByMinimal => Some(SecurityLevel::Minimal),
+            Self::FollowedByBasic => Some(SecurityLevel::Basic),
+            Self::FollowedByStrong => Some(SecurityLevel::Strong),
+            Self::FollowedByFull => Some(SecurityLevel::Full),
             _ => None,
         }
     }
@@ -600,7 +615,7 @@ impl TransactionStatus {
 // TRANSACTION RECEIPT
 // ============================================================
 
-/// The receipt produced after a transaction is executed and finalized.
+/// The receipt produced after a transaction is executed.
 ///
 /// Contains all information needed to verify that a transaction was
 /// executed correctly: the execution result, state changes, gas used,
@@ -726,31 +741,19 @@ mod tests {
         assert_eq!(tx.declared_write_set(), [id(&alice, &alice, 5, 0), other, id(&alice, &alice, 5, 1)]);
     }
 
+    /// `29` §1.0e, D20: there is no "final". No status says it.
     #[test]
-    fn transaction_status_finality_progression() {
-        assert!(!TransactionStatus::Pending.is_finalized());
-        assert!(!TransactionStatus::Included.is_finalized());
-        assert!(TransactionStatus::FinalizedMinimal.is_finalized());
-        assert!(TransactionStatus::FinalizedFull.is_finalized());
+    fn no_status_of_a_transaction_says_final() {
+        for name in ["FinalizedMinimal", "FinalizedBasic", "FinalizedStrong", "FinalizedFull"] {
+            assert!(serde_json::from_str::<TransactionStatus>(&format!("\"{name}\"")).is_err(), "{name}");
+        }
     }
 
     #[test]
     fn transaction_status_pending_checks() {
         assert!(TransactionStatus::Pending.is_pending());
         assert!(TransactionStatus::Included.is_pending());
-        assert!(!TransactionStatus::FinalizedBasic.is_pending());
-    }
-
-    #[test]
-    fn transaction_status_security_level() {
-        assert_eq!(
-            TransactionStatus::FinalizedFull.achieved_security_level(),
-            Some(SecurityLevel::Full)
-        );
-        assert_eq!(
-            TransactionStatus::Pending.achieved_security_level(),
-            None
-        );
+        assert!(!TransactionStatus::Failed.is_pending());
     }
 
     #[test]

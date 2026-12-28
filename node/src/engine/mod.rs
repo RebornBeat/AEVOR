@@ -50,6 +50,7 @@ use crate::{NodeError, NodeResult};
 pub use aevor_client::lane::{software_measurement, transactions_commitment, ExecutionAttestation, PROTOCOL_RULES_VERSION};
 
 mod ledger;
+pub mod along;
 mod calls;
 mod homes;
 mod payments;
@@ -230,8 +231,8 @@ pub struct NodeEngine {
     /// lane's claimed producer and the key that actually signed for it can
     /// never disagree.
     attestation_key: aevor_crypto::signatures::Ed25519KeyPair,
-    /// Execute every lane again as well as checking its attestation.
-    execute_again: bool,
+    /// Calculating the lanes of others along.
+    along: along::Along,
     /// The position lanes are being built at; zero outside rounds.
     building_at: [u8; 32],
     /// Whether every validator has a chain of lanes of its own.
@@ -1327,32 +1328,12 @@ mod code_registry_wiring_tests {
         }
     }
 
+    /// `29` §1.0l: out. (Until its environment is approved anew: `broken_hardware_is_out_until_…`.)
     #[test]
-    fn double_signing_tombstones_the_offending_validator() {
+    fn whoever_signs_two_lanes_for_one_number_is_out() {
         let mut node = open("slash-tombstone");
         let id = node.validator_id();
-        let penalties = node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::DoubleSign)]);
-        assert_eq!(penalties.len(), 1);
-        assert!(penalties[0].tombstone);
-        assert_eq!(
-            node.validator_info().status,
-            aevor_core::validator::ValidatorStatus::Tombstoned,
-            "double-signing must tombstone the offending validator's own status"
-        );
-        assert!(!node.validator_info().is_voting(), "a tombstoned validator must not be able to vote");
-    }
-
-    #[test]
-    fn an_invalid_attestation_jails_the_offending_validator() {
-        let mut node = open("slash-jail");
-        let id = node.validator_id();
-        let before_height = node.chain.height;
-        let penalties = node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::InvalidAttestation)]);
-        assert_eq!(penalties[0].jail_epochs, 14);
-        assert_eq!(
-            node.validator_info().status,
-            aevor_core::validator::ValidatorStatus::Jailed { release_epoch: before_height + 14 * node.chain.epoch_seconds }
-        );
+        assert_eq!(node.apply_slashing_evidence(&[evidence(id, SlashingEvidenceType::DoubleSign)]).len(), 1);
         assert!(!node.validator_info().is_voting());
     }
 
@@ -1676,7 +1657,7 @@ impl NodeEngine {
             validator_id: aevor_core::primitives::Hash256(
                 aevor_crypto::signatures::Ed25519KeyPair::from_seed(owner.0).public_key_bytes(),
             ),
-            execute_again: false,
+            along: along::Along::default(),
             building_at: [0; 32],
             independent: false,
             making: None,
@@ -1874,13 +1855,6 @@ impl NodeEngine {
     pub fn allow_code_identity(&mut self, identity: aevor_tee::registry::CodeIdentity) {
         self.chain.code_registry.allow(identity);
         self.keep();
-    }
-
-    /// Also execute every other validator's lanes before accepting them. A
-    /// safety net against a broken TEE, off by default, the same for every
-    /// platform. Costs each validator the work of all of them.
-    pub fn set_execute_again(&mut self, on: bool) {
-        self.execute_again = on;
     }
 
     /// Refuse enclaves of `platform` below a security version (guide 06.09).
@@ -2189,24 +2163,24 @@ impl NodeEngine {
     }
 
     /// Configure the event bus this node publishes real state-transition
-    /// events to (§17.149) — `BlockFinalized` after every height advance,
+    /// events to (§17.149) — `CheckpointEstablished` after every height advance,
     /// `TxConfirmed` for every transaction whose signature verified (see
-    /// [`Self::publish_block_finalized`]/[`Self::publish_tx_confirmed`] for
+    /// [`Self::publish_checkpoint_established`]/[`Self::publish_tx_confirmed`] for
     /// exactly which paths call these and why).
     pub fn set_event_bus(&mut self, bus: std::sync::Arc<aevor_api::websocket::EventBus>) {
         self.event_bus = Some(bus);
     }
 
-    /// Publish a real `BlockFinalized` event for the current `height`/state
+    /// Publish a real `CheckpointEstablished` event for the current `height`/state
     /// root, if an event bus is configured. A no-op (not an error) when
     /// none is — matching this build's established pattern of a genuinely
     /// optional, additive capability rather than a required one.
-    fn publish_block_finalized(&mut self) {
+    fn publish_checkpoint_established(&mut self) {
         if self.event_bus.is_none() {
             return;
         }
         let state_root_hex = hex::encode(self.root_now().0 .0);
-        self.publish(aevor_api::websocket::Event::BlockFinalized { height: self.chain.height, state_root_hex });
+        self.publish(aevor_api::websocket::Event::CheckpointEstablished { height: self.chain.height, state_root_hex });
     }
 
     /// Tell subscribers, once the unit of work this belongs to is stored.
@@ -4011,7 +3985,7 @@ impl NodeEngine {
             network: hex::encode(aevor_client::trust::network_fingerprint(&self.chain.first_seats).0),
             genesis: hex::encode(self.chain.genesis.0),
             network_rules: self.chain.rules.number(),
-            signed_height: self.signed_height(),
+            followed_height: self.followed_height(),
             validators: self.chain.seats.now.len() as u64,
             time: self.now(),
             epoch: self.now() / self.chain.epoch_seconds,
@@ -4146,7 +4120,7 @@ impl NodeEngine {
         self.go_on_to_the_next_height();
         self.persist_height();
         self.process_matured_unbonding(); // §17.146: mature any unbonding entries whose release height is now reached, regardless of which path advanced height
-        self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
+        self.publish_checkpoint_established(); // §17.149: real CheckpointEstablished event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
         self.record_outcomes(applied.tx_senders.iter().map(|(h, _)| (*h, None)).collect(), &notes);
         self.record_outcomes(applied.failures.iter().map(|(h, reason)| (*h, Some(*reason))).collect(), &notes);
@@ -4761,6 +4735,10 @@ impl NodeEngine {
         let old_balances = self.ledger.balances.before(start.balances());
         let balances = changes(old_balances.clone(), |account| self.balance_of(*account).0)?;
         let mut credits = direct.credits;
+        #[cfg(test)]
+        if self.along.broken {
+            credits.iter_mut().for_each(|(account, _)| account.0[31] ^= 1);
+        }
         let settled = block_fee.0;
         if settled > 0 {
             credits.push((self.running_lane_of.unwrap_or_else(|| self.attestation_address()), settled));
@@ -4791,7 +4769,7 @@ impl NodeEngine {
         if !self.in_rounds {
             self.process_matured_unbonding();
         }
-        self.publish_block_finalized(); // §17.149: real BlockFinalized event, if a bus is configured
+        self.publish_checkpoint_established(); // §17.149: real CheckpointEstablished event, if a bus is configured
         self.publish_tx_confirmed(&applied.tx_senders); // §17.149: real TxConfirmed events, if a bus is configured
         let (new_root, state_root) =
             if on_trial { ([0; 32], MerkleRoot(Hash256::ZERO)) } else { (self.object_root(), self.root_now()) };
@@ -4926,6 +4904,23 @@ impl NodeEngine {
         } else {
             new_root
         };
+        if self.running_lane_of.is_some() {
+            // Calculated along: whoever does it vouches for nothing here, it only compares.
+            let outcome = BlockOutcome {
+                height: self.chain.height,
+                block_hash: Hash256::ZERO,
+                accepted: applied.accepted,
+                rejected: applied.rejected,
+                bad_signature,
+                state_root,
+                gas_used,
+                fee_charged: block_fee,
+                insufficient_funds,
+                routed_to_other_shard,
+            };
+            let told = ExecutionAttestation { new_root, flow_commitment, settled_fees, issuance, ..ExecutionAttestation::default() };
+            return Ok((outcome, told, StateDelta { objects, balances, credits, stakes, delegations, nonces, contract_code, seen, unbondings, unbonding_cuts, calls: routed.changes, requests }));
+        }
         let attestation = ExecutionAttestation::seal_with(
             &self.attestation_key,
             self.attests_with_hardware(),
@@ -6943,10 +6938,10 @@ mod event_pipeline_tests {
         let tx = a_tx(&mut node, &wallet);
         let before_height = node.chain.height;
         take_in(&mut node, tx);
-        let event = rx.try_recv().expect("a BlockFinalized event must have been published");
+        let event = rx.try_recv().expect("a CheckpointEstablished event must have been published");
         match event {
-            Event::BlockFinalized { height, .. } => assert_eq!(height, before_height + 1, "the event must carry the REAL new height, not a placeholder"),
-            other => panic!("expected BlockFinalized, got {other:?}"),
+            Event::CheckpointEstablished { height, .. } => assert_eq!(height, before_height + 1, "the event must carry the REAL new height, not a placeholder"),
+            other => panic!("expected CheckpointEstablished, got {other:?}"),
         }
     }
 
@@ -6980,7 +6975,7 @@ mod event_pipeline_tests {
         let mut saw_tx = false;
         while let Ok(event) = rx.try_recv() {
             match event {
-                Event::BlockFinalized { .. } => saw_block = true,
+                Event::CheckpointEstablished { .. } => saw_block = true,
                 Event::TxConfirmed { .. } => saw_tx = true,
                 Event::TxFailed { .. } | Event::Missed { .. } => panic!("nothing failed or was missed"),
             }
@@ -6996,7 +6991,7 @@ mod event_pipeline_tests {
         let (mut node, bus) = open_with_bus("filtered");
         let mut rx = bus.subscribe();
         let filter = aevor_api::websocket::SubscriptionFilter {
-            event_types: vec!["BlockFinalized".to_string()],
+            event_types: vec!["CheckpointEstablished".to_string()],
             addresses: vec![],
         };
         let wallet = Ed25519KeyPair::from_seed([93u8; 32]);
@@ -7006,10 +7001,10 @@ mod event_pipeline_tests {
         while let Ok(event) = rx.try_recv() {
             if event.matches(&filter) {
                 matched_count += 1;
-                assert_eq!(event.type_name(), "BlockFinalized");
+                assert_eq!(event.type_name(), "CheckpointEstablished");
             }
         }
-        assert_eq!(matched_count, 1, "exactly the one BlockFinalized event must match a BlockFinalized-only filter, not the TxConfirmed one too");
+        assert_eq!(matched_count, 1, "exactly the one CheckpointEstablished event must match a CheckpointEstablished-only filter, not the TxConfirmed one too");
     }
 
     // --- SAFETY: no event bus configured must not break anything ---
@@ -7958,25 +7953,22 @@ mod fee_tests {
         assert!(node.submit(call(&key, 1, &program, |_| {})), "its nonce is still free");
     }
 
-    /// A node that runs a lane again must arrive at the same payment, and one
-    /// that does not must notice when the fees went elsewhere.
+    /// `29` §5.1: whoever made the lane has at least nine tenths of its fees on every node, the rest
+    /// is for those who calculate along, and nothing is lost.
     #[test]
-    fn the_fees_of_a_lane_belong_to_its_producer_on_every_node() {
+    fn the_fees_of_a_lane_reach_those_who_worked_on_every_node() {
         let (mut producer, key, _) = node("lane-p", FEES);
         let (mut checker, ..) = node("lane-c", FEES);
         producer.set_attestation_key(Ed25519KeyPair::from_seed([231; 32]));
         checker.set_attestation_key(Ed25519KeyPair::from_seed([232; 32]));
         let mut enclave = aevor_tee::enclave::Enclave::start().unwrap();
         let built = std::sync::Arc::new(producer.make_lane(&mut enclave, 0, vec![call(&key, 1, &[Ld(1)], |_| {})]).unwrap());
-        for again in [false, true] {
-            checker.set_execute_again(again);
-            checker.check_lane_alone(&built).unwrap();
-            checker.add_lane(&built).unwrap();
-            checker.back_to_checkpoint();
-        }
+        checker.check_lane_alone(&built).unwrap();
+        let before = checker.all_money();
         checker.commit_unconfirmed(std::slice::from_ref(&built)).unwrap();
-        assert_eq!(checker.balance_of(producer.attestation_address()).0, built.lane.attestation.settled_fees);
-        assert_eq!(checker.balance_of(checker.attestation_address()), Amount::ZERO);
+        let fees = built.lane.attestation.settled_fees;
+        assert!(fees > 0 && checker.balance_of(producer.attestation_address()).0 * 10 >= fees * 9);
+        assert_eq!(checker.all_money(), before, "nothing is made or lost");
     }
 }
 

@@ -155,6 +155,12 @@ impl Enclave {
         Ok(self.sign(&lane_message(position, lane)))
     }
 
+    /// The newest position for which it has signed a lane.
+    #[must_use]
+    pub fn newest_lane(&self) -> Option<u64> {
+        self.lane.map(|(position, _)| position)
+    }
+
     /// Say whether the evidence of a lane holds. Only one lane of a producer is approved for
     /// each position; a second is refused, whatever its evidence.
     #[must_use]

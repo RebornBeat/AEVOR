@@ -375,6 +375,35 @@ impl Ledger {
         }
     }
 
+    /// Give all accounts back what they had at the moment of the first of `kept`, which follow
+    /// each other without a gap up to now.
+    pub fn restore(&mut self, kept: &[&Then]) {
+        fn of<V: Clone>(table: &mut Table<V>, kept: &[&Then], which: impl Fn(&Then) -> &Was<V>) {
+            let mut first: HashMap<Address, Option<V>> = HashMap::new();
+            for (account, value) in kept.iter().flat_map(|then| &which(then).notes) {
+                first.entry(*account).or_insert_with(|| value.clone());
+            }
+            for (account, value) in first {
+                match value {
+                    Some(value) => table.insert(account, value),
+                    None => table.remove(&account),
+                }
+            }
+        }
+        let backers: HashSet<Address> =
+            kept.iter().flat_map(|then| then.stakes.notes.iter().map(|(a, _)| *a).chain(then.delegations.notes.iter().map(|(a, _)| *a))).collect();
+        backers.iter().for_each(|account| self.count_backing(account, false));
+        of(&mut self.balances, kept, |then| &then.balances);
+        of(&mut self.stakes, kept, |then| &then.stakes);
+        of(&mut self.delegations, kept, |then| &then.delegations);
+        of(&mut self.tx_nonces, kept, |then| &then.tx_nonces);
+        of(&mut self.unbonding, kept, |then| &then.unbonding);
+        of(&mut self.commitments, kept, |then| &then.commitments);
+        of(&mut self.waiting, kept, |then| &then.waiting);
+        of(&mut self.lent, kept, |then| &then.lent);
+        backers.iter().for_each(|account| self.count_backing(account, true));
+    }
+
     fn forget_changes(&mut self) {
         self.forget_until(self.mark());
     }
@@ -786,9 +815,28 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
     }
 
-    /// All that every node must have alike after a checkpoint, by name, for the tests.
+    /// The number of the last transaction of this account that has been carried out here.
     #[cfg(test)]
-    pub(crate) fn everything_agreed_on(&self) -> Vec<(String, String)> {
+    pub(crate) fn last_nonce_of(&self, account: &Address) -> Option<u64> {
+        self.ledger.tx_nonces.get(account).copied()
+    }
+
+    /// Whether a transaction of this account with this number waits for a lane here.
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self, account: &Address, nonce: u64) -> bool {
+        self.mempool.has_number(account, nonce)
+    }
+
+    /// What whoever has taken in the same lanes has alike, whichever checkpoints it went by.
+    #[cfg(test)]
+    pub(crate) fn accounts_and_objects(&self) -> Vec<(String, String)> {
+        let other = ["block", "height, time, fee, epoch", "seats", "tips, keys", "presence", "offers, blocks", "root"];
+        self.all_that_follows_from_a_checkpoint().into_iter().filter(|(name, _)| !other.contains(&name.as_str())).collect()
+    }
+
+    /// All that every node gets alike from one checkpoint, by name, for the tests.
+    #[cfg(test)]
+    pub(crate) fn all_that_follows_from_a_checkpoint(&self) -> Vec<(String, String)> {
         let c = &self.chain;
         let mut accounts: Vec<Address> = self.ledger.balances.keys().chain(self.ledger.stakes.keys()).chain(self.ledger.waiting.keys()).chain(self.ledger.lent.keys()).copied().collect();
         accounts.sort_unstable_by_key(|a| a.0);
@@ -1224,7 +1272,7 @@ mod tests {
         let work = |engine: &mut NodeEngine| {
             engine.stake(account(2), nano(400))?;
             engine.go_on_to_the_next_height();
-            engine.publish_block_finalized();
+            engine.publish_checkpoint_established();
             // A unit within it that succeeds goes with the rest.
             engine.as_one(|engine| engine.stake(account(2), nano(100)))
         };

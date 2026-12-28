@@ -407,13 +407,6 @@ mod tests {
         assert!(!ViolationSeverity::Minor.tombstones());
     }
 
-    #[test]
-    fn serious_violation_tombstones_and_jails_longest() {
-        assert!(ViolationSeverity::Serious.tombstones());
-        assert!(ViolationSeverity::Serious.jail_epochs() > ViolationSeverity::Moderate.jail_epochs());
-        assert!(ViolationSeverity::Serious.stake_slash_bps() > ViolationSeverity::Moderate.stake_slash_bps());
-    }
-
     // ── SeverityClassifier ────────────────────────────────────────────────
 
     #[test]
@@ -427,9 +420,14 @@ mod tests {
         assert_eq!(SeverityClassifier::classify(SlashingEvidenceType::Equivocation), ViolationSeverity::Serious);
     }
 
+    /// `29` §1.18: a false result costs 10%, twice what two lanes for one number cost, and no
+    /// time: whoever does true work goes on (§1.0j).
     #[test]
-    fn invalid_attestation_classified_as_moderate() {
-        assert_eq!(SeverityClassifier::classify(SlashingEvidenceType::InvalidAttestation), ViolationSeverity::Moderate);
+    #[ignore = "version 3, R-147 (5): 10% for a false result"]
+    fn a_false_result_costs_a_tenth_and_no_time() {
+        let policy = GraduatedSlashingPolicy::new(SlashingMechanism::new(500, 100));
+        let penalty = policy.compute(SlashingEvidenceType::InvalidAttestation, stake(1_000));
+        assert_eq!((penalty.slash_amount.as_nano(), penalty.jail_epochs, penalty.tombstone), (100, 0, false));
     }
 
     // ── GraduatedSlashingPolicy ───────────────────────────────────────────
@@ -443,34 +441,13 @@ mod tests {
         assert!(!penalty.tombstone);
     }
 
+    /// `29` §1.0l: 5%. That it is out until it has a newly approved environment is shown by the node's
+    /// tests; no time ends it.
     #[test]
-    fn graduated_policy_double_sign_produces_severe_penalty() {
+    fn two_lanes_for_one_number_cost_a_twentieth() {
         let policy = GraduatedSlashingPolicy::new(SlashingMechanism::new(500, 100));
-        let penalty = policy.compute(SlashingEvidenceType::DoubleSign, stake(1_000_000_000_000));
-        assert!(penalty.slash_amount.as_nano() > 0);
-        assert!(penalty.jail_epochs > 0);
-        assert!(penalty.tombstone);
+        let penalty = policy.compute(SlashingEvidenceType::DoubleSign, stake(1_000));
+        assert_eq!(penalty.slash_amount.as_nano(), 50);
     }
 
-    #[test]
-    fn attestation_collector_reaches_required_count() {
-        use aevor_core::consensus::AttestationEvidence;
-        use aevor_core::primitives::Hash256;
-        let target = Hash256([1u8; 32]);
-        let mut collector = super::super::attestation::AttestationCollector::new(target, 2);
-        assert!(!collector.is_complete());
-        let ev = AttestationEvidence {
-            platform: aevor_core::consensus::TeeAttestationPlatform::IntelSgx,
-            raw_report: vec![1],
-            code_measurement: Hash256([1u8; 32]),
-            nonce: [0u8; 32],
-            is_production: false,
-            svn: 0,
-        };
-        collector.add(ev.clone());
-        assert!(!collector.is_complete());
-        collector.add(ev);
-        assert!(collector.is_complete());
-        assert_eq!(collector.count(), 2);
-    }
 }

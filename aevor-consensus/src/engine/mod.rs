@@ -38,7 +38,7 @@ impl RoundResult {
     }
 
     /// Returns `true` if a finality proof was produced.
-    pub fn is_finalized(&self) -> bool { self.finality_proof.is_some() }
+    pub fn is_confirmed(&self) -> bool { self.finality_proof.is_some() }
 }
 
 /// A block proposal message broadcast by a validator.

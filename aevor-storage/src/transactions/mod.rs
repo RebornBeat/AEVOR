@@ -84,7 +84,7 @@ mod tests {
     fn make_receipt(n: u8, success: bool) -> TransactionReceipt {
         TransactionReceipt {
             transaction_hash: tx_hash(n),
-            status: if success { TransactionStatus::FinalizedBasic } else { TransactionStatus::Failed },
+            status: if success { TransactionStatus::Included } else { TransactionStatus::Failed },
             gas_consumed: GasAmount::from_u64(21_000),
             fee_paid: Amount::from_nano(21_000_000),
             state_changes: vec![],
@@ -103,7 +103,7 @@ mod tests {
         let mut store = TransactionStore::new();
         store.store(make_receipt(1, true));
         let r = store.get(&tx_hash(1)).unwrap();
-        assert!(matches!(r.status, TransactionStatus::FinalizedBasic));
+        assert!(matches!(r.status, TransactionStatus::Included));
         assert_eq!(r.gas_consumed.as_u64(), 21_000);
     }
 

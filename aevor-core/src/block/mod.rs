@@ -26,16 +26,16 @@ pub enum BlockStatus {
     Attesting,
     /// Certified — received sufficient attestations for Minimal security.
     Certified,
-    /// Finalized — achieved the requested security level.
-    Finalized,
+    /// Established: a checkpoint covers it.
+    Established,
     /// Rejected — failed validation or attestation collection.
     Rejected,
 }
 
 impl BlockStatus {
-    /// Returns `true` if this block has achieved finality at any level.
-    pub fn is_finalized(&self) -> bool {
-        matches!(self, Self::Finalized)
+    /// Returns `true` if this block is covered by a checkpoint.
+    pub fn is_established(&self) -> bool {
+        matches!(self, Self::Established)
     }
 
     /// Returns `true` if this block is still being processed.
@@ -199,16 +199,16 @@ pub struct MacroDagBlock {
     pub micro_dag: Vec<MicroDagEntry>,
     /// Attestations collected for this block.
     pub attestations: Vec<BlockAttestation>,
-    /// Block proof (populated after finality is achieved).
+    /// Block proof (populated once a checkpoint covers it).
     pub proof: Option<BlockProof>,
     /// Current status of this block.
     pub status: BlockStatus,
 }
 
 impl MacroDagBlock {
-    /// Returns `true` if this block has been finalized.
-    pub fn is_finalized(&self) -> bool {
-        self.status.is_finalized() && self.proof.is_some()
+    /// Returns `true` if this block is covered by a checkpoint.
+    pub fn is_established(&self) -> bool {
+        self.status.is_established() && self.proof.is_some()
     }
 
     /// Number of transactions in this block.
@@ -269,9 +269,9 @@ impl Block {
         self.inner.transaction_count()
     }
 
-    /// Returns `true` if this block is finalized.
-    pub fn is_finalized(&self) -> bool {
-        self.inner.is_finalized()
+    /// Returns `true` if this block is covered by a checkpoint.
+    pub fn is_established(&self) -> bool {
+        self.inner.is_established()
     }
 }
 

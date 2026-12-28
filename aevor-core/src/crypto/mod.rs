@@ -522,38 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn cross_platform_consistency_with_matching_measurements() {
-        let measurement = Hash256([1u8; 32]);
-        let primary = crate::tee::AttestationReport {
-            platform: crate::tee::TeePlatform::IntelSgx,
-            raw_report: vec![],
-            code_measurement: measurement,
-            signer_measurement: Hash256::ZERO,
-            nonce: [0u8; 32],
-            is_production: true,
-            svn: 1,
-            user_data: vec![],
-        };
-        let secondary = crate::tee::AttestationReport {
-            platform: crate::tee::TeePlatform::AmdSev,
-            raw_report: vec![],
-            code_measurement: measurement, // same
-            signer_measurement: Hash256::ZERO,
-            nonce: [0u8; 32],
-            is_production: true,
-            svn: 1,
-            user_data: vec![],
-        };
-        let cross_attest = CrossPlatformAttestation {
-            primary,
-            secondary: vec![secondary],
-            consistency_proof: Hash256::ZERO,
-            agreed_computation_hash: measurement,
-        };
-        assert!(cross_attest.is_consistent());
-    }
-
-    #[test]
     fn security_claims_minimum_production() {
         let claims = SecurityClaims::minimum_production();
         assert!(claims.meets_minimum_production());

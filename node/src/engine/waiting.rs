@@ -86,6 +86,17 @@ impl WaitingList {
         self.senders.get(sender).and_then(|own| own.get(&nonce)).is_some_and(|w| w.tx.transaction.hash == *hash)
     }
 
+    /// Whether one with this number waits for `sender`.
+    #[cfg(test)]
+    pub fn has_number(&self, sender: &Address, nonce: u64) -> bool {
+        self.senders.get(sender).is_some_and(|own| own.contains_key(&nonce))
+    }
+
+    /// Whether this transaction waits here, whoever sent it.
+    pub fn holds(&self, hash: &Hash256) -> bool {
+        self.senders.values().flat_map(BTreeMap::values).any(|w| w.tx.transaction.hash == *hash)
+    }
+
     /// The highest nonce of `sender` that waits.
     pub fn last_nonce(&self, sender: &Address) -> Option<u64> {
         self.senders.get(sender)?.keys().next_back().copied()

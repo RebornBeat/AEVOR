@@ -219,7 +219,7 @@ mod tests {
             micro_dag: vec![],
             attestations: vec![],
             proof: None,
-            status: BlockStatus::Finalized,
+            status: BlockStatus::Established,
         }
     }
 
@@ -304,7 +304,7 @@ mod tests {
             micro_dag: vec![],
             attestations: vec![],
             proof: None,
-            status: BlockStatus::Finalized,
+            status: BlockStatus::Established,
         };
         assert_eq!(b.dag_parents.len(), 64);
     }

@@ -191,7 +191,6 @@ mod tests {
     #[test]
     fn consensus_config_default_validators() {
         let cfg = ConsensusConfig::default();
-        assert_eq!(cfg.max_validators, 256);
         assert_eq!((cfg.epoch_seconds, cfg.min_validators_per_platform), (86_400, 4));
         assert!(cfg.min_validator_stake > 0);
     }

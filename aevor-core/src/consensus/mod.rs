@@ -634,14 +634,14 @@ mod tests {
         for e in &estimates { assert!(*e > 0); }
     }
 
+    /// `29` D3, §1.10: how much of the stake has confirmed something. It tells a wallet how long
+    /// to wait and decides nothing.
     #[test]
-    fn participation_fractions_span_correct_bft_boundary() {
-        // BFT requires >33% participation — Strong and Full cross this threshold
-        assert!(SecurityLevel::Strong.min_participation() > 0.33 - f64::EPSILON);
-        assert!(SecurityLevel::Full.min_participation() > 0.67 - f64::EPSILON);
-        // Minimal and Basic do NOT provide BFT
-        assert!(SecurityLevel::Minimal.min_participation() < 0.33);
-        assert!(SecurityLevel::Basic.min_participation() < 0.33);
+    fn the_four_levels_are_2_10_33_and_67_percent() {
+        let levels = [SecurityLevel::Minimal, SecurityLevel::Basic, SecurityLevel::Strong, SecurityLevel::Full];
+        for (level, share) in levels.into_iter().zip([0.02, 0.10, 0.33, 0.67]) {
+            assert!((level.min_participation() - share).abs() < 0.005, "{level:?}");
+        }
     }
 
     #[test]

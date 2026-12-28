@@ -4,8 +4,8 @@
 //! Proof of Uncorruption detects corruption by verifying the producer's TEE
 //! attestation and code measurement, not by executing again
 //! (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.1). Every platform takes
-//! that path, the software TEE included. Executing again is an optional extra
-//! check ([`NodeEngine::set_execute_again`]).
+//! that path, the software TEE included. That its result is right as well, whoever
+//! follows finds out by calculating along; see [`super::along`].
 
 use aevor_client::transport::{BlockSummary, BlockTransaction};
 use aevor_consensus::slashing::SlashingRecord;

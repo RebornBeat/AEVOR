@@ -55,8 +55,9 @@ pub(super) struct SignedState {
     tree: StateTree,
     /// What has been different there.
     replaced: HashMap<StateItem, Option<Vec<u8>>>,
-    /// The same for accounts.
-    accounts: super::ledger::Then,
+    /// The same for objects and accounts.
+    objects: std::sync::Arc<super::along::Objects>,
+    accounts: std::sync::Arc<super::ledger::Then>,
     root: SignedRoot,
     blocks: BlockList,
     /// The lanes applied on it since: those of the next height.
@@ -259,7 +260,7 @@ impl NodeEngine {
             .map(|seat| PublicKey(seat.key).to_address())
             .map(|validator| (validator, self.weight(&validator)))
             .collect();
-        // On a public network two thirds of all stake decide, not only of what votes.
+        // On a public network 80% of all stake decide, not only of what votes.
         let whole = if self.is_open() { self.total_staked().0 } else { voices.len() as u128 };
         let (now, notice, open) = (self.now(), self.notice(), self.is_open());
         let voters = Voters { now, notice, voices: &voices, whole, open };
@@ -546,7 +547,15 @@ impl NodeEngine {
         self.turns_now(self.chain.height, certified).then_some(self.chain.next_since)
     }
 
-    /// The lists of which each has to agree on the next checkpoint: the present one, and
+    /// Whether something that may happen only once is under way: a new list of validators, and with it the
+    /// homes that move (`29` §1.0e, §1.8, rules 2 and 5). For that, and only for that, it counts how many
+    /// have followed.
+    #[must_use]
+    pub fn moves_only_once(&self) -> bool {
+        self.chain.seats.next.is_some() || !self.chain.seats_before.is_empty()
+    }
+
+    /// The lists that count while something is under way that may happen only once: the present one, and
     /// the one before right after a change.
     #[must_use]
     pub fn lists(&self) -> Vec<Vec<Seat>> {
@@ -644,6 +653,7 @@ impl NodeEngine {
     ) -> NodeResult<LaneRoundOutcome> {
         let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
         let applied = ordered.iter().map(|l| Applied::new(l, round)).collect();
+        self.calculate_all(&ordered)?;
         let certified = root.round == 1;
         self.time_told = Some(aevor_client::trust::time_in(round));
         let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified))?;
@@ -661,7 +671,7 @@ impl NodeEngine {
             let holds = self.check_lane_alone(lane).and_then(|()| self.check_evidence(&lane.lane));
             let taken = holds.and_then(|()| {
                 self.add_lane(lane).map_err(|trouble| match trouble {
-                    super::lanes::LaneTrouble::Wrong(error) => error,
+                    super::lanes::LaneTrouble::Wrong(error) | super::lanes::LaneTrouble::False(error) | super::lanes::LaneTrouble::Elsewhere(error) => error,
                     other => failed(format!("{other:?}")),
                 })
             });
@@ -733,13 +743,14 @@ impl NodeEngine {
             }
             Err(error) => {
                 self.take_back(start);
+                self.along.past.retain(|past| past.height < self.chain.height);
                 (self.signed, self.stored_parts) = (before, parts);
                 Err(error)
             }
         }
     }
 
-    /// Make the oldest open checkpoints final, as many as there are `decisions`: each with the
+    /// Write the oldest open checkpoints for good, as many as there are `decisions`: each with the
     /// signatures known by now, which may be more than when it was opened. All of them are
     /// written together.
     ///
@@ -772,17 +783,18 @@ impl NodeEngine {
         }
     }
 
-    /// Undo the newest checkpoint that is not final. Lanes on top of it must have been taken
-    /// back. `false` if there is none.
+    /// Lay the newest open checkpoint aside, to come together with others after a split. Lanes on top
+    /// of it must have been taken back; they are laid on the other one again. `false` if there is none.
     pub fn undo_checkpoint(&mut self) -> bool {
         let Some(open) = self.open.pop() else { return false };
         self.take_back(open.start);
+        self.along.past.retain(|past| past.height < self.chain.height);
         (self.signed, self.stored_parts) = (open.before, open.parts);
         self.know_the_list();
         true
     }
 
-    /// Checkpoints that are not final.
+    /// Checkpoints that are still open.
     #[must_use]
     pub fn open_checkpoints(&self) -> usize {
         self.open.len()
@@ -801,17 +813,18 @@ impl NodeEngine {
         if root.height != self.chain.height || root.state_root != self.state.root().0 || root.block_hash != self.newest_block() {
             return Err(failed("the validators have signed another state"));
         }
-        // A root counts for clients when enough have signed it on top of a state that enough had
-        // confirmed: then that state is final.
+        // Clients that go by how many have followed are shown a root when enough have signed it on top of
+        // a state that enough had confirmed.
         let holds = certified && self.lists().iter().all(|list| root.is_signed_by(list));
         let (tree, blocks) = (self.state.clone(), self.chain.blocks.clone());
-        let mut replaced = HashMap::from([
+        let replaced = HashMap::from([
             (StateItem::Validators, (!self.chain.seats.now.is_empty()).then(|| self.chain.seats.to_state())),
             (StateItem::Blocks, (blocks.count > 0).then(|| blocks.to_state())),
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
         ]);
-        let mut accounts = None;
+        let (mut accounts, mut objects) = (None, super::along::Objects::new());
+        let (height, block, chain) = (self.chain.height, self.newest_block().0, self.chain.clone());
         let outcome = self.as_one(|engine| {
             if engine.turns_now(root.height, certified) {
                 let (area, key) = StateItem::Validators.key();
@@ -825,13 +838,16 @@ impl NodeEngine {
             engine.attendance = Some(round.iter().map(|(producer, _)| *producer).collect());
             engine.replaced_objects = Some(HashMap::new());
             let outcome = work(engine);
-            let objects = engine.replaced_objects.take().unwrap_or_default();
-            replaced.extend(objects.into_iter().map(|(id, state)| (StateItem::Object(id), state)));
+            objects = engine.replaced_objects.take().unwrap_or_default();
             accounts = Some(engine.ledger.then(mark));
             outcome
         })?;
-        let accounts = accounts.unwrap_or_else(|| self.ledger.then(self.ledger.mark()));
-        self.signed = Some(SignedState { holds, tree, replaced, accounts, root, blocks, lanes: applied });
+        let accounts = std::sync::Arc::new(accounts.unwrap_or_else(|| self.ledger.then(self.ledger.mark())));
+        let objects = std::sync::Arc::new(objects);
+        let lanes = applied.iter().map(|applied| applied.lane.clone()).collect();
+        self.along.note(super::along::Past { height, block, chain, accounts: accounts.clone(), objects: objects.clone(), lanes }, self.open.len());
+        self.along.forget();
+        self.signed = Some(SignedState { holds, tree, replaced, objects, accounts, root, blocks, lanes: applied });
         Ok(outcome)
     }
 
@@ -842,7 +858,7 @@ impl NodeEngine {
     }
 
     /// The newest state that clients can rely on, and its place among them.
-    fn final_state(&self) -> Option<(usize, &SignedState)> {
+    fn state_to_rely_on(&self) -> Option<(usize, &SignedState)> {
         let all: Vec<&SignedState> = self.signed_states().collect();
         all.into_iter().enumerate().rev().find(|(_, state)| state.holds)
     }
@@ -854,14 +870,17 @@ impl NodeEngine {
     /// The store cannot be read or does not match the state.
     pub fn proven(&self, item: &StateItem) -> NodeResult<Option<ProvenAnswer>> {
         // What came after the newest that clients can rely on, checkpoints and lanes, is not in it.
-        let Some((at, signed)) = self.final_state() else { return Ok(None) };
+        let Some((at, signed)) = self.state_to_rely_on() else { return Ok(None) };
         let states: Vec<&SignedState> = self.signed_states().skip(at).collect();
         let since = self.ahead.as_ref();
         let account_then = |account: &Address| {
-            let kept: Vec<_> = states.iter().map(|state| &state.accounts).collect();
+            let kept: Vec<_> = states.iter().map(|state| state.accounts.as_ref()).collect();
             self.ledger.record_then(account, &kept, since.map(|ahead| ahead.start.mark))
         };
-        let was = |state: &&SignedState| state.replaced.get(item).cloned();
+        let was = |state: &&SignedState| match item {
+            StateItem::Object(id) => state.objects.get(id).cloned(),
+            _ => state.replaced.get(item).cloned(),
+        };
         let value = match (states.iter().find_map(was), item) {
             (Some(replaced), _) => replaced,
             (None, StateItem::Object(id)) if since.is_some_and(|ahead| ahead.replaced.contains_key(id)) => {
@@ -884,7 +903,7 @@ impl NodeEngine {
     /// the evidence of its lane.
     #[must_use]
     pub fn fresh_outcome(&self, hash: Hash256) -> Option<FreshOutcome> {
-        let (_, signed) = self.final_state()?;
+        let (_, signed) = self.state_to_rely_on()?;
         let of = |lane: &&Applied| lane.lane.txs.included.contains(&hash) || lane.lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
         let lane = signed.lanes.iter().find(of)?;
         let transaction = lane.lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
@@ -903,7 +922,7 @@ impl NodeEngine {
     /// # Errors
     /// As [`Self::proven`], or a part of the list is missing.
     pub fn proven_block(&self, height: u64) -> NodeResult<Option<ProvenBlock>> {
-        let Some((_, signed)) = self.final_state() else { return Ok(None) };
+        let Some((_, signed)) = self.state_to_rely_on() else { return Ok(None) };
         let Some(block) = self.block(height) else { return Ok(None) };
         let root = signed.root.clone();
         if height == root.height {
@@ -941,8 +960,8 @@ impl NodeEngine {
 
     /// The height of the newest state clients can check answers against.
     #[must_use]
-    pub fn signed_height(&self) -> Option<u64> {
-        self.final_state().map(|(_, signed)| signed.root.height)
+    pub fn followed_height(&self) -> Option<u64> {
+        self.state_to_rely_on().map(|(_, signed)| signed.root.height)
     }
 }
 
@@ -1106,25 +1125,20 @@ mod tests {
         assert_eq!(node.standing(&account(3)), Standing::Stranger);
     }
 
+    /// `29` §1.0l: whoever is out for broken hardware is not let in again by time or by stake.
     #[test]
-    fn jail_ends_and_exclusion_does_not_whatever_the_stake() {
+    fn no_time_and_no_stake_ends_an_exclusion() {
         let all: Vec<_> = (1..5).map(|n| (n, 500, TeePlatform::Simulation)).collect();
         let mut node = node("jail", &all);
         node.set_epoch(100);
         punish(&mut node, 1, ViolationSeverity::Minor);
-        assert_eq!(chosen(&node), [1, 2, 3, 4], "no jail for something minor");
-        punish(&mut node, 1, ViolationSeverity::Moderate);
+        assert_eq!(chosen(&node), [1, 2, 3, 4], "nobody is out for something minor");
         punish(&mut node, 2, ViolationSeverity::Serious);
-        assert_eq!(chosen(&node), [3, 4]);
+        assert_eq!(chosen(&node), [1, 3, 4]);
         node.begin_with(node.seats_for((1..5).map(key))).unwrap();
         node.close_height(true, true);
-        let next = node.seats().next.clone().unwrap();
-        assert_eq!(next.len(), 2, "at once, not with the next epoch");
-        node.chain.time = (14 * 100 - 1) * 1_000;
-        assert_eq!(chosen(&node), [3, 4]);
-        node.chain.time = 14 * 100 * 1_000;
-        assert_eq!(chosen(&node), [1, 3, 4]);
-        // A later, lighter punishment does not shorten an earlier one.
+        assert_eq!(node.seats().next.clone().unwrap().len(), 3, "at once, not with the next epoch");
+        // A later, lighter punishment does not shorten it.
         punish(&mut node, 2, ViolationSeverity::Moderate);
         node.chain.time = u64::MAX - 1;
         assert_eq!(chosen(&node), [1, 3, 4]);

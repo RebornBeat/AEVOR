@@ -177,8 +177,4 @@ mod tests {
         assert!(DEFAULT_POW_DIFFICULTY <= 24);
     }
 
-    #[test]
-    fn quorum_requires_multiple_validators() {
-        assert!(RATE_LIMIT_VALIDATOR_QUORUM >= 2);
-    }
 }

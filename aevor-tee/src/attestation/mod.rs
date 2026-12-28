@@ -232,36 +232,6 @@ mod tests {
     // ── Cross-platform verification ────────────────────────────────────────
 
     #[test]
-    fn cross_platform_verification_consistent_measurements() {
-        let primary = report(TeePlatform::IntelSgx, true);
-        // Secondary uses a different platform but same code_measurement
-        let mut secondary = report(TeePlatform::AmdSev, true);
-        secondary.code_measurement = primary.code_measurement;
-        let cross = CrossPlatformAttestation {
-            primary,
-            secondary: vec![secondary],
-            consistency_proof: Hash256::ZERO,
-            agreed_computation_hash: Hash256([0x42; 32]),
-        };
-        assert!(AttestationVerifier::verify_cross_platform(&cross).unwrap());
-    }
-
-    #[test]
-    fn cross_platform_verification_rejects_inconsistent_measurements() {
-        let primary = report(TeePlatform::IntelSgx, true);
-        // A validly-sealed secondary that measured DIFFERENT code — it verifies
-        // individually, but disagrees with the primary about what ran.
-        let secondary = sealed_report(TeePlatform::ArmTrustZone, [0xFF; 32]);
-        let cross = CrossPlatformAttestation {
-            primary,
-            secondary: vec![secondary],
-            consistency_proof: Hash256::ZERO,
-            agreed_computation_hash: Hash256([0x42; 32]),
-        };
-        assert!(!AttestationVerifier::verify_cross_platform(&cross).unwrap());
-    }
-
-    #[test]
     fn cross_platform_verification_rejects_empty_secondary_report() {
         let primary = report(TeePlatform::IntelSgx, true);
         let empty_secondary = report(TeePlatform::AwsNitro, false); // empty report

@@ -449,12 +449,6 @@ impl NodeEngine {
         Ok(aevor_vm::objects::version_seen(object.as_ref()))
     }
 
-    /// Whether something that a lane of another saw has changed here since, so that running it
-    /// again would show something else.
-    pub(super) fn has_changed_since(&self, seen: &[(ObjectId, u64)]) -> bool {
-        seen.iter().any(|(id, version)| self.version_of(id).is_ok_and(|now| now > *version))
-    }
-
     /// Whether `record` is a new object that `call` made. The network gives out these ids,
     /// so everybody can work out whether it is one, and nobody else can ever use it.
     fn is_created_by(&self, record: &ObjectRecord, call: &WaitingCall, most: u64) -> bool {

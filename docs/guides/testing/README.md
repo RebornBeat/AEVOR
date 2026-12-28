@@ -3,7 +3,7 @@
 This is a **developer preview for private test networks**. It is not ready for real value or for the
 public internet. Validators check each other's work by its TEE evidence and do not repeat it. **Without TEE hardware
 that evidence proves nothing about the operator:** the software TEE trusts whoever runs it, so somebody who changes their node could
-invent results. `execute_again = true` under `[tee]` makes your node repeat everything as an extra check. Real hardware has never been tried. Validators that go offline leave
+invent results. Your node calculates every lane of the others itself, always; there is no switch for it. Real hardware has never been tried. Validators that go offline leave
 the list and the others go on; use at least four. Nobody independent has reviewed this: only run it with people you trust. Open problems are listed in [`CHECKLIST.md` §0](../../review/CHECKLIST.md).
 
 ## Pick your path

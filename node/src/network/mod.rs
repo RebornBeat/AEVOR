@@ -197,20 +197,25 @@ mod tests {
         assert!(engine_a.write().unwrap().submit(tx), "the wallet's transaction must be genuinely admitted to A's mempool");
 
         let [keys_a, keys_b] = keys;
+        let key_a = keys_a.public_key_bytes();
         let handle_a = net_a.run_continuous(engine_a.clone(), keys_a, 0, timing, None).unwrap();
         let handle_b = net_b.run_continuous(engine_b.clone(), keys_b, 1, timing, None).unwrap();
 
-        // Compared while both run: whoever is stopped last rightly goes on alone.
+        // Both go on, each on its own path, and nobody asks whether their checkpoints are the same. Once
+        // both have taken in the same lanes, they have the same (`29` §1.0e, L8).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            let (a, b) = (engine_a.write().unwrap(), engine_b.write().unwrap());
-            // Not the newest: that may still change.
-            if a.height() >= 9 && b.height() >= 9 {
-                assert_eq!(a.block_hash_at_height(5), b.block_hash_at_height(5));
+            let state = |engine: &std::sync::RwLock<crate::engine::NodeEngine>| {
+                let e = engine.read().unwrap();
+                (e.height(), e.covered_tip(&key_a).0, e.accounts_and_objects())
+            };
+            let (a, b) = (state(&engine_a), state(&engine_b));
+            if a.0 >= 9 && b.0 >= 9 && a.1 > 0 && a.1 == b.1 {
+                assert_eq!(a.2, b.2);
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "heights {} and {}", a.height(), b.height());
+            assert!(std::time::Instant::now() < deadline, "at {} and {}, {} and {} lanes", a.0, b.0, a.1, b.1);
         }
         handle_a.shutdown();
         handle_b.shutdown();

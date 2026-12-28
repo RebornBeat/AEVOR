@@ -74,7 +74,7 @@ impl Default for EventBus {
 /// Publish everything that happens on a node, starting from now, until the bus
 /// is gone. Blocks its thread. After losing the node it carries on where it
 /// stopped. Transactions are published as soon as
-/// their lane's evidence holds. `BlockFinalized` follows with the checkpoint that
+/// their lane's evidence holds. `CheckpointEstablished` follows with the checkpoint that
 /// covers the height.
 pub fn follow_node(
     node: &aevor_client::transport::TcpNodeConnection,
@@ -96,10 +96,10 @@ pub fn follow_node(
                 }
                 next = Some(height + 1);
             }
-            let newest = if reader.is_checked() { status.signed_height.unwrap_or(0) } else { status.height };
+            let newest = if reader.is_checked() { status.followed_height.unwrap_or(0) } else { status.height };
             for height in *covered.get_or_insert(status.height + 1)..=newest {
                 let Some(block) = reader.ask(node, |reader, node| reader.block(node, height))? else { break };
-                bus.publish(Event::BlockFinalized { height, state_root_hex: hex::encode(block.state_root.0) });
+                bus.publish(Event::CheckpointEstablished { height, state_root_hex: hex::encode(block.state_root.0) });
                 covered = Some(height + 1);
             }
             Ok(())
@@ -459,7 +459,7 @@ mod tests {
     // ===== §17.145 — the real event bus and matching logic =====
 
     fn block_event() -> Event {
-        Event::BlockFinalized { height: 42, state_root_hex: "ab".repeat(32) }
+        Event::CheckpointEstablished { height: 42, state_root_hex: "ab".repeat(32) }
     }
 
     fn tx_event(addr: Option<&str>) -> Event {
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn a_type_filter_matches_only_its_named_type() {
-        let filter = SubscriptionFilter { event_types: vec!["BlockFinalized".into()], addresses: vec![] };
+        let filter = SubscriptionFilter { event_types: vec!["CheckpointEstablished".into()], addresses: vec![] };
         assert!(block_event().matches(&filter));
         assert!(!tx_event(None).matches(&filter));
     }
@@ -497,7 +497,7 @@ mod tests {
         let mut rx = bus.subscribe();
         bus.publish(block_event());
         let received = rx.try_recv().expect("event should be immediately available");
-        assert_eq!(received.type_name(), "BlockFinalized");
+        assert_eq!(received.type_name(), "CheckpointEstablished");
     }
 
     #[test]
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn an_address_filter_does_not_match_an_event_with_no_associated_address() {
         // THE property this exists for: an address-scoped subscriber asked
-        // for events relevant to specific addresses. A BlockFinalized event
+        // for events relevant to specific addresses. A CheckpointEstablished event
         // has no address to be relevant to — it must not leak through.
         let filter = SubscriptionFilter { event_types: vec![], addresses: vec!["aa11".to_string()] };
         assert!(!block_event().matches(&filter));
@@ -539,7 +539,7 @@ mod tests {
     fn a_type_filter_excluding_an_event_is_never_delivered_even_with_a_matching_address() {
         // Both conditions must hold — type AND address, not either.
         let filter = SubscriptionFilter {
-            event_types: vec!["BlockFinalized".to_string()],
+            event_types: vec!["CheckpointEstablished".to_string()],
             addresses: vec!["aa11".to_string()],
         };
         assert!(!tx_event(Some("aa11")).matches(&filter), "type filter excludes this event even though the address matches");
@@ -611,7 +611,7 @@ mod tests {
     async fn a_slow_reader_is_told_how_much_it_missed() {
         let (address, bus) = serve_for_real("testnet").await;
         // Asks only for blocks; what it missed is reported all the same.
-        let filter = SubscriptionFilter { event_types: vec!["BlockFinalized".into()], addresses: vec![] };
+        let filter = SubscriptionFilter { event_types: vec!["CheckpointEstablished".into()], addresses: vec![] };
         let mut reader =
             aevor_client::subscription::Subscription::open(&format!("ws://{address}/ws"), None, &filter).await.unwrap();
         // Once the first event arrives, the subscription is in place.
@@ -629,7 +629,7 @@ mod tests {
         let missed = loop {
             match reader.next().await.unwrap() {
                 Event::Missed { count } => break count,
-                Event::BlockFinalized { .. } => {}
+                Event::CheckpointEstablished { .. } => {}
                 other => panic!("{other:?}"),
             }
         };

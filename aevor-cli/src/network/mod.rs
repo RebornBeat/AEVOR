@@ -190,7 +190,7 @@ impl NetworkCommand {
                     .map_err(|e| CliError::IoError(format!("'{}': {e}", args.file.display())))?;
                 let change = Change::from_toml(&text)
                     .map_err(|reason| CliError::InvalidArgument { arg: args.file.display().to_string(), reason })?;
-                let hint = "once two thirds of the validators have approved it, it is decided; see `network rules`; whether it was refused is in `status transaction`, and why in the log of the nodes";
+                let hint = "once 80% of the validators have approved it, it is decided; see `network rules`; whether it was refused is in `status transaction`, and why in the log of the nodes";
                 send(ctx, output, args.key_file.as_ref(), &Action::Propose(Box::new(change)), hint)
             }
             Self::Approve(args) => {

@@ -448,7 +448,7 @@ async fn a_subscriber_hears_what_became_of_transactions() {
     assert!(tokio::time::timeout(std::time::Duration::from_millis(300), nobody.next()).await.is_err());
 
     // One more filter fits on the connection, a third does not.
-    events.add(&SubscriptionFilter { event_types: vec!["BlockFinalized".into()], ..Default::default() }).await.unwrap();
+    events.add(&SubscriptionFilter { event_types: vec!["CheckpointEstablished".into()], ..Default::default() }).await.unwrap();
     events.add(&SubscriptionFilter::default()).await.unwrap();
     assert!(tokio::time::timeout(limit, events.next()).await.unwrap().unwrap_err().to_string().contains("at most 2"));
 

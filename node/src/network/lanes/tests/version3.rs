@@ -6,7 +6,7 @@
 //! item connects its question to the program; the test itself is not changed to pass.
 
 use super::*;
-use ask::{Place, Word};
+use ask::{Known, Place, Word};
 
 /// The questions. None of this is program code.
 mod ask {
@@ -26,14 +26,70 @@ mod ask {
         pub state: Hash,
     }
 
-    /// Where something is that went to another home (`29` §1.17).
-    #[allow(dead_code)] // nothing can answer with it yet
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Word {
-        Declared,
-        OnItsWay,
-        Arrived,
-        CameBack,
+    pub use aevor_core::transaction::Word;
+
+    pub use super::super::super::Known;
+
+    pub fn known_as(node: &Node, lane: &Hash) -> Option<Known> {
+        node.driver.known(lane)
+    }
+
+    /// Nobody calculates the lanes of this home along, though all hear of them.
+    pub fn nobody_calculates(nodes: &mut [Node], home: &Hash) {
+        nodes.iter_mut().for_each(|node| drop(node.driver.looks_away.insert(*home)));
+    }
+
+    /// From now on this node gets the previews of the others and no lane of theirs.
+    pub fn only_previews(_node: &mut Node) {
+        not_built("R-149, previews")
+    }
+
+    /// This node signs a preview with a state that is not its own, and keeps its lanes honest.
+    pub fn show_a_false_preview(_node: &mut Node) {
+        not_built("R-149, previews")
+    }
+
+    /// Whose previews differ from what `node` has at the same place.
+    pub fn alarms(_node: &Node) -> Vec<Hash> {
+        not_built("R-149, the alarm")
+    }
+
+    /// Previews for one place, each with another state, as many as asked.
+    pub fn preview_one_place(_node: &mut Node, _times: u32) {
+        not_built("R-149, one preview for a place")
+    }
+
+    /// The previews that `node` holds of `home`.
+    pub fn previews_held(_node: &Node, _home: &Hash) -> Vec<Place> {
+        not_built("R-149, one preview for a place")
+    }
+
+    /// The fingerprint that `node`'s enclave makes of a private object's content.
+    pub fn private_fingerprint(_node: &Node, _content: &[u8]) -> Hash {
+        not_built("P-19, keyed fingerprints of private objects")
+    }
+
+    /// At how many places of the locked picture `node` has compared its own state, and at how
+    /// many it differs.
+    pub fn held_against_the_picture(_node: &Node) -> (usize, usize) {
+        not_built("R-169, the picture as rails")
+    }
+
+    /// Who is picked if these cross the line of this height together. `None`: the value that
+    /// picks is not fixed yet.
+    pub fn picked(node: &Node, height: u64, crossed: &[Hash]) -> Option<Hash> {
+        node.driver.picked(&read_lock(&node.engine), height, crossed.iter().copied())
+    }
+
+    /// An app that trusts nobody asks `node` for the balance of an account and gets a checkpoint
+    /// with this lane in it, which every validator on the list has confirmed. What it believes.
+    pub fn app_believes(_node: &Node, _lane: &ChainLane, _account: &Address) -> Result<u128, String> {
+        not_built("R-147 (1), an app checks the proof before the number")
+    }
+
+    /// This node says that it has found this lane good.
+    pub fn sign_off_lane(_node: &mut Node, _lane: &Hash) {
+        not_built("R-147 (5), signing off something false")
     }
 
     /// The newest preview that `node` has of `home`.
@@ -56,12 +112,13 @@ mod ask {
         not_built("R-167, who calculates which section")
     }
 
-    /// Who leads the checkpoint of this height, as far as `node` knows.
-    pub fn candidate(_node: &Node, _height: u64) -> Option<Hash> {
-        not_built("R-169, the candidate line")
+    /// The candidate for the checkpoint of this height, as far as `node` knows: the fastest.
+    pub fn candidate(node: &Node, height: u64) -> Option<Hash> {
+        let there = node.driver.was_established_by.get(&height).copied();
+        there.or_else(|| (node.driver.present_height() == height).then(|| node.driver.candidate(&read_lock(&node.engine))).flatten())
     }
 
-    /// `node` knows who leads that checkpoint, and establishes one of its own all the same.
+    /// `node` knows the candidate for that checkpoint, and establishes one of its own all the same.
     pub fn compete(_node: &mut Node, _height: u64) {
         not_built("R-169, the candidate line")
     }
@@ -121,13 +178,13 @@ mod ask {
     }
 
     /// Where a payment is, as `node` shows it.
-    pub fn word(_node: &Node, _tx: aevor_core::primitives::Hash256) -> Word {
-        not_built("R-160, on its way")
+    pub fn word(node: &Node, tx: aevor_core::primitives::Hash256) -> Word {
+        read_lock(&node.engine).word_of(tx).expect("nobody knows of it")
     }
 
     /// From now on this node's version of the code gets something else out of a payment.
-    pub fn break_the_code(_node: &mut Node) {
-        not_built("R-162, telling a fault in the code from a cheat")
+    pub fn break_the_code(node: &mut Node) {
+        write_lock(&node.engine).break_the_code();
     }
 
     /// Governance approves the environment of a validator anew, after it was out.
@@ -244,7 +301,6 @@ fn those_who_calculate_along_get_a_share_of_the_fees() {
 
 /// `29` §1.17: a home goes on however many of its lanes no checkpoint has woven in yet.
 #[test]
-#[ignore = "version 3, R-147 (4): no fixed number of open lanes"]
 fn a_home_goes_on_with_more_than_256_open_lanes() {
     let (_net, mut nodes) = network("open-lanes", 4, 4);
     turn(&mut nodes, 5);
@@ -398,30 +454,28 @@ fn every_section_has_several_and_nobody_has_them_all() {
     assert!(everybody.iter().all(|who| sections.iter().any(|drawn| !drawn.contains(who))), "somebody has to do all of it");
 }
 
-/// `29` §1.8c, F-43: before a checkpoint is reached all know the same one that leads it. It
-/// establishes the checkpoint, the others trail and hold up no lane of their own.
+/// `29` §1.8c, F-43: before a checkpoint is reached all know who was the fastest, and it is the same
+/// one for everybody. It establishes the checkpoint; the others trail and hold up no lane of their own.
 #[test]
-#[ignore = "version 3, R-169: the candidate line"]
-fn one_leads_a_checkpoint_and_the_others_trail() {
+fn the_fastest_is_the_candidate_and_the_others_trail() {
     let (_net, mut nodes) = network("line", 4, 4);
     let at = home(&nodes);
     for nonce in 1..=5 {
         assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
         let height = read_lock(&nodes[at].engine).height();
-        until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
-        let leads: BTreeSet<Hash> = nodes.iter().filter_map(|n| ask::candidate(n, height)).collect();
-        assert_eq!(leads.len(), 1, "all trail behind the same one");
+        until(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+        let candidates: BTreeSet<Hash> = nodes.iter().filter_map(|n| ask::candidate(n, height)).collect();
+        assert_eq!(candidates.len(), 1, "all trail behind the same one");
         until(&mut nodes, "the checkpoint is not reached", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
         let decision: Decision = bincode::deserialize(&read_lock(&nodes[at].engine).decided_round(height).unwrap()).unwrap();
-        assert!(leads.contains(&decision.checkpoint.proposer), "whoever leads establishes it");
+        assert!(candidates.contains(&decision.checkpoint.proposer), "the fastest establishes it");
     }
     run_until_paid(&mut nodes, 5, 5);
 }
 
-/// `29` §1.8c, point 3: trailing is not following blindly. The fastest leads with a false lane:
-/// nobody honest goes along, and somebody true takes its place.
+/// `29` §1.8c, point 3: trailing is not following blindly. The fastest has a false lane: it
+/// is dropped, all go on along their own path, and the next fastest true one is the candidate.
 #[test]
-#[ignore = "version 3, R-169: the candidate line"]
 fn a_false_candidate_is_watched_and_not_followed() {
     let (_net, mut nodes) = with_stake("hawks");
     run(&mut nodes, 3);
@@ -429,33 +483,95 @@ fn a_false_candidate_is_watched_and_not_followed() {
     let who = nodes[cheat].driver.me();
     let lane = Arc::new(false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32])));
     // It is the only one at work for a while, so it is the first across the line.
-    nodes[cheat].driver.lanes.insert(lane.digest(), Held { lane: lane.clone(), accepted: Some(true), since: Instant::now(), misfit: None });
-    turn(&mut nodes[cheat..=cheat], 20);
-    let height = read_lock(&nodes[(cheat + 1) % 4].engine).height();
-    assert_eq!(ask::candidate(&nodes[cheat], height), Some(who));
+    let height = read_lock(&nodes[cheat].engine).height();
+    nodes[cheat].driver.lanes.insert(lane.digest(), Held { lane: lane.clone(), accepted: Some(true), same: None, misfit: None });
+    // It says of its own lane that somebody has calculated it, or it could not weave it in.
+    let said = Calculated { by: nodes[(cheat + 1) % 4].driver.me(), producer: who, number: lane.head.number, lane: lane.digest(), same: true, signature: Vec::new() };
+    nodes[cheat].driver.calculated.entry(lane.digest()).or_default().insert(said.by, said);
+    until(&mut nodes[cheat..=cheat], "it is not the candidate", |alone| ask::candidate(&alone[0], height) == Some(who));
     let honest = |nodes: &[Node]| (0..4).filter(|i| *i != cheat).all(|i| read_lock(&nodes[i].engine).height() > height + 2);
     until(&mut nodes, "the honest ones wait for it", honest);
     for i in (0..4).filter(|i| *i != cheat) {
         assert_eq!(balance(&nodes[i], 6), 0, "somebody followed blindly");
-        assert!(ask::candidate(&nodes[i], height).is_some_and(|leads| leads != who));
+        assert!(ask::candidate(&nodes[i], height).is_some_and(|candidate| candidate != who));
+    }
+}
+
+/// `29` §1.8c, point 2: the fastest is the candidate, whatever the pick would say of somebody who
+/// comes later. Once it is dropped, the next fastest is. Only those who cross together are picked from.
+#[test]
+fn the_pick_never_goes_before_the_fastest() {
+    let (_net, mut nodes) = network("fastest", 4, 4);
+    run(&mut nodes, 3);
+    let Node { driver, engine } = &mut nodes[0];
+    driver.crossings.clear();
+    driver.checkpoints.clear();
+    driver.answers = Answers::guess(Duration::from_secs(40));
+    let (height, base, now) = (driver.present_height(), driver.base, Instant::now());
+    let all = set(4);
+    let picked = driver.picked(&read_lock(engine), height, all.iter().copied()).unwrap();
+    let mut others = all.iter().copied().filter(|who| *who != picked);
+    let (first, second) = (others.next().unwrap(), others.next().unwrap());
+    // Each says behind whom it fell in. How late this node hears of it changes nothing.
+    let cross = |driver: &mut LaneDriver<LocalEndpoint>, who: Hash, behind: &[Hash]| {
+        driver.crossings.insert((height, who), (Crossing { height, base, who, behind: behind.to_vec(), signature: Vec::new() }, now));
+    };
+    cross(driver, picked, &[first, second]);
+    cross(driver, second, &[first]);
+    cross(driver, first, &[]);
+    assert_eq!(driver.trail(&read_lock(engine)), [first, second, picked]);
+    assert_eq!(driver.candidate(&read_lock(engine)), Some(first), "it was there before the others");
+    driver.crossings.remove(&(height, first));
+    assert_eq!(driver.candidate(&read_lock(engine)), Some(second), "the next in the trail is there already");
+    cross(driver, first, &[]);
+    cross(driver, picked, &[]);
+    assert_eq!(driver.candidate(&read_lock(engine)), Some(picked), "head to head");
+    // Whoever comes with another state is not in it, however fast.
+    let mut elsewhere = driver.crossings[&(height, picked)].0.clone();
+    elsewhere.base.block = [9; 32];
+    driver.crossings.insert((height, picked), (elsewhere, now));
+    assert_eq!(driver.trail(&read_lock(engine)), [first, second]);
+}
+
+/// `29` §1.8c, point 3 (owner, 2026-12-28): as they come to the line on the true path they fall in behind
+/// the fastest, one after the other, and everybody has the same trail. Nobody waits for it: the
+/// checkpoint is established whether all have come or not.
+#[test]
+fn all_who_come_on_the_true_path_fall_in_behind_the_fastest() {
+    let (_net, mut nodes) = network("trail", 4, 4);
+    run(&mut nodes, 3);
+    let mut whole = 0;
+    let until = Instant::now() + Duration::from_secs(60);
+    while whole < 3 {
+        nodes.iter_mut().for_each(|n| drop(n.driver.tick(&n.engine).unwrap()));
+        let height = nodes[0].driver.present_height();
+        let trails: Vec<Vec<Hash>> = nodes.iter().filter(|n| n.driver.base == nodes[0].driver.base).map(|n| n.driver.trail(&read_lock(&n.engine))).collect();
+        if trails.len() == 4 && trails.iter().all(|trail| trail.len() == 4) {
+            assert!(trails.iter().all(|trail| *trail == trails[0]), "checkpoint {height}: {trails:?}");
+            assert_eq!(nodes[0].driver.candidate(&read_lock(&nodes[0].engine)), Some(trails[0][0]));
+            whole += 1;
+            let on = height + 1;
+            run(&mut nodes, on);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(Instant::now() < until, "they do not fall in");
     }
 }
 
 /// `29` §1.8c: a candidate that falls silent holds up nobody for long.
 #[test]
-#[ignore = "version 3, R-169: the candidate line"]
 fn the_next_in_line_takes_over_from_a_silent_candidate() {
     let (_net, mut nodes) = network("silent", 4, 4);
     turn(&mut nodes, 10);
     let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
-    until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
-    let leads = ask::candidate(&nodes[0], height).unwrap();
-    nodes.retain(|n| n.driver.me() != leads);
+    until(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+    let candidate = ask::candidate(&nodes[0], height).unwrap();
+    nodes.retain(|n| n.driver.me() != candidate);
     until(&mut nodes, "they wait for somebody who is gone", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
-    assert!(nodes.iter().all(|n| ask::candidate(n, height).is_some_and(|who| who != leads)));
+    assert!(nodes.iter().all(|n| ask::candidate(n, height).is_some_and(|who| who != candidate)));
 }
 
-/// `29` §1.8c, point 6: whoever knows who leads and competes all the same loses stake. Whoever
+/// `29` §1.8c, point 6: whoever knows the candidate and competes all the same loses stake. Whoever
 /// had not heard yet loses nothing.
 #[test]
 #[ignore = "version 3, R-169: the candidate line"]
@@ -463,9 +579,9 @@ fn competing_knowingly_costs_stake_and_not_having_heard_does_not() {
     let (_net, mut nodes) = with_stake("compete");
     run(&mut nodes, 3);
     let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
-    until(&mut nodes, "nobody leads", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
-    let leads = ask::candidate(&nodes[0], height).unwrap();
-    let other = (0..4).find(|i| nodes[*i].driver.me() != leads).unwrap();
+    until(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+    let candidate = ask::candidate(&nodes[0], height).unwrap();
+    let other = (0..4).find(|i| nodes[*i].driver.me() != candidate).unwrap();
     ask::compete(&mut nodes[other], height);
     let watching = (0..4).find(|i| *i != other).unwrap();
     let stake = |nodes: &[Node], i: usize| read_lock(&nodes[watching].engine).stake_of(account_of_validator(u8::try_from(i).unwrap())).0;
@@ -476,7 +592,6 @@ fn competing_knowingly_costs_stake_and_not_having_heard_does_not() {
 /// `29` §1.8d, F-44: 80% of the stake for now. Three of four are 75%, and it stays a proposal;
 /// with the fourth it is decided, by votes that went through the lanes like any payment.
 #[test]
-#[ignore = "version 3, R-170: 80% decide"]
 fn three_quarters_do_not_decide_and_four_fifths_do() {
     let (_net, mut nodes) = network("eighty", 4, 4);
     nodes.iter().for_each(|n| write_lock(&n.engine).set_epoch(2));
@@ -484,7 +599,7 @@ fn three_quarters_do_not_decide_and_four_fifths_do() {
     let mut accepted = aevor_client::trust::AcceptedCode::default();
     accepted.code.allow(aevor_tee::registry::CodeIdentity::new(aevor_core::tee::TeePlatform::AwsNitro, vec![vec![5; 48]; 4]));
     let change = aevor_client::rules::Change { tee: Some(accepted), ..no_change(read_lock(&nodes[0].engine).height() + 200) };
-    decide(&nodes, 1, [0, 1, 2], &change);
+    decide(&nodes, 1, &[0, 1, 2], &change);
     run_until_quiet(&mut nodes);
     assert!(nodes.iter().all(|n| read_lock(&n.engine).rules().proposals.len() == 1), "75% have decided it");
     govern(&nodes, &keys(3), 1, &aevor_client::rules::Action::Propose(Box::new(change)));
@@ -616,7 +731,7 @@ fn whom_one_looks_at_changes_no_result() {
     let height = run_until_quiet(&mut nodes);
     let looked: BTreeSet<Vec<(Hash, Option<u32>)>> = nodes.iter().map(ask::attention).collect();
     assert!(looked.len() > 1, "they do look at different ones");
-    same_blocks(&nodes, height);
+    same_state(&mut nodes);
 }
 
 /// `29` §1.8b, F-41: what governance settles holds from the next epoch on, for everybody at once.
@@ -682,7 +797,6 @@ fn a_slow_disk_holds_up_no_lane() {
 /// `29` §1.5, §1.17, D34: cut at random and with homes that vanish, every payment is in one place
 /// at any time, its word only moves forward, and in the end all have arrived.
 #[test]
-#[ignore = "version 3, R-160: crossing"]
 fn whatever_crosses_is_never_in_two_places_or_in_none() {
     let mut seed = 5u64;
     let mut roll = move |sides: u64| {
@@ -725,7 +839,6 @@ fn whatever_crosses_is_never_in_two_places_or_in_none() {
 /// `29` §1.18: when the results divide by version, the code has a fault. The lane is held back,
 /// and nobody loses stake.
 #[test]
-#[ignore = "version 3, R-162: a fault in the code is no cheat"]
 fn a_fault_in_the_code_punishes_nobody() {
     let (_net, mut nodes) = with_stake("fault");
     run(&mut nodes, 3);
@@ -740,6 +853,30 @@ fn a_fault_in_the_code_punishes_nobody() {
     let e = read_lock(&nodes[watching].engine);
     assert!((0..4).all(|i| e.stake_of(account_of_validator(i)).0 == 10_000));
     assert_eq!(e.balance_of(Address::from_bytes([5; 32])).0, 0, "held back until governance has looked");
+    // And it knows it for what it is, since the environments of the two show another version.
+    super::RUNS_ANOTHER.with_borrow_mut(|others| others.extend([at, (at + 1) % 4].map(|i| nodes[i].driver.me())));
+    let driver = &nodes[watching].driver;
+    let lane = driver.lanes.values().find(|held| held.same == Some(false)).expect("it came and is not right here");
+    assert!(driver.is_a_fault_in_the_code(&lane.lane, &e));
+}
+
+/// `29` §1.18: one against all others is a cheat, and so are several who run what the others run.
+#[test]
+fn a_cheat_is_not_taken_for_a_fault_in_the_code() {
+    let (_net, mut nodes) = with_stake("no-fault");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
+    let friend = (cheat + 1) % 4;
+    write_lock(&nodes[friend].engine).believe_every_report(true);
+    nodes[cheat].driver.send(&Message::Lane(Box::new(lane.clone())));
+    let watching = (cheat + 2) % 4;
+    until(&mut nodes, "nobody notices", |nodes| {
+        nodes[watching].driver.calculated.get(&lane.digest()).is_some_and(|by| by.len() == 3)
+    });
+    let e = read_lock(&nodes[watching].engine);
+    assert_eq!(nodes[watching].driver.known(&lane.digest()), Some(Known::False));
+    assert!(!nodes[watching].driver.is_a_fault_in_the_code(&lane, &e));
 }
 
 /// `29` §1.0l: who signed two lanes for one number is out until its environment is approved anew,
@@ -781,4 +918,189 @@ fn a_private_lane_takes_an_object_out_and_brings_it_back_once() {
     assert!(ask::bring_back(&mut nodes, 1) && !ask::bring_back(&mut nodes, 1), "once");
     until(&mut nodes, "it is locked for ever", |nodes| !ask::is_locked(&nodes[0], 2));
     assert!(!ask::bring_back(&mut nodes, 2), "too late");
+}
+
+// ---- The rules of `29` §1.19 that had no test.
+
+/// V5, `29` §1.17: calculated by me, by others, report only, or false. A node never mixes them up.
+#[test]
+fn a_node_knows_of_each_lane_how_it_knows_it() {
+    let (_net, mut nodes) = network("knows", 4, 4);
+    let at = home(&nodes);
+    let Node { driver, engine } = &mut nodes[at];
+    let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, vec![transfer(5, 7, 1)]).unwrap();
+    let digest = lane.digest();
+    driver.send(&Message::Lane(Box::new(lane)));
+    let other = (at + 1) % 4;
+    assert_eq!(ask::known_as(&nodes[other], &digest), None, "it has not come yet");
+    until(&mut nodes, "nobody calculates it", |nodes| ask::known_as(&nodes[other], &digest) == Some(Known::CalculatedByMe));
+    assert!((0..4).all(|i| ask::known_as(&nodes[i], &digest) != Some(Known::False)));
+}
+
+/// V6, `29` §1.5: a lane that nobody has calculated goes into a later checkpoint. It holds up
+/// nobody: all else is woven in meanwhile.
+#[test]
+fn a_lane_that_nobody_has_calculated_waits_and_holds_up_nothing() {
+    let (_net, mut nodes) = network("unlooked", 4, 4);
+    let at = home(&nodes);
+    let who = nodes[at].driver.me();
+    ask::nobody_calculates(&mut nodes, &who);
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    let height = read_lock(&nodes[0].engine).height();
+    until(&mut nodes, "the checkpoints stand still", |nodes| read_lock(&nodes[0].engine).height() > height + 3);
+    assert!(nodes.iter().all(|n| read_lock(&n.engine).covered_tip(&who).0 == 0), "woven in though nobody looked");
+}
+
+/// X7, `29` §1.5: the lane was false, what the user signed in it was right. It is not lost.
+#[test]
+fn what_a_user_signed_in_a_false_lane_is_still_paid() {
+    let (_net, mut nodes) = with_stake("kept-payment");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
+    nodes[cheat].driver.send(&Message::Lane(Box::new(lane)));
+    let honest = (cheat + 1) % 4;
+    until(&mut nodes, "the payment is lost", |nodes| balance(&nodes[honest], 5) == 7);
+    assert_eq!(balance(&nodes[honest], 6), 0);
+}
+
+/// P2, `29` §1.0c: a preview is a bookmark. It is no confirmation and no proof, and moves nothing.
+#[test]
+#[ignore = "version 3, R-149: previews"]
+fn a_preview_changes_no_balance_and_confirms_nothing() {
+    let (_net, mut nodes) = network("only-preview", 4, 4);
+    let at = home(&nodes);
+    let (who, other) = (nodes[at].driver.me(), (at + 1) % 4);
+    ask::only_previews(&mut nodes[other]);
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    until(&mut nodes, "it sees no preview", |nodes| ask::preview(&nodes[other], &who).is_some());
+    turn(&mut nodes, 50);
+    assert_eq!(balance(&nodes[other], 5), 0);
+}
+
+/// P3 and S4, `29` §1.0c: a difference is the alarm. It costs nothing until a proof judges.
+#[test]
+#[ignore = "version 3, R-149: the alarm"]
+fn a_preview_that_differs_raises_the_alarm_and_takes_no_stake() {
+    let (_net, mut nodes) = with_stake("alarm");
+    run(&mut nodes, 3);
+    let at = home(&nodes);
+    let (who, other) = (nodes[at].driver.me(), (at + 1) % 4);
+    ask::show_a_false_preview(&mut nodes[at]);
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
+    until(&mut nodes, "nobody is alarmed", |nodes| ask::alarms(&nodes[other]).contains(&who));
+    turn(&mut nodes, 50);
+    let e = read_lock(&nodes[other].engine);
+    assert!((0..4).all(|i| e.stake_of(account_of_validator(i)).0 == 10_000));
+}
+
+/// P4, `29` §1.0c: one preview for a place and a validator, the newest.
+#[test]
+#[ignore = "version 3, R-149: one preview for a place"]
+fn many_previews_of_one_place_are_kept_as_one() {
+    let (_net, mut nodes) = network("one-preview", 4, 4);
+    let who = nodes[0].driver.me();
+    ask::preview_one_place(&mut nodes[0], 100);
+    turn(&mut nodes, 20);
+    assert_eq!(ask::previews_held(&nodes[1], &who).len(), 1);
+}
+
+/// P5, `29` §1.0c: whoever guesses the content of a private object cannot confirm the guess by
+/// its fingerprint, which only enclaves can make.
+#[test]
+#[ignore = "version 3, P-19: keyed fingerprints of private objects"]
+fn a_private_fingerprint_cannot_be_made_outside_an_enclave() {
+    let (_net, nodes) = network("keyed", 4, 4);
+    let content = b"yes";
+    let [one, two] = [0, 1].map(|i| ask::private_fingerprint(&nodes[i], content));
+    assert_eq!(one, two, "all who may calculate it get the same");
+    assert_ne!(one, sha(&[content]), "anybody could try the guesses");
+}
+
+/// P8, `29` §1.8c: whoever is behind holds its own state against the locked picture.
+#[test]
+#[ignore = "version 3, R-169: the picture as rails"]
+fn whoever_is_behind_compares_itself_with_the_picture() {
+    let (net, mut nodes) = network("rails", 4, 4);
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    let height = run_until_quiet(&mut nodes) + 3;
+    run(&mut nodes, height);
+    nodes.push(Node { driver: driver(&net, 7), engine: seated("rails-late", 4) });
+    tick_all_until(&mut nodes, height);
+    let (compared, differing) = ask::held_against_the_picture(&nodes[4]);
+    assert!(compared > 0 && differing == 0, "{compared} compared, {differing} differ");
+}
+
+/// C5, `29` §1.8c, §1.7a: if several cross together one is picked, the same for everybody, by a
+/// value that was fixed before and that none of them chose.
+#[test]
+fn head_to_head_everybody_picks_the_same_and_not_always_the_same_one() {
+    let (_net, mut nodes) = network("heads", 4, 4);
+    run(&mut nodes, 40);
+    let crossed = set(4);
+    let turned: Vec<Hash> = crossed.iter().rev().copied().collect();
+    let mut picked = BTreeSet::new();
+    for height in 1..=30 {
+        let one = ask::picked(&nodes[0], height, &crossed).expect("fixed long ago");
+        assert!(crossed.contains(&one));
+        assert!(nodes.iter().all(|n| ask::picked(n, height, &turned) == Some(one)), "height {height}");
+        picked.insert(one);
+    }
+    assert!(picked.len() > 1, "always the same one is no chance");
+    assert_eq!(ask::picked(&nodes[0], 1_000_000, &crossed), None, "nobody knows it beforehand");
+}
+
+/// S3, `29` §1.0: whoever signs off something false loses 1% of its stake.
+#[test]
+#[ignore = "version 3, R-147 (5): signing off something false"]
+fn signing_off_something_false_costs_a_hundredth() {
+    let (_net, mut nodes) = with_stake("hundredth");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let (careless, honest) = ((cheat + 1) % 4, (cheat + 2) % 4);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
+    let digest = lane.digest();
+    nodes[cheat].driver.send(&Message::Lane(Box::new(lane)));
+    ask::sign_off_lane(&mut nodes[careless], &digest);
+    let stake = |nodes: &[Node], of: usize| read_lock(&nodes[honest].engine).stake_of(account_of_validator(u8::try_from(of).unwrap())).0;
+    until(&mut nodes, "it costs nothing", |nodes| stake(nodes, careless) == 9_900);
+}
+
+/// R6, `29` §1.7b E6: what was done in a version while it was approved stays. Whoever comes later
+/// goes over it by the rules of its time and arrives at the same.
+#[test]
+fn what_was_done_in_a_version_stays_after_it_is_removed() {
+    use aevor_client::rules::Change;
+    use aevor_client::trust::AcceptedCode;
+    use aevor_tee::registry::CodeIdentity;
+    let (net, mut nodes) = network("removed", 4, 4);
+    nodes.iter().for_each(|n| write_lock(&n.engine).set_epoch(2));
+    assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(transfer(5, 7, 1))));
+    run_until_paid(&mut nodes, 5, 7);
+    let from = read_lock(&nodes[0].engine).height() + 40;
+    let mut accepted = AcceptedCode::default();
+    accepted.code.allow(CodeIdentity::new(aevor_core::tee::TeePlatform::Simulation, vec![vec![1; 32]]));
+    decide(&nodes, 1, &[0, 1, 2, 3], &Change { tee: Some(accepted), ..no_change(from) });
+    run(&mut nodes, from);
+    assert!(nodes.iter().all(|n| !read_lock(&n.engine).accepts_this_release()));
+    assert!(nodes.iter().all(|n| balance(n, 5) == 7));
+    let late = seated("removed-late", 4);
+    write_lock(&late).set_epoch(2);
+    nodes.push(Node { driver: driver(&net, 9), engine: late });
+    tick_all_until(&mut nodes, from);
+    assert_eq!(balance(&nodes[4], 5), 7);
+    same_state(&mut nodes);
+}
+
+/// V1 for apps, `29` §1.0a, F-20: the proof first, then the number. That all have confirmed a false
+/// lane makes no app believe it.
+#[test]
+#[ignore = "version 3, R-147 (1): apps check the proof before the number"]
+fn an_app_believes_no_false_lane_however_many_have_confirmed_it() {
+    let (_net, mut nodes) = with_stake("app");
+    run(&mut nodes, 3);
+    let cheat = home(&nodes);
+    let thief = Address::from_bytes([6; 32]);
+    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), thief);
+    assert!(ask::app_believes(&nodes[cheat], &lane, &thief).is_err());
 }

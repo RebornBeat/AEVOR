@@ -310,7 +310,6 @@ impl NodeOrchestrator {
                 }
             }
         }
-        engine.set_execute_again(tee.execute_again);
         if !engine.begin_accepting(tee.accepted().map_err(|reason| invalid("[tee]", reason))?) {
             tracing::warn!("[tee] differs from what this network began with and is not used; its validators change it with `aevor network propose`");
         }

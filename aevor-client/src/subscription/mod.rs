@@ -20,7 +20,7 @@ pub struct SubscriptionFilter {
 #[serde(tag = "type")]
 pub enum Event {
     /// A block was committed.
-    BlockFinalized { height: u64, state_root_hex: String },
+    CheckpointEstablished { height: u64, state_root_hex: String },
     /// A transaction took effect.
     TxConfirmed { tx_hash_hex: String, address_hex: Option<String> },
     /// A transaction was processed but failed. Its nonce is used up.
@@ -34,7 +34,7 @@ impl Event {
     #[must_use]
     pub fn type_name(&self) -> &'static str {
         match self {
-            Self::BlockFinalized { .. } => "BlockFinalized",
+            Self::CheckpointEstablished { .. } => "CheckpointEstablished",
             Self::TxConfirmed { .. } => "TxConfirmed",
             Self::TxFailed { .. } => "TxFailed",
             Self::Missed { .. } => "Missed",
@@ -46,7 +46,7 @@ impl Event {
     pub fn matches(&self, filter: &SubscriptionFilter) -> bool {
         let address = match self {
             Self::Missed { .. } => return true,
-            Self::BlockFinalized { .. } => None,
+            Self::CheckpointEstablished { .. } => None,
             Self::TxConfirmed { address_hex, .. } | Self::TxFailed { address_hex, .. } => address_hex.as_ref(),
         };
         (filter.event_types.is_empty() || filter.event_types.iter().any(|t| t == self.type_name()))
@@ -111,14 +111,21 @@ impl Subscription {
 mod tests {
     use super::*;
 
+    /// `29` §1.0e, D20: there is no "final", and no event says it.
+    #[test]
+    fn no_event_says_final() {
+        let covered = Event::CheckpointEstablished { height: 1, state_root_hex: "aa".into() };
+        assert!(!covered.type_name().contains("Final"), "{}", covered.type_name());
+    }
+
     #[test]
     fn filters_select_by_type_and_address() {
-        let block = Event::BlockFinalized { height: 1, state_root_hex: "aa".into() };
+        let block = Event::CheckpointEstablished { height: 1, state_root_hex: "aa".into() };
         let failed = Event::TxFailed { tx_hash_hex: "01".into(), address_hex: Some("bb".into()) };
         assert!(block.matches(&SubscriptionFilter::default()) && failed.matches(&SubscriptionFilter::default()));
         let address = SubscriptionFilter { addresses: vec!["bb".into()], ..Default::default() };
         assert!(failed.matches(&address) && !block.matches(&address));
-        let blocks = SubscriptionFilter { event_types: vec!["BlockFinalized".into()], ..Default::default() };
+        let blocks = SubscriptionFilter { event_types: vec!["CheckpointEstablished".into()], ..Default::default() };
         assert!(block.matches(&blocks) && !failed.matches(&blocks));
     }
 

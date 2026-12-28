@@ -93,27 +93,18 @@ fn run_until_paid(nodes: &mut [Node], to: u8, amount: u128) {
     let there = |n: &Node| read_lock(&n.engine).balance_of(Address::from_bytes([to; 32])).0 >= amount;
     while !nodes.iter().all(there) {
         for node in nodes.iter_mut() {
-            let before = node.driver.newest_final.as_ref().map(|taken| taken.id);
             node.driver.tick(&node.engine).unwrap();
-            // What has just become final can be proven to clients at once, however late the
-            // confirmations came.
-            let newest = node.driver.newest_final.as_ref();
-            if let Some(taken) = newest.filter(|taken| Some(taken.id) != before) {
-                assert!(read_lock(&node.engine).signed_height() > Some(taken.checkpoint.height));
-            }
         }
         std::thread::sleep(Duration::from_millis(1));
         assert!(Instant::now() < deadline, "the payment does not arrive");
     }
 }
 
-/// Tick every node until all of them reach `height` and can prove the state before it.
+/// Tick every node until all of them have reached `height`, each on its own path. Nobody's confirmation
+/// is waited for (`29` §1.8c).
 fn run(nodes: &mut [Node], height: u64) {
     let deadline = Instant::now() + Duration::from_secs(60);
-    let there = |n: &Node| {
-        let e = read_lock(&n.engine);
-        e.height() >= height && e.signed_height().is_some_and(|signed| signed + 1 >= height)
-    };
+    let there = |n: &Node| read_lock(&n.engine).height() >= height;
     while !nodes.iter().all(there) {
         for node in nodes.iter_mut() {
             node.driver.tick(&node.engine).unwrap();
@@ -123,7 +114,12 @@ fn run(nodes: &mut [Node], height: u64) {
     }
 }
 
-/// Tick every node until nothing waits any more: no transaction, no lane that a checkpoint
+thread_local! {
+    /// Validators that run another version of the code, for the tests that need two.
+    pub(super) static RUNS_ANOTHER: std::cell::RefCell<BTreeSet<Hash>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+/// Tick every node until nothing waits any more: no transaction, no call, no lane that a checkpoint
 /// does not cover on every node. Returns the height all have reached.
 fn run_until_quiet(nodes: &mut [Node]) -> u64 {
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -134,7 +130,7 @@ fn run_until_quiet(nodes: &mut [Node]) -> u64 {
         let tips = |n: &Node| set(8).iter().map(|v| read_lock(&n.engine).lane_tip(v).0).collect::<Vec<_>>();
         let covered = |n: &Node| set(8).iter().map(|v| read_lock(&n.engine).covered_tip(v).0).collect::<Vec<_>>();
         let newest: Vec<u64> = nodes.iter().map(tips).reduce(|a, b| a.iter().zip(&b).map(|(a, b)| *a.max(b)).collect()).unwrap();
-        if nodes.iter().all(|n| read_lock(&n.engine).pending_count() == 0 && covered(n) == newest) {
+        if nodes.iter().all(|n| read_lock(&n.engine).pending_count() == 0 && read_lock(&n.engine).no_calls_under_way() && covered(n) == newest) {
             let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
             run(nodes, height);
             return height;
@@ -157,19 +153,22 @@ fn tick_all_until(nodes: &mut [Node], height: u64) {
     }
 }
 
-/// All nodes have the same blocks up to `height`, and so the same state after each: its
-/// root is part of the block. Some may be further by now.
-fn same_blocks(nodes: &[Node], height: u64) {
-    for h in 1..=height {
-        let blocks: Vec<_> = nodes.iter().map(|n| read_lock(&n.engine).block_hash_at_height(h)).collect();
-        assert!(blocks[0].is_some() && blocks.iter().all(|b| *b == blocks[0]), "block {h}: {blocks:?}");
+/// Whoever has taken in the same lanes has the same state (`29` §1.0e, L8). Goes on until everybody has
+/// heard of everything, and holds all accounts and objects against each other. Nobody has to agree on
+/// anything for it, and which checkpoints they went by is not asked. (That one checkpoint gives
+/// everybody the same is tried at each one in every test: [`same_result`].)
+fn same_state(nodes: &mut [Node]) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let taken_in = |n: &Node| set(10).iter().map(|v| read_lock(&n.engine).covered_tip(v)).collect::<Vec<_>>();
+    while nodes.iter().map(taken_in).collect::<BTreeSet<_>>().len() > 1 || nodes.iter().any(|n| !read_lock(&n.engine).lanes_ahead().is_empty()) {
+        for node in nodes.iter_mut() {
+            node.driver.tick(&node.engine).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(Instant::now() < deadline, "somebody does not hear of everything");
     }
-}
-
-/// The blocks that the nodes have at the height all of them have reached.
-fn ledgers(nodes: &[Node]) -> BTreeSet<Option<aevor_core::primitives::Hash256>> {
-    let height = nodes.iter().map(|n| read_lock(&n.engine).height()).min().unwrap();
-    nodes.iter().map(|n| read_lock(&n.engine).block_hash_at_height(height)).collect()
+    let states: BTreeSet<_> = nodes.iter().map(|n| read_lock(&n.engine).accounts_and_objects()).collect();
+    assert_eq!(states.len(), 1, "the same lanes, and another state: {states:?}");
 }
 
 /// How many validators the checkpoint of this height says were there.
@@ -180,7 +179,7 @@ fn there(node: &Node, height: u64) -> usize {
 }
 
 #[test]
-fn four_validators_agree_and_apply_each_others_transfers() {
+fn four_validators_calculate_each_others_transfers_and_get_the_same() {
     let (_net, mut nodes) = network("agree", 4, 4);
     let at = home(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(transfer(5, 77, 1)));
@@ -189,7 +188,7 @@ fn four_validators_agree_and_apply_each_others_transfers() {
         assert_eq!(read_lock(&node.engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(77));
     }
     run(&mut nodes, 5);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
 }
 
 #[test]
@@ -197,15 +196,14 @@ fn one_of_four_offline_does_not_stop_the_chain_and_catches_up() {
     let (net, mut nodes) = network("offline", 4, 3);
     let at = home(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(transfer(6, 5, 1)));
-    // Heights 0..6 include ones the absent validator was due to propose.
     run(&mut nodes, 7);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
 
     nodes.push(Node { driver: driver(&net, 3), engine: seated("offline-late", 4) });
     // By then it may be off the list and has to ask the others.
     tick_all_until(&mut nodes, 12);
     assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([6; 32])), Amount::from_nano(5));
-    same_blocks(&nodes, 12);
+    same_state(&mut nodes);
 }
 
 /// Say something about the rules, at whichever node takes the sender's transactions.
@@ -218,8 +216,9 @@ fn govern(nodes: &[Node], who: &Ed25519KeyPair, nonce: u64, action: &aevor_clien
     assert!(nodes.iter().any(|n| write_lock(&n.engine).submit(tx.clone())), "nobody took it");
 }
 
-/// Validators 0, 1 and 2 of four decide `change`; the first proposes it.
-fn decide(nodes: &[Node], nonce: u64, by: [u8; 3], change: &aevor_client::rules::Change) {
+/// These validators decide `change`; the first proposes it. 80% of the stake are needed (`29`
+/// §1.8d), so where four have a vote all four say it.
+fn decide(nodes: &[Node], nonce: u64, by: &[u8], change: &aevor_client::rules::Change) {
     use aevor_client::rules::Action;
     govern(nodes, &keys(by[0]), nonce, &Action::Propose(Box::new(change.clone())));
     for who in &by[1..] {
@@ -246,7 +245,7 @@ fn tick_until(nodes: &mut [Node], height: u64) {
 /// The validators themselves add one and remove it again, on the chain. A node that
 /// comes long after and has been told nothing arrives at the same state.
 #[test]
-fn validators_decide_who_votes_and_newcomers_learn_it_from_the_chain() {
+fn who_is_a_validator_stands_in_the_rules_and_newcomers_learn_it_from_the_chain() {
     let listed = |n: u8| -> Vec<aevor_client::rules::ListedValidator> {
         let validator = |key| aevor_client::rules::ListedValidator {
             key,
@@ -263,21 +262,16 @@ fn validators_decide_who_votes_and_newcomers_learn_it_from_the_chain() {
     let at = home(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(transfer(8, 9, 1)));
     tick_until(&mut nodes, 2);
-    decide(&nodes, 1, [0, 1, 2], &aevor_client::rules::Change { validators: Some(listed(5)), ..no_change(14) });
+    decide(&nodes, 1, &[0, 1, 2, 3], &aevor_client::rules::Change { validators: Some(listed(5)), ..no_change(14) });
     tick_until(&mut nodes, 7);
-    decide(&nodes, 2, [1, 2, 3], &aevor_client::rules::Change { validators: Some(listed(4)), ..no_change(20) });
+    decide(&nodes, 2, &[1, 2, 3, 0], &aevor_client::rules::Change { validators: Some(listed(4)), ..no_change(20) });
     tick_until(&mut nodes, 24);
 
     let late = seated("decide-late", 4);
     write_lock(&late).set_epoch(2);
     nodes.push(Node { driver: driver(&net, 9), engine: late });
     tick_until(&mut nodes, 26);
-    let states: BTreeMap<u64, BTreeSet<Hash256>> = nodes.iter().fold(BTreeMap::new(), |mut all, n| {
-        let e = read_lock(&n.engine);
-        all.entry(e.height()).or_insert_with(BTreeSet::new).insert(e.state_root().0);
-        all
-    });
-    assert!(states.values().all(|roots| roots.len() == 1), "{states:?}");
+    same_state(&mut nodes);
     let last = read_lock(&nodes[5].engine);
     assert_eq!((last.rules().number(), last.seats().now.len()), (3, 4));
     assert_eq!(last.rules().at(13).unwrap().0, 1);
@@ -293,7 +287,7 @@ fn validators_decide_who_votes_and_newcomers_learn_it_from_the_chain() {
 }
 
 #[test]
-fn a_follower_replays_every_round_without_a_vote() {
+fn a_node_without_a_seat_calculates_every_checkpoint_itself() {
     let (net, mut nodes) = network("follow", 4, 4);
     nodes.push(Node { driver: driver(&net, 7), engine: seated("follow-full", 4) });
     let at = home(&nodes);
@@ -313,8 +307,8 @@ fn a_follower_replays_every_round_without_a_vote() {
 /// unstaking. A client that knows only the first validators checks every answer
 /// on the way.
 ///
-/// Until R-150 it waits for the epoch in this test. What stays is that clients follow; for the
-/// moment itself see `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in`.
+/// When it is in is shown by `a_new_validator_is_in_with_the_checkpoint_that_takes_it_in`; here that
+/// clients follow, whenever it is.
 #[test]
 fn validators_join_and_leave_on_the_chain_and_clients_follow() {
     use crate::engine::EngineConnection;
@@ -370,19 +364,20 @@ fn validators_join_and_leave_on_the_chain_and_clients_follow() {
         client.outcome(&EngineConnection::new(&mut e), hash).unwrap().map(|found| found.outcome.succeeded)
     };
     assert_eq!([nowhere, poor, joins].map(|tx| ask(&nodes, &mut client, tx)), [Some(false), Some(false), Some(true)]);
-    // Everybody would talk to it already; it has no vote yet.
     assert_eq!(read_lock(&nodes[0].engine).peers_in_state()[&set(5)[4]], "10.0.0.5:26800");
-    assert_eq!(read_lock(&nodes[0].engine).seats().now.len(), 4);
     nodes.push(start(4));
-    run(&mut nodes, EPOCH + 6);
+    let mut last = 6;
+    while nodes.iter().any(|n| read_lock(&n.engine).seats().now.len() < 5) {
+        run(&mut nodes, last);
+        last += 1;
+        assert!(last < EPOCH + 10, "it never gets in");
+    }
     let seats = read_lock(&nodes[0].engine).seats().now.clone();
     let mut weights: Vec<u128> = seats.iter().map(|s| s.weight).collect();
     weights.sort_unstable();
     assert_eq!(weights, [STAKE, STAKE, STAKE, STAKE, 2 * STAKE]);
     let lanes = |nodes: &[Node], height| there(&nodes[0], height);
-    assert_eq!((lanes(&nodes, 10), lanes(&nodes, EPOCH)), (4, 4));
-    let mut last = EPOCH + 6;
-    while !(EPOCH + 1..last).any(|h| lanes(&nodes, h) == 5) {
+    while !(1..last).any(|h| lanes(&nodes, h) == 5) {
         last += 1;
         assert!(last < 2 * EPOCH - 12, "the new one contributes nothing");
         run(&mut nodes, last);
@@ -398,17 +393,21 @@ fn validators_join_and_leave_on_the_chain_and_clients_follow() {
         client.balance(&EngineConnection::new(&mut e), Address::from_bytes([77; 32])).unwrap()
     };
     let mut late = reader(&nodes);
+    // A client that goes by how many have followed waits until that is enough for it (`29` §1.10, D18).
+    let until = Instant::now() + Duration::from_secs(60);
+    while look(&nodes, &mut client) != Amount::from_nano(5) || look(&nodes, &mut late) != Amount::from_nano(5) {
+        nodes.iter_mut().for_each(|n| drop(n.driver.tick(&n.engine).unwrap()));
+        assert!(Instant::now() < until, "nobody follows");
+    }
     for client in [&mut client, &mut late] {
-        assert_eq!(look(&nodes, client), Amount::from_nano(5));
         assert_eq!(ask(&nodes, client, moved.hash()), Some(true));
         assert_eq!(ask(&nodes, client, joins), Some(true), "from before the change");
         let Reader::Checked(trust) = client else { unreachable!() };
         assert_eq!(trust.seats(), seats);
     }
 
-    // It takes its stake back, and has no vote from the next change on.
+    // It takes its stake back and leaves.
     submit(&nodes, 4, 4, TransactionType::Unstake, 2 * STAKE, &StakePurpose::Own);
-    // Until then it is needed: the others have two thirds, not more.
     tick_all_until(&mut nodes, 2 * EPOCH + 2);
     nodes.truncate(4);
     let on = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 3;
@@ -417,11 +416,11 @@ fn validators_join_and_leave_on_the_chain_and_clients_follow() {
     assert!(!read_lock(&nodes[0].engine).peers_in_state().contains_key(&set(5)[4]));
     assert_eq!(look(&nodes, &mut client), Amount::from_nano(5));
     assert_eq!(look(&nodes, &mut late), Amount::from_nano(5));
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
 }
 
 /// An object and what became of a transaction are proven by the lane that did it,
-/// at once: at the very height, before the next vote makes it a checkpoint.
+/// at once, before a checkpoint covers it.
 #[test]
 fn what_a_lane_did_is_proven_at_once_on_every_node() {
     use crate::engine::EngineConnection;
@@ -446,7 +445,7 @@ fn what_a_lane_did_is_proven_at_once_on_every_node() {
         for (node, proven) in nodes.iter_mut().zip(&mut proven) {
             node.driver.tick(&node.engine).unwrap();
             let mut e = write_lock(&node.engine);
-            if proven.is_some() || e.transaction_outcome(tx.hash()).is_none() || e.signed_height() != Some(e.height() - 1) {
+            if proven.is_some() || e.transaction_outcome(tx.hash()).is_none() || e.followed_height() != Some(e.height() - 1) {
                 continue;
             }
             let (height, included) = (e.height(), e.transaction_height(tx.hash()).unwrap());
@@ -473,17 +472,21 @@ fn what_a_lane_did_is_proven_at_once_on_every_node() {
     assert!(trust.ask_outcome(&connection, tx.hash()).unwrap().unwrap().checkpoint);
 }
 
-/// While heights go on, what is signed is always one height behind; whatever
-/// has changed since is still proven as it was.
+/// What a checkpoint covers is proven as it was at that checkpoint, whatever has changed since.
 #[test]
-fn what_the_validators_signed_is_proven_as_it_was() {
+fn what_a_checkpoint_covers_is_proven_as_it_was() {
     use aevor_client::trust::StateItem;
     use aevor_core::storage::AccountRecord;
     let (_net, mut nodes) = network("proven", 4, 4);
     assert!(read_lock(&nodes[0].engine).proven(&StateItem::Validators).unwrap().is_none(), "nothing signed yet");
     let target = StateItem::Account(Address::from_bytes([9; 32]));
     let mut seen = Vec::new();
-    run(&mut nodes, 1);
+    // Clients that go by how many have followed are given an answer once some have.
+    let until = Instant::now() + Duration::from_secs(60);
+    while nodes.iter().any(|n| read_lock(&n.engine).followed_height().is_none()) {
+        nodes.iter_mut().for_each(|n| drop(n.driver.tick(&n.engine).unwrap()));
+        assert!(Instant::now() < until, "nobody follows");
+    }
     for n in 1..=6u64 {
         let tx = transfer(9, 10, n);
         assert_eq!(nodes.iter().filter(|node| write_lock(&node.engine).submit(tx.clone())).count(), 1);
@@ -492,8 +495,7 @@ fn what_the_validators_signed_is_proven_as_it_was() {
         for node in &nodes {
             let e = read_lock(&node.engine);
             let answer = e.proven(&target).unwrap().unwrap();
-            assert!(answer.root.height + 1 <= e.height() && answer.root.round == 1);
-            assert!(answer.root.is_signed_by(&e.seats().now));
+            assert!(answer.root.height <= e.height());
             let (area, key) = target.key();
             let value = answer.proof.is_inclusion.then(|| answer.proof.value.0.clone());
             assert!(answer.proof.verify_against(&answer.root.state_root, area, &key, value.as_deref()));
@@ -501,10 +503,9 @@ fn what_the_validators_signed_is_proven_as_it_was() {
             seen.push((balance, e.balance_of(Address::from_bytes([9; 32])).0));
         }
     }
-    assert!(seen.iter().any(|(signed, now)| signed < now), "a change of the last height: {seen:?}");
-    assert!(seen.iter().all(|(signed, now)| signed <= now));
+    assert!(seen.iter().all(|(proven, now)| proven <= now), "{seen:?}");
     let e = read_lock(&nodes[0].engine);
-    let signed = e.signed_height().unwrap();
+    let signed = e.followed_height().unwrap();
     for height in 1..=signed {
         assert!(e.proven_block(height).unwrap().is_some());
     }
@@ -569,7 +570,7 @@ fn a_network_goes_on_when_validators_vanish_down_to_the_last_and_takes_them_back
     }
     let next = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 3;
     run(&mut nodes, next);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
     assert_eq!(read_lock(&nodes[3].engine).balance_of(Address::from_bytes([5; 32])), Amount::from_nano(6));
 }
 
@@ -626,7 +627,7 @@ fn absence_is_measured_in_time_and_who_returns_catches_up_while_work_goes_on() {
     run_until_paid(&mut nodes, 5, u128::from(paid));
     let on = run_until_quiet(&mut nodes);
     run(&mut nodes, on + 2);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
     assert!(nodes.iter().all(|n| read_lock(&n.engine).slashings_for_test() == 0), "one absence is not punished");
 }
 
@@ -647,7 +648,7 @@ fn ten_validators_find_together_without_a_fixed_pause() {
     }
     let on = run_until_quiet(&mut nodes);
     run(&mut nodes, on + 2);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
 }
 
 /// A validator that was away for a few heights and is back in time keeps its seat.
@@ -702,12 +703,17 @@ fn accepted_code_changes_for_everyone_at_one_height() {
     // One that leaves all validators without a platform they may use is not taken.
     let harmful = with(nitro(), vec![TeePlatform::AwsNitro], first);
     govern(&nodes, &keys(3), 1, &Action::Propose(Box::new(harmful)));
-    decide(&nodes, 1, [0, 1, 2], &with(nitro(), Vec::new(), first));
+    // The fourth has used its first number for the harmful one, so its word is said by itself.
+    let taken = with(nitro(), Vec::new(), first);
+    decide(&nodes, 1, &[0, 1, 2], &taken);
+    govern(&nodes, &keys(3), 2, &Action::Propose(Box::new(taken)));
     run_until_quiet(&mut nodes);
     assert!(nodes.iter().all(|node| read_lock(&node.engine).rules().proposals.is_empty()));
     // From some height on another release counts, so this one makes no lanes any more.
     let next_release = CodeIdentity::new(TeePlatform::Simulation, vec![vec![1; 32]]);
-    decide(&nodes, 2, [0, 1, 2], &with(next_release, Vec::new(), first + 40));
+    let next = with(next_release, Vec::new(), first + 40);
+    decide(&nodes, 2, &[0, 1, 2], &next);
+    govern(&nodes, &keys(3), 3, &Action::Propose(Box::new(next)));
     assert!(nodes.iter().all(|node| !says(node).0.code.lists(TeePlatform::AwsNitro)));
     run_until_quiet(&mut nodes);
     run(&mut nodes, first + 2);
@@ -789,27 +795,29 @@ fn a_subnet_changes_its_rules_and_treats_earlier_commitments_as_decided() {
     }
 }
 
+/// `29` §5.1: what the sender pays arrives, at least nine tenths at whoever made the lane and the
+/// rest at those who calculated it along. Every node has the same.
 #[test]
-fn the_producer_is_credited_the_fees_of_its_own_lane() {
+fn what_a_sender_pays_arrives_at_those_who_worked() {
     let (_net, mut nodes) = network("rewards", 4, 4);
     let sender = funded().1;
-    let at = nodes
-        .iter()
-        .position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&sender))
-        .unwrap_or(0);
+    let at = home(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(transfer(9, 4, 1)));
     run_until_quiet(&mut nodes);
-    let e = read_lock(&nodes[0].engine);
-    let fee = 1_000_000_000 - 4 - e.balance_of(sender).as_nano();
-    drop(e);
-    assert!(fee > 0, "the default policy charges for a transfer");
-    let rewards: Vec<u128> = nodes.iter().map(|n| read_lock(&n.engine).validator_reward().as_nano()).collect();
-    assert_eq!(rewards.iter().sum::<u128>(), fee, "{rewards:?}");
-    // Not only counted: every node has the money in the producer's account.
-    let account = read_lock(&nodes[at].engine).attestation_address();
+    let account = |i: u8| account_of_key(&keys(i));
     for node in &nodes {
-        assert_eq!(read_lock(&node.engine).balance_of(account).as_nano(), fee);
+        let e = read_lock(&node.engine);
+        let fee = 1_000_000_000 - 4 - e.balance_of(sender).0;
+        assert!(fee > 0, "the default policy charges for a transfer");
+        let all: u128 = (0..4).map(|i| e.balance_of(account(i)).0).sum();
+        let producer = e.balance_of(account(u8::try_from(at).unwrap())).0;
+        // A share that waits for the next lane is not there yet.
+        assert!(producer * 10 >= fee * 9 && all <= fee, "{producer} and {all} of {fee}");
     }
+}
+
+fn account_of_key(key: &Ed25519KeyPair) -> Address {
+    aevor_core::primitives::PublicKey(key.public_key_bytes()).to_address()
 }
 
 #[test]
@@ -859,7 +867,7 @@ fn object_writes_and_staking_execute_identically_everywhere() {
         assert_eq!(became(no_program), Some((false, Some(aevor_core::transaction::FailureReason::BadProgram))));
     }
     drop(first);
-    same_blocks(&nodes, 8);
+    same_state(&mut nodes);
 }
 
 /// Created, handed over with conditions, and deleted, across four validators
@@ -917,7 +925,7 @@ fn objects_live_and_change_hands_identically_everywhere() {
     let (house, car) = (look(&nodes[0], 0), look(&nodes[0], 1));
     assert_eq!((house.metadata.owner, house.metadata.version, house.metadata.deleted, &house.data[..]), (sender, 1, true, &b"house"[..]));
     assert_eq!((car.metadata.owner, car.metadata.version, car.metadata.deleted, &car.data[..]), (bob, 1, false, &b"car"[..]));
-    same_blocks(&nodes, height);
+    same_state(&mut nodes);
     for node in &nodes {
         assert_eq!((look(node, 0), look(node, 1)), (house.clone(), car.clone()));
         let engine = read_lock(&node.engine);
@@ -958,13 +966,12 @@ fn every_kind_of_transaction_and_every_failure_keeps_the_chain_going() {
         (transfer(5, 6, 5), true),
         (of(TransactionType::Unstake, 5, Vec::new(), 6), false),
     ];
-    let mut height = 0;
     for (tx, succeeds) in cases {
         let hash = tx.transaction.hash;
         let at = nodes.iter().position(|n| read_lock(&n.engine).sender_is_assigned_to_self(&funded().1)).unwrap();
         let before = read_lock(&nodes[at].engine).balance_of(funded().1);
         assert!(write_lock(&nodes[at].engine).submit(tx.clone()), "{:?}", tx.transaction.tx_type);
-        height = run_until_quiet(&mut nodes);
+        run_until_quiet(&mut nodes);
         for node in &nodes {
             let engine = read_lock(&node.engine);
             let outcome = engine.transaction_outcome(hash).expect("the network processed it");
@@ -972,7 +979,7 @@ fn every_kind_of_transaction_and_every_failure_keeps_the_chain_going() {
             assert!(engine.balance_of(funded().1) < before, "every transaction pays, failed ones too");
         }
     }
-    same_blocks(&nodes, height);
+    same_state(&mut nodes);
 }
 
 /// The producer and a validator that only checked the lane must agree on the
@@ -1078,6 +1085,8 @@ impl MessageTransport for Cable {
 struct Cut {
     nodes: Vec<(LaneDriver<Cable>, RwLock<NodeEngine>)>,
     parts: Arc<std::sync::Mutex<[u8; 8]>>,
+    /// The last payment of the funded account that each node has carried out as its home.
+    carried_out: Vec<u64>,
 }
 
 impl Cut {
@@ -1089,7 +1098,7 @@ impl Cut {
             let cable = Cable { end: net.connect(), who: i, parts: parts.clone() };
             (LaneDriver::new(cable, keys(i), u32::from(i), None, calm).unwrap(), validator(tag, i, n))
         };
-        Self { nodes: (0..n).map(start).collect(), parts }
+        Self { nodes: (0..n).map(start).collect(), parts, carried_out: vec![0; usize::from(n)] }
     }
 
     fn split(&self, parts: &[u8]) {
@@ -1102,6 +1111,22 @@ impl Cut {
             for i in which {
                 let (driver, engine) = &mut self.nodes[*i];
                 driver.tick(engine).unwrap();
+                // What a home has done is never lost, whatever it hears of others (`29` §1.0, point 8). It is
+                // still done, or in a lane it is about to lay on this path, or, if the price or the time there
+                // are others, about to be made anew (§1.17, step 1). At no moment it is in none of them. (At
+                // another home it arrives with the checkpoint that weaves it in, §1.5, so balances say nothing.)
+                let (e, me) = (read_lock(engine), driver.me());
+                if e.sender_is_assigned_to_self(&funded().1) {
+                    let done = e.last_nonce_of(&funded().1).unwrap_or(0);
+                    let held = |nonce: u64| {
+                        let mut own = driver.lanes.values().filter(|held| held.lane.producer() == me).flat_map(|held| &held.lane.txs.all);
+                        own.any(|tx| tx.sender() == funded().1 && tx.transaction.nonce.0 == nonce)
+                    };
+                    for nonce in done + 1..=self.carried_out[*i] {
+                        assert!(held(nonce) || e.is_waiting(&funded().1, nonce), "{what}: node {i} has lost payment {nonce}");
+                    }
+                    self.carried_out[*i] = self.carried_out[*i].max(done);
+                }
             }
             std::thread::sleep(Duration::from_millis(1));
             let heights: Vec<_> = self.nodes.iter().map(|(d, e)| (read_lock(e).height(), d.open.len())).collect();
@@ -1116,22 +1141,21 @@ impl Cut {
         read_lock(&self.nodes[i].1).height()
     }
 
-    /// The height up to which node `i` has everything on disk.
-    fn done(&self, i: usize) -> u64 {
-        self.height(i) - self.nodes[i].0.open.len() as u64
-    }
-
     fn balance(&self, i: usize, to: u8) -> u128 {
         read_lock(&self.nodes[i].1).balance_of(Address::from_bytes([to; 32])).0
     }
 
-    /// No two nodes have made different blocks final.
-    fn agree(&self) {
-        let last = (0..self.nodes.len()).map(|i| self.done(i)).max().unwrap();
-        for h in 1..=last {
-            let blocks = (0..self.nodes.len()).filter(|i| self.done(*i) >= h).map(|i| read_lock(&self.nodes[i].1).block_hash_at_height(h).unwrap());
-            assert_eq!(blocks.collect::<BTreeSet<_>>().len(), 1, "two blocks are final at {h}");
-        }
+    /// An object never has two homes (`29` §1.0e, §1.8, rule 5): of all homes that the funded account has
+    /// on any node, one at most is another than at the beginning. Checkpoints are not compared: each
+    /// part establishes its own, and nobody has to agree.
+    fn one_home(&self, at_first: Option<Address>) {
+        let homes: BTreeSet<Address> = self.nodes.iter().filter_map(|(_, e)| read_lock(e).home_of(&funded().1)).collect();
+        let moved = homes.iter().filter(|home| Some(**home) != at_first).count();
+        assert!(moved <= 1, "it has moved to two homes: {homes:?}");
+    }
+
+    fn home(&self) -> Option<Address> {
+        read_lock(&self.nodes[0].1).home_of(&funded().1)
     }
 
     fn pay(&self, to: u8, amount: u128, nonce: u64) -> bool {
@@ -1139,54 +1163,53 @@ impl Cut {
     }
 }
 
-/// Two and two of four, without a word between them. Both parts go on with what is at home
-/// with them; no two blocks become final for one height; and when they hear each other
-/// again they come together, with nothing lost that was paid in either.
+/// `29` §1.0d, §1.8c, C9: two and two of four, without a word between them. A cut halts nobody: both
+/// parts go on along the true path with what is at home there, and establish checkpoints of their own.
+/// Nothing gets two homes. When they hear each other again nothing true is lost.
 #[test]
 fn a_split_network_goes_on_in_both_parts_and_comes_together_again() {
     let mut net = Cut::new("cut", 4);
     let all = [0, 1, 2, 3];
     net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+    let home = net.home();
     net.split(&[0, 0, 1, 1]);
     let before = net.height(0).max(net.height(2));
     assert!(net.pay(50, 7, 1));
     net.go(&all, "apart", |n| (0..4).all(|i| n.height(i) > before + 4));
-    net.agree();
+    net.one_home(home);
     let paid = (0..4).filter(|i| net.balance(*i, 50) == 7).count();
     assert_eq!(paid, 2, "the part with its home has the payment");
     net.split(&[0, 0, 0, 0]);
-    let on = (0..4).map(|i| net.height(i)).max().unwrap() + 3;
-    net.go(&all, "together", |n| (0..4).all(|i| n.done(i) >= on && n.balance(i, 50) == 7));
-    net.agree();
+    net.go(&all, "together", |n| (0..4).all(|i| n.balance(i, 50) == 7));
+    net.one_home(home);
     assert!(net.pay(50, 1, 2));
     net.go(&all, "afterwards", |n| (0..4).all(|i| n.balance(i, 50) == 8));
-    net.agree();
+    net.one_home(home);
 }
 
-/// Three of four vanish at the same moment, and the one that stays is not the first on the
-/// list. It goes on with what is at home with it. Nothing it does is final until the others
-/// are back, and then all of it is.
+/// Three of four vanish at the same moment. The one that stays goes on, down to the last one
+/// (`29` §1.0, point 9): it makes payments and establishes checkpoints. A home does not move
+/// meanwhile, since that may happen only once (§1.8, rule 5). Nothing it did is lost.
 #[test]
 fn one_that_is_left_alone_goes_on_and_nothing_of_it_is_lost() {
     let mut net = Cut::new("alone", 4);
     let all = [0, 1, 2, 3];
-    net.go(&all, "beginning", |n| (0..4).all(|i| n.done(i) >= 2));
+    net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+    let first = net.home();
     let home = (0..4).find(|i| read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1)).unwrap();
     let mut parts = [1u8; 4];
     parts[home] = 0;
     net.split(&parts);
-    // What it has heard of already may still become final.
-    let done = net.height(home);
     for n in 1..=5 {
         assert!(net.pay(51, 1, n));
         net.go(&[home], "alone", |net| net.balance(home, 51) == u128::from(n));
     }
     let start = net.height(home);
-    net.go(&[home], "alone", |net| net.height(home) > start);
-    assert!(net.done(home) <= done, "one of four makes nothing final");
+    net.go(&[home], "alone", |net| net.height(home) > start + 3);
+    net.one_home(first);
     net.split(&[0; 4]);
-    net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, 51) == 5 && n.done(i) > done + 2));
-    net.agree();
+    net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, 51) == 5));
+    net.one_home(first);
 }
 
 /// A node that starts again has another enclave. The network takes its lanes again after two
@@ -1208,7 +1231,7 @@ fn after_a_restart_the_new_enclave_is_accepted_and_nothing_is_signed_twice() {
     let node = &mut nodes[usize::from(home)];
     let (old, confirmed) = (node.driver.enclave.lane_key(), node.driver.journal.confirmed.unwrap());
     assert_eq!(read_lock(&node.engine).accepted_lane_key(&set(4)[usize::from(home)]), Some(old));
-    // What was not final is not on disk.
+    // What was still open is not on disk.
     node.driver.back_to(&node.engine, 0).unwrap();
     node.driver = new(home);
     assert_eq!(node.driver.journal.confirmed, Some(confirmed));
@@ -1283,26 +1306,18 @@ fn two_lanes_for_one_number_cost_stake_and_seat() {
         assert_eq!(e.slashing_history().slash_count_for(&aevor_core::primitives::Hash256(cheat)), 1);
         assert!(e.stake_of(account) < stake);
     }
-    same_blocks(&nodes, nodes.iter().map(|n| read_lock(&n.engine).height()).min().unwrap());
+    same_state(&mut nodes);
 }
 
-/// Two thirds of the stake drawn, or of the whole platform when too many of them are away.
+/// One goes on alone for very long, and so do the others. Whoever has less is behind, not different
+/// (`29` §1.0e): as soon as they hear each other it takes in what it lacks, without going through all
+/// of the long stretch.
 #[test]
-fn enough_checkers_is_two_thirds_of_those_drawn_and_of_nobody_else() {
-    let weights = |list: &[(u8, u128)]| list.iter().map(|(n, w)| ([*n; 32], *w)).collect::<BTreeMap<_, _>>();
-    let checkers = Checkers { drawn: weights(&[(1, 10), (2, 10), (3, 10)]), group: weights(&[(1, 10), (2, 10), (3, 10), (4, 30)]) };
-    let enough = |list: &[u8]| checkers.are_enough(&list.iter().map(|n| [*n; 32]).collect());
-    assert!(enough(&[1, 2]) && !enough(&[1, 4]) && !enough(&[4]) && !enough(&[1]) && !enough(&[1, 9]));
-    assert!(!Checkers { drawn: weights(&[]), group: weights(&[]) }.are_enough(&BTreeSet::new()));
-}
-
-/// One goes on alone for very long, the others for longer still. It finds the place where they
-/// parted at once, however many checkpoints it has to give up.
-#[test]
-fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
+fn one_that_was_alone_for_long_catches_up_at_once() {
     let mut net = Cut::new("long-alone", 4);
     let all = [0, 1, 2, 3];
-    net.go(&all, "beginning", |n| (0..4).all(|i| n.done(i) >= 2));
+    net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+    let first = net.home();
     let far = (0..4).find(|i| !read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1)).unwrap();
     let mut parts = [0u8; 4];
     parts[far] = 1;
@@ -1310,18 +1325,19 @@ fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
     for (driver, _) in &mut net.nodes {
         driver.timing = Timing { idle_interval: Duration::ZERO, guess: Duration::from_millis(5), ..driver.timing };
     }
-    let start = net.height(far);
-    net.go(&all, "alone", |n| n.height(far) > start + 60 && (0..4).all(|i| i == far || n.done(i) > start + 60));
+    let start = (0..4).map(|i| net.height(i)).max().unwrap();
+    assert!(net.pay(52, 3, 1));
+    net.go(&all, "alone", |n| (0..4).all(|i| n.height(i) > start + 60));
+    assert_eq!(net.balance(far, 52), 0, "it has not heard of it");
     for (driver, _) in &mut net.nodes {
         driver.timing = Timing { idle_interval: Duration::from_millis(40), ..Timing::fast() };
     }
-    assert!(net.done(far) <= start, "alone it makes nothing final");
     net.split(&[0; 4]);
     // Its look through the long stretch has just passed the place that matters. Going through
-    // all of it once more would take two steps for each open checkpoint.
+    // all of it once more would take two steps for each checkpoint.
     net.nodes[far].0.ticks = 24;
-    let (long, mut steps) = (net.nodes[far].0.open.len(), 0);
-    while net.nodes[far].0.open.len() >= long {
+    let mut steps = 0;
+    while net.balance(far, 52) != 3 {
         for (driver, engine) in &mut net.nodes {
             driver.tick(engine).unwrap();
         }
@@ -1329,16 +1345,15 @@ fn one_that_was_alone_for_long_finds_its_way_back_at_once() {
         steps += 1;
         assert!(steps < 60, "{}", net.nodes[far].0.describe(&net.nodes[far].1));
     }
-    assert!(net.pay(52, 3, 1));
-    net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, 52) == 3));
-    net.agree();
+    net.one_home(first);
 }
 
-/// Cut at random places, again and again, while money moves. No two nodes ever make
-/// different checkpoints final for one height. Once the cuts end, all have the same state
-/// and every payment.
+/// `29` §1.0, points 4, 8 and 9, D5, D12: the network is cut at random, again and again. That halts nobody:
+/// each goes on along its own path, alone too. What is true stays true: a payment that its home has made
+/// is there at once and is never taken back there. In the end everybody who has heard of everything has
+/// the same, without having agreed on anything. Nobody is asked how many have confirmed what.
 #[test]
-fn a_network_cut_at_random_never_disagrees_and_loses_nothing() {
+fn cuts_at_random_halt_nobody_and_nothing_true_is_lost() {
     // Half of them with clocks that measure, as in a live network.
     for seed in 1..=6u64 {
         let mut dice = seed;
@@ -1350,22 +1365,28 @@ fn a_network_cut_at_random_never_disagrees_and_loses_nothing() {
         net.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = seed % 2 == 0);
         let all = [0, 1, 2, 3];
         net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 1));
+        let first = net.home();
         let mut paid = 0;
         for _ in 0..12 {
             let kinds = 1 + roll(3);
             let parts: Vec<u8> = (0..4).map(|_| u8::try_from(roll(kinds)).unwrap()).collect();
             net.split(&parts);
+            let home = (0..4).find(|i| read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1));
             if net.pay(80, 1, paid + 1) {
                 paid += 1;
             }
-            let until = Instant::now() + Duration::from_millis(100 + 40 * roll(8));
-            net.go(&all, "cut", |_| Instant::now() > until);
-            net.agree();
+            let from: Vec<u64> = (0..4).map(|i| net.height(i)).collect();
+            // Whoever was away for long is off the list and home to nothing, until it says that it is back
+            // (`29` §1.8, rule 4).
+            net.go(&all, "a cut halts somebody", |n| (0..4).all(|i| n.height(i) > from[i] || !n.nodes[i].0.is_member()));
+            if let Some(home) = home {
+                net.go(&all, "its home does not make the payment", |n| n.balance(home, 80) == u128::from(paid));
+            }
+            net.one_home(first);
         }
         net.split(&[0; 4]);
-        let on = (0..4).map(|i| net.height(i)).max().unwrap() + 4;
-        net.go(&all, "at the end", |n| (0..4).all(|i| n.done(i) >= on && n.balance(i, 80) == u128::from(paid)));
-        net.agree();
+        net.go(&all, "at the end", |n| (0..4).all(|i| n.balance(i, 80) == u128::from(paid) && n.nodes[i].0.is_member()));
+        net.one_home(first);
         assert!(paid > 3);
     }
 }
@@ -1376,7 +1397,7 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
     type Known = std::collections::HashMap<Hash, Vec<(String, String)>>;
     // Each test has a thread and a network of its own.
     thread_local!(static KNOWN: std::cell::RefCell<Known> = std::cell::RefCell::new(Known::new()));
-    let now = engine.everything_agreed_on();
+    let now = engine.all_that_follows_from_a_checkpoint();
     let before = KNOWN.with_borrow_mut(|known| known.entry(id).or_insert_with(|| now.clone()).clone());
     for (a, b) in before.iter().zip(&now) {
         assert!(a == b, "one checkpoint, two results:\n{a:?}\n{b:?}");
@@ -1444,7 +1465,7 @@ fn the_chains_time_is_measured_and_a_false_clock_changes_nothing() {
         assert!(block.height <= e.height() && e.now() >= 2 && e.now() < 60);
     }
     let least = nodes.iter().map(|n| read_lock(&n.engine).height()).min().unwrap();
-    same_blocks(&nodes, least - nodes.iter().map(|n| n.driver.open.len() as u64).max().unwrap());
+    same_state(&mut nodes);
     // After a start its clock begins at nothing and learns the chain's time.
     let again = &mut nodes[1];
     again.driver = driver(&net, 1);
@@ -1485,7 +1506,7 @@ fn one_liar_cannot_make_others_believe_they_are_behind() {
     for height in [here + 5_000, u64::MAX] {
         say(&liar, &confirmation_of(&keys(3), &enclave, height, [9; 32]));
         let base = nodes[0].driver.base;
-        let (round, proposer) = (vec![(keys(3).public_key_bytes(), WITHOUT_LANE)], keys(3).public_key_bytes());
+        let (round, proposer) = (vec![established_by(&keys(3).public_key_bytes()), (keys(3).public_key_bytes(), WITHOUT_LANE)], keys(3).public_key_bytes());
         let nobody = Checkpoint { height, base, round, keys: Vec::new(), before: Vec::new(), proposer, enclave: enclave.lane_key(), proof: Vec::new() };
         say(&liar, &Message::Checkpoint(Box::new(nobody)));
     }
@@ -1511,7 +1532,7 @@ fn one_validator_cannot_fill_the_memory_of_the_others() {
         let mut id = [7; 32];
         id[..4].copy_from_slice(&n.to_le_bytes());
         say(&flood, &confirmation_of(&keys(3), &nodes[3].driver.enclave, height + u64::from(n % 8), id));
-        let round = vec![(id, WITHOUT_LANE)];
+        let round = vec![established_by(&keys(3).public_key_bytes()), stands_on(&base.before), (id, WITHOUT_LANE)];
         let mut c = Checkpoint { height: height + 1, base, round, keys: Vec::new(), before: Vec::new(), proposer: keys(3).public_key_bytes(), enclave: nodes[3].driver.enclave.lane_key(), proof: Vec::new() };
         nodes[3].driver.enclave.forget_for_test();
         c.proof = nodes[3].driver.enclave.sign_checkpoint(c.height, &c.id()).unwrap();
@@ -1550,7 +1571,7 @@ fn strangers_are_not_heard() {
         let evidence = e.attest(&data).unwrap();
         let signature = by.sign(&aevor_client::lane::signed_message(data.to_vec(), Some(&evidence))).0 .0.to_vec();
         drop(e);
-        node.driver.take_key(ServiceAnswer { answer: key.to_vec(), provider: me, evidence, signature }, &node.engine);
+        node.driver.take_key(ServiceAnswer { answer: key.to_vec(), provider: me, evidence, signature }, true, &node.engine);
         node.driver.announced.contains_key(&me)
     };
     assert!((100..110).all(|n| !announce(&Ed25519KeyPair::from_seed([n; 32]))));
@@ -1575,20 +1596,15 @@ fn the_root_covers_the_first_enclave_keys() {
     assert!(a.0 == b.0 && a.1 != b.1, "{a:?} {b:?}");
 }
 
-/// Two of five that are cut off go on at their pace, and a node that has stopped rests.
+/// Two of five that are cut off go on at their pace.
 #[test]
 fn a_part_that_is_cut_off_does_not_lose_patience() {
     let mut net = Cut::new("cut-pace", 5);
-    net.go(&[0, 1, 2, 3, 4], "beginning", |n| (0..5).all(|i| n.done(i) >= 2));
+    net.go(&[0, 1, 2, 3, 4], "beginning", |n| (0..5).all(|i| n.height(i) >= 2));
     net.split(&[1, 1, 0, 0, 0]);
     let (from, usual) = (net.height(0), net.nodes[0].0.answers.usual);
     net.go(&[0, 1], "apart", |n| n.height(0) > from + 8);
     assert!(net.nodes[0].0.answers.usual <= usual * 2, "{:?} was {usual:?}", net.nodes[0].0.answers);
-    let (driver, engine) = &mut net.nodes[0];
-    (driver.halted, driver.started) = (true, Instant::now());
-    driver.moved.set(true);
-    driver.tick(engine).unwrap();
-    assert!(!driver.next_look().is_zero());
 }
 
 /// Asking for the same lane again and again gets no more answers than somebody who needs it
@@ -1620,8 +1636,8 @@ fn small_questions_do_not_make_a_node_flood_the_network() {
     assert!((1..=8).contains(&answers), "{answers} answers to 400 questions");
 }
 
-/// Whoever is not on the list is not heard, and nobody can speak for another. A checkpoint
-/// without genuine confirmations is not taken.
+/// Whoever is not on the list is not heard, and nobody can speak for another. A checkpoint that
+/// no known enclave has proven is not taken.
 #[test]
 fn messages_from_outsiders_and_forged_confirmations_are_ignored() {
     let (net, mut nodes) = network("forged", 2, 1);
@@ -1649,7 +1665,7 @@ fn messages_from_outsiders_and_forged_confirmations_are_ignored() {
     // A checkpoint of somebody whose enclave nobody knows.
     let mut enclave = Enclave::start().unwrap();
     let mut c = Checkpoint {
-        height, base: node.driver.base, round: vec![(keys(1).public_key_bytes(), WITHOUT_LANE)], keys: Vec::new(), before: Vec::new(),
+        height, base: node.driver.base, round: vec![established_by(&keys(1).public_key_bytes()), stands_on(&node.driver.base.before), (keys(1).public_key_bytes(), WITHOUT_LANE)], keys: Vec::new(), before: Vec::new(),
         proposer: keys(1).public_key_bytes(), enclave: enclave.lane_key(), proof: Vec::new(),
     };
     c.proof = enclave.sign_checkpoint(height, &c.id()).unwrap();
@@ -1685,8 +1701,7 @@ fn a_lane_is_judged_only_by_validators_of_its_own_platform() {
             for held in node.driver.lanes.values().filter(|held| held.lane.producer() == keys(u8::try_from(at).unwrap()).public_key_bytes()) {
                 let Some((_, checkers)) = node.driver.checkers(&engine, &held.lane) else { continue };
                 assert_eq!(checkers.group.len(), 3, "the other validators with the software TEE");
-                // The word of another platform's validators counts for nothing.
-                assert!(!checkers.are_enough(&sgx.iter().copied().collect()));
+                // Only whoever knows that platform checks its report (`29` §1.7).
                 let said = node.driver.verdicts.get(&held.lane.digest());
                 assert!(said.into_iter().flatten().all(|(checker, v)| !sgx.contains(checker) && v.accepted));
                 judged = true;
@@ -1695,42 +1710,37 @@ fn a_lane_is_judged_only_by_validators_of_its_own_platform() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(judged);
-    assert_eq!(ledgers(&nodes).len(), 1);
+    same_state(&mut nodes);
 }
 
-/// One with 60 of 90 and one with 10 make checkpoints final; three with 10 each do not,
-/// however many they are. They go on all the same.
+/// `29` §1.8c, point 7: what an established checkpoint has woven in counts. Confirmations add up
+/// by themselves and are no condition: here nobody else is there to give one.
 #[test]
-fn stake_makes_final_and_not_the_number_of_validators() {
-    let weights = [60, 10, 10, 10];
-    let start = |tag: &str, running: &[u8]| -> Vec<Node> {
-        let net = LocalNetwork::new();
-        let node = |i: &u8| {
-            let engine = engine(&format!("{tag}-{i}"));
-            let mut seats = read_lock(&engine).seats_for(set(4));
-            for seat in &mut seats {
-                seat.weight = weights[(0..4).position(|n| keys(n).public_key_bytes() == seat.key).unwrap()];
-            }
-            write_lock(&engine).begin_with(seats).unwrap();
-            Node { driver: driver(&net, *i), engine }
-        };
-        running.iter().map(node).collect()
-    };
-    let mut heavy = start("heavy", &[0, 1]);
-    run(&mut heavy, 5);
-    assert!(heavy.iter().all(|n| read_lock(&n.engine).height() > n.driver.open.len() as u64), "something is final");
-    let mut light = start("light", &[1, 2, 3]);
-    tick_all_until(&mut light, 5);
-    assert!(light.iter().all(|n| read_lock(&n.engine).height() == n.driver.open.len() as u64), "nothing is final");
+fn a_checkpoint_counts_without_anybody_confirming_it() {
+    let (_net, mut nodes) = network("unconfirmed", 4, 1);
+    let Node { driver, engine } = &mut nodes[0];
+    let me = driver.me();
+    if !read_lock(engine).sender_is_assigned_to_self(&funded().1) {
+        // Its own lane, with whatever is at home with it.
+        let lane = write_lock(engine).make_lane(&mut driver.enclave, 0, Vec::new()).unwrap();
+        let lane = Arc::new(lane);
+        write_lock(engine).add_lane(&lane).unwrap();
+        driver.lanes.insert(lane.digest(), Held { lane, accepted: Some(true), same: None, misfit: None });
+    } else {
+        assert!(write_lock(engine).submit(transfer(5, 7, 1)));
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    while read_lock(engine).covered_tip(&me).0 == 0 {
+        driver.tick(engine).unwrap();
+        assert!(Instant::now() < until, "nothing is woven in: {}", driver.describe(engine));
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
-/// A node whose state is not what the others have confirmed says so and stops, instead of
-/// going on with something wrong. The others go on.
-///
-/// Until R-147 (1): then nobody stops because more than half say something else, and
-/// `a_majority_does_not_make_a_false_lane_true` takes its place.
+/// `29` §1.0a, §1.17: what others confirm stops nobody. Whoever has something else goes on on its
+/// own path, where the proofs are; it does not stop and does not throw its state away.
 #[test]
-fn a_node_with_another_state_than_the_confirmed_one_stops() {
+fn a_node_keeps_to_its_own_path_whatever_others_confirm() {
     let (_net, mut nodes) = network("other-state", 4, 4);
     run(&mut nodes, 3);
     {
@@ -1740,19 +1750,16 @@ fn a_node_with_another_state_than_the_confirmed_one_stops() {
         write_lock(engine).stake(funded().1, Amount::from_nano(1)).unwrap();
         driver.prepared_for = None;
     }
-    let until = Instant::now() + Duration::from_secs(60);
-    let error = loop {
-        assert!(Instant::now() < until, "it never noticed: {}", nodes[3].driver.describe(&nodes[3].engine));
-        let found: Vec<_> = nodes.iter_mut().filter_map(|node| node.driver.tick(&node.engine).err()).collect();
-        if let Some(error) = found.first() {
-            break error.to_string();
+    let on = read_lock(&nodes[0].engine).height() + 5;
+    let until = Instant::now() + Duration::from_secs(20);
+    while nodes.iter().any(|n| read_lock(&n.engine).height() < on) {
+        for node in &mut nodes {
+            let ticked = node.driver.tick(&node.engine);
+            assert!(ticked.is_ok(), "somebody stops: {:?}", ticked.err().map(|e| e.to_string()));
         }
-        std::thread::sleep(Duration::from_millis(2));
-    };
-    assert!(error.contains("rebuild its state"), "{error}");
-    assert!(nodes[3].driver.halted);
-    let on = read_lock(&nodes[0].engine).height() + 3;
-    run(&mut nodes[..3], on);
+        assert!(Instant::now() < until, "somebody is held up: {}", nodes.iter().map(|n| n.driver.describe(&n.engine)).collect::<Vec<_>>().join("\n"));
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Nodes that never run a contract still answer for its events, and the list of events is part
@@ -1780,7 +1787,7 @@ fn contract_events_reach_every_node() {
     drop(e);
     assert!(write_lock(&nodes[at].engine).submit(tx.clone()));
     let height = run_until_quiet(&mut nodes);
-    same_blocks(&nodes, height);
+    same_state(&mut nodes);
     assert!(nodes.iter().all(|n| read_lock(&n.engine).events_for_transaction(tx.hash()) == Some(vec![(7, 42)])));
 }
 
@@ -1855,52 +1862,34 @@ fn rebuilding_the_state_does_not_forget_what_was_confirmed() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// A validator on another platform does not know which code counts on this one, nor its
-/// vendor's keys. It takes the word of two thirds of the validators who do.
+/// `29` §1.7, §1.8b, §1.17: a validator of another platform takes a public lane in by calculating
+/// it. It waits for nobody's word; here nobody of the producer's platform is there to give one.
 #[test]
-fn a_certificate_replaces_knowledge_of_another_platform() {
+fn a_lane_is_taken_in_by_calculating_and_not_by_anybodys_word() {
     use aevor_core::tee::TeePlatform::{AmdSev, Simulation};
     let (_net, mut nodes) = network("certificate", 4, 4);
-    let stranger = (home(&nodes) + 1) % 4;
+    let at = home(&nodes);
+    let stranger = (at + 1) % 4;
     for node in &nodes {
         let of = |i: u8| (keys(i).public_key_bytes(), if usize::from(i) == stranger { AmdSev } else { Simulation });
         write_lock(&node.engine).set_declared_platforms((0..4).map(of));
     }
-    let at = home(&nodes);
     assert!(write_lock(&nodes[at].engine).submit(transfer(5, 7, 1)));
-    let until = Instant::now() + Duration::from_secs(60);
-    let digest = loop {
-        assert!(Instant::now() < until, "{}", nodes[stranger].driver.describe(&nodes[stranger].engine));
-        for (i, node) in nodes.iter_mut().enumerate() {
-            let ticked = node.driver.tick(&node.engine);
-            assert!(ticked.is_ok() || i == stranger, "{ticked:?}");
+    let until = Instant::now() + Duration::from_secs(20);
+    while read_lock(&nodes[stranger].engine).balance_of(Address::from_bytes([5; 32])) != Amount::from_nano(7) {
+        for i in [at, stranger] {
+            let node = &mut nodes[i];
+            let _ = node.driver.tick(&node.engine);
         }
-        let driver = &nodes[stranger].driver;
-        let word = |digest: &Hash| driver.verdicts.get(digest).map_or(0, BTreeMap::len);
-        let taken: Vec<Hash> = driver.lanes.iter().filter(|(_, held)| held.accepted == Some(true)).map(|(digest, _)| *digest).collect();
-        assert!(taken.iter().all(|digest| word(digest) >= 2), "both others on that platform have to say so");
-        if let Some(digest) = taken.first() {
-            break *digest;
-        }
+        assert!(Instant::now() < until, "it waits for somebody's word");
         std::thread::sleep(Duration::from_millis(1));
-    };
-    // It knows nothing of that platform's code, and judges the same lane once more.
-    let Node { driver, engine } = &mut nodes[stranger];
-    write_lock(engine).forget_accepted_code();
-    assert!(read_lock(engine).check_evidence(&driver.lanes[&digest].lane.lane).is_err());
-    let word = driver.verdicts.remove(&digest).unwrap();
-    driver.lanes.get_mut(&digest).unwrap().accepted = None;
-    driver.judge(engine);
-    assert_eq!(driver.lanes[&digest].accepted, None, "without their word it takes nothing");
-    driver.verdicts.insert(digest, word);
-    driver.judge(engine);
-    assert_eq!(driver.lanes[&digest].accepted, Some(true));
+    }
 }
 
 /// A quiet network makes a checkpoint only now and then. A payment does not wait for that to
-/// become final.
+/// be covered.
 #[test]
-fn a_payment_becomes_final_without_waiting_for_the_pause_of_a_quiet_network() {
+fn a_payment_is_covered_without_waiting_for_the_pause_of_a_quiet_network() {
     let (_net, mut nodes) = network("quiet", 4, 4);
     for node in &mut nodes {
         node.driver.timing = Timing { idle_interval: Duration::from_secs(600), ..Timing::fast() };
@@ -1966,19 +1955,16 @@ fn a_lane_is_checked_by_those_with_the_same_environment() {
     }
     let same = group(driver);
     assert!(same.len() == 3 && newer.iter().all(|v| !same.contains(v)));
-    // Their word counts for nothing there, and enough of the others is enough.
-    let (_, checkers) = driver.checkers(&read_lock(engine), &lane).unwrap();
-    assert!(!checkers.are_enough(&newer.iter().copied().collect()) && checkers.are_enough(&same));
     // The producer runs what those two run: only they check it, and this node does not.
     write_lock(engine).set_environment(lane.head.lane_key, [9; 32]);
     assert_eq!(group(driver), newer.iter().copied().collect());
     let digest = lane.digest();
     let hold = |driver: &mut LaneDriver<LocalEndpoint>| {
-        driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted: None, since: Instant::now(), misfit: None });
+        driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted: None, same: None, misfit: None });
         driver.judge(engine);
         driver.lanes[&digest].accepted
     };
-    assert_eq!(hold(driver), None, "it waits for their word");
+    let _ = hold(driver);
     assert!(!driver.verdicts.get(&digest).is_some_and(|said| said.contains_key(&me)));
     // Nobody else runs it: everybody checks its evidence. That says something else than the key.
     write_lock(engine).set_environment(lane.head.lane_key, [8; 32]);
@@ -2011,9 +1997,9 @@ fn copy_folder(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// The power goes out for everybody at the same moment. What was not final is only in memory,
+/// The power goes out for everybody at the same moment. The newest checkpoints are only in memory,
 /// but every validator has confirmed it already and may confirm nothing else for that height.
-/// The network goes on all the same, and what was final is still there.
+/// The network goes on all the same, and nothing is lost.
 #[test]
 fn all_validators_restart_at_once_and_the_network_goes_on() {
     // The last time with clocks that measure, as in a live network.
@@ -2046,7 +2032,7 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
             run_until_paid(&mut nodes, 61, u128::from(round));
             let last = nodes.iter().map(|node| read_lock(&node.engine).height()).max().unwrap() + 2;
             run(&mut nodes, last);
-            // Everybody has confirmed something that is not final.
+            // Everybody stands by something that is still open.
             assert!(nodes.iter().all(|node| !node.driver.open.is_empty()));
             let done: Vec<u64> = nodes.iter().map(|node| read_lock(&node.engine).height() - node.driver.open.len() as u64).collect();
             let confirmed: Vec<_> = nodes.iter().map(|node| node.driver.journal.confirmed.unwrap()).collect();
@@ -2066,22 +2052,22 @@ fn all_validators_restart_at_once_and_the_network_goes_on() {
             nodes = (0..n).map(|i| start(&base, &net, i, open(&base, i))).collect();
             for (i, node) in nodes.iter().enumerate() {
                 let engine = read_lock(&node.engine);
-                // The last final ones may still have been on their way. They are among the kept.
-                assert!(engine.height() >= done[i] || round % 2 == 0, "{n}: what was final is there");
+                // The last ones on the disk may still have been on their way. They are among the kept.
+                assert!(engine.height() >= done[i] || round % 2 == 0, "{n}: what was on the disk is there");
                 assert_eq!(node.driver.journal.confirmed, Some(confirmed[i]));
             }
             let on = confirmed.iter().map(|(height, _)| *height).max().unwrap() + 4;
             let until = Instant::now() + Duration::from_secs(20);
-            while nodes.iter().any(|node| read_lock(&node.engine).height() - (node.driver.open.len() as u64) < on) {
+            while nodes.iter().any(|node| read_lock(&node.engine).height() < on) {
                 for node in &mut nodes {
                     node.driver.tick(&node.engine).unwrap();
                 }
                 std::thread::sleep(Duration::from_millis(1));
                 assert!(Instant::now() < until, "{n} validators stand still after round {round}: {}", nodes[0].driver.describe(&nodes[0].engine));
             }
-            same_blocks(&nodes, on);
+            same_state(&mut nodes);
             let paid = |node: &Node| read_lock(&node.engine).balance_of(Address::from_bytes([61; 32])).0;
-            assert!(nodes.iter().all(|node| paid(node) == u128::from(round)), "{n}: nothing final is gone");
+            assert!(nodes.iter().all(|node| paid(node) == u128::from(round)), "{n}: nothing is gone");
         }
         drop(nodes);
         let _ = std::fs::remove_dir_all(&root);
@@ -2260,20 +2246,20 @@ fn false_lane(cheat: &mut Node, i: u8, thief: Address) -> ChainLane {
 /// `29` §1.0a: three of four stand by a lane whose result is false. The fourth has calculated it
 /// along, never takes it in, does not stop, and goes on on its own path.
 #[test]
-#[ignore = "version 3, R-147 (1): the proof decides, never the number"]
 fn a_majority_does_not_make_a_false_lane_true() {
     let (_net, mut nodes) = network("majority", 4, 4);
     run(&mut nodes, 3);
     let cheat = home(&nodes);
     let honest = (cheat + 1) % 4;
-    write_lock(&nodes[honest].engine).set_execute_again(true);
+    // The others belong to the cheat: they believe whatever has a report.
+    (0..4).filter(|i| *i != honest).for_each(|i| write_lock(&nodes[i].engine).believe_every_report(true));
     let thief = Address::from_bytes([6; 32]);
     let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), thief);
     let digest = lane.digest();
     for (i, node) in nodes.iter_mut().enumerate() {
         // What the report says holds, so without calculating there is nothing to see.
         let accepted = (i != honest).then_some(true);
-        node.driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted, since: Instant::now(), misfit: None });
+        node.driver.lanes.insert(digest, Held { lane: Arc::new(lane.clone()), accepted, same: None, misfit: None });
     }
     let begun = read_lock(&nodes[honest].engine).height();
     let paid = |node: &Node, who| read_lock(&node.engine).balance_of(who).0;
@@ -2291,7 +2277,6 @@ fn a_majority_does_not_make_a_false_lane_true() {
 
 /// `29` §1.0, §1.17: whoever is ready first publishes a checkpoint, whichever validator it is.
 #[test]
-#[ignore = "version 3, R-147 (3): nobody waits for its turn"]
 fn whoever_is_ready_publishes_at_once() {
     for i in 0..4 {
         let (_net, mut nodes) = network(&format!("ready-{i}"), 4, 4);

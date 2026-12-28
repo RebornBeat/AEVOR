@@ -157,11 +157,11 @@ fn checking_against_running_again() {
                 assert_eq!((lane.txs.included.len(), lane.txs.failed.len()), (size, 0), "all of them ran");
                 timed(1, &mut || other.check_evidence(&lane.lane).unwrap());
                 timed(2, &mut || other.check_lane_alone(&lane).unwrap());
+                other.believe_every_report(true);
                 timed(3, &mut || other.add_lane(&lane).unwrap());
                 other.back_to_checkpoint();
-                other.set_execute_again(true);
+                other.believe_every_report(false);
                 timed(5, &mut || other.add_lane(&lane).unwrap());
-                other.set_execute_again(false);
                 timed(4, &mut || drop(other.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap()));
                 maker.commit_unconfirmed(std::slice::from_ref(&lane)).unwrap();
                 assert_eq!(maker.state_root(), other.state_root());

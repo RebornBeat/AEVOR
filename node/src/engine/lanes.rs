@@ -1,9 +1,9 @@
 //! Lanes that wait for nobody (`29` §1.5).
 //!
-//! Every validator has a chain of lanes of its own. A lane names the one before, the
-//! checkpoint it builds on, and the lanes of others whose payments and calls it uses. It can
-//! be applied as soon as those are, in whatever order lanes arrive, and every node judges it
-//! alike: what others send to a home counts there only once the home's own chain has named it.
+//! Every validator has a chain of lanes of its own. A lane names the one before and the
+//! checkpoint it builds on, and needs nothing else. So it can be applied in whatever order the
+//! lanes of different homes arrive. Within a home everything counts at once; what goes to another
+//! home is on its way until a checkpoint weaves the lane in, and arrives with it.
 //!
 //! The engine's state is that of the newest checkpoint. Lanes since then are applied on top
 //! of it and taken back when the next one comes. It covers some of them, in an order everybody
@@ -25,6 +25,7 @@ use aevor_crypto::hash::Blake3Hasher;
 use aevor_tee::enclave::Enclave;
 use serde::{Deserialize, Serialize};
 
+use super::along::Calculated;
 use super::calls::{place, CallChanges};
 use super::{ledger, transactions_commitment, LaneBlock, LaneTxs, NodeEngine, StateDelta, VerifiedLane, BURN_ADDRESS, REPORTER_SHARE};
 use crate::{NodeError, NodeResult};
@@ -38,19 +39,19 @@ pub struct LaneHead {
     pub number: u64,
     /// The digest of the lane before; zero for the first.
     pub previous: Hash,
-    /// The height of the checkpoint it builds on.
+    /// The checkpoint it builds on: its height and its block. Everything from other homes, the
+    /// time and the price are as they are there.
     pub base: u64,
+    pub on: Hash,
     /// The chain's time in that checkpoint, in milliseconds. This is the time of the lane. It may
     /// be up to an epoch old, so it does not prove when the lane was made.
     pub time: u64,
-    /// The newest lanes of others that it knows: validator, number, digest.
-    pub names: Vec<(Hash, u64, Hash)>,
     /// The key of the enclave that made it.
     pub lane_key: Hash,
 }
 
 impl LaneHead {
-    fn hash(&self, network: &Hash256) -> Hash {
+    pub(super) fn hash(&self, network: &Hash256) -> Hash {
         let mut h = Blake3Hasher::new();
         h.update(b"aevor-lane-head");
         h.update(&network.0);
@@ -209,12 +210,9 @@ struct Sent {
 pub(crate) struct LaneState {
     /// The newest of each validator: number and digest.
     tips: BTreeMap<Hash, (u64, Hash)>,
-    /// The newest lane of the second that the first has named.
-    named: BTreeMap<(Hash, Hash), u64>,
-    /// What they sent, by validator and number.
+    /// What they sent to other homes, by validator and number. It is on its way until the
+    /// checkpoint that weaves the lane in.
     sent: BTreeMap<(Hash, u64), Arc<Sent>>,
-    /// Which home has taken in what was sent to it.
-    taken_in: BTreeSet<(Hash, u64, Address)>,
 }
 
 /// The state on top of the newest checkpoint.
@@ -238,8 +236,14 @@ pub enum LaneTrouble {
     Needs(Hash, u64),
     /// It is applied or covered already, or belongs to a chain that has ended.
     Old,
-    /// It is false.
+    /// What it says of itself does not hold, or does not hold here.
     Wrong(NodeError),
+    /// It is false: on the very state it names, this node's own calculation gives something else.
+    /// Nobody's word changes that.
+    False(NodeError),
+    /// It does not hold here, or this node cannot tell: the lane builds on a checkpoint that is not on
+    /// this path, or was too long ago, and on the present one its result does not come out.
+    Elsewhere(NodeError),
 }
 
 impl From<NodeError> for LaneTrouble {
@@ -248,7 +252,7 @@ impl From<NodeError> for LaneTrouble {
     }
 }
 
-fn wrong(lane: &ChainLane, reason: &str) -> NodeError {
+pub(super) fn wrong(lane: &ChainLane, reason: &str) -> NodeError {
     NodeError::SubsystemCrash {
         subsystem: "lanes".to_string(),
         reason: format!("lane {} of {}: {reason}", lane.head.number, hex::encode(&lane.producer()[..4])),
@@ -317,38 +321,16 @@ impl NodeEngine {
         self.ahead.as_ref().map_or(&[], |ahead| &ahead.lanes)
     }
 
-    /// Whether a lane of another has sent calls here that no lane of this validator has named.
-    #[must_use]
-    pub fn calls_arrive_here(&self) -> bool {
-        let account = self.attestation_address();
-        self.lane_state.sent.iter().any(|((producer, number), sent)| {
-            !self.lane_state.taken_in.contains(&(*producer, *number, account)) && sent.calls.passed.iter().any(|(place, _)| self.is_home_of(place))
-        })
-    }
-
     /// The root of the newest checkpoint's state, without the lanes on top of it.
     #[must_use]
     pub fn checkpoint_root(&self) -> Hash256 {
         self.ahead.as_ref().map_or_else(|| self.state_root().0, |ahead| ahead.start.root())
     }
 
-    /// Whether a new lane would do anything: transactions or calls wait here, or something
-    /// that others sent has not been taken in.
+    /// Whether a new lane would do anything: transactions or calls wait here.
     #[must_use]
     pub fn has_work(&self) -> bool {
-        self.pending_count() > 0 || self.calls_wait_here() || self.calls_arrive_here()
-    }
-
-    /// Let `home` have what the lanes of `producer` up to `number` sent it.
-    fn take_in(&mut self, producer: Hash, number: u64, home: Address) {
-        let from = self.covered_tip(&producer).0 + 1;
-        for n in from..=number {
-            if !self.lane_state.taken_in.insert((producer, n, home)) {
-                continue;
-            }
-            let Some(sent) = self.lane_state.sent.get(&(producer, n)).cloned() else { continue };
-            self.receive_for(&sent, |engine, account| engine.homes.of(account).is_none_or(|h| *h == home));
-        }
+        self.pending_count() > 0 || self.calls_wait_here()
     }
 
     /// Carry out what was sent to the accounts that `here` picks.
@@ -382,7 +364,7 @@ impl NodeEngine {
     /// As [`Self::make_lane`]. What waited waits again then.
     pub fn make_lane_of_waiting(&mut self, enclave: &mut Enclave, lane_id: u32) -> NodeResult<Option<ChainLane>> {
         let txs = self.drain_mempool();
-        if txs.is_empty() && !self.calls_wait_here() && !self.calls_arrive_here() {
+        if txs.is_empty() && !self.calls_wait_here() {
             return Ok(None);
         }
         match self.make_lane_of(enclave, lane_id, txs.clone(), true) {
@@ -405,22 +387,12 @@ impl NodeEngine {
             });
         }
         let (number, previous) = self.lane_tip(&me);
-        let named = |other: &Hash| self.lane_state.named.get(&(me, *other)).copied().unwrap_or(0).max(self.covered_tip(other).0);
-        let names = self
-            .lane_state
-            .tips
-            .iter()
-            .filter(|(other, (newest, _))| **other != me && *newest > named(other))
-            .map(|(other, (newest, digest))| (*other, *newest, *digest))
-            .collect();
-        let head = LaneHead { number: number + 1, previous, base: self.chain.height, time: self.chain.time, names, lane_key: enclave.lane_key() };
+        let on = self.newest_block().0;
+        let head = LaneHead { number: number + 1, previous, base: self.chain.height, on, time: self.chain.time, lane_key: enclave.lane_key() };
         let position = head.hash(&self.chain.genesis);
         let kept = txs.clone();
-        let home = self.attestation_address();
         let (lane, txs) = self.on_trial(|engine| {
-            for (producer, newest, _) in &head.names {
-                engine.take_in(*producer, *newest, home);
-            }
+            engine.look_from_the_checkpoint(&txs)?;
             engine.building_at = position;
             engine.governed.clear();
             engine.making = Some(Making { previous, checked, reports: Vec::new() });
@@ -494,12 +466,23 @@ impl NodeEngine {
     /// It needs another first, is old, or false. Nothing of it stays then.
     pub fn add_lane(&mut self, lane: &Arc<ChainLane>) -> Result<(), LaneTrouble> {
         self.fits(lane)?;
+        // What a home has made stands for it at once and stays (`29` §1.0, point 8), also when it goes on
+        // on a path whose time is not that far yet. A checkpoint weaves it in when it is.
+        if self.is_ahead_of_time(lane) && lane.producer() != self.attestation_key.public_key_bytes() {
+            return Err(LaneTrouble::Old);
+        }
         if self.ahead.is_none() {
             let start = self.begin();
             self.ahead = Some(Ahead { start, lanes: Vec::new(), replaced: HashMap::new() });
         }
-        if self.execute_again && lane.producer() != self.attestation_key.public_key_bytes() {
-            self.run_again(lane)?;
+        // Its own it has calculated when it made them, unless the state below has changed since.
+        let own = lane.producer() == self.attestation_key.public_key_bytes() && self.is_on_path(lane.head.base, &lane.head.on);
+        if !own {
+            match self.calculate(lane, &[]) {
+                Calculated::Same => {}
+                Calculated::Different(error) => return Err(LaneTrouble::False(error)),
+                Calculated::NotHere(error) | Calculated::CannotTell(error) => return Err(LaneTrouble::Elsewhere(error)),
+            }
         }
         self.replaced_objects = Some(HashMap::new());
         let applied = self.as_one(|engine| engine.apply_chain_lane(lane));
@@ -514,40 +497,17 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Run the lane of another here and compare: an extra check for operators who want it
-    /// (`[tee] execute_again`), never needed. One that builds on an earlier checkpoint had other
-    /// prices and another time and cannot be repeated.
-    fn run_again(&mut self, lane: &ChainLane) -> NodeResult<()> {
-        // The same for one that looked at something elsewhere which has changed since.
-        if lane.head.base != self.chain.height || self.has_changed_since(&lane.lane.delta.seen) {
-            return Ok(());
-        }
-        let home = account_of(&lane.producer());
-        let ours = self.on_trial(|engine| {
-            for (producer, newest, _) in &lane.head.names {
-                engine.take_in(*producer, *newest, home);
-            }
-            engine.governed.clear();
-            engine.running_lane_of = Some(home);
-            engine.making = Some(Making { previous: lane.head.previous, checked: false, reports: Vec::new() });
-            let produced = engine.produce_attested_batch(lane.txs.all.clone());
-            (engine.making, engine.running_lane_of) = (None, None);
-            let (_, _, delta) = produced?;
-            let told = (std::mem::take(&mut engine.last_included), std::mem::take(&mut engine.last_failed), std::mem::take(&mut engine.last_events));
-            Ok::<_, NodeError>((delta, told))
-        })?;
-        let theirs = (&lane.txs.included, &lane.txs.failed, &lane.txs.events);
-        if ours.0 != lane.lane.delta || (&ours.1 .0, &ours.1 .1, &ours.1 .2) != theirs {
-            return Err(wrong(lane, "running it again gives another result than it claims"));
-        }
-        Ok(())
-    }
-
     /// Go back to the newest checkpoint, and say which lanes were on top of it.
     pub fn back_to_checkpoint(&mut self) -> Vec<Arc<ChainLane>> {
         let Some(ahead) = self.ahead.take() else { return Vec::new() };
         self.take_back(ahead.start);
         ahead.lanes
+    }
+
+    /// Whether a lane was made on another path, where the chain's time was further on than it is here.
+    #[must_use]
+    pub fn is_ahead_of_time(&self, lane: &ChainLane) -> bool {
+        lane.head.time > self.chain.time && !self.is_on_path(lane.head.base, &lane.head.on)
     }
 
     /// Whether it is the turn of this lane.
@@ -566,36 +526,24 @@ impl NodeEngine {
         if self.accepted_lane_key(&producer).is_some_and(|key| key != head.lane_key) {
             return Err(wrong(lane, "comes from an enclave the network does not know").into());
         }
-        // Its own time. One that was made while the network was split may be some checkpoints
-        // old; what it did still holds as long as nothing it touched has moved.
-        if head.base > self.chain.height || head.time.saturating_add(self.chain.epoch_seconds.saturating_mul(1_000)) < self.chain.time {
+        // It needs a checkpoint that is not there yet. How old it is does not matter (`29` §1.8a):
+        // calculating it tells whether it holds.
+        if head.base > self.chain.height {
             return Err(LaneTrouble::Old);
         }
-        if head.time > self.chain.time || head.base == self.chain.height && head.time != self.chain.time {
+        let named = self.along.past.iter().find(|past| past.height == head.base).map(|past| past.chain.time);
+        let named = if head.base == self.chain.height { Some(self.chain.time) } else { named };
+        if self.is_on_path(head.base, &head.on) && (head.time > self.chain.time || named.is_some_and(|time| time != head.time)) {
             return Err(wrong(lane, "names another time than its checkpoint has").into());
-        }
-        for (other, n, _) in &head.names {
-            let known = self.lane_tip(other).0;
-            if *n > known {
-                return Err(LaneTrouble::Needs(*other, known + 1));
-            }
         }
         Ok(())
     }
 
-    /// Check a lane against the state and carry it out. What it sends elsewhere waits until
-    /// the other home names it.
-    fn apply_chain_lane(&mut self, lane: &ChainLane) -> NodeResult<()> {
+    /// Check a lane against the state and carry it out. What it sends to other homes is on its way
+    /// until the checkpoint that weaves it in.
+    pub(super) fn apply_chain_lane(&mut self, lane: &ChainLane) -> NodeResult<()> {
         let (producer, head) = (lane.producer(), &lane.head);
         let home = account_of(&producer);
-        for (other, n, digest) in &head.names {
-            if self.lane_tip(other).0 == *n && self.lane_tip(other).1 != *digest {
-                return Err(wrong(lane, "names a lane that does not exist here"));
-            }
-            self.take_in(*other, *n, home);
-            let named = self.lane_state.named.entry((producer, *other)).or_default();
-            *named = (*named).max(*n);
-        }
         let block = &lane.lane;
         self.check_homes_at(block, head.time, true)?;
         if !self.nonces_are_genuinely_valid(&block.delta.nonces) {
@@ -629,7 +577,6 @@ impl NodeEngine {
             time: head.time,
         };
         self.receive_for(&sent, |engine, account| engine.homes.of(account).is_none_or(|h| *h == home));
-        self.lane_state.taken_in.insert((producer, head.number, home));
         self.lane_state.sent.insert((producer, head.number), Arc::new(sent));
         self.lane_state.tips.insert(producer, (head.number, lane.digest()));
         Ok(())
@@ -653,7 +600,7 @@ impl NodeEngine {
             for (producer, chain) in &mut chains {
                 while let Some(lane) = chain.last() {
                     let has = |other: &Hash| done.get(other).copied().unwrap_or_else(|| self.covered_tip(other).0);
-                    if lane.head.number != has(producer) + 1 || lane.head.names.iter().any(|(other, n, _)| *n > has(other)) {
+                    if lane.head.number != has(producer) + 1 {
                         break;
                     }
                     done.insert(*producer, lane.head.number);
@@ -677,8 +624,11 @@ impl NodeEngine {
         let mut verified = Vec::with_capacity(ordered.len());
         let mut objects_applied = 0;
         for lane in &ordered {
+            if self.is_ahead_of_time(lane) {
+                return Err(wrong(lane, "names a time that has not come yet"));
+            }
             self.fits(lane).map_err(|trouble| match trouble {
-                LaneTrouble::Wrong(error) => error,
+                LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error) => error,
                 other => wrong(lane, &format!("{other:?}")),
             })?;
             let called = self.calls_taken_by(&lane.lane);
@@ -686,13 +636,10 @@ impl NodeEngine {
             objects_applied += lane.lane.delta.objects.len() + lane.lane.delta.contract_code.len();
             verified.push(VerifiedLane::covered(lane, called));
         }
-        // Whatever is still on its way arrives now, for everybody alike.
-        let sent = std::mem::take(&mut self.lane_state.sent);
-        let taken_in = std::mem::take(&mut self.lane_state.taken_in);
-        for ((producer, number), sent) in sent {
-            self.receive_for(&sent, |engine, account| {
-                engine.homes.of(account).is_some_and(|home| !taken_in.contains(&(producer, number, *home)))
-            });
+        // Whatever is on its way arrives now, for everybody alike (`29` §1.5).
+        for ((producer, _), sent) in std::mem::take(&mut self.lane_state.sent) {
+            let from = account_of(&producer);
+            self.receive_for(&sent, |engine, account| engine.homes.of(account).is_some_and(|home| *home != from));
         }
         for (producer, tip) in std::mem::take(&mut self.lane_state).tips {
             self.chain.lane_tips.insert(producer, tip);
@@ -714,7 +661,7 @@ impl NodeEngine {
         self.go_on_to_the_next_height();
         self.persist_height();
         self.process_matured_unbonding();
-        self.publish_block_finalized();
+        self.publish_checkpoint_established();
         let mut outcome = super::LaneRoundOutcome {
             ordered_lanes: ordered.iter().map(|lane| lane.lane.lane_id).collect(),
             state_root: aevor_core::storage::MerkleRoot(Hash256::ZERO),
@@ -855,6 +802,8 @@ pub(crate) mod tests {
         nonces: Vec<u64>,
         money: u128,
         dice: Dice,
+        /// How long a checkpoint takes, in milliseconds of the chain's time.
+        step: u64,
     }
 
     fn words(bytes: [u8; 32]) -> Vec<I> {
@@ -882,7 +831,7 @@ pub(crate) mod tests {
                 .collect();
             let enclaves = nodes.iter().map(|_| Enclave::start().unwrap()).collect();
             let money = nodes[0].all_money();
-            Self { nodes, enclaves, made: Vec::new(), nonces: vec![0; usize::from(USERS)], money, dice: Dice(seed) }
+            Self { nodes, enclaves, made: Vec::new(), nonces: vec![0; usize::from(USERS)], money, dice: Dice(seed), step: 1_000 }
         }
 
         fn sign(&mut self, from: u8, kind: Option<TransactionType>, reads: &[ObjectId], writes: &[ObjectId], payload: Vec<u8>, value: u128) -> SignedTransaction {
@@ -987,7 +936,7 @@ pub(crate) mod tests {
                 left.retain(|lane| match self.nodes[n].add_lane(lane) {
                     Ok(()) | Err(LaneTrouble::Old) => false,
                     Err(LaneTrouble::Needs(..)) => true,
-                    Err(LaneTrouble::Wrong(error)) => panic!("{error}"),
+                    Err(LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error)) => panic!("{error}"),
                 });
                 if left.is_empty() || left.len() == before {
                     assert!(!all || left.is_empty());
@@ -1007,7 +956,7 @@ pub(crate) mod tests {
             let mut roots = BTreeSet::new();
             for node in &mut self.nodes {
                 let ahead = node.back_to_checkpoint();
-                take(node, &covered, &[]);
+                take_after(node, &covered, &[], self.step);
                 roots.insert((node.height(), node.state_root().0 .0));
                 assert_eq!(node.all_money(), self.money, "money was made or lost");
                 for lane in &ahead {
@@ -1030,8 +979,12 @@ pub(crate) mod tests {
     }
 
     fn take(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[NewKey]) {
+        take_after(node, covered, keys, 1_000);
+    }
+
+    fn take_after(node: &mut NodeEngine, covered: &[Arc<ChainLane>], keys: &[NewKey], step: u64) {
         let mut round: RoundLanes = covered.iter().map(|lane| (lane.producer(), lane.digest())).collect();
-        round.push(aevor_client::trust::time_mark(node.time() + 1_000));
+        round.push(aevor_client::trust::time_mark(node.time() + step));
         round.sort_unstable();
         let root = SignedRoot {
             height: node.height(),
@@ -1079,11 +1032,162 @@ pub(crate) mod tests {
         (at(0), at(1))
     }
 
+    // ---- The rules of `29` §1.19 that had no test.
+
+    /// X5, `29` §1.17, D34: what was sent to another home can only be answered by that home. The
+    /// sender's home never takes it back by itself, however long the other is silent.
+    #[test]
+    fn only_the_home_it_went_to_answers_for_it() {
+        let mut net = Net::new("word", 2, 41);
+        let (from, to) = one_at_each_home(&net);
+        let contract = loop {
+            let (tx, at) = net.deploy(to);
+            net.make(1, vec![tx]);
+            if net.home_of(&at) == 1 {
+                break at;
+            }
+        };
+        (0..2).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        let start = net.nodes[0].balance_of(address(from)).0;
+        let tx = net.call(from, &[contract]);
+        net.make(0, vec![tx]);
+        let set_aside = net.nodes[0].balance_of(address(from)).0;
+        assert!(set_aside < start);
+        // However long its own home goes on without a word from there.
+        for _ in 0..40 {
+            net.make(0, Vec::new());
+        }
+        assert_eq!(net.nodes[0].balance_of(address(from)).0, set_aside, "its own home took it back");
+        assert_eq!(net.count(&contract), 0);
+        // Now that home is away for so long that its successor has the word: it answers, once.
+        for _ in 0..40 {
+            net.make(0, Vec::new());
+            net.checkpoint(0, true);
+        }
+        assert_eq!((net.home_of(&contract), net.count(&contract)), (0, 1));
+        assert!(net.nodes[0].balance_of(address(from)).0 > set_aside, "the rest came back with the answer");
+    }
+
+    /// X6, `29` §1.5: a payment asks nothing of the other side. It arrives.
+    #[test]
+    fn a_payment_arrives_though_its_home_is_silent() {
+        let mut net = Net::new("silent-home", 2, 42);
+        let (from, to) = one_at_each_home(&net);
+        let start = net.nodes[0].balance_of(address(to)).0;
+        let tx = net.pay(from, to, 1_000);
+        net.make(0, vec![tx]);
+        net.hear(1, true);
+        net.checkpoint(0, true);
+        for node in &net.nodes {
+            assert_eq!(node.balance_of(address(to)).0, start + 1_000);
+        }
+    }
+
+    /// X9, `29` §1.3a: looking elsewhere shows the last checkpoint: a moment old, never false.
+    #[test]
+    fn looking_elsewhere_shows_the_last_checkpoint() {
+        let mut net = Net::new("looks", 2, 43);
+        let (from, to) = one_at_each_home(&net);
+        let contract = loop {
+            let (tx, at) = net.deploy(to);
+            net.make(1, vec![tx]);
+            if net.home_of(&at) == 1 {
+                break at;
+            }
+        };
+        let tx = net.call(to, &[contract]);
+        net.make(1, vec![tx]);
+        (0..2).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
+        // Changed once more, and no checkpoint has woven it in.
+        let tx = net.call(to, &[contract]);
+        net.make(1, vec![tx]);
+        net.hear(0, true);
+        let slot = slot_object_id(&contract, &KEY);
+        let tx = net.call_whole(from, &[], &[slot]);
+        let lane = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
+        let seen = lane.lane.delta.seen.iter().find(|(id, _)| *id == slot).map(|(_, version)| *version);
+        assert_eq!(seen, Some(1));
+    }
+
+    /// C8, `29` §1.17: whoever needs something asks about that home's lane and no other.
+    #[test]
+    fn what_one_needs_from_a_home_waits_for_no_other() {
+        let mut net = Net::new("strand", 3, 44);
+        let (from, to) = one_at_each_home(&net);
+        let start = net.nodes[0].balance_of(address(to)).0;
+        let tx = net.pay(from, to, 1_000);
+        net.make(0, vec![tx]);
+        net.hear(1, true);
+        let own = net.pay(to, to, 1);
+        let fee = net.make(1, vec![own]).lane.attestation.settled_fees;
+        net.hear(0, true);
+        net.checkpoint(0, true);
+        // The third home has made nothing and heard nothing.
+        assert_eq!(net.nodes[0].balance_of(address(to)).0, start + 1_000 - fee);
+    }
+
+    /// R5, `29` §1.7b E4 and E5: a lane of a version that is no longer approved is refused, and
+    /// being out of date costs no stake. Approved again, the same lane holds.
+    #[test]
+    fn a_lane_of_a_removed_version_is_refused_and_costs_no_stake() {
+        use aevor_core::tee::TeePlatform::Simulation;
+        let mut net = Net::new("version", 2, 45);
+        let lane = net.nodes[0].make_lane(&mut net.enclaves[0], 0, Vec::new()).unwrap();
+        let node = &mut net.nodes[1];
+        let account = account_of(&lane.producer());
+        let stake = node.stake_of(account);
+        let approved = node.chain.code_registry.clone();
+        node.chain.code_registry.require_version(Simulation, aevor_tee::software::SECURITY_VERSION + 1);
+        assert!(node.check_evidence(&lane.lane).is_err());
+        assert_eq!(node.stake_of(account), stake);
+        node.chain.code_registry = approved;
+        node.check_evidence(&lane.lane).unwrap();
+    }
+
+    /// S4, `29` §1.0d: stake is taken on proof alone. One lane shown twice, or a lane and the one
+    /// after it, prove nothing.
+    #[test]
+    fn nothing_but_a_proof_takes_stake() {
+        let mut net = Net::new("no-proof", 2, 46);
+        let first = net.make(0, Vec::new());
+        let second = net.make(0, Vec::new());
+        net.hear(1, true);
+        let account = account_of(&first.producer());
+        let stake = net.nodes[1].stake_of(account);
+        net.nodes[1].report_two_lanes(&first, &first);
+        net.nodes[1].report_two_lanes(&first, &second);
+        for _ in 0..3 {
+            net.make(1, Vec::new());
+            net.hear(0, true);
+            net.checkpoint(1, true);
+        }
+        assert!(net.nodes.iter().all(|node| node.stake_of(account) == stake));
+    }
+
+    /// What only version 3 can answer. Whoever builds R-165 connects it to the lane.
+    fn stated_gas(_lane: &ChainLane) -> (u64, u64) {
+        panic!("not built yet: R-165, a lane states its gas")
+    }
+
+    /// M3, `29` §5.1: every lane states its gas, for calculating and for keeping.
+    #[test]
+    #[ignore = "version 3, R-165: every lane states its gas"]
+    fn a_lane_states_the_gas_it_used_and_the_gas_it_keeps() {
+        let mut net = Net::new("gas", 1, 47);
+        let tx = net.pay(0, 1, 5);
+        let (calculating, keeping) = stated_gas(&net.make(0, vec![tx]));
+        assert!(calculating > 0);
+        let (tx, _) = net.deploy(0);
+        let (_, more) = stated_gas(&net.make(0, vec![tx]));
+        assert!(more > keeping, "{keeping} for a payment, {more} for a contract that stays");
+    }
+
     // ---- Version 3. These say what `29` demands and the program does not do yet, so they are
     // ---- left out until the item named in each is built: `cargo test -- --ignored`.
 
     #[test]
-    #[ignore = "version 3, R-158: whoever follows calculates along"]
     fn whoever_follows_finds_a_false_result() {
         let mut net = Net::new("follows", 2, 21);
         let (from, to) = one_at_each_home(&net);
@@ -1100,10 +1204,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "version 3, R-158: a lane on an older checkpoint is calculated along as well"]
     fn a_false_result_is_found_on_an_older_checkpoint_too() {
         let mut net = Net::new("older", 2, 22);
-        net.nodes[1].set_execute_again(true);
         let (from, to) = one_at_each_home(&net);
         let tx = net.pay(from, to, 1_000);
         let good = net.nodes[0].make_lane(&mut net.enclaves[0], 0, vec![tx]).unwrap();
@@ -1117,7 +1219,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "version 3, R-160: from home to home at the checkpoint"]
     fn what_comes_from_another_home_counts_at_the_checkpoint() {
         let mut net = Net::new("crossing", 2, 23);
         let (from, to) = one_at_each_home(&net);
@@ -1138,7 +1239,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "version 3, R-150: an epoch measures and never limits"]
     fn no_lane_is_too_old_because_an_epoch_has_passed() {
         let mut net = Net::new("epoch", 2, 24);
         let (from, _) = one_at_each_home(&net);
@@ -1199,7 +1299,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "version 3, R-165: the price of the checkpoint that a lane names"]
     fn a_lane_that_charges_another_price_than_its_checkpoint_had_is_refused() {
         let mut net = Net::new("charged", 2, 27);
         let (from, _) = one_at_each_home(&net);
@@ -1318,6 +1417,9 @@ pub(crate) mod tests {
     fn whole_contracts_and_looks_elsewhere_are_the_same_on_every_node() {
         for seed in 21..=25u64 {
             let mut net = Net::new("whole", 4, seed);
+            // Each step to another home takes a checkpoint, and up to six contracts wait for each
+            // other. With a second for each, somebody would wait too long; that is another test.
+            net.step = 100;
             let mut contracts = Vec::new();
             for from in 0..6 {
                 let (tx, at) = if from % 2 == 0 { net.deploy_chooser(from) } else { net.deploy(from) };
@@ -1477,30 +1579,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// What somebody sent counts at its home only once the home has named it.
-    ///
-    /// Until R-160: then `what_comes_from_another_home_counts_at_the_checkpoint` takes its place.
-    #[test]
-    fn a_payment_counts_once_the_home_of_its_receiver_names_it() {
-        let mut net = Net::new("named", 2, 1);
-        let from = (0..USERS).find(|u| net.home_of(&address(*u)) == 0).unwrap();
-        let to = (0..USERS).find(|u| net.home_of(&address(*u)) == 1).unwrap();
-        let start = net.nodes[1].balance_of(address(to));
-        let tx = net.pay(from, to, 1_000);
-        let paying = net.make(0, vec![tx]);
-        net.nodes[1].add_lane(&paying).unwrap();
-        assert_eq!(net.nodes[1].balance_of(address(to)), start, "nobody has named it");
-        let naming = net.make(1, Vec::new());
-        assert_eq!(naming.head.names, vec![(paying.producer(), 1, paying.digest())]);
-        for node in &mut net.nodes {
-            let _ = node.add_lane(&naming);
-            assert_eq!(node.balance_of(address(to)).0, start.0 + 1_000);
-        }
-        // A lane that names it cannot be applied before it.
-        let mut late = Net::new("late", 2, 2);
-        assert!(matches!(late.nodes[0].add_lane(&naming), Err(LaneTrouble::Wrong(_) | LaneTrouble::Needs(..))));
-    }
-
     /// The enclave of a validator is broken and signs whatever its operator wants.
     #[test]
     fn false_lanes_are_refused_by_everybody() {
@@ -1531,7 +1609,6 @@ pub(crate) mod tests {
         says(refused(forge(&|l| l.head.number = 2)), "Needs");
         says(refused(forge(&|l| l.head.previous = [5; 32])), "does not follow");
         says(refused(forge(&|l| l.head.base = 7)), "Old");
-        says(refused(forge(&|l| l.head.names.push((validator(1).public_key_bytes(), 1, [1; 32])))), "Needs");
         says(refused(forge(&|l| l.txs.included.push(Hash256([9; 32])))), "does not carry");
         // A transaction its sender never signed like that.
         says(refused(forge(&|l| l.txs.all[0].transaction.value = Amount::from_nano(900))), "not what its sender signed");
@@ -1654,7 +1731,9 @@ pub(crate) mod tests {
         let sending = net.make(home, vec![tx.clone()]);
         assert!(sending.txs.included.is_empty() && sending.lane.delta.calls.passed.len() == 1);
         let there = net.home_of(&away);
-        net.hear(there, true);
+        // From home to home it crosses at the checkpoint (`29` §1.5).
+        (0..4).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
         let running = net.make(there, Vec::new());
         assert_eq!(running.txs.included, vec![tx.hash()]);
         (0..4).for_each(|n| net.hear(n, true));
@@ -1751,14 +1830,11 @@ pub(crate) mod tests {
         assert!(net.nodes[0].waiting_calls().is_empty());
     }
 
-    /// Every kind of work run again gives the same, and a false result shows even though its
-    /// evidence is genuine.
-    ///
-    /// Until R-158: then it is no extra any more, and its last lines, where the check is off, go.
+    /// `29` §1.0, §1.15, D30: every kind of work calculated along gives the same, and a false
+    /// result shows though its evidence is genuine. It is no extra: nobody switches it on.
     #[test]
-    fn a_node_can_run_the_lanes_of_others_again_as_an_extra_check() {
+    fn every_node_calculates_without_being_told_to() {
         let mut net = Net::new("again", 4, 12);
-        net.nodes[0].set_execute_again(true);
         let mut contracts = Vec::new();
         for from in 0..4 {
             let (tx, at) = net.deploy(from);
@@ -1766,6 +1842,8 @@ pub(crate) mod tests {
             net.make(home, vec![tx]);
             contracts.push(at);
         }
+        (0..4).for_each(|n| net.hear(n, true));
+        net.checkpoint(0, true);
         for step in 0..24u8 {
             let from = step % USERS;
             let home = net.home_of(&address(from));
@@ -1777,13 +1855,11 @@ pub(crate) mod tests {
                 net.checkpoint(0, true);
             }
         }
-        // The program that ran was another one: it claims a payment nobody made.
+        // The program that ran was another one: it claims to have seen what nobody has.
         let v = 1 + usize::from(net.home_of(&address(1)) == 1);
         let mut lane = net.nodes[v].make_lane(&mut net.enclaves[v], 0, Vec::new()).unwrap();
         lane.lane.delta.seen.push((ObjectId(Hash256([3; 32])), 0));
-        net.nodes[0].add_lane(&Arc::new(lane.clone())).unwrap_err();
-        net.nodes[0].set_execute_again(false);
-        net.nodes[0].add_lane(&Arc::new(lane)).unwrap();
+        assert!(net.nodes[0].add_lane(&Arc::new(lane)).is_err(), "its result is not what it says");
     }
 
     /// The enclave is broken and signs again what was changed after the lane was attested. In
