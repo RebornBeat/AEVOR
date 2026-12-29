@@ -875,6 +875,8 @@ mod tests {
         let node = config("subnet-1", "enterprise", subnet(false, &[1])).unwrap();
         let engine = node.engine().unwrap();
         let mut engine = engine.write().unwrap();
+        // It is not the validator named there, and whoever only follows takes nothing up. Here it is asked as that one.
+        engine.set_follower(false);
         let chain = engine.subnet_chain_id();
         let pay = |from: u8, chain: ChainId| {
             let mut tx = Transaction::new_simple(key(from).public_key_multi(), Nonce(1), &[], &[], vec![7; 32]);

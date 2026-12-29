@@ -295,8 +295,35 @@ pub enum NodeRequest {
     /// directly as the wire payload: the evidence carries its own proof, so whoever
     /// sends it need not sign.
     SlashReport(aevor_consensus::slashing::SlashingEvidence),
-    /// With whom a transaction is shared: which validators, besides its home, have its lane.
+    /// With whom a transaction is shared: which validators, besides the one that entered it, have its lane.
     SharedWith(aevor_core::primitives::Hash256),
+    /// What it takes to sign something for this account: see [`AccountNow`].
+    Account(aevor_core::primitives::Address),
+}
+
+/// What it takes to sign something for an account (`29` §1.4a, U1), as a node has it now. It is the word of that
+/// node. If it is wrong, what is signed by it is not taken up; it cannot do any harm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountNow {
+    /// The version of the account that the next signature uses: the one after all that are used or wait there.
+    pub version: u64,
+    /// The lane in which the account lies.
+    pub lane: aevor_core::primitives::LaneId,
+    /// The chain's time in milliseconds, for the time limit.
+    pub time: u64,
+}
+
+/// For how long what is signed can be taken up, in milliseconds of the chain's time, unless its user says something
+/// else. Without a limit, something that nobody can take up would block its account for ever (`29` §1.4a, U1).
+pub const SIGNED_FOR: u64 = 300_000;
+
+impl AccountNow {
+    /// Have `tx` use this version of the account, in this lane, for [`SIGNED_FOR`]. Before it is signed.
+    pub fn put_into(&self, tx: &mut aevor_core::transaction::Transaction) {
+        tx.nonce = aevor_core::primitives::Nonce(self.version);
+        tx.lane = self.lane;
+        tx.until = self.time.saturating_add(SIGNED_FOR);
+    }
 }
 
 /// A node's response to a [`NodeRequest`].
@@ -348,6 +375,7 @@ pub enum NodeResponse {
     /// Their keys. Empty: nobody has it, it is not transmitted yet. `None`: this node has no lane with it in
     /// memory.
     SharedWith(Option<Vec<[u8; 32]>>),
+    Account(AccountNow),
     /// The node failed to process the request.
     Error(String),
 }
@@ -666,6 +694,14 @@ impl NodeConnection for TcpNodeConnection {
             NodeResponse::WhyDropped(reason) => Ok(reason),
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to why dropped") }),
+        }
+    }
+
+    fn account_now(&self, account: aevor_core::primitives::Address) -> ClientResult<AccountNow> {
+        match self.round_trip(&NodeRequest::Account(account))? {
+            NodeResponse::Account(now) => Ok(now),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response about an account") }),
         }
     }
 

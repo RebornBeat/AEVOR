@@ -511,6 +511,40 @@ impl fmt::Debug for Nonce {
 }
 
 // ============================================================
+// LANE
+// ============================================================
+
+/// The number of a lane (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.4): an environment that
+/// governance has approved, which is one TEE platform with the versions accepted on it. Accounts and
+/// objects are locked in a lane, and every validator with that environment has them. A number is
+/// never used again: a platform that was taken off and is approved anew is another lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct LaneId(pub u32);
+
+impl LaneId {
+    /// The limbo lane (§1.7b). There the validators hold what lay in a lane that was taken off,
+    /// until its user signs it into an approved one. Nothing is worked on in it.
+    pub const LIMBO: Self = Self(0);
+    /// The lane a network begins with.
+    pub const FIRST: Self = Self(1);
+}
+
+impl Default for LaneId {
+    fn default() -> Self {
+        Self::FIRST
+    }
+}
+
+impl fmt::Display for LaneId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::LIMBO {
+            return f.write_str("the limbo lane");
+        }
+        write!(f, "lane {}", self.0)
+    }
+}
+
+// ============================================================
 // CHAIN ID
 // ============================================================
 

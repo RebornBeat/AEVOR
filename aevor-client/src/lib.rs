@@ -137,6 +137,13 @@ pub enum ClientError {
         reason: String,
     },
 
+    /// Something is under way for this account that no checkpoint proves yet.
+    #[error("not proven yet: {reason}")]
+    NotProvenYet {
+        /// What it is.
+        reason: String,
+    },
+
     /// A response from the node was malformed or failed deserialization.
     #[error("invalid response: {reason}")]
     InvalidResponse {

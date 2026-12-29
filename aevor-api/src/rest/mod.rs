@@ -177,7 +177,7 @@ pub struct TransactionStatusReply {
     /// Whether a checkpoint covers it. Nothing has to wait for that.
     #[serde(default)]
     pub checkpoint: bool,
-    /// The keys of the validators, besides its home, that have it and got the same, as this node has heard.
+    /// The keys of the validators that have it and got the same, besides the one that entered it, as this node has heard.
     /// Empty: nobody has it, so it is not transmitted yet. `null`: the node has no lane with it in memory.
     #[serde(default)]
     pub shared_with: Option<Vec<String>>,
@@ -2018,10 +2018,12 @@ mod tests {
         let tx = Transaction {
             hash: Hash256::ZERO,
             chain_id: ChainId::MAINNET,
+            lane: aevor_core::primitives::LaneId::FIRST,
             tx_type: TransactionType::Transfer,
             sender: Address([1u8; 32]),
             sender_public_key: MultiPublicKey::new(SignatureSchemeId::Ed25519, vec![0u8; 32]),
             nonce: Nonce(0),
+            until: u64::MAX,
             inputs: vec![],
             outputs: vec![],
             gas_limit: GasAmount::from_u64(21_000),

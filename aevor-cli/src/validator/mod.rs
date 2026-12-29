@@ -2,6 +2,7 @@
 use clap::{Args, Subcommand};
 use aevor_core::transaction::{StakePurpose, TransactionType};
 use serde::{Deserialize, Serialize};
+use crate::context::Terms;
 use crate::{CliError, CliResult, context::CliContext, output::OutputWriter};
 
 /// Become a validator, or change how others reach one that already is.
@@ -80,18 +81,18 @@ impl ValidatorCommand {
                 })?;
                 let wallet = load_wallet(args.key_file.as_ref())?;
                 let purpose = StakePurpose::Validate { platform, endpoint: args.address.to_string() };
-                submit_staking_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, TransactionType::Stake, args.stake, &purpose)
+                submit_staking_transaction(ctx, &mut conn, output, &wallet, TransactionType::Stake, args.stake, &purpose)
             }
             Self::Stake(args) => {
                 // Checked before the keystore is opened.
                 let purpose = purpose_of(args.delegate_to.as_deref())?;
                 let wallet = load_wallet(Some(&std::path::PathBuf::from(&args.validator)))?;
-                submit_staking_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, TransactionType::Stake, args.amount, &purpose)
+                submit_staking_transaction(ctx, &mut conn, output, &wallet, TransactionType::Stake, args.amount, &purpose)
             }
             Self::Unstake(args) => {
                 let purpose = purpose_of(args.delegate_to.as_deref())?;
                 let wallet = load_wallet(Some(&std::path::PathBuf::from(&args.validator)))?;
-                submit_staking_transaction(crate::chain_id(ctx)?, &mut conn, output, &wallet, TransactionType::Unstake, args.amount, &purpose)
+                submit_staking_transaction(ctx, &mut conn, output, &wallet, TransactionType::Unstake, args.amount, &purpose)
             }
             Self::Status => {
                 // Without a specific address, report the default (owner)
@@ -143,7 +144,7 @@ impl ValidatorCommand {
                     },
                 };
                 let reporter = load_wallet(args.key_file.as_ref())?;
-                submit_slash_transaction(crate::chain_id(ctx)?, &mut conn, output, &reporter, &evidence)
+                submit_slash_transaction(ctx, &mut conn, output, &reporter, &evidence)
             }
         }
     }
@@ -197,31 +198,19 @@ fn keystore_passphrase() -> CliResult<String> {
     })
 }
 
-/// The signed staking transaction for `purpose`. Its nonce is the time in
-/// milliseconds, which is above any used before.
+/// The signed staking transaction for `purpose`.
 #[must_use]
 fn build_staking_transaction(
-    chain: aevor_core::primitives::ChainId,
-    max_gas_price: aevor_core::primitives::GasPrice,
+    terms: &Terms,
     wallet: &aevor_wallet::Wallet,
     kind: aevor_core::transaction::TransactionType,
     amount_nano: u128,
     purpose: &StakePurpose,
 ) -> aevor_core::transaction::SignedTransaction {
     use aevor_crypto::agility::Signer;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let mut tx = aevor_core::transaction::Transaction::new_simple(
-        wallet.public_key_multi(),
-        aevor_core::primitives::Nonce(nonce),
-        &[],
-        &[],
-        purpose.to_payload(),
-    );
+    let mut tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce::INITIAL, &[], &[], purpose.to_payload());
     tx.tx_type = kind;
-    tx.chain_id = chain;
-    tx.max_gas_price = max_gas_price;
+    terms.put_into(&mut tx);
     tx.value = aevor_core::primitives::Amount::from_nano(amount_nano);
     aevor_crypto::agility::sign_without_program(tx, wallet)
 }
@@ -239,7 +228,7 @@ struct StakingTransactionSubmitted {
 /// Returns [`CliError::ConnectionFailed`] if the node does not admit the
 /// transaction to its mempool.
 fn submit_staking_transaction(
-    chain: aevor_core::primitives::ChainId,
+    ctx: &CliContext,
     conn: &mut aevor_client::transport::TcpNodeConnection,
     output: &OutputWriter,
     wallet: &aevor_wallet::Wallet,
@@ -248,8 +237,7 @@ fn submit_staking_transaction(
     purpose: &StakePurpose,
 ) -> CliResult<()> {
     use aevor_client::exec::NodeConnection;
-    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-    let signed = build_staking_transaction(chain, limit, wallet, kind, amount_nano, purpose);
+    let signed = build_staking_transaction(&ctx.terms(conn, wallet.address())?, wallet, kind, amount_nano, purpose);
     let response = conn
         .submit_transaction(&signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
@@ -285,27 +273,18 @@ fn submit_staking_transaction(
 /// but propagated rather than unwrapped, since this runs against real
 /// user-supplied hex on the command line).
 fn build_slash_transaction(
-    chain: aevor_core::primitives::ChainId,
-    max_gas_price: aevor_core::primitives::GasPrice,
+    terms: &Terms,
     reporter: &aevor_wallet::Wallet,
     evidence: &aevor_consensus::slashing::SlashingEvidence,
-    nonce: u64,
 ) -> CliResult<aevor_core::transaction::SignedTransaction> {
     use aevor_crypto::agility::Signer;
     let payload = bincode::serialize(evidence).map_err(|e| CliError::InvalidArgument {
         arg: "evidence".to_string(),
         reason: format!("failed to encode slashing evidence for submission: {e}"),
     })?;
-    let mut tx = aevor_core::transaction::Transaction::new_simple(
-        reporter.public_key_multi(),
-        aevor_core::primitives::Nonce(nonce),
-        &[],
-        &[],
-        payload,
-    );
+    let mut tx = aevor_core::transaction::Transaction::new_simple(reporter.public_key_multi(), aevor_core::primitives::Nonce::INITIAL, &[], &[], payload);
     tx.tx_type = TransactionType::Slash;
-    tx.chain_id = chain;
-    tx.max_gas_price = max_gas_price;
+    terms.put_into(&mut tx);
     Ok(aevor_crypto::agility::sign_without_program(tx, reporter))
 }
 
@@ -315,18 +294,14 @@ fn build_slash_transaction(
 /// Returns [`CliError::ConnectionFailed`] if the node does not admit the
 /// transaction to its mempool.
 fn submit_slash_transaction(
-    chain: aevor_core::primitives::ChainId,
+    ctx: &CliContext,
     conn: &mut aevor_client::transport::TcpNodeConnection,
     output: &OutputWriter,
     reporter: &aevor_wallet::Wallet,
     evidence: &aevor_consensus::slashing::SlashingEvidence,
 ) -> CliResult<()> {
     use aevor_client::exec::NodeConnection;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let limit = conn.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
-    let signed = build_slash_transaction(chain, limit, reporter, evidence, nonce)?;
+    let signed = build_slash_transaction(&ctx.terms(conn, reporter.address())?, reporter, evidence)?;
     let response = conn
         .submit_transaction(&signed)
         .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
@@ -525,7 +500,7 @@ mod tests {
     #[test]
     fn build_staking_transaction_sets_the_real_type_and_value() {
         let wallet = aevor_wallet::Wallet::from_seed([80u8; 32]);
-        let tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Stake, 4_242, &StakePurpose::Own);
+        let tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Stake, 4_242, &StakePurpose::Own);
         assert_eq!(tx.transaction.tx_type, TransactionType::Stake);
         assert_eq!(tx.transaction.value, aevor_core::primitives::Amount::from_nano(4_242));
         assert_eq!(tx.transaction.max_gas_price, aevor_core::primitives::GasPrice(7), "never at any price");
@@ -535,15 +510,15 @@ mod tests {
     #[test]
     fn build_staking_transaction_produces_a_genuinely_valid_signature() {
         let wallet = aevor_wallet::Wallet::from_seed([81u8; 32]);
-        let tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Unstake, 500, &StakePurpose::Own);
+        let tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Unstake, 500, &StakePurpose::Own);
         assert!(aevor_crypto::agility::verify_transaction(&tx), "the built transaction must carry a signature that genuinely verifies");
     }
 
     #[test]
     fn build_staking_transaction_respects_the_requested_kind() {
         let wallet = aevor_wallet::Wallet::from_seed([82u8; 32]);
-        let stake_tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Stake, 100, &StakePurpose::Own);
-        let unstake_tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Unstake, 100, &StakePurpose::Own);
+        let stake_tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Stake, 100, &StakePurpose::Own);
+        let unstake_tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Unstake, 100, &StakePurpose::Own);
         assert_ne!(stake_tx.transaction.tx_type, unstake_tx.transaction.tx_type);
     }
 
@@ -551,16 +526,17 @@ mod tests {
     fn staking_transactions_from_different_wallets_hash_differently() {
         let wallet_a = aevor_wallet::Wallet::from_seed([83u8; 32]);
         let wallet_b = aevor_wallet::Wallet::from_seed([84u8; 32]);
-        let a = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet_a, TransactionType::Stake, 100, &StakePurpose::Own);
-        let b = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet_b, TransactionType::Stake, 100, &StakePurpose::Own);
+        let a = build_staking_transaction(&Terms::for_test(3), &wallet_a, TransactionType::Stake, 100, &StakePurpose::Own);
+        let b = build_staking_transaction(&Terms::for_test(3), &wallet_b, TransactionType::Stake, 100, &StakePurpose::Own);
         assert_ne!(a.transaction.hash, b.transaction.hash, "different senders must never collide into the same tx hash");
     }
 
     #[test]
-    fn build_staking_transaction_uses_a_nonzero_nonce_not_a_fixed_placeholder() {
+    fn staking_and_reporting_use_the_version_they_were_told() {
         let wallet = aevor_wallet::Wallet::from_seed([85u8; 32]);
-        let tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Stake, 100, &StakePurpose::Own);
-        assert_ne!(tx.transaction.nonce, aevor_core::primitives::Nonce(0), "the nonce must be a real, varying value, not a hardcoded placeholder");
+        let staked = build_staking_transaction(&Terms::for_test(4), &wallet, TransactionType::Stake, 100, &StakePurpose::Own);
+        let reported = build_slash_transaction(&Terms::for_test(5), &wallet, &sample_evidence(aevor_core::primitives::Hash256([9u8; 32]))).unwrap();
+        assert_eq!((staked.transaction.nonce.0, reported.transaction.nonce.0), (4, 5));
     }
 
     // ===== §17.165 — slash-report =====
@@ -580,7 +556,7 @@ mod tests {
         let reporter = aevor_wallet::Wallet::from_seed([102u8; 32]);
         let offender = aevor_core::primitives::Hash256([9u8; 32]);
         let evidence = sample_evidence(offender);
-        let tx = build_slash_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &reporter, &evidence, 0).unwrap();
+        let tx = build_slash_transaction(&Terms::for_test(3), &reporter, &evidence).unwrap();
         assert_eq!(tx.transaction.tx_type, TransactionType::Slash);
         let decoded: aevor_consensus::slashing::SlashingEvidence = bincode::deserialize(&tx.transaction.payload).unwrap();
         assert_eq!(decoded.offender, offender, "the payload must decode back to the exact evidence given, offender included");
@@ -595,20 +571,9 @@ mod tests {
         let reporter = aevor_wallet::Wallet::from_seed([103u8; 32]);
         let offender = aevor_core::primitives::Hash256([200u8; 32]);
         let evidence = sample_evidence(offender);
-        let tx = build_slash_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &reporter, &evidence, 0).unwrap();
+        let tx = build_slash_transaction(&Terms::for_test(3), &reporter, &evidence).unwrap();
         assert_eq!(tx.transaction.sender, reporter.address());
         assert!(aevor_crypto::agility::verify_transaction(&tx), "the built transaction must carry a signature that genuinely verifies");
-    }
-
-    #[test]
-    fn build_slash_transaction_uses_a_nonzero_nonce_not_a_fixed_placeholder() {
-        let reporter = aevor_wallet::Wallet::from_seed([104u8; 32]);
-        let evidence = sample_evidence(aevor_core::primitives::Hash256([9u8; 32]));
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let tx = build_slash_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &reporter, &evidence, nonce).unwrap();
-        assert_ne!(tx.transaction.nonce, aevor_core::primitives::Nonce(0), "same real bug class as staking's own nonce fix — a hardcoded nonce would collide across repeated reports from the same wallet");
     }
 
     #[test]
@@ -616,8 +581,8 @@ mod tests {
         let reporter = aevor_wallet::Wallet::from_seed([105u8; 32]);
         let evidence_a = sample_evidence(aevor_core::primitives::Hash256([1u8; 32]));
         let evidence_b = sample_evidence(aevor_core::primitives::Hash256([2u8; 32]));
-        let tx_a = build_slash_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &reporter, &evidence_a, 1).unwrap();
-        let tx_b = build_slash_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &reporter, &evidence_b, 2).unwrap();
+        let tx_a = build_slash_transaction(&Terms::for_test(3), &reporter, &evidence_a).unwrap();
+        let tx_b = build_slash_transaction(&Terms::for_test(3), &reporter, &evidence_b).unwrap();
         assert_ne!(tx_a.transaction.hash, tx_b.transaction.hash, "genuinely different evidence (different payload) must not collide into the same tx hash");
     }
 
@@ -627,14 +592,14 @@ mod tests {
     fn build_staking_transaction_encodes_a_delegation_target_as_the_payload() {
         let wallet = aevor_wallet::Wallet::from_seed([106u8; 32]);
         let validator = [42u8; 32];
-        let tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Stake, 1_000, &StakePurpose::Back(aevor_core::primitives::Address(validator)));
+        let tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Stake, 1_000, &StakePurpose::Back(aevor_core::primitives::Address(validator)));
         assert_eq!(StakePurpose::from_payload(&tx.transaction.payload), Some(StakePurpose::Back(aevor_core::primitives::Address(validator))));
     }
 
     #[test]
     fn build_staking_transaction_with_no_delegation_target_has_an_empty_payload() {
         let wallet = aevor_wallet::Wallet::from_seed([107u8; 32]);
-        let tx = build_staking_transaction(aevor_core::primitives::ChainId::MAINNET, aevor_core::primitives::GasPrice(7), &wallet, TransactionType::Stake, 1_000, &StakePurpose::Own);
+        let tx = build_staking_transaction(&Terms::for_test(3), &wallet, TransactionType::Stake, 1_000, &StakePurpose::Own);
         assert!(tx.transaction.payload.is_empty(), "a self-stake (no delegation target) must keep the empty payload the engine reads as self-stake");
     }
 

@@ -3,7 +3,90 @@
 > **Do not quote these figures.** They come from one core without a TEE, and the benchmarks have been timing rejected transactions since
 > 2026-08-07. See R-41 in `CHECKLIST.md`. New runs of those benchmarks wait for step 11 of its §0.0. The next section is new and may be quoted with its machine. Live measurements against Sui and others come with the testnet.
 
-> **Versions** (`29` §0.3). Version 1: `d495ec0`, tag `aevor-v1`. Version 2: `a6b2ad0`, tag `aevor-v2`, what the program is today; its numbers here are from `22cbb01`, shortly before. Version 3: designed, not built, no numbers. Every new entry names its version.
+> **Versions** (`29` §0.3). Version 1: `d495ec0`, tag `aevor-v1`. Version 2: `a6b2ad0`, tag `aevor-v2`, the program until 2026-12-28; its numbers here are from `22cbb01`, shortly before. **Version 3: the program since then. Its first numbers are in the next section;** everything below that is version 1 or 2 and does not hold for it. Every new entry names its version.
+
+## First numbers of version 3 (2026-12-29)
+
+**Machine:** a virtual one, Intel Xeon 2.10 GHz, 2 cores, 8 GB, software TEE, optimized build, nothing else running. **Commit** `cdfbca9`. Each measurement was run once; how often it repeats itself inside stands with it, median (least to most). It says what the parts cost on this machine, and how the rules behave between nodes inside one program. It says nothing about a network of separate machines, and nothing is multiplied.
+
+**One validator makes its strand** (median of 7, 56,000 accounts in the state):
+
+| | Payments at once | Check the users' signatures, both cores | Put them on the list | Make the piece: calculate, prove, sign | With the signatures, a second | Without, a second |
+|---|---|---|---|---|---|---|
+| Payments | 5,000 | 139.3 (136.2 to 149.0) ms | 10.7 (9.6 to 15.7) ms | 21.7 (19.2 to 29.0) ms | **29,136** | 230,726 |
+
+**One node takes in what others bring, and calculates all of it itself,** signatures included (median of 5; it had not heard of the payments before, so it checks each signature here; until the checkpoint is on disk):
+
+| Homes whose pieces come in | Payments | Took | A second | Bytes for a payment in a piece |
+|---|---|---|---|---|
+| 1 | 2,000 | 74.8 ms | **26,745** | 501 |
+| 2 | 4,000 | 159.9 ms | 25,017 | 501 |
+| 4 | 8,000 | 314.5 ms | 25,439 | 501 |
+| 8 | 16,000 | 636.8 ms | 25,127 | 501 |
+| 16 | 32,000 | 1,377.7 ms | 23,227 | 501 |
+| 32 | 64,000 | 2,963.5 ms | **21,596** | 501 |
+
+**Where the time goes when a node takes in others** (median of 5):
+
+| Payments | Homes | Check the evidence, side by side | Calculate along, signatures included | The checkpoint | Hand it to the disk | Taken a second |
+|---|---|---|---|---|---|---|
+| 4,000 | 1 | 2.9 (2.8 to 3.8) ms | 135.0 (125.1 to 146.9) ms | 17.0 (14.7 to 22.8) ms | 0.5 ms | 25,728 |
+| 4,000 | 16 | 6.4 (5.3 to 15.2) ms | 158.7 (139.5 to 172.5) ms | 21.4 (17.3 to 24.6) ms | 0.6 ms | 21,382 |
+| 32,000 | 1 | 22.2 (19.2 to 24.1) ms | 994.7 (979.0 to 1,075.3) ms | 104.8 (93.3 to 110.8) ms | 4.0 ms | 28,426 |
+| 32,000 | 32 | 26.2 (24.2 to 31.7) ms | 1,209.2 (1,162.4 to 1,223.3) ms | 128.7 (116.4 to 151.0) ms | 3.9 ms | 23,392 |
+
+**Four fifths of all this is checking the signatures of users.** A payment takes this machine about 35 microseconds (32,000 in 1,126 ms). 28 of them are its signature, that is 56 on one core. Calculating it takes about 3, the checkpoint 3, the evidence less than 1. (Worked out from the two tables above.) A second core brings 1.9 times as much: 5,000 payments calculated again took 285 ms on one and 150 on two.
+
+**Whole networks, all nodes on this one machine** (median of 3; messages take no time; the clock starts when the payments wait at their validators with their signatures checked, so in a network of four the other three still check them):
+
+| Validators | Payments | Until everybody has calculated all of them | A second | Until a checkpoint that everybody has holds all of it, on disk | A second |
+|---|---|---|---|---|---|
+| 1 | 20,000 | 182.1 (166.5 to 191.6) ms | 109,859 | 1,334.0 (1,315.7 to 1,347.8) ms | 14,993 |
+| 4 | 20,000 | 2,426.1 (2,118.2 to 2,491.1) ms | **8,244** | 3,424.7 (3,405.1 to 3,752.0) ms | 5,840 |
+
+Four programs share two cores here, and each calculates everything, as the design asks. So the machine calculates some 33,000 a second in all. It is no statement about four machines.
+
+**How soon the others know a payment** (4 nodes with the ways of a running node, 8 payments one after the other, everything a validator confirms on disk first; *pause* is put in for the measurement only, the program has none):
+
+| Pause | A message takes | Gone | Other payments a second | Every node has calculated it | A checkpoint holds it and everybody on the list has that one, on disk | Checkpoints a second |
+|---|---|---|---|---|---|---|
+| none | 1 ms | 0 | 0 | 6.4 (3.3 to 11.0) ms | 46.2 (28.9 to 50.3) ms | 15.7 |
+| 100 ms | 1 ms | 0 | 0 | 5.2 (3.4 to 6.9) ms | 131.6 (129.2 to 211.8) ms | 6.3 |
+| 250 ms | 1 ms | 0 | 0 | 4.8 (4.2 to 5.3) ms | 374.4 (280.7 to 510.3) ms | 3.7 |
+| 1,000 ms | 1 ms | 0 | 0 | 4.9 (4.2 to 5.2) ms | 1,872.2 (1,727.7 to 2,011.5) ms | 1.0 |
+| none | 30 ms | 0 | 0 | **34.5 (33.9 to 37.0) ms** | 223.7 (101.6 to 3,611.5) ms | 30.2 |
+| 250 ms | 30 ms | 0 | 0 | 34.5 (32.7 to 34.6) ms | 688.8 (366.5 to 1,011.2) ms | 3.2 |
+| 250 ms | 30 ms | **1** | 0 | **32.5 (31.7 to 34.9) ms** | 524.7 (364.3 to 5,174.1) ms | 3.4 |
+| 250 ms | 30 ms | 0 | 2,000 | 92.9 (42.8 to 232.2) ms | 1,093.0 (768.2 to 1,302.4) ms | 2.0 |
+| 1,000 ms | 30 ms | 0 | 0 | 34.3 (32.4 to 34.8) ms | 1,924.6 (1,755.2 to 3,016.4) ms | 1.0 |
+| 1,000 ms | 30 ms | **1** | 0 | **32.3 (31.9 to 34.0) ms** | 2,021.8 (1,787.5 to 12,400.4) ms | 1.0 |
+| 1,000 ms | 30 ms | 0 | 2,000 | 135.2 (84.5 to 149.2) ms | 2,735.7 (2,248.4 to 2,832.4) ms | 0.7 |
+| 100 ms | 60 ms | 0 | 0 | 64.2 (63.0 to 65.0) ms | 690.4 (293.5 to 1,038.6) ms | 4.1 |
+| 1,000 ms | 60 ms | 0 | 0 | 63.9 (62.4 to 64.4) ms | 2,042.9 (1,715.1 to 3,282.4) ms | 0.9 |
+
+(The rows with 500 ms are left out here; the measurement stopped at its time limit before it came to more validators and to one gone without a pause.)
+
+**What they say**
+- **Whoever drops out stalls nobody.** With one of four gone everybody else has a payment as soon as with all there: after 32 milliseconds, of which the message takes 30.
+- A payment is calculated by everybody within a few milliseconds of its arrival, whatever the checkpoints do.
+- The last column but one asks more than the design does: that *everybody on the list* has the checkpoint. With somebody gone that waits until it is off the list, after 10 seconds. Nothing else waits for it.
+
+**Not valid, and not to be quoted:** everything about *programs that write*. The measurement lets each account write the same object again and does not name its version, which a signature has to do since `65f8c54` (`29` §1.4a, U1). The program refuses that, rightly. Two measurements stopped there and say so; `storing_a_checkpoint` does not check whether the programs ran, so its line for them (29.5 ms) timed programs that had failed. For payments it stands: a checkpoint with a piece of 5,000, waiting for the disk, 35.5 (33.5 to 51.2) ms, median of 9. (CHECKLIST R-187)
+
+**Seen and not looked into yet** (CHECKLIST R-188): a network that has just begun takes about a second longer until its first checkpoint holds everything (1,334 ms and 3,425 ms above), where a running one takes 46 ms. That is as long as the first guess for the way of a message; whether that is why has not been looked at. Once in eight payments it took 3.6 seconds instead of 0.2 with nobody gone. With 2,000 payments a second the four nodes together send 15 MB a second, about 7 KB for each payment, which has 501 bytes in a piece; where the rest goes has not been looked at.
+
+### Version 2 on the same machine: the two numbers the owner asked for (2026-12-29)
+
+*"You say signed versus unsigned per transaction; version 2 was what?"* (owner). Run once that morning, before the owner said that version 2 is stale and is not to be run any more. Only for this one question: who checks the signatures of users.
+
+| | Version 2 (`a6b2ad0`) | Version 3 (`cdfbca9`) |
+|---|---|---|
+| One validator makes its strand, payments a second, signatures included | 27,881 | 29,136 |
+| The same without the signatures | 215,736 | 230,726 |
+| Four validators on this machine, until everybody has all of 20,000, a second | 46,831 | 8,244 |
+| **What the others do** | Believe the report of the chip. Nobody but the maker checks the users' signatures or the results | **Check every signature and calculate everything themselves** |
+
+One validator does the same work at the same speed. The third line is the price of the fourth: a forged report brought version 2 to take in something false, and brings version 3 nothing (`29` §1.15).
 
 ## What the pause between checkpoints costs (2026-12-26, late)
 

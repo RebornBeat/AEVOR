@@ -28,6 +28,8 @@
 //! ├── validator     Validator registration and operations
 //! ├── transfer      Send tokens
 //! ├── contract      Deploy, upgrade and call contracts
+//! ├── object        Create, give and delete objects
+//! ├── lane          Which lanes there are, and switching into another one
 //! ├── network       The network as the node sees it
 //! ├── tee           TEE platform management and attestation
 //! ├── keys          Key generation and management
@@ -50,6 +52,8 @@ pub mod node;
 /// Validator commands: register, deregister, stake, unstake, monitor.
 pub mod validator;
 pub mod contract;
+/// Lanes: which there are, where an account lies, and switching.
+pub mod lane;
 pub mod object;
 /// Sending tokens.
 pub mod transfer;

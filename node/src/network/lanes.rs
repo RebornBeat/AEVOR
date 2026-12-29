@@ -1,5 +1,9 @@
 //! Validators side by side: lanes that wait for nobody, and checkpoints without a leader or a
-//! vote on results (`29` §1.5–1.8).
+//! vote on results (`29` §1.4–1.8).
+//!
+//! **What users sign** goes to the lane in which it is locked, to any home there. It is passed on before
+//! anybody works on it. The home that has it from its user enters it in its next piece; if it shows nowhere
+//! within the margin, another one does (`29` §1.4a).
 //!
 //! **Lanes.** Whenever there is work, a validator makes its next lane and sends it out. Whoever
 //! gets it checks its report and calculates it along, on the state that it names. What comes out
@@ -16,10 +20,13 @@
 //! Confirmations come in meanwhile, and the next checkpoint names them if they are more than half
 //! of the list.
 //!
+//! **One row.** Whoever did not hear the others for a while went on by itself all the same. There is one row of
+//! checkpoints, and it comes in there: [`row`].
+//!
 //! **On disk** is a checkpoint once the next one names more than half for it and has more than
 //! half itself. One such step alone would not do: some could know of it while others, who do not,
 //! go on with another (`docs/review/models/finality.py`). The same holds for a new list of
-//! validators: it moves accounts to other homes, and that may happen only once (`29` §1.8).
+//! validators: it may come into force only once (`29` §1.8).
 
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,7 +34,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use aevor_client::rules::Action;
 use aevor_client::service::{answer_data, ServiceAnswer};
 use aevor_client::trust::{chain_time, enough, round_id, round_lanes_hash, time_in, time_mark, vote_bytes, SignedRoot};
 use aevor_core::primitives::Hash256;
@@ -38,14 +44,20 @@ use aevor_network::gossip::{MessageTransport, NetworkMessage};
 use aevor_tee::enclave::Enclave;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::lanes::{ChainLane, LaneTrouble, NewKey};
+use crate::engine::lanes::{ChainLane, LaneTrouble, NewKey, IN_THE_PREVIEW};
+use crate::engine::presence::back_mark;
 use crate::engine::{LaneRoundOutcome, NodeEngine};
 use crate::{NodeError, NodeResult};
+
+mod row;
+
+use row::{Shows, Stands};
 
 type Hash = [u8; 32];
 
 /// What a checkpoint names, sorted: every lane it covers with its validator; those who were
-/// there without a lane, with [`WITHOUT_LANE`]; and new enclave keys, with [`key_mark`].
+/// there without a lane, with [`WITHOUT_LANE`]; new enclave keys, with [`key_mark`]; and whoever is back, with
+/// [`back_mark`].
 pub type Round = Vec<(Hash, Hash)>;
 
 const WITHOUT_LANE: Hash = [0; 32];
@@ -95,6 +107,12 @@ const WINDOW: u64 = 8;
 /// itself goes on without a limit and keeps its own; whoever has less fetches the rest from it when it
 /// gets there (`29` §1.17, step 3).
 const SHARE_OF_LANES: u64 = 256;
+/// How many checkpoints that lead to a bookmark go along with it.
+const BOOKMARKS_IN_ONE: usize = 32;
+/// The longest section that is calculated at once.
+const LONGEST_SECTION: usize = 1_024;
+/// How much of what users have signed goes into one message.
+const SIGNED_IN_ONE: usize = 256;
 /// Different checkpoints, lanes or confirmations of one validator for one step that are kept. An
 /// honest one makes a single one; two are enough to prove a cheat.
 const MOST_VERSIONS: usize = 2;
@@ -186,6 +204,12 @@ impl Answers {
         self.own_work = (self.own_work * 7 / 8).max(took);
     }
 
+    /// How long it takes at most until something has reached everybody: three times as long as one needs that takes long.
+    /// An answer goes there and back (`35` W23; first value of the model).
+    fn margin(&self) -> Duration {
+        if self.known { (self.usual + self.varies * 4) * 3 / 2 } else { self.usual * 3 / 2 }
+    }
+
     /// When to go on without an answer.
     fn patience(&self) -> Duration {
         let most = if self.known { self.usual * 2 + self.varies * 4 } else { self.usual };
@@ -225,8 +249,8 @@ impl SyncHandle {
 struct Base {
     state_root: Hash,
     block: Hash,
-    /// The checkpoint it stands on. Two that say the same but were established by two validators leave the
-    /// same block behind, and are two paths all the same.
+    /// The checkpoint it stands on. The state and the block do not say it: two that weave in the same, established by two
+    /// validators together, leave the same ones behind.
     before: Hash,
 }
 
@@ -237,6 +261,8 @@ struct Checkpoint {
     round: Round,
     /// New enclave keys, each with the evidence of its enclave.
     keys: Vec<ServiceAnswer>,
+    /// Whoever had been taken off the list and says that it is back.
+    back: Vec<Return>,
     /// Confirmations of the checkpoint before; none if its proposer knew too few.
     before: Vec<Confirmation>,
     proposer: Hash,
@@ -262,9 +288,30 @@ impl Checkpoint {
 
     /// The lanes it covers.
     fn lanes(&self) -> impl Iterator<Item = &Hash> {
-        let marks: BTreeSet<Hash> = self.keys.iter().filter_map(new_key).map(|(_, key)| key_mark(&key)).collect();
+        let keys = self.keys.iter().filter_map(new_key).map(|(_, key)| key_mark(&key));
+        let marks: BTreeSet<Hash> = keys.chain(self.back.iter().map(|back| back_mark(back.since))).collect();
         let named = self.round.iter().filter(|(validator, _)| *validator != [0; 32]);
         named.map(|(_, digest)| digest).filter(move |digest| **digest != WITHOUT_LANE && !marks.contains(*digest))
+    }
+}
+
+/// A validator that was taken off the list says that it is back (`29` §1.8, rule 4). The next checkpoint takes that in, and
+/// it is on the list again. No home has to take it up, so it comes back also where nobody else runs its environment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Return {
+    who: Hash,
+    /// The second of the chain's time at which it was taken off: it ends this absence and no other.
+    since: u64,
+    signature: Vec<u8>,
+}
+
+impl Return {
+    fn bytes(&self, network: &Hash) -> Hash {
+        sha(&[b"aevor-is-back", network, &self.who, &self.since.to_le_bytes()])
+    }
+
+    fn is_genuine(&self, network: &Hash) -> bool {
+        signed_by(&self.who, &self.bytes(network), &self.signature)
     }
 }
 
@@ -405,9 +452,10 @@ enum Message {
     WantBookmark(u64, Hash),
     /// The checkpoint that leads there. Whoever gets it holds it against its own calculation.
     Bookmark(u64, Hash, Box<Decision>),
-    Transaction(Box<SignedTransaction>),
-    /// A validator that had vanished says that it is back: [`Action::Back`], signed.
-    Back(Box<SignedTransaction>),
+    /// What users have signed, passed on in the lane before anybody works on it (`29` §1.4a, U3, U4).
+    Signed(Vec<SignedTransaction>),
+    /// A validator that had vanished says that it is back.
+    Back(Return),
 }
 
 /// What must survive a restart.
@@ -438,6 +486,17 @@ struct Held {
     /// The state on which it did not fit: the newest block and how many lanes were on top. It
     /// may fit another.
     misfit: Option<(Hash, usize)>,
+    /// When it came here.
+    came: Instant,
+    /// Whether it was in step when it came (`29` §1.4a, U7): `Some(height)`: it was not, and comes in with the checkpoint
+    /// after that height, unless the established one has woven it in.
+    late: Option<Option<u64>>,
+}
+
+impl Held {
+    fn new(lane: Arc<ChainLane>, accepted: Option<bool>) -> Self {
+        Self { lane, accepted, same: None, misfit: None, came: Instant::now(), late: None }
+    }
 }
 
 /// Runs one validator's side of the network, or that of a node that follows.
@@ -486,8 +545,7 @@ pub struct LaneDriver<T: MessageTransport> {
     somebody_has: bool,
     checkpoints: BTreeMap<(u64, Hash), Checkpoint>,
     /// Which enclaves of which validator have shown proof that holds, and up to which height they were
-    /// accepted or heard of here. What one of them has established stays proven when another takes its place (`29` §1.7b).
-    /// After a split the parts can have replaced different ones.
+    /// accepted or heard of here. What one of them has signed stays proven when another takes its place (`29` §1.7b).
     accepted_before: BTreeMap<(Hash, Hash), u64>,
     /// Who has crossed the line before which checkpoint, by height and validator, and when this node
     /// heard of it.
@@ -497,8 +555,19 @@ pub struct LaneDriver<T: MessageTransport> {
     was_established_by: BTreeMap<u64, Hash>,
     /// Whether something that may happen only once is under way in the present state.
     only_once: bool,
-    /// Other paths, by their first checkpoint, that could not be taken all the way, and when that was.
-    looked_at: BTreeMap<Hash, Instant>,
+    /// Where it was to come in and could not tell to the end, by the first checkpoint there, and when that was.
+    tried: BTreeMap<Hash, Instant>,
+    /// Counts what changes by which the row is told, and what stood on what when that was looked at last.
+    changes: std::cell::Cell<u64>,
+    standing: std::cell::RefCell<Option<(u64, Arc<row::Standing>)>>,
+    /// It was not there for the one row and hears somebody who was: until it has come in it establishes nothing.
+    holds_back: bool,
+    /// The height up to which the row on which it is to come in is here; 0 if it was there itself.
+    row_reaches: u64,
+    /// Who is out until the checkpoint under way is over: something of it was off the true path (`29` §1.8f).
+    out: BTreeSet<Hash>,
+    /// The last sign of each validator, and where it stood then.
+    signs: BTreeMap<Hash, row::Sign>,
     /// Which checkpoint leads to which place: the height and block after it. Those this node was at itself, and
     /// what others have said, which only its own calculation shows to be true.
     bookmarks: BTreeMap<(u64, Hash), Hash>,
@@ -510,17 +579,19 @@ pub struct LaneDriver<T: MessageTransport> {
     seen: BTreeSet<(u64, Hash)>,
     /// The open checkpoints for which clients have been given the confirmations.
     told_clients: BTreeSet<u64>,
-    /// Checkpoints that do not hold here.
-    bad: BTreeSet<Hash>,
+    /// Checkpoints that do not hold here, and their heights.
+    bad: BTreeMap<Hash, u64>,
     confirmations: BTreeMap<(u64, Hash), BTreeMap<Hash, Confirmation>>,
-    /// Checkpoints applied here that are still open, and the newest that is settled: written for good,
-    /// since no other path can replace it.
+    /// Checkpoints applied here that are still open, and the newest that is settled: on disk for good, since everybody
+    /// on the list has come in there.
     open: Vec<Taken>,
     newest_settled: Option<Taken>,
     /// Those of them that are on disk, with what it takes to apply them again.
     kept: BTreeSet<(u64, Hash)>,
     /// Enclave keys that validators have announced, with evidence that holds.
     announced: BTreeMap<Hash, (Hash, ServiceAnswer)>,
+    /// Who has said that it is back.
+    back: BTreeMap<Hash, Return>,
     /// The environment of each of these enclaves, by its key.
     environments: BTreeMap<Hash, Hash>,
     /// Who was heard of since the last checkpoint.
@@ -529,15 +600,16 @@ pub struct LaneDriver<T: MessageTransport> {
     #[cfg(test)]
     looks_away: BTreeSet<Hash>,
 
+    /// When there may be something to enter that it cannot enter yet.
+    look_again: Option<Instant>,
     /// When the present height began, and when a lane was made last.
     started: Instant,
     #[cfg(test)]
     made: Option<Instant>,
-    /// The highest height that validators with more than a third of the stake have shown to
-    /// exist: one alone could claim any.
+    /// The height at which validators with more than a third of the stake work, by their last signs, and up to which this
+    /// node itself had got when it was stopped.
     seen_height: u64,
-    /// What each of them has shown, in messages it really signed.
-    shown: BTreeMap<Hash, u64>,
+    kept_up_to: u64,
     /// A height that somebody has named, true or not. Worth asking about, nothing else.
     hinted: u64,
     /// Lanes it has sent on request, and when.
@@ -551,13 +623,11 @@ pub struct LaneDriver<T: MessageTransport> {
     at_the_front: Option<Instant>,
     /// When the others were last seen further on than before.
     seen_going_on: Option<Instant>,
-    /// Where this node was when it last asked for what it lacks, and up to where it had another path.
+    /// Where this node was when it last asked for what it lacks, and up to where it had the row on which it is to come in.
     asked_from: (u64, u64),
-    /// Up to where another path that parts from this one is here without a gap; 0 if there is none.
-    other_reaches: u64,
-    /// A checkpoint has come since that was looked at.
-    news: bool,
-    /// Own lanes that belong to another path. What is in them has been taken up again on this one.
+    /// How often it has asked from there. Each time it waits twice as long.
+    asked_in_vain: u32,
+    /// Own lanes that nobody else has and that do not follow here any more. What is in them has been taken up again.
     laid_aside: BTreeSet<Hash>,
     /// How often it has asked for what it lacks.
     ticks: u32,
@@ -608,10 +678,11 @@ fn write_lock(engine: &RwLock<NodeEngine>) -> std::sync::RwLockWriteGuard<'_, No
     engine.write().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Whether a checkpoint is right in what it says about the one before and about the time, on the state `e` before
-/// it. `lists`: those that counted for the one before.
+/// Whether a checkpoint is right in who established it, and in what it says about the one before and about the time, on the
+/// state `e` before it. `lists`: those that counted for the one before.
 fn is_right_there(e: &NodeEngine, c: &Checkpoint, lists: &[Weights]) -> bool {
-    if c.moves_only_once() != e.moves_only_once() {
+    let on_it: Weights = e.seats().now.iter().map(|seat| (seat.key, seat.weight)).collect();
+    if c.moves_only_once() != e.moves_only_once() || !row::could_establish(e, c, &on_it) || !row::are_away(e, c) {
         return false;
     }
     if !c.names_enough() {
@@ -688,27 +759,35 @@ impl<T: MessageTransport> LaneDriver<T> {
             #[cfg(test)]
             was_established_by: BTreeMap::new(),
             only_once: false,
-            looked_at: BTreeMap::new(),
+            tried: BTreeMap::new(),
+            changes: std::cell::Cell::new(0),
+            standing: std::cell::RefCell::new(None),
+            holds_back: false,
+            row_reaches: 0,
+            out: BTreeSet::new(),
+            signs: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
             enclave_to_ask: BTreeSet::new(),
             places: BTreeMap::new(),
             seen: BTreeSet::new(),
             told_clients: BTreeSet::new(),
-            bad: BTreeSet::new(),
+            bad: BTreeMap::new(),
             confirmations: BTreeMap::new(),
             open: Vec::new(),
             newest_settled: None,
             kept: BTreeSet::new(),
             announced: BTreeMap::new(),
+            back: BTreeMap::new(),
             environments: BTreeMap::new(),
             heard: BTreeSet::new(),
             #[cfg(test)]
             looks_away: BTreeSet::new(),
+            look_again: None,
             started: Instant::now(),
             #[cfg(test)]
             made: None,
             seen_height: 0,
-            shown: BTreeMap::new(),
+            kept_up_to: 0,
             hinted: 0,
             given: HashMap::new(),
             asked: None,
@@ -717,8 +796,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             at_the_front: None,
             seen_going_on: None,
             asked_from: (0, 0),
-            other_reaches: 0,
-            news: false,
+            asked_in_vain: 0,
             laid_aside: BTreeSet::new(),
             ticks: 0,
             reason: String::new(),
@@ -799,14 +877,18 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.confirmations_before().is_some()
     }
 
-    /// Read from the state who is on the list and what the next checkpoint builds on.
     fn prepare(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
-        let mut e = write_lock(engine);
+        self.prepare_on(&mut write_lock(engine))
+    }
+
+    /// Read from the state who is on the list and what the next checkpoint builds on.
+    fn prepare_on(&mut self, e: &mut NodeEngine) -> NodeResult<()> {
         let now = (e.height(), e.newest_block().0);
         if self.prepared_for == Some(now) {
             self.base.before = self.parent().map(|parent| parent.id).unwrap_or_default();
             return Ok(());
         }
+        self.something_is_new();
         e.set_attestation_key(self.keys.clone());
         e.set_independent();
         if e.seats().now.is_empty() {
@@ -909,13 +991,19 @@ impl<T: MessageTransport> LaneDriver<T> {
         // Lanes have nothing to do with each other here: they are read and checked side by side,
         // and then taken in the order in which they came.
         let read = {
-            let (e, lanes, weights) = (read_lock(engine), &self.lanes, &self.weights);
+            let known: BTreeSet<Hash> = self.known_validators();
+            let (e, lanes) = (read_lock(engine), &self.lanes);
             let e = &*e;
             let work = |message: NetworkMessage| {
                 let NetworkMessage::Block(bytes) = message else { return None };
-                let message = bincode::deserialize::<Message>(&bytes).ok()?;
+                let mut message = bincode::deserialize::<Message>(&bytes).ok()?;
+                if let Message::Signed(txs) = &mut message {
+                    // Checked once, here and not where the engine is locked. What is here already is not checked again.
+                    txs.retain(|tx| e.is_for_this_lane(tx));
+                    *txs = std::mem::take(txs).into_par_iter().filter(|tx| !e.has_this(tx) && aevor_crypto::agility::verify_transaction(tx)).collect();
+                }
                 let checked = match &message {
-                    Message::Lane(lane) if weights.contains_key(&lane.producer()) && !lanes.contains_key(&lane.digest()) => {
+                    Message::Lane(lane) if known.contains(&lane.producer()) && !lanes.contains_key(&lane.digest()) => {
                         Self::is_wanted(e, lane).then(|| e.check_lane_alone(lane))
                     }
                     _ => None,
@@ -927,7 +1015,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         for (message, checked) in read {
             match message {
                 Message::Lane(lane) => {
-                    if self.weights.contains_key(&lane.producer()) {
+                    if self.is_known(&lane.producer()) {
                         self.hold(Arc::new(*lane), checked, engine);
                     }
                 }
@@ -946,7 +1034,7 @@ impl<T: MessageTransport> LaneDriver<T> {
     fn handle(&mut self, message: Message, engine: &RwLock<NodeEngine>) {
         match message {
             Message::Lane(lane) => {
-                if self.weights.contains_key(&lane.producer()) {
+                if self.is_known(&lane.producer()) {
                     self.hold(Arc::new(*lane), None, engine);
                 }
             }
@@ -974,7 +1062,7 @@ impl<T: MessageTransport> LaneDriver<T> {
                 let near = c.height + (self.open.len() as u64) >= present && c.height <= present + WINDOW;
                 if new && near && c.behind.len() < self.weights.len().max(1) && self.weights.contains_key(&c.who) && signed_by(&c.who, &c.bytes(), &c.signature) {
                     self.heard.insert(c.who);
-                    self.saw(c.who, c.height, present);
+                    self.saw(c.who, Shows::Crossing(c.height), c.height, Stands::At(c.height.saturating_sub(1), c.base.before));
                     self.crossings.insert((c.height, c.who), (c, Instant::now()));
                 }
             }
@@ -1001,7 +1089,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             Message::Decision(d) => {
                 let height = d.checkpoint.height;
                 let present = self.present(engine);
-                if height + (self.open.len() as u64) < present || height > present + WINDOW {
+                if height + (self.open.len() as u64) < present || height > self.furthest_kept(present) {
                     return;
                 }
                 for lane in d.lanes {
@@ -1020,7 +1108,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             Message::WantBookmark(height, block) => {
                 let place = (height, block);
                 let known = self.bookmarks.get(&place).and_then(|id| self.checkpoints.get(&(height.checked_sub(1)?, *id)));
-                if let Some(decision) = known.and_then(|c| self.decision(c)).filter(|_| self.may_give(block)) {
+                if let Some(mut decision) = known.and_then(|c| self.decision(c)).filter(|_| self.may_give(block)) {
+                    // Whoever asks for the last of a long way asks for those before it next.
+                    let before = self.those_before(&decision.checkpoint);
+                    decision.ways.extend(before);
                     self.send(&Message::Bookmark(height, block, Box::new(decision)));
                 }
             }
@@ -1033,16 +1124,17 @@ impl<T: MessageTransport> LaneDriver<T> {
                 ways.push(Way { to: (height, block), checkpoint: d.checkpoint, lanes: d.lanes });
                 self.take_ways(ways, engine);
             }
-            Message::Transaction(tx) => {
-                let here = read_lock(engine).sender_is_assigned_to_self(&tx.sender());
-                // Checked before the engine is locked.
-                if here && aevor_crypto::agility::verify_transaction(&tx) {
-                    let _ = write_lock(engine).submit_checked(*tx);
+            // Their signatures were checked where they came in.
+            Message::Signed(txs) => {
+                let mut e = write_lock(engine);
+                for tx in txs {
+                    e.hear(tx);
                 }
             }
-            Message::Back(tx) => {
-                if tx.transaction.payload == Action::Back.to_payload() {
-                    let _ = write_lock(engine).submit(*tx);
+            Message::Back(back) => {
+                let e = read_lock(engine);
+                if self.back.get(&back.who) != Some(&back) && e.away_since(&back.who) == Some(back.since) && back.is_genuine(&e.genesis_hash().0) {
+                    self.back.insert(back.who, back);
                 }
             }
         }
@@ -1167,6 +1259,20 @@ impl<T: MessageTransport> LaneDriver<T> {
         ways
     }
 
+    /// The checkpoints that lead to this one, the nearest first, as far as they are here, and not very many at once.
+    fn those_before(&self, checkpoint: &Checkpoint) -> Vec<Way> {
+        let (mut ways, mut to) = (Vec::new(), (checkpoint.height, checkpoint.base.block));
+        while ways.len() < BOOKMARKS_IN_ONE {
+            let before = self.bookmarks.get(&to).and_then(|id| self.checkpoints.get(&(to.0.checked_sub(1)?, *id)));
+            let Some(c) = before else { break };
+            let lanes = c.lanes().map(|digest| self.lanes.get(digest).map(|held| held.lane.as_ref().clone())).collect::<Option<Vec<_>>>();
+            let Some(lanes) = lanes else { break };
+            ways.push(Way { to, checkpoint: c.clone(), lanes });
+            to = (c.height, c.base.block);
+        }
+        ways
+    }
+
     /// Checkpoints of others that lead to places which lanes name. Taken is what a lane here names or what this node
     /// has asked for, and then what leads there, one after the other; nothing else. What each says is held against
     /// this node's own calculation before anything goes by it. What is known already is not replaced: if it is wrong,
@@ -1223,9 +1329,12 @@ impl<T: MessageTransport> LaneDriver<T> {
         let rival = self.lanes.values().find(|h| {
             h.lane.producer() == producer && h.lane.head.number == lane.head.number && h.lane.head.lane_key == lane.head.lane_key
         });
-        if let Some(rival) = rival.filter(|_| self.is_member() && producer != self.me()) {
-            tracing::error!(validator = %hex::encode(producer), "a validator signed two lanes for one number; reporting it");
-            write_lock(engine).report_two_lanes(&rival.lane, &lane);
+        if let Some(rival) = rival.map(|rival| rival.lane.clone()).filter(|_| producer != self.me()) {
+            self.drop_out(producer);
+            if self.is_member() {
+                tracing::error!(validator = %hex::encode(producer), "a validator signed two lanes for one number; reporting it");
+                write_lock(engine).report_two_lanes(&rival, &lane);
+            }
         }
         // An enclave signs one for each number. A validator may start a new enclave, and the new one's
         // lanes are not held up by those of the old.
@@ -1234,7 +1343,16 @@ impl<T: MessageTransport> LaneDriver<T> {
             return;
         }
         self.heard.insert(producer);
-        self.lanes.insert(digest, Held { lane, accepted: None, same: None, misfit: None });
+        // It stands where its newest piece says.
+        self.saw(producer, Shows::Piece(lane.head.number), lane.head.base, Stands::On(lane.head.base, lane.head.on));
+        self.lanes.insert(digest, Held::new(lane, None));
+        self.something_is_new();
+    }
+
+    /// Everybody of whom something is taken: see [`Self::is_known`].
+    fn known_validators(&self) -> BTreeSet<Hash> {
+        let before = self.open.iter().chain(&self.newest_settled).flat_map(|taken| &taken.lists);
+        self.peers.keys().chain(self.lists.iter().chain(before).flat_map(BTreeMap::keys)).copied().collect()
     }
 
     fn enclave_is_known(&self, engine: &NodeEngine, validator: &Hash, key: &Hash) -> bool {
@@ -1262,19 +1380,20 @@ impl<T: MessageTransport> LaneDriver<T> {
     fn names_what_it_may(&self, c: &Checkpoint) -> bool {
         let mut each: BTreeMap<&Hash, u64> = BTreeMap::new();
         c.round.iter().for_each(|(validator, _)| *each.entry(validator).or_default() += 1);
-        // A new key or a sign of life besides its lanes; under zeros stand who established it, what it stands on, the time, that enough are named, and that something
-        // moves that may do so only once.
-        let fits = |(validator, count): (&&Hash, &u64)| if **validator == [0; 32] { *count <= 5 } else { *count <= 2 * SHARE_OF_LANES + 2 && self.is_known(validator) };
+        // A new key, a sign of life or that it is back besides its lanes; under zeros stand who established it, what it stands on, the time, that enough are named,
+        // and that something moves that may do so only once.
+        let fits = |(validator, count): (&&Hash, &u64)| if **validator == [0; 32] { *count <= 5 } else { *count <= 2 * SHARE_OF_LANES + 3 && self.is_known(validator) };
         let voters: BTreeSet<&Hash> = c.before.iter().map(|c| &c.voter).collect();
         each.iter().all(fits)
             && c.keys.len() <= each.len()
+            && c.back.len() <= each.len()
             && voters.len() == c.before.len()
             && c.before.iter().all(|c| self.is_known(&c.voter))
     }
 
     /// An enclave says what its key is, with evidence that it runs accepted code.
-    /// `newest`: its validator says itself that it works with it now. One that a checkpoint carries can be
-    /// from another path and an older one; its proof holds all the same, and what comes from it is known.
+    /// `newest`: its validator says itself that it works with it now. One that a checkpoint carries can be an older one;
+    /// its proof holds all the same, and what comes from it is known.
     fn take_key(&mut self, answer: ServiceAnswer, newest: bool, engine: &RwLock<NodeEngine>) {
         let Some((validator, key)) = new_key(&answer) else { return };
         if !self.is_known(&validator) || self.announced.get(&validator).is_some_and(|(known, _)| *known == key) {
@@ -1310,13 +1429,14 @@ impl<T: MessageTransport> LaneDriver<T> {
         let present = self.present(engine);
         self.hinted = self.hinted.max(height.min(present + WINDOW));
         let lowest = present.saturating_sub(self.open.len() as u64);
-        if height < lowest && !leads || height > present + WINDOW || self.checkpoints.contains_key(&(height, id)) || self.bad.contains(&id) || !self.names_what_it_may(&c) {
+        if height < lowest && !leads || height > self.furthest_kept(present) || self.checkpoints.contains_key(&(height, id)) || self.bad.contains_key(&id) || !self.names_what_it_may(&c) {
             return;
         }
         let here = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
-        // An enclave signs one for each height. After a split a validator can have started a new one, and
-        // what the old ones have established does not push out what this one has.
-        if !sure && !leads && here.filter(|(_, other)| other.proposer == c.proposer && other.enclave == c.enclave).count() >= MOST_VERSIONS {
+        // An enclave signs one for each height. A validator that was not heard for a while can have started a new one,
+        // and what the old ones have established does not push out what this one has.
+        let versions = here.filter(|(_, other)| other.proposer == c.proposer && other.enclave == c.enclave).count();
+        if !sure && !leads && versions >= MOST_VERSIONS {
             return;
         }
         for key in &c.keys {
@@ -1328,15 +1448,21 @@ impl<T: MessageTransport> LaneDriver<T> {
             let announced = self.announced.get(&validator).is_some_and(|(known, _)| *known == key);
             c.round.contains(&(validator, key_mark(&key))) && (announced || self.accepted_before.contains_key(&(validator, key)))
         });
+        let network = read_lock(engine).genesis_hash().0;
+        let back = c.back.iter().all(|back| c.round.contains(&(back.who, back_mark(back.since))) && back.is_genuine(&network));
         let known = self.enclave_is_known(&read_lock(engine), &c.proposer, &c.enclave) || self.accepted_before.contains_key(&(c.proposer, c.enclave));
         if leads && !known {
             self.enclave_to_ask.insert(id);
         }
-        if sorted && keys && (known || leads) && c.round.contains(&established_by(&c.proposer)) && c.round.contains(&stands_on(&c.base.before)) && Enclave::checkpoint_is_signed(&c.enclave, height, &id, &c.proof) {
-            self.saw(c.proposer, height, present);
+        if sorted && keys && back && (known || leads) && c.round.contains(&established_by(&c.proposer)) && c.round.contains(&stands_on(&c.base.before)) && Enclave::checkpoint_is_signed(&c.enclave, height, &id, &c.proof) {
+            self.saw(c.proposer, Shows::Signed(height), height, Stands::At(height, id));
             self.heard.insert(c.proposer);
+            if versions > 0 {
+                // Two for one height: it has broken the rules.
+                self.drop_out(c.proposer);
+            }
             self.checkpoints.insert((height, id), c);
-            self.news = true;
+            self.something_is_new();
         }
     }
 
@@ -1352,11 +1478,11 @@ impl<T: MessageTransport> LaneDriver<T> {
         if !listed.into_iter().any(|list| list.contains_key(&c.voter)) || !self.is_genuine(&c) {
             return;
         }
-        self.saw(c.voter, c.height, present);
+        self.saw(c.voter, Shows::Signed(c.height), c.height, Stands::At(c.height, c.id));
         self.heard.insert(c.voter);
         // Those of the newest settled one are named by the next.
         let lowest = present.saturating_sub(self.open.len() as u64 + 1);
-        if c.height < lowest || c.height > present + WINDOW {
+        if c.height < lowest || c.height > self.furthest_kept(present) {
             return;
         }
         // Of checkpoints it does not know it keeps only a few for each validator. An honest one
@@ -1366,20 +1492,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         if known || here.filter(|(_, by)| by.contains_key(&c.voter)).count() < MOST_VERSIONS {
             self.somebody_has = true;
             self.confirmations.entry((c.height, c.id)).or_default().entry(c.voter).or_insert(c);
-        }
-    }
-
-    /// This validator has shown that somebody works at `height`.
-    fn saw(&mut self, who: Hash, height: u64, present: u64) {
-        let shown = self.shown.entry(who).or_default();
-        *shown = (*shown).max(height);
-        let before = self.seen_height;
-        self.seen_height = chain_time(self.seen_height, &self.lists, &self.shown);
-        if self.seen_height > before {
-            self.seen_going_on = Some(Instant::now());
-        }
-        if height.saturating_add(1) >= present {
-            self.at_the_front = Some(Instant::now());
+            self.something_is_new();
         }
     }
 
@@ -1442,6 +1555,8 @@ impl<T: MessageTransport> LaneDriver<T> {
         let me = self.me();
         let lane = {
             let mut e = write_lock(engine);
+            let others = e.homes_of_this_lane().iter().any(|home| *home != me);
+            e.set_margin(if others { self.answers.margin() } else { Duration::ZERO });
             if e.accepted_lane_key(&me).is_some_and(|key| key != self.enclave.lane_key()) {
                 return Ok(());
             }
@@ -1449,17 +1564,18 @@ impl<T: MessageTransport> LaneDriver<T> {
             // twice, so another enclave goes on.
             let tip = e.lane_tip(&me).0;
             if !self.own_to_come(&e).is_empty() {
-                // One of its own is still to be laid on this path.
+                // One of its own is still to be laid here.
                 return Ok(());
             }
             if self.enclave.newest_lane().is_some_and(|newest| newest > tip) {
                 self.start_anew = true;
                 return Ok(());
             }
-            if !e.has_work() {
-                return Ok(());
-            }
-            let Some(lane) = e.make_lane_of_waiting(&mut self.enclave, self.lane_id)? else { return Ok(()) };
+            let made = if e.has_work() { e.make_lane_of_waiting(&mut self.enclave, self.lane_id)? } else { None };
+            // What waits may be entered later: when it is this one's turn, or when the money it passes on is settled.
+            let soon = e.next_turn().into_iter().chain((e.pending_count() > 0).then(|| self.answers.margin())).min();
+            self.look_again = soon.map(|soon| Instant::now() + soon);
+            let Some(lane) = made else { return Ok(()) };
             Arc::new(lane)
         };
         #[cfg(test)]
@@ -1468,7 +1584,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         self.send(&Message::Lane(Box::new(lane.as_ref().clone())));
         // It is proven by its own evidence; its home goes on.
-        self.lanes.insert(lane.digest(), Held { lane, accepted: Some(true), same: None, misfit: None });
+        self.lanes.insert(lane.digest(), Held::new(lane, Some(true)));
         Ok(())
     }
 
@@ -1479,7 +1595,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         // Lanes whose report is to be checked, all of them side by side.
         let mut evidence: Vec<(Arc<ChainLane>, Option<Hash>, bool)> = Vec::new();
         for lane in self.lanes.values().filter(|h| h.accepted.is_none()).map(|h| h.lane.clone()) {
-            // Its own of before a split may come back from others.
+            // Its own of before a restart may come back from others.
             if lane.producer() == me {
                 evidence.push((lane, None, false));
                 continue;
@@ -1498,7 +1614,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             let e = read_lock(engine);
             let e = &*e;
             let check = |(lane, environment, _): &(Arc<ChainLane>, Option<Hash>, bool)| {
-                e.check_evidence(&lane.lane)?;
+                e.check_evidence_there(lane)?;
                 let Some(environment) = environment else { return Ok(()) };
                 let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| e.environment_in(evidence));
                 (shown == Some(*environment)).then_some(()).ok_or_else(|| trouble("it ran in another environment than its enclave's key"))
@@ -1529,6 +1645,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         if let Some(held) = self.lanes.get_mut(digest) {
             held.accepted = Some(accepted);
         }
+        self.something_is_new();
     }
 
     /// Apply every accepted lane whose turn it is.
@@ -1545,12 +1662,37 @@ impl<T: MessageTransport> LaneDriver<T> {
         let now = state(&e);
         waiting.retain(|lane| self.lanes.get(&lane.digest()).is_none_or(|held| held.misfit != Some(now)));
         let (mut misfits, mut told, mut places, mut later) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let height = e.height();
+        for lane in &waiting {
+            let late = self.lanes.get(&lane.digest()).filter(|held| held.late.is_none()).map(|held| self.is_out_of_step(&e, held).then_some(height));
+            if let Some(held) = self.lanes.get_mut(&lane.digest()).filter(|_| late.is_some()) {
+                held.late = late;
+            }
+        }
+        // What is not in step comes in with the next checkpoint. It is calculated all the same, and its home is told.
+        let known: Vec<Arc<ChainLane>> = self.lanes.values().filter(|held| held.accepted == Some(true)).map(|held| held.lane.clone()).collect();
+        waiting.retain(|lane| {
+            let held = self.lanes.get(&lane.digest());
+            let is_late = held.is_some_and(|held| held.late == Some(Some(height))) && !self.somebody_in_step_has(lane);
+            if is_late && held.is_some_and(|held| held.same.is_none()) {
+                let same = e.calculate_only(lane, &known);
+                if same == Some(true) {
+                    e.comes_in_later(lane);
+                }
+                if same.is_none() && !e.has_bookmark((lane.head.base, lane.head.on)) {
+                    // It names a bookmark that is not here. The sooner it is asked for, the sooner it comes in.
+                    places.push((lane.head.base, lane.head.on));
+                }
+                told.extend(same.map(|same| (lane.clone(), same)));
+            }
+            !is_late
+        });
         let mut wanted = BTreeSet::new();
         let working = self.enclave.lane_key();
         loop {
             let before = waiting.len();
             wanted.clear();
-            waiting.retain(|lane| match e.add_lane(lane) {
+            waiting.retain(|lane| match e.take_in(lane, false) {
                 Ok(()) => {
                     told.push((lane.clone(), true));
                     false
@@ -1565,8 +1707,8 @@ impl<T: MessageTransport> LaneDriver<T> {
                     told.push((lane.clone(), false));
                     false
                 }
-                // From the enclave this node works with now: true, and laid here once a checkpoint on this path has
-                // taken in its key (`29` §1.0, point 8).
+                // From the enclave this node works with now: true, and laid here once a checkpoint has taken in its key
+                // (`29` §1.0, point 8).
                 Err(LaneTrouble::Key(_)) if lane.head.lane_key == working => false,
                 // It names a checkpoint that is not here. The lane is as good as any, and waits for that alone.
                 Err(LaneTrouble::Elsewhere(error)) => {
@@ -1586,17 +1728,22 @@ impl<T: MessageTransport> LaneDriver<T> {
                 break;
             }
         }
+        if let Err(error) = e.lay_in_order() {
+            tracing::error!(%error, "could not lay down what has come in");
+        }
         let now = state(&e);
-        places.retain(|(height, block)| !e.is_on_path(*height, block));
+        places.retain(|place| !e.has_bookmark(*place));
         drop(e);
         for place in places {
-            self.places.entry(place).or_default();
+            // One that is only a little ahead mostly comes by itself.
+            self.places.entry(place).or_insert_with(|| (place.0 > height).then(Instant::now));
         }
         for digest in later {
             self.lanes.entry(digest).and_modify(|held| held.misfit = Some(now));
         }
         for digest in misfits {
-            // One of its own that does not hold on this path: what is in it is done anew (`29` §1.17, step 1).
+            // One of its own that does not hold here and that nobody else has: it was never transmitted (`29` §1.8f). What its
+            // users had signed is entered again.
             if self.lanes.get(&digest).is_some_and(|held| held.lane.producer() == self.me()) && !self.others_have_calculated(&digest) {
                 self.make_anew(digest, &mut write_lock(engine));
                 continue;
@@ -1609,13 +1756,14 @@ impl<T: MessageTransport> LaneDriver<T> {
                 continue;
             }
             self.lanes.entry(digest).and_modify(|held| held.same = Some(same));
+            self.something_is_new();
             self.say_calculated(&lane, same);
             if !same {
-                // What its users signed is true all the same, and not used yet (`29` §1.5).
-                for tx in &lane.txs.all {
-                    self.send(&Message::Transaction(Box::new(tx.clone())));
-                    self.handle(Message::Transaction(Box::new(tx.clone())), engine);
-                }
+                self.drop_out(lane.producer());
+                // What its users signed is true all the same, and its versions are not used yet: any other home of the
+                // lane takes it up (`29` §1.4a, §1.5, X7).
+                let genuine = lane.txs.all.par_iter().filter(|tx| aevor_crypto::agility::verify_transaction(tx)).cloned().collect();
+                self.handle(Message::Signed(genuine), engine);
             }
         }
         if self.again {
@@ -1626,6 +1774,35 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
             }
         }
+    }
+
+    /// Whether another lane names this one that is in step itself. Then its home had this one in time, and only the way here
+    /// was long: whoever takes in the one takes in the other (`29` §1.4a, U6, U7).
+    fn somebody_in_step_has(&self, lane: &ChainLane) -> bool {
+        let producer = lane.producer();
+        let names_it = |held: &Held| held.late == Some(None) && held.accepted == Some(true) && held.same != Some(false) && held.lane.head.has_seen(&producer) >= lane.head.number;
+        self.lanes.values().any(names_it)
+    }
+
+    /// Whether a lane that has come here is out of step (`29` §1.4a, U7; `35` A49, 3): it does not name what has been
+    /// here for longer than its home can have needed to get it, and this to get here. Its home had it and hides that, or
+    /// what it says comes too late. Either way nothing is taken from anybody: it comes in with the next checkpoint.
+    fn is_out_of_step(&self, e: &NodeEngine, held: &Held) -> bool {
+        let (lane, producer) = (&held.lane, held.lane.producer());
+        let margin = self.answers.margin() * 2;
+        if producer == self.me() {
+            return false;
+        }
+        let long_here = |came: Instant| held.came.saturating_duration_since(came) > margin;
+        // It builds on a checkpoint after which another one came long ago.
+        if lane.head.base < e.height() && long_here(self.started) {
+            return true;
+        }
+        let unknown_to_it = |other: &Arc<ChainLane>| {
+            let who = other.producer();
+            who != producer && other.head.number > lane.head.has_seen(&who) && self.lanes.get(&other.digest()).is_some_and(|held| long_here(held.came))
+        };
+        e.lanes_ahead().iter().any(unknown_to_it)
     }
 
     /// When to look around next if nothing arrives until then: at the next moment at which
@@ -1645,7 +1822,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             since + pause.saturating_sub(when.elapsed())
         });
         let idle = self.timing.idle_interval;
-        let due = turns.into_iter().chain([repeat, idle, idle.max(step) * 2]).filter(|at| *at > since).min();
+        let look_again = self.look_again.map(|at| since + at.saturating_duration_since(Instant::now()));
+        let hears = self.looks_whether_it_hears().map(|pause| since + pause);
+        let due = turns.into_iter().chain([repeat, idle, idle.max(step) * 2]).chain(look_again).chain(hears).filter(|at| *at > since).min();
         // Never busier than its own work, however fast the others answer.
         due.map_or(idle, |at| at - since).max(self.answers.own_work)
     }
@@ -1715,35 +1894,19 @@ impl<T: MessageTransport> LaneDriver<T> {
 
     /// Where this validator stands head to head at `height`: the lowest is picked.
     fn place(&self, engine: &NodeEngine, height: u64, who: &Hash) -> Hash {
-        let value = self.pick_by(engine, height).unwrap_or_default();
-        sha(&[b"aevor-head-to-head", &value, &height.to_le_bytes(), who])
-    }
-
-    /// The checkpoints established on the present state, as this node knows them, in the order in
-    /// which it holds them against its own calculation. Mostly there is one, of whoever was the fastest.
-    /// If several were established before their makers could hear of each other, it is the same pick as
-    /// at the line. How many have confirmed one plays no part, but for a path on which something has moved
-    /// that may do so only once.
-    fn in_line(&self, engine: &NodeEngine) -> Vec<Hash> {
-        let height = self.present_height();
-        let here = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
-        let mut line: Vec<_> = here
-            .filter(|((_, id), c)| c.base == self.base && self.weights.contains_key(&c.proposer) && !self.bad.contains(id) && !self.enclave_to_ask.contains(id) && !self.has_a_false_lane(c))
-            .map(|((_, id), c)| (std::cmp::Reverse(self.moved_only_once_up_to(height, id)), self.place(engine, height, &c.proposer), *id))
-            .collect();
-        line.sort_unstable();
-        line.into_iter().map(|(_, _, id)| id).collect()
+        Self::place_by(&self.pick_by(engine, height).unwrap_or_default(), height, who)
     }
 
     /// Those who have come to the line of the present height on this very state, in the order in which they
     /// stand there: *the trail*. Each has said behind whom it fell in, so everybody who has heard of the same
     /// ones has the same order, whatever its clock says. Whoever came together, before they could hear of
-    /// each other, stands in the order of a value fixed long before. Whoever has another state is not in it.
+    /// each other, stands in the order of a value fixed long before. Whoever has another state is not in it, and
+    /// neither is whoever has been dropped at this checkpoint, whatever it sends.
     fn trail(&self, engine: &NodeEngine) -> Vec<Hash> {
         let height = self.present_height();
         let here = self.crossings.range((height, [0; 32])..=(height, [255; 32])).map(|(_, (c, _))| c);
         let mut trail: Vec<_> = here
-            .filter(|c| c.base == self.base && self.weights.contains_key(&c.who))
+            .filter(|c| c.base == self.base && self.is_in(engine, &c.who))
             .map(|c| (c.behind.len(), self.place(engine, height, &c.who), c.who))
             .collect();
         trail.sort_unstable();
@@ -1753,7 +1916,7 @@ impl<T: MessageTransport> LaneDriver<T> {
     /// The candidate for the checkpoint of the present height, as far as this node knows: the fastest,
     /// which is the first in the trail (`29` §1.8c). Nobody is chosen, and nobody is followed: what it
     /// establishes counts here only if this node's own calculation gives the same. It is dropped at any
-    /// time, as soon as something of it proves false, or when it has fallen silent: then the next in the
+    /// time, as soon as something of it proves false, and passed when it has fallen silent: then the next in the
     /// trail is there already.
     fn candidate(&self, engine: &NodeEngine) -> Option<Hash> {
         let height = self.present_height();
@@ -1782,12 +1945,23 @@ impl<T: MessageTransport> LaneDriver<T> {
     fn propose(&mut self, engine: &RwLock<NodeEngine>) {
         let height = self.present(engine);
         let me = self.me();
+        // Whoever was not there establishes nothing before it has come in: it would be none (`29` §1.8f). And one whose
+        // environment is not approved any more only follows (§1.7b, E5).
+        if self.holds_back || !self.is_in(&read_lock(engine), &me) || !read_lock(engine).enclave_counts(&self.enclave.lane_key()) {
+            return;
+        }
+        // It signs one for each height. If it had got further by itself it does not come to the line before that height
+        // either, unless nobody else goes on.
+        let has_signed = self.journal.confirmed.is_some_and(|(newest, _)| newest >= height);
+        if has_signed && self.started.elapsed() <= self.pause() + self.way() + self.step() * 4 {
+            return;
+        }
         // Somebody has established one: nobody overtakes it (`29` §1.8c, point 3).
         // One that does not come to hold here, because something of it cannot be had, is passed like a
         // silent candidate.
         // If the others are further on, there is one for this height that has only not come here yet.
         let going_on = self.seen_going_on.is_some_and(|when| when.elapsed() <= self.way() + self.step());
-        let there = !self.in_line(&read_lock(engine)).is_empty() || self.seen_height > height && going_on;
+        let there = self.is_established(&read_lock(engine)) || self.seen_height > height && going_on;
         if self.started.elapsed() < self.pause() || there && self.started.elapsed() <= self.pause() + self.way() + self.step() {
             return;
         }
@@ -1805,6 +1979,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             return;
         }
         let before = self.confirmations_before();
+        let back: Vec<Return> = {
+            let e = read_lock(engine);
+            self.back.values().filter(|back| e.away_since(&back.who) == Some(back.since)).cloned().collect()
+        };
         // On a list of one there is nobody else to share with.
         let has_others = self.weights.keys().any(|v| *v != me);
         let (lanes, keys, changes) = {
@@ -1826,6 +2004,16 @@ impl<T: MessageTransport> LaneDriver<T> {
                 *count += 1;
                 *count <= SHARE_OF_LANES
             });
+            // And nothing without what it names. They lie here each after what it names.
+            let mut up_to: BTreeMap<Hash, u64> = BTreeMap::new();
+            ahead.retain(|lane| {
+                let there = |who: &Hash| up_to.get(who).copied().unwrap_or_else(|| e.covered_tip(who).0);
+                let whole = there(&lane.producer()) + 1 == lane.head.number && lane.head.names.iter().all(|(who, number, _)| *number <= there(who));
+                if whole {
+                    up_to.insert(lane.producer(), lane.head.number);
+                }
+                whole
+            });
             let lanes: Vec<(Hash, Hash)> = ahead.iter().map(|lane| (lane.producer(), lane.digest())).collect();
             let new = self.announced.iter().filter(|(v, (key, _))| self.weights.contains_key(*v) && e.accepted_lane_key(v) != Some(*key) && !e.lane_key_is_closing(v));
             let closing = self.validators.iter().any(|v| e.lane_key_is_closing(v));
@@ -1833,8 +2021,10 @@ impl<T: MessageTransport> LaneDriver<T> {
         };
         // What an open checkpoint covers is settled with those that follow. It does not wait
         // for the pause of a quiet network.
-        let unfinished = self.open.iter().any(|taken| taken.checkpoint.lanes().next().is_some());
-        if lanes.is_empty() && keys.is_empty() && !changes && !unfinished && self.started.elapsed() < self.timing.idle_interval {
+        // Nor does what is out of step and comes in with the next one.
+        let comes_in_next = self.lanes.values().any(|held| held.late == Some(Some(height)));
+        let unfinished = comes_in_next || self.open.iter().any(|taken| taken.checkpoint.lanes().next().is_some());
+        if lanes.is_empty() && keys.is_empty() && back.is_empty() && !changes && !unfinished && self.started.elapsed() < self.timing.idle_interval {
             return;
         }
         // Ready. If nobody else can be there, there is nobody to run into.
@@ -1846,8 +2036,10 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         let mut round: Round = lanes;
         round.extend(keys.iter().filter_map(new_key).map(|(validator, key)| (validator, key_mark(&key))));
+        round.extend(back.iter().map(|back| (back.who, back_mark(back.since))));
         let with: BTreeSet<Hash> = round.iter().map(|(v, _)| *v).collect();
-        let there = self.heard.iter().chain([&me]).filter(|v| self.weights.contains_key(*v) && !with.contains(*v));
+        // Whoever is off the true path is out for this one (`29` §1.8, rule 4).
+        let there = self.heard.iter().chain([&me]).filter(|v| self.weights.contains_key(*v) && !self.out.contains(*v) && !with.contains(*v));
         round.extend(there.collect::<BTreeSet<_>>().into_iter().map(|v| (*v, WITHOUT_LANE)));
         if let Some(before) = &before {
             round.push(([0; 32], NAMES_ENOUGH));
@@ -1861,7 +2053,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         round.sort_unstable();
         round.dedup();
         let before = before.unwrap_or_default();
-        let mut checkpoint = Checkpoint { height, base: self.base, round, keys, before, proposer: me, enclave: self.enclave.lane_key(), proof: Vec::new() };
+        let mut checkpoint = Checkpoint { height, base: self.base, round, keys, back, before, proposer: me, enclave: self.enclave.lane_key(), proof: Vec::new() };
         let id = checkpoint.id();
         let Ok(proof) = self.enclave.sign_checkpoint(height, &id) else {
             // It has published another one for this height, on a state that is no longer this node's. If
@@ -1874,6 +2066,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         checkpoint.proof = proof;
         self.send(&Message::Checkpoint(Box::new(checkpoint.clone())));
         self.checkpoints.insert((height, id), checkpoint);
+        self.something_is_new();
     }
 
     /// Whether all it covers is applied here. Asks for what is missing. If a validator signed
@@ -1885,7 +2078,8 @@ impl<T: MessageTransport> LaneDriver<T> {
             let wanted: Vec<Arc<ChainLane>> = checkpoint.lanes().filter_map(|digest| self.lanes.get(digest)).map(|h| h.lane.clone()).collect();
             let mut e = write_lock(engine);
             let before = e.back_to_checkpoint();
-            let fits = e.in_order(&wanted).is_some_and(|ordered| ordered.iter().all(|lane| e.add_lane(lane).is_ok()));
+            let ordered = e.in_order(&wanted, &IN_THE_PREVIEW);
+            let fits = ordered.is_some_and(|ordered| ordered.iter().all(|lane| e.take_in(lane, false).is_ok())) && e.lay_in_order().is_ok();
             if !fits {
                 e.back_to_checkpoint();
             }
@@ -1904,20 +2098,11 @@ impl<T: MessageTransport> LaneDriver<T> {
         all
     }
 
-    /// Whether a checkpoint that changes the list covers all lanes that this node knows and
-    /// that could touch what moves: those made before the change was known.
-    fn covers_what_moves(checkpoint: &Checkpoint, engine: &RwLock<NodeEngine>) -> bool {
-        let e = read_lock(engine);
-        let Some(known) = e.moves_with(checkpoint.names_enough()) else { return true };
-        let covered: BTreeSet<&Hash> = checkpoint.lanes().collect();
-        e.lanes_ahead().iter().all(|lane| lane.head.base >= known || covered.contains(&lane.digest()))
-    }
-
     /// Confirm an established checkpoint, once it holds against this node's own calculation.
     /// One for each height.
     fn confirm(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
         let height = self.present(engine);
-        if !self.is_asked() || self.journal.confirmed.is_some_and(|(newest, _)| newest >= height) {
+        if self.holds_back || !self.is_asked() || self.journal.confirmed.is_some_and(|(newest, _)| newest >= height) {
             return Ok(());
         }
         let mut choice = None;
@@ -1928,7 +2113,6 @@ impl<T: MessageTransport> LaneDriver<T> {
             if self.right_about_the_one_before(&checkpoint)
                 && self.may_confirm(&checkpoint)
                 && self.have_all(&checkpoint, engine)
-                && Self::covers_what_moves(&checkpoint, engine)
             {
                 choice = Some((id, checkpoint.names_enough()));
                 break;
@@ -1960,6 +2144,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.send(&Message::Confirmation(confirmation.clone()));
         self.unanswered.push((height, Instant::now()));
         self.confirmations.entry((height, id)).or_default().insert(confirmation.voter, confirmation);
+        self.something_is_new();
         Ok(())
     }
 
@@ -2002,13 +2187,14 @@ impl<T: MessageTransport> LaneDriver<T> {
                 continue;
             }
             // Its own word, from its own disk.
-            self.seen_height = self.seen_height.max(height);
+            self.kept_up_to = self.kept_up_to.max(height);
+            self.look_how_far_they_are();
             for key in &decision.checkpoint.keys {
                 self.take_key(key.clone(), false, engine);
             }
             let ways = decision.ways;
             for lane in decision.lanes {
-                let held = Held { lane: Arc::new(lane), accepted: Some(true), same: None, misfit: None };
+                let held = Held::new(Arc::new(lane), Some(true));
                 self.lanes.insert(held.lane.digest(), held);
             }
             self.take_ways(ways, engine);
@@ -2018,6 +2204,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.checkpoints.insert((height, id), decision.checkpoint);
             self.kept.insert((height, id));
         }
+        self.something_is_new();
         Ok(())
     }
 
@@ -2040,7 +2227,7 @@ impl<T: MessageTransport> LaneDriver<T> {
     }
 
     /// Whether this validator can stand by a checkpoint on the present state without helping a
-    /// second list or a second home come to count (`29` §1.8, rule 2): the last one with something of the
+    /// second list come to count (`29` §1.8, rule 2): the last one with something of the
     /// kind that it has seen followed by more than half is below it, or something later is.
     fn may_confirm(&self, checkpoint: &Checkpoint) -> bool {
         let Some((locked, id)) = self.journal.locked else { return true };
@@ -2050,61 +2237,15 @@ impl<T: MessageTransport> LaneDriver<T> {
             || self.open.iter().map(|taken| &taken.checkpoint).chain([checkpoint]).any(|c| c.names_enough() && c.height > locked + 1)
     }
 
-    /// The checkpoints that stand on this one, one above the other, as far as all they cover is here: the
-    /// longest such path. The fastest is whoever has got furthest on the true path (`29` §1.8c).
-    fn path_from(&self, height: u64, id: &Hash) -> Vec<Hash> {
-        // Of each reached: on which it stands.
-        let mut reached: Vec<Vec<(Hash, usize)>> = vec![vec![(*id, 0)]];
-        loop {
-            let (above, newest) = (height + reached.len() as u64, &reached[reached.len() - 1]);
-            let here = self.checkpoints.range((above, [0; 32])..=(above, [255; 32]));
-            let next: Vec<(Hash, usize)> = here
-                .filter(|((_, id), c)| !self.bad.contains(id) && !self.enclave_to_ask.contains(id) && !self.has_a_false_lane(c) && c.lanes().all(|lane| self.lanes.get(lane).is_some_and(|held| held.accepted == Some(true))))
-                .filter_map(|((_, id), c)| Some((*id, newest.iter().position(|(before, _)| c.base.before == *before)?)))
-                .collect();
-            if next.is_empty() {
-                break;
-            }
-            reached.push(next);
-        }
-        let (mut at, mut path) = (0, Vec::new());
-        for step in reached.iter().rev() {
-            path.push(step[at].0);
-            at = step[at].1;
-        }
-        path.reverse();
-        path
-    }
-
-    /// Up to which height more than half have followed something, on the path that begins with this
-    /// checkpoint, that may happen only once: a new list, homes that move. 0 if nothing of the kind is
-    /// there. A path with that in it is not laid aside, or an object could get two homes (`29` §1.0e, §1.8,
-    /// rules 2 and 5). Everywhere else nobody asks how many have followed.
-    fn moved_only_once_up_to(&self, height: u64, id: &Hash) -> u64 {
-        let builds_on = |by: &BTreeMap<Hash, Confirmation>| by.values().any(|c| c.above.contains(&(height, *id)));
-        let moves = |place: &(u64, Hash)| {
-            self.checkpoints.get(place).is_some_and(Checkpoint::moves_only_once)
-                || self.open.iter().any(|taken| (taken.checkpoint.height, taken.id) == *place && taken.checkpoint.moves_only_once())
-        };
-        let above = self.confirmations.range((height, [0; 32])..).filter(|((h, other), _)| moves(&(*h, *other)));
-        let on_it = above.filter(|((h, other), by)| *h == height && other == id || *h > height && builds_on(by));
-        on_it.filter(|((h, other), _)| self.has_enough(*h, other, &self.lists)).map(|((h, _), _)| *h + 1).max().unwrap_or(0)
-    }
-
-    fn proposer_of(&self, height: u64, id: &Hash) -> Hash {
-        let open = || self.open.iter().find(|taken| taken.id == *id).map(|taken| taken.checkpoint.proposer);
-        self.checkpoints.get(&(height, *id)).map(|c| c.proposer).or_else(open).unwrap_or_default()
-    }
-
     /// Who stands by a checkpoint: with a confirmation of it, or of one that builds on it.
     fn stand_by(&self, height: u64, id: &Hash) -> BTreeSet<Hash> {
         let all = self.confirmations.range((height, [0; 32])..).flat_map(|((_, other), by)| by.values().map(move |c| (other, c)));
         all.filter(|(other, c)| *other == id || c.above.contains(&(height, *id))).map(|(_, c)| c.voter).collect()
     }
 
-    /// How many of the open checkpoints everybody on the list stands by. Nobody can have another path
-    /// below them, so they need not be kept in memory. Nothing waits for it: whoever does not show itself
-    /// leaves the list (`29` §1.8, rule 4).
+    /// At how many of the open checkpoints everybody on the list has come in. From there nobody has to step back any more,
+    /// so they need not be kept in memory. Nothing waits for it: whoever does not show itself leaves the list (`29`
+    /// §1.8, rule 4).
     fn known_to_all(&self) -> usize {
         let place = |who: &Hash| {
             let stands_by = |n: usize| {
@@ -2119,13 +2260,7 @@ impl<T: MessageTransport> LaneDriver<T> {
         everybody.into_iter().map(place).min().unwrap_or(0).min(self.open.len().saturating_sub(1))
     }
 
-    /// Whether everybody on the list has followed this one, or something above it.
-    fn all_stand_by(&self, height: u64, id: &Hash) -> bool {
-        let by = self.stand_by(height, id);
-        self.lists.iter().flat_map(BTreeMap::keys).all(|who| by.contains(who))
-    }
-
-    /// How many of the open checkpoints hold a new list or a moved home that counts: more than half have
+    /// How many of the open checkpoints hold a new list that counts: more than half have
     /// followed it, and more than half the next one that names them (`29` §1.8, rule 2).
     fn moved_for_good(&self) -> usize {
         let counts = |pair: &[Taken]| {
@@ -2187,11 +2322,12 @@ impl<T: MessageTransport> LaneDriver<T> {
         missing.into_iter().for_each(|digest| self.want(digest));
     }
 
-    /// Write for good what everybody has, come together with others after a cut, and take the next checkpoint. Returns
-    /// what the newest one did.
+    /// Write for good what everybody has, and go on along the one row (`29` §1.8f): take the next checkpoint, or come in there if
+    /// this node was elsewhere. Returns what the newest one did.
     fn go_on(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<Option<LaneRoundOutcome>> {
         self.tell_clients(engine);
         self.say_who_has_what(engine);
+        self.ask_for_the_rest();
         // The last one settled is what clients are answered from if those after it are laid aside. So it is one
         // that they can go by.
         let known = self.known_to_all();
@@ -2202,109 +2338,18 @@ impl<T: MessageTransport> LaneDriver<T> {
         if settled > 0 {
             self.settle(engine, settled)?;
         }
-        for depth in 0..self.open.len() {
-            let (height, id, base) = (self.open[depth].checkpoint.height, self.open[depth].id, self.open[depth].checkpoint.base);
-            let others = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
-            let mut others = others.filter(|((_, other), c)| *other != id && c.base == base && !self.bad.contains(other) && !self.enclave_to_ask.contains(other)).peekable();
-            // Weighing a long branch takes time. Mostly there is nothing to choose.
-            if others.peek().is_none() {
-                continue;
+        let (own, way) = self.find_the_row(engine);
+        if own < self.open.len() {
+            if let Some(done) = self.come_in(engine, own, &way)? {
+                self.find_the_row(engine);
+                return Ok(Some(done));
             }
-            // Several true ones for one height: several views of the same strands, whose makers did not hear of each other
-            // (`29` §1.17, step 3). No side wins. Which rails all go on along is for order only: those that have got
-            // furthest, and head to head as at the line (§1.8c). Where all have been already, or something has moved
-            // that may do so only once, the way is given. No payment depends on it (§1.8f).
-            let lately = |id: &Hash| self.looked_at.get(id).is_some_and(|when| when.elapsed() < self.step() * 4);
-            let others: Vec<Hash> = others.filter(|((_, other), c)| !self.has_a_false_lane(c) && !lately(other)).map(|((_, other), _)| *other).collect();
-            let own_length = self.open.len() - depth;
-            let better = {
-                let e = read_lock(engine);
-                let rank = |id: &Hash, length: usize| (self.all_stand_by(height, id), self.moved_only_once_up_to(height, id), length, std::cmp::Reverse(self.place(&e, height, &self.proposer_of(height, id))), std::cmp::Reverse(*id));
-                let own = rank(&id, own_length);
-                let there = others.iter().filter(|other| self.checkpoints[&(height, **other)].lanes().all(|lane| self.lanes.get(lane).is_some_and(|held| held.accepted == Some(true))));
-                there.map(|other| self.path_from(height, other)).filter(|path| rank(&path[0], path.len()) > own).max_by_key(|path| rank(&path[0], path.len()))
-            };
-            let Some(path) = better else {
-                for other in others {
-                    let checkpoint = self.checkpoints[&(height, other)].clone();
-                    self.want_lanes_of(&checkpoint);
-                }
-                continue;
-            };
-            // First it calculates the whole way there beside its own state, and lays its own strands on those rails.
-            // Only then it goes on there (`29` §1.8e, §1.8f): nothing it has is taken away meanwhile.
-            let Some(path) = self.is_laid_there(engine, depth, path) else { continue };
-            tracing::info!(height, length = path.len(), "its strands are woven in on these rails; going on there");
-            let own_path: Vec<Checkpoint> = self.open[depth..].iter().map(|taken| taken.checkpoint.clone()).collect();
-            self.back_to(engine, depth)?;
-            let mut done = None;
-            for (n, id) in path.iter().enumerate() {
-                let Some(checkpoint) = self.checkpoints.get(&(height + n as u64, *id)).cloned() else { break };
-                if !self.right_about_the_one_before(&checkpoint) || !self.take(engine, &checkpoint)? {
-                    break;
-                }
-                done = Some(self.outcome(engine, &checkpoint));
+            if self.holds_back {
+                return Ok(None);
             }
-            if self.open.len() - depth < path.len() {
-                // It does not hold here all the way, or cannot be told yet: this node stays on its own path, and
-                // looks at that one again after a while. (What is false in it is marked by `take`.)
-                self.looked_at.insert(path[0], Instant::now());
-                self.back_to(engine, depth)?;
-                for checkpoint in &own_path {
-                    if !self.take(engine, checkpoint)? {
-                        break;
-                    }
-                }
-                done = None;
-            }
-            // Its own lanes are laid on it before anything else happens.
-            self.apply_lanes(engine);
-            return Ok(done);
+            // It hears nobody who is there. So it goes on by itself, as before.
         }
         self.take_next(engine)
-    }
-
-    /// How far this node can go on along `path`, which parts from its own at `depth`: as far as it has calculated it
-    /// itself, if all that its own checkpoints have woven in since is woven in there too. `None`: not yet. Then it
-    /// asks for the way, or sends what is missing there.
-    fn is_laid_there(&mut self, engine: &RwLock<NodeEngine>, depth: usize, path: Vec<Hash>) -> Option<Vec<Hash>> {
-        let height = self.open[depth].checkpoint.height;
-        let way: Vec<Checkpoint> = path.iter().enumerate().map_while(|(n, id)| self.checkpoints.get(&(height + n as u64, *id)).cloned()).collect();
-        // Which checkpoint leads to the next one says that one itself.
-        for pair in way.windows(2) {
-            self.bookmarks.insert((pair[1].height, pair[1].base.block), pair[0].id());
-        }
-        let place = |c: &Checkpoint| (c.height, c.base.block);
-        // The last of them needs nothing but what every next checkpoint needs.
-        let known = way.iter().rposition(|c| self.seen.contains(&place(c))).map_or(1, |n| n + 1);
-        let tip = place(way.last()?);
-        if known < way.len() && !read_lock(engine).is_on_path(tip.0, &tip.1) {
-            self.places.entry(tip).or_default();
-        }
-        // As far as this node has got itself: then it is head to head (`29` §1.8c, point 5).
-        let own = self.open.len() - depth;
-        let picked = {
-            let e = read_lock(engine);
-            let place = |c: &Checkpoint| (self.place(&e, height, &c.proposer), c.id());
-            place(&way[0]) < place(&self.open[depth].checkpoint)
-        };
-        if known < own || known == own && !picked {
-            return None;
-        }
-        let there: BTreeSet<&Hash> = way[..known].iter().flat_map(Checkpoint::lanes).collect();
-        let mut reached: BTreeMap<Hash, u64> = BTreeMap::new();
-        for held in there.iter().filter_map(|digest| self.lanes.get(*digest)) {
-            let number = reached.entry(held.lane.producer()).or_default();
-            *number = (*number).max(held.lane.head.number);
-        }
-        // Another lane of that number that is woven in there counts there (`29` §1.17, step 3).
-        let own = self.open[depth..].iter().flat_map(|taken| taken.checkpoint.lanes()).filter(|digest| !there.contains(digest));
-        let missing: Vec<Hash> = own.filter(|digest| self.lanes.get(*digest).is_some_and(|held| reached.get(&held.lane.producer()).is_none_or(|number| *number < held.lane.head.number))).copied().collect();
-        if missing.is_empty() {
-            return Some(path.into_iter().take(known).collect());
-        }
-        missing.into_iter().for_each(|digest| self.give(digest));
-        None
     }
 
     /// Go on with the checkpoint established on the present state, as soon as it is there. Nobody has to
@@ -2314,17 +2359,15 @@ impl<T: MessageTransport> LaneDriver<T> {
     fn take_next(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<Option<LaneRoundOutcome>> {
         let height = self.present(engine);
         let line = self.in_line(&read_lock(engine));
-        // One of which something is still missing here does not hold up another that is there.
+        // One that cannot be told here does not hold up another that can.
         for id in line {
             let checkpoint = self.checkpoints[&(height, id)].clone();
-            if self.decision(&checkpoint).is_none() {
-                self.want_lanes_of(&checkpoint);
+            if !self.right_about_the_one_before(&checkpoint) {
                 continue;
             }
-            // Not before the reports of its lanes are checked here.
-            let holds = checkpoint.lanes().all(|digest| self.lanes[digest].accepted == Some(true));
-            if holds && self.right_about_the_one_before(&checkpoint) && self.take(engine, &checkpoint)? {
-                return Ok(Some(self.outcome(engine, &checkpoint)));
+            let mut e = write_lock(engine);
+            if self.take(&mut e, &checkpoint)? {
+                return Ok(Some(self.outcome(&e, &checkpoint)));
             }
         }
         Ok(None)
@@ -2335,32 +2378,38 @@ impl<T: MessageTransport> LaneDriver<T> {
         checkpoint.lanes().any(|digest| self.known(digest) == Some(Known::False))
     }
 
-    fn outcome(&self, engine: &RwLock<NodeEngine>, checkpoint: &Checkpoint) -> LaneRoundOutcome {
+    fn outcome(&self, e: &NodeEngine, checkpoint: &Checkpoint) -> LaneRoundOutcome {
         let lanes = checkpoint.lanes().count();
         LaneRoundOutcome {
             ordered_lanes: Vec::new(),
-            state_root: aevor_core::storage::MerkleRoot(read_lock(engine).checkpoint_root()),
+            state_root: aevor_core::storage::MerkleRoot(e.checkpoint_root()),
             lanes_applied: lanes,
             objects_applied: checkpoint.lanes().filter_map(|d| self.lanes.get(d)).map(|h| h.lane.lane.delta.objects.len()).sum(),
         }
     }
 
+    /// It is none for this node, however many have confirmed it. Whoever established it is off the true path.
+    fn is_false(&mut self, checkpoint: &Checkpoint) {
+        self.bad.insert(checkpoint.id(), checkpoint.height);
+        if checkpoint.height == self.present_height() {
+            self.drop_out(checkpoint.proposer);
+        }
+        self.something_is_new();
+    }
+
     /// Apply a checkpoint on the present state, and put the other lanes back on top.
     /// `false`: it does not hold.
-    fn take(&mut self, engine: &RwLock<NodeEngine>, checkpoint: &Checkpoint) -> NodeResult<bool> {
+    fn take(&mut self, e: &mut NodeEngine, checkpoint: &Checkpoint) -> NodeResult<bool> {
         let Some(mut decision) = self.decision(checkpoint) else { return Ok(false) };
         decision.lists.clone_from(&self.lists);
         let lanes: Vec<Arc<ChainLane>> = checkpoint.lanes().filter_map(|digest| self.lanes.get(digest)).map(|h| h.lane.clone()).collect();
-        let keys = {
-            let e = read_lock(engine);
-            let new = |answer: &ServiceAnswer| {
-                let (validator, key) = new_key(answer)?;
-                Some(NewKey { validator, key, environment: e.environment_in(&answer.evidence)? })
-            };
-            checkpoint.keys.iter().map(new).collect::<Option<Vec<NewKey>>>()
+        let new = |answer: &ServiceAnswer| {
+            let (validator, key) = new_key(answer)?;
+            Some(NewKey { validator, key, runs: e.runs_in(&answer.evidence)? })
         };
-        let Some(keys) = keys else {
-            self.bad.insert(checkpoint.id());
+        let keys = checkpoint.keys.iter().map(new).collect::<Option<Vec<NewKey>>>();
+        let Some(keys) = keys.filter(|_| row::could_establish(e, checkpoint, &self.weights) && row::are_away(e, checkpoint)) else {
+            self.is_false(checkpoint);
             return Ok(false);
         };
         let root = SignedRoot {
@@ -2381,42 +2430,38 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.others_have_calculated(&lane.digest()) || stand_by.iter().any(|by| *by != me && *by != lane.producer())
         };
         let vouched: Vec<Hash> = lanes.iter().filter(looked_at).map(|lane| lane.digest()).collect();
-        let mut e = write_lock(engine);
         e.others_have_calculated(vouched);
         let ahead = e.back_to_checkpoint();
         let applied = e.open_checkpoint(&lanes, &keys, &checkpoint.round, &bytes, root);
         if let Err(error) = applied {
             tracing::warn!(height = checkpoint.height, %error, "a checkpoint does not apply");
             if e.could_not_tell() {
-                let not_here = lanes.iter().map(|lane| (lane.head.base, lane.head.on)).filter(|(height, block)| !e.is_on_path(*height, block));
+                let not_here = lanes.iter().map(|lane| (lane.head.base, lane.head.on)).filter(|place| !e.has_bookmark(*place));
                 not_here.for_each(|place| {
                     self.places.entry(place).or_default();
                 });
             } else {
-                self.bad.insert(id);
+                self.is_false(checkpoint);
             }
             self.reason = format!("checkpoint {}: {error}", checkpoint.height);
-            self.on_top(&mut e, ahead);
+            self.on_top(e, ahead);
             return Ok(false);
         }
         self.bookmarks.insert((e.height(), e.newest_block().0), id);
-        drop(e);
         self.moved.set(true);
         self.open.push(Taken { checkpoint: checkpoint.clone(), id, lists: self.lists.clone() });
         #[cfg(test)]
         self.was_established_by.insert(checkpoint.height, checkpoint.proposer);
         #[cfg(test)]
-        tests::same_result(id, &read_lock(engine));
-        self.begin_height(engine)?;
-        let mut e = write_lock(engine);
-        self.on_top(&mut e, ahead);
-        drop(e);
-        self.forget(engine);
+        tests::same_result(id, e);
+        self.begin_height(e)?;
+        self.on_top(e, ahead);
+        self.forget(e);
         Ok(true)
     }
 
-    /// Its own lanes that follow the newest one here, one after the other: true, and still to be laid on this
-    /// path (`29` §1.0, point 8).
+    /// Its own lanes that follow the newest one here, one after the other: true, and still to be laid here (`29` §1.0,
+    /// point 8).
     fn own_to_come(&self, e: &NodeEngine) -> Vec<Hash> {
         let me = self.me();
         let (mut number, mut newest) = e.lane_tip(&me);
@@ -2435,8 +2480,8 @@ impl<T: MessageTransport> LaneDriver<T> {
         line
     }
 
-    /// Own lanes that belong to another path: what is in them is true all the same, and is done here anew if
-    /// it has not been done here (`29` §1.17, step 1). The lanes themselves stay, for those on that path.
+    /// Own lanes that do not follow here any more, because another one of the same number was woven in: what its users had
+    /// signed is as good as before, and is entered again unless it has been carried out (`29` §1.4a, U8).
     fn take_up_again(&mut self, e: &mut NodeEngine) {
         let me = self.me();
         let mut here: BTreeSet<Hash> = self.open.iter().flat_map(|taken| taken.checkpoint.lanes()).copied().collect();
@@ -2446,22 +2491,40 @@ impl<T: MessageTransport> LaneDriver<T> {
         let mut aside: Vec<Arc<ChainLane>> = self.lanes.iter().filter(|(digest, held)| aside(digest, held)).map(|(_, held)| held.lane.clone()).collect();
         aside.sort_by_key(|lane| lane.head.number);
         for lane in aside {
-            lane.txs.all.iter().for_each(|tx| e.take_up_again(tx));
+            lane.txs.all.iter().for_each(|tx| e.requeue(tx));
             self.laid_aside.insert(lane.digest());
         }
     }
 
     /// Look at the places that lanes name and that this node does not have: the way there is calculated as a
-    /// section, from the last bookmark that it has itself (`29` §1.0c, §1.8f). It does not leave its own
-    /// path for it. What is missing it asks for, one bookmark after the other.
+    /// section, from the last bookmark that it has itself (`29` §1.0c, §1.8f), beside its own work. What is missing it
+    /// asks for, one bookmark after the other.
     fn look_at_places(&mut self, engine: &RwLock<NodeEngine>) {
         let step = self.step();
         let due: Vec<(u64, Hash)> = self.places.iter().rev().filter(|(_, when)| when.is_none_or(|when| when.elapsed() >= step)).map(|(place, _)| *place).collect();
         for place in due {
-            let (mut at, mut way) = (place, Vec::new());
+            // The furthest comes first. On the way there the others have been calculated as well.
+            if self.seen.contains(&place) {
+                let e = read_lock(engine);
+                if self.lanes.values().all(|held| (held.lane.head.base, held.lane.head.on) != place || held.accepted != Some(true) || e.has_calculated(&held.lane)) {
+                    self.places.remove(&place);
+                    continue;
+                }
+            }
+            let (mut at, mut way, mut from_disk) = (place, Vec::new(), HashMap::new());
             let whole = loop {
-                if read_lock(engine).is_on_path(at.0, &at.1) {
+                if read_lock(engine).has_bookmark(at) || way.len() >= LONGEST_SECTION {
                     break true;
+                }
+                if read_lock(engine).is_on_path(at.0, &at.1) {
+                    // It has been there itself and has no bookmark there any more: from the last one before it, along
+                    // what it has decided. If there is none, somebody else has to have calculated it.
+                    let own = at.0.checked_sub(1).filter(|_| read_lock(engine).has_bookmark_below(at.0)).and_then(|height| self.decided(engine, height));
+                    let Some(own) = own else { break true };
+                    from_disk.extend(own.lanes.into_iter().map(|lane| (lane.digest(), Arc::new(lane))));
+                    at = (own.checkpoint.height, own.checkpoint.base.block);
+                    way.push(own.checkpoint);
+                    continue;
                 }
                 let here = self.bookmarks.get(&at).and_then(|id| self.checkpoints.get(&(at.0.checked_sub(1)?, *id))).cloned();
                 let Some(checkpoint) = here else {
@@ -2491,12 +2554,19 @@ impl<T: MessageTransport> LaneDriver<T> {
                 self.lanes.values_mut().filter(|held| (held.lane.head.base, held.lane.head.on) == place).for_each(|held| held.misfit = None);
                 continue;
             }
+            if !from_disk.is_empty() {
+                write_lock(engine).has_been_past(&from_disk.values().cloned().collect::<Vec<_>>());
+                // Those that came a little later can have been there already for whoever stood here.
+                let later = (place.0..place.0 + WINDOW).map_while(|height| self.decided(engine, height)).flat_map(|decision| decision.lanes);
+                let later: Vec<_> = later.map(|lane| (lane.digest(), Arc::new(lane))).collect();
+                from_disk.extend(later);
+            }
             let places: BTreeSet<(u64, Hash)> = way.iter().map(|c| (c.height, c.base.block)).chain([place]).collect();
             // A lane on that way can name yet another place: that one first.
             let before: Vec<(u64, Hash)> = {
                 let e = read_lock(engine);
                 let lanes = way.iter().flat_map(Checkpoint::lanes).filter_map(|digest| self.lanes.get(digest)).map(|held| &held.lane);
-                lanes.filter(|lane| !e.has_calculated(lane)).map(|lane| (lane.head.base, lane.head.on)).filter(|at| !places.contains(at) && !e.is_on_path(at.0, &at.1) && !e.is_out_of_reach(*at)).collect()
+                lanes.filter(|lane| !e.has_calculated(lane)).map(|lane| (lane.head.base, lane.head.on)).filter(|at| !places.contains(at) && !e.has_bookmark(*at) && !e.is_out_of_reach(*at)).collect()
             };
             if !before.is_empty() {
                 for at in before {
@@ -2504,26 +2574,34 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
                 continue;
             }
-            self.look_along(engine, at, &way, place, &places);
+            self.look_along(engine, at, &way, place, &places, &from_disk);
         }
         let e = read_lock(engine);
         let named: BTreeSet<(u64, Hash)> = self.lanes.values().map(|held| (held.lane.head.base, held.lane.head.on)).collect();
         // Those that lanes name, and those on the way there as long as somebody may answer.
         let asked = step * 16;
-        self.places.retain(|place, when| !e.is_on_path(place.0, &place.1) && (named.contains(place) || when.is_some_and(|when| when.elapsed() < asked)));
+        self.places.retain(|place, when| !e.has_bookmark(*place) && (named.contains(place) || when.is_some_and(|when| when.elapsed() < asked)));
     }
 
-    /// Calculate one way from the bookmark `from` to `place`, and all lanes here that name something on it.
-    fn look_along(&mut self, engine: &RwLock<NodeEngine>, from: (u64, Hash), way: &[Checkpoint], place: (u64, Hash), places: &BTreeSet<(u64, Hash)>) {
+    /// What this node decided at this height, from the store.
+    fn decided(&self, engine: &RwLock<NodeEngine>, height: u64) -> Option<Decision> {
+        read_lock(engine).decided_round(height).and_then(|bytes| bincode::deserialize::<Decision>(&bytes).ok())
+    }
+
+    /// Calculate one way from the bookmark `from` to `place`, and all lanes here that name something on it. `from_disk`: lanes
+    /// of checkpoints that this node has gone past long ago.
+    fn look_along(&mut self, engine: &RwLock<NodeEngine>, from: (u64, Hash), way: &[Checkpoint], place: (u64, Hash), places: &BTreeSet<(u64, Hash)>, from_disk: &HashMap<Hash, Arc<ChainLane>>) {
         let steps = {
             let e = read_lock(engine);
-            way.iter().map(|c| self.as_a_step(&e, c)).collect::<Option<Vec<_>>>()
+            way.iter().map(|c| self.as_a_step(&e, c, from_disk)).collect::<Option<Vec<_>>>()
         };
         let Some(steps) = steps else { return };
         let wanted: Vec<Arc<ChainLane>> = self.lanes.values().filter(|held| held.accepted == Some(true) && places.contains(&(held.lane.head.base, held.lane.head.on))).map(|held| held.lane.clone()).collect();
+        let more: Vec<Arc<ChainLane>> = self.lanes.values().filter(|held| held.accepted == Some(true)).map(|held| held.lane.clone()).chain(from_disk.values().cloned()).collect();
         let before = way.first().map(|c| c.base.before);
         let parent = self.open.iter().chain(&self.newest_settled).find(|taken| Some(taken.id) == before).map(|taken| taken.lists.clone());
-        let mut lists = parent;
+        let from_store = || way.first()?.height.checked_sub(1).and_then(|height| self.decided(engine, height)).filter(|decision| Some(decision.checkpoint.id()) == before);
+        let mut lists = parent.or_else(|| Some(from_store()?.lists));
         let ask: Vec<bool> = way.iter().map(|c| self.enclave_to_ask.contains(&c.id())).collect();
         let right = |e: &NodeEngine, n: usize| {
             let here: Vec<Weights> = e.lists().iter().map(|seats| seats.iter().map(|seat| (seat.key, seat.weight)).collect()).collect();
@@ -2532,7 +2610,8 @@ impl<T: MessageTransport> LaneDriver<T> {
             (!ask[n] || e.knows_lane_key(&c.proposer, &c.enclave)) && is_right_there(e, c, &of_before)
         };
         let mut e = write_lock(engine);
-        match e.look_along(from, &steps, &wanted, right) {
+        let mut false_one = None;
+        match e.look_along(from, &steps, &wanted, &more, right) {
             Ok(reached) if reached == place => {
                 drop(e);
                 self.places.remove(&place);
@@ -2545,23 +2624,33 @@ impl<T: MessageTransport> LaneDriver<T> {
                     self.lanes.entry(lane.digest()).and_modify(|held| held.misfit = None);
                 }
                 self.moved.set(true);
+                self.something_is_new();
             }
             Ok(_) => {
                 // Somebody has said that this checkpoint leads there, and it does not.
                 self.bookmarks.remove(&place);
             }
-            Err(error) => tracing::debug!(%error, "a section does not hold"),
+            Err(super::super::engine::along::Halted { at, error }) => {
+                tracing::warn!(%error, "a section does not hold");
+                self.reason = format!("the way to {}: {error}", place.0);
+                false_one = at.filter(|_| !e.could_not_tell());
+            }
+        }
+        if let Some(checkpoint) = false_one.and_then(|n| way.get(n)) {
+            // Something of it is false by this node's own calculation, on the very state it names.
+            self.is_false(checkpoint);
         }
     }
 
     /// What the engine needs to calculate a checkpoint, if all of it is here.
-    fn as_a_step(&self, e: &NodeEngine, checkpoint: &Checkpoint) -> Option<crate::engine::along::Step> {
+    fn as_a_step(&self, e: &NodeEngine, checkpoint: &Checkpoint, from_disk: &HashMap<Hash, Arc<ChainLane>>) -> Option<crate::engine::along::Step> {
+        let find = |digest: &Hash| self.lanes.get(digest).map(|held| &held.lane).or_else(|| from_disk.get(digest)).cloned();
         let new = |answer: &ServiceAnswer| {
             let (validator, key) = new_key(answer)?;
-            Some(NewKey { validator, key, environment: e.environment_in(&answer.evidence)? })
+            Some(NewKey { validator, key, runs: e.runs_in(&answer.evidence)? })
         };
         Some(crate::engine::along::Step {
-            lanes: checkpoint.lanes().map(|digest| self.lanes.get(digest).map(|held| held.lane.clone())).collect::<Option<Vec<_>>>()?,
+            lanes: checkpoint.lanes().map(find).collect::<Option<Vec<_>>>()?,
             keys: checkpoint.keys.iter().map(new).collect::<Option<Vec<NewKey>>>()?,
             round: checkpoint.round.clone(),
             root: SignedRoot {
@@ -2575,13 +2664,13 @@ impl<T: MessageTransport> LaneDriver<T> {
         })
     }
 
-    /// One of its own lanes does not hold on this path. What is in it is done anew, and what is in those after
-    /// it, because they stand on it. Another enclave does so: one never signs a number twice.
+    /// One of its own lanes that nobody else has does not hold here. What its users had signed is entered again, and what is
+    /// in those after it, because they stand on it. Another enclave does so: one never signs a number twice.
     fn make_anew(&mut self, digest: Hash, e: &mut NodeEngine) {
         let line = self.own_to_come(e);
         for digest in line.iter().skip_while(|here| **here != digest) {
             if let Some(held) = self.lanes.get(digest) {
-                held.lane.txs.all.iter().for_each(|tx| e.take_up_again(tx));
+                held.lane.txs.all.iter().for_each(|tx| e.requeue(tx));
                 self.start_anew |= held.lane.head.lane_key == self.enclave.lane_key();
                 self.laid_aside.insert(*digest);
             }
@@ -2597,13 +2686,13 @@ impl<T: MessageTransport> LaneDriver<T> {
             if lane.head.number <= e.covered_tip(&lane.producer()).0 || there.contains(&lane.digest()) {
                 continue;
             }
-            if let Err(why) = e.add_lane(&lane) {
+            if let Err(why) = e.take_in(&lane, false) {
                 let soon = matches!(why, LaneTrouble::Key(_)) && lane.head.lane_key == self.enclave.lane_key();
-                let another_path = lane.producer() == me && !self.own_to_come(e).contains(&lane.digest());
+                let no_longer_follows = lane.producer() == me && !self.own_to_come(e).contains(&lane.digest());
                 let shared = self.others_have_calculated(&lane.digest());
-                if soon || another_path || shared || matches!(why, LaneTrouble::Old | LaneTrouble::Needs(..) | LaneTrouble::Elsewhere(_)) {
-                    // Its turn comes a little further on this path, or once the key of its enclave is taken in
-                    // there. It stays among the lanes held here.
+                if soon || no_longer_follows || shared || matches!(why, LaneTrouble::Old | LaneTrouble::Needs(..) | LaneTrouble::Elsewhere(_)) {
+                    // Its turn comes a little later, or once the key of its enclave is taken in. It stays among the lanes
+                    // held here.
                     continue;
                 }
                 tracing::debug!(validator = %hex::encode(lane.producer()), number = lane.head.number, ?why, "a lane is not carried over");
@@ -2612,35 +2701,38 @@ impl<T: MessageTransport> LaneDriver<T> {
                 }
             }
         }
+        if let Err(error) = e.lay_in_order() {
+            tracing::error!(%error, "could not lay down what was on top of the checkpoint before");
+        }
     }
 
-    /// Undo open checkpoints until `keep` are left, and put their lanes on top.
+    /// For tests: as after a start, when only `keep` of the open checkpoints were on disk.
+    #[cfg(test)]
     fn back_to(&mut self, engine: &RwLock<NodeEngine>, keep: usize) -> NodeResult<()> {
-        let ahead = self.unwind(engine, keep)?;
-        self.on_top(&mut write_lock(engine), ahead);
+        let mut e = write_lock(engine);
+        let ahead = self.unwind(&mut e, keep)?;
+        self.on_top(&mut e, ahead);
         Ok(())
     }
 
-    /// Undo open checkpoints until `keep` are left. Returns all lanes that came after.
-    fn unwind(&mut self, engine: &RwLock<NodeEngine>, keep: usize) -> NodeResult<Vec<Arc<ChainLane>>> {
+    /// Leave its own checkpoints until `keep` are left, to go on along the row. Returns all lanes that came after.
+    fn unwind(&mut self, e: &mut NodeEngine, keep: usize) -> NodeResult<Vec<Arc<ChainLane>>> {
         self.laid_aside.clear();
         self.unanswered.clear();
         let first_undone = self.present_height().saturating_sub((self.open.len() - keep) as u64);
         self.told_clients.retain(|height| *height < first_undone);
-        let mut e = write_lock(engine);
         let mut ahead = e.back_to_checkpoint();
         while self.open.len() > keep {
             let Some(undone) = self.open.pop() else { break };
             e.undo_checkpoint();
             let mut lanes: Vec<_> = undone.checkpoint.lanes().filter_map(|digest| self.lanes.get(digest)).map(|h| h.lane.clone()).collect();
-            if let Some(ordered) = e.in_order(&lanes) {
+            if let Some(ordered) = e.in_order(&lanes, &IN_THE_PREVIEW) {
                 lanes = ordered;
             }
             lanes.extend(ahead);
             ahead = lanes;
         }
-        drop(e);
-        self.begin_height(engine)?;
+        self.begin_height(e)?;
         Ok(ahead)
     }
 
@@ -2657,25 +2749,28 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
         let mut e = write_lock(engine);
         e.close_oldest(&decisions)?;
-        drop(e);
         // The state of the ones before these is on disk for certain now; that of these is on
         // its way. Until it is there, they stay among the kept.
         let on_disk = self.newest_settled.as_ref().map(|taken| taken.checkpoint.height);
         // Its lanes go with `forget`, unless a checkpoint of the others needs one of them too.
         self.newest_settled = self.open.drain(..n).next_back();
+        self.something_is_new();
         self.forget_kept(on_disk);
-        self.forget(engine);
+        self.forget(&mut e);
         Ok(())
     }
 
     /// The state is another one now.
-    fn begin_height(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<()> {
-        self.prepare(engine)?;
+    fn begin_height(&mut self, e: &mut NodeEngine) -> NodeResult<()> {
+        self.prepare_on(e)?;
         self.started = Instant::now();
         self.repeats = 0;
         self.hinted = 0;
+        // Whoever was out was out for the checkpoint before (`29` §1.8f).
+        self.out.clear();
+        self.something_is_new();
         // Whoever has confirmed or sent something for this height already is there.
-        let height = self.present(engine);
+        let height = self.present_height();
         let early = self.confirmations.range((height, [0; 32])..).flat_map(|(_, by)| by.keys());
         let last = self.confirmations.range((height.saturating_sub(1), [0; 32])..(height, [0; 32])).flat_map(|(_, by)| by.keys());
         self.heard = early.chain(last).copied().collect();
@@ -2683,16 +2778,21 @@ impl<T: MessageTransport> LaneDriver<T> {
     }
 
     /// Drop what settled checkpoints no longer need.
-    fn forget(&mut self, engine: &RwLock<NodeEngine>) {
-        let height = self.present(engine);
-        let settled_height = height.saturating_sub(self.open.len() as u64);
+    fn forget(&mut self, e: &mut NodeEngine) {
+        let settled_height = self.lowest_open();
+        // The last beacon of whoever drops out stays, however long it is away (`29` §1.0p).
+        e.others_stood_at(self.signs.values().map(row::Sign::stood_at).collect());
         // Before any of its own lanes goes.
-        self.take_up_again(&mut write_lock(engine));
-        // Those too that lead to a place which a lane names that no checkpoint here has woven in yet.
+        self.take_up_again(e);
+        // Those too that lead to a place where this node has not been itself, and which a lane names that is still on its
+        // way or lies in one that is open. Where it has been it can go back by its own state.
+        let on_its_way = self.lanes.values().filter(|held| held.lane.head.number > e.covered_tip(&held.lane.producer()).0);
+        let in_open = self.checkpoints.range((settled_height, [0; 32])..).flat_map(|(_, c)| c.lanes()).filter_map(|digest| self.lanes.get(digest));
+        let named: BTreeSet<(u64, Hash)> = on_its_way.chain(in_open).map(|held| (held.lane.head.base, held.lane.head.on)).collect();
         let mut lead: BTreeSet<Hash> = BTreeSet::new();
-        for held in self.lanes.values() {
-            let mut at = (held.lane.head.base, held.lane.head.on);
-            while let Some(id) = self.bookmarks.get(&at).filter(|id| lead.insert(**id)) {
+        for mut at in named {
+            while !e.is_on_path(at.0, &at.1) {
+                let Some(id) = self.bookmarks.get(&at).filter(|id| lead.insert(**id)) else { break };
                 let Some(c) = at.0.checked_sub(1).and_then(|h| self.checkpoints.get(&(h, *id))) else { break };
                 at = (c.height, c.base.block);
             }
@@ -2705,12 +2805,12 @@ impl<T: MessageTransport> LaneDriver<T> {
         self.confirmations.retain(|(h, _), _| *h + 2 >= settled_height);
         self.crossings.retain(|(h, _), _| *h >= settled_height);
         self.told_clients.retain(|h| *h >= settled_height);
-        self.looked_at.retain(|id, _| self.checkpoints.iter().any(|((_, known), _)| known == id));
+        self.tried.retain(|id, _| checkpoints.keys().any(|(_, known)| known == id));
+        self.bad.retain(|_, height| *height >= settled_height);
         self.accepted_before.retain(|_, height| *height + 1 >= settled_height);
         self.served.retain(|h, _| *h + WINDOW >= settled_height);
         {
-            let e = read_lock(engine);
-            // Also those of other paths that go on from an open one: without them it could never move over.
+            // Also those of checkpoints at which it may still have to come in.
             let needed: BTreeSet<Hash> = self.checkpoints.values().chain(self.open.iter().map(|taken| &taken.checkpoint)).flat_map(Checkpoint::lanes).copied().collect();
             self.lanes.retain(|digest, held| {
                 let covered = e.covered_tip(&held.lane.producer()).0;
@@ -2722,9 +2822,10 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.unanswered.retain(|(at, _)| *at + 2 >= settled_height);
             self.given.retain(|digest, _| lanes.contains_key(digest));
             self.laid_aside.retain(|digest| lanes.contains_key(digest));
-            let lists = &self.lists;
-            self.shown.retain(|validator, _| lists.iter().any(|list| list.contains_key(validator)));
+            let (peers, lists) = (&self.peers, &self.lists);
+            self.signs.retain(|validator, _| peers.contains_key(validator) || lists.iter().any(|list| list.contains_key(validator)));
             self.announced.retain(|validator, (key, _)| e.accepted_lane_key(validator) != Some(*key));
+            self.back.retain(|validator, back| e.away_since(validator) == Some(back.since));
             let known: BTreeSet<Hash> = self.announced.values().map(|(key, _)| *key).chain(self.accepted_before.keys().map(|(_, key)| *key)).collect();
             self.environments.retain(|key, _| known.contains(key));
         }
@@ -2740,6 +2841,7 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.confirmations.entry((height, id)).or_default().insert(confirmation.voter, confirmation);
         }
         self.newest_settled = Some(Taken { checkpoint: decision.checkpoint, id, lists: decision.lists });
+        self.something_is_new();
     }
 
     #[cfg(test)]
@@ -2747,8 +2849,8 @@ impl<T: MessageTransport> LaneDriver<T> {
         use std::fmt::Write as _;
         let lowest = self.present_height() - self.open.len() as u64;
         let mut out = format!(
-            "at {} settled below {lowest}, seen {}, asked {:?}, confirmed {:?}, locked {:?}, reason {:?}",
-            read_lock(engine).height(), self.seen_height, self.asked.map(|(h, _)| h), self.journal.confirmed.map(|(h, i)| (h, i[0])), self.journal.locked.map(|(h, i)| (h, i[0])), self.reason
+            "at {} settled below {lowest}, holds back {}, the row reaches {}, seen {}, asked {:?}, confirmed {:?}, locked {:?}, reason {:?}",
+            read_lock(engine).height(), self.holds_back, self.row_reaches, self.seen_height, self.asked.map(|(h, _)| h), self.journal.confirmed.map(|(h, i)| (h, i[0])), self.journal.locked.map(|(h, i)| (h, i[0])), self.reason
         );
         {
             let e = read_lock(engine);
@@ -2773,24 +2875,9 @@ impl<T: MessageTransport> LaneDriver<T> {
             let mine = self.open.iter().any(|taken| taken.id == *id);
             let by = self.confirmations.get(&(*h, *id)).map_or(0, BTreeMap::len);
             let lanes = c.lanes().map(|d| self.lanes.get(d).map(|l| l.accepted)).collect::<Vec<_>>();
-            let _ = write!(out, "\n   {h} {:3} on {:3} {} by {by} names {} moved once up to {} lanes {lanes:?} bad {}", id[0], c.base.block[0], if mine { "OPEN" } else { "    " }, c.names_enough(), self.moved_only_once_up_to(*h, id), self.bad.contains(id));
+            let _ = write!(out, "\n   {h} {:3} on {:3} {} by {by} names {} {:?} lanes {lanes:?} bad {}", id[0], c.base.before[0], if mine { "OPEN" } else { "    " }, c.names_enough(), self.standing().weighs.get(id), self.bad.contains_key(id));
         }
         out
-    }
-
-    /// The first height at which something is still missing here of a path that parts from this one, of the
-    /// one that is here furthest.
-    fn other_path_reaches(&self) -> u64 {
-        let reach = |taken: &Taken| {
-            let height = taken.checkpoint.height;
-            let others = self.checkpoints.range((height, [0; 32])..=(height, [255; 32]));
-            let others = others.filter(|((_, id), c)| *id != taken.id && c.base == taken.checkpoint.base && !self.bad.contains(id) && !self.enclave_to_ask.contains(id) && !self.has_a_false_lane(c));
-            others.map(|((_, id), c)| {
-                let whole = c.lanes().all(|lane| self.lanes.get(lane).is_some_and(|held| held.accepted == Some(true)));
-                if whole { height + self.path_from(height, id).len() as u64 } else { height }
-            }).max()
-        };
-        self.open.iter().filter_map(reach).max().unwrap_or(0)
     }
 
     /// Ask for the checkpoint this node lacks.
@@ -2799,32 +2886,32 @@ impl<T: MessageTransport> LaneDriver<T> {
         let height = self.present(engine) - self.open.len() as u64;
         let quiet = self.started.elapsed() > self.timing.idle_interval.max(self.step()) * 2;
         let behind = self.seen_height > height || self.hinted > height || quiet;
-        // For a mere hint it does not ask more often than an answer takes.
-        let pause = if self.seen_height > height { self.step() / 10 } else { self.step() };
         // Whoever is behind and has gone on asks for the next at once.
-        if std::mem::take(&mut self.news) || self.asked.is_none_or(|(_, when)| when.elapsed() >= pause) {
-            self.other_reaches = self.other_path_reaches();
+        let from_here = (self.present(engine), self.row_reaches);
+        let went_on = (self.seen_height > from_here.0 || self.row_reaches > 0) && self.asked_from != from_here;
+        if went_on {
+            self.asked_in_vain = 0;
         }
-        let from_here = (self.present(engine), self.other_reaches);
-        let went_on = (self.seen_height > from_here.0 || self.other_reaches > 0) && self.asked_from != from_here;
+        // For a mere hint it does not ask more often than an answer takes, and what nobody answers less and less often.
+        let pause = if self.seen_height > height { self.step() / 10 } else { self.step() } * (1 << self.asked_in_vain.min(10));
         let new = went_on || self.asked.is_none_or(|(asked, when)| asked != height || when.elapsed() >= pause);
         if behind && new {
             self.asked = Some((height, Instant::now()));
             self.asked_from = from_here;
+            self.asked_in_vain = self.asked_in_vain.saturating_add(1);
             self.ticks = self.ticks.wrapping_add(1);
             // Of a long stretch some at a time.
             let present = self.present(engine);
             let from = if self.open.len() as u64 > WINDOW { u64::from(self.ticks) * WINDOW / 2 % self.open.len() as u64 } else { 0 };
-            // The first ones always: there the others' branch parts from this one, and without
-            // that place nothing above it helps.
-            let reached = self.other_reaches;
+            // The first ones always: from there the row goes on, and without that place nothing above it helps.
+            let reached = self.row_reaches;
             let next = if reached > 0 { reached..reached + 2 * WINDOW } else { 0..0 };
             let of_use = |h: &u64| *h < height + WINDOW || *h == present || next.contains(h) || (height + from..height + from + WINDOW).contains(h);
             for wanted in (height..=present).filter(of_use) {
                 self.send(&Message::WantDecision(wanted));
             }
             // And what comes after, so that it is faster than those who go on meanwhile.
-            for wanted in present + 1..=self.seen_height.max(self.hinted).min(present + WINDOW) {
+            for wanted in present + 1..=self.seen_height.max(self.hinted).min(self.furthest_kept(present)) {
                 if !self.checkpoints.range((wanted, [0; 32])..=(wanted, [255; 32])).any(|((h, id), _)| self.confirmations.contains_key(&(*h, *id))) {
                     self.send(&Message::WantDecision(wanted));
                 }
@@ -2832,21 +2919,18 @@ impl<T: MessageTransport> LaneDriver<T> {
         }
     }
 
-    /// Ask for this node's seat back, if it was taken off the list while it was away and has
-    /// caught up.
+    /// Say that it is back, if this validator was taken off the list while it was away and has caught up.
     fn come_back(&self, engine: &RwLock<NodeEngine>) {
-        use aevor_crypto::agility::Signer;
         let lately = self.at_the_front.is_some_and(|when| when.elapsed() < self.timing.idle_interval.max(self.step()) * 2);
-        let caught_up = lately && self.seen_height <= self.present(engine) + 1;
-        if !caught_up || !self.again || !read_lock(engine).is_away(&self.me()) {
-            return;
-        }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let nonce = aevor_core::primitives::Nonce(u64::try_from(now.as_millis()).unwrap_or(u64::MAX));
-        let mut tx = aevor_core::transaction::Transaction::new_simple(self.keys.public_key_multi(), nonce, &[], &[], Action::Back.to_payload());
-        tx.tx_type = aevor_core::transaction::TransactionType::Governance;
-        tx.chain_id = read_lock(engine).chain_id();
-        self.send(&Message::Back(Box::new(aevor_crypto::agility::sign_without_program(tx, &self.keys))));
+        let caught_up = lately && !self.holds_back && self.seen_height <= self.present(engine) + 1;
+        let (since, network) = {
+            let e = read_lock(engine);
+            (e.away_since(&self.me()), e.genesis_hash().0)
+        };
+        let Some(since) = since.filter(|_| caught_up && self.again) else { return };
+        let mut back = Return { who: self.me(), since, signature: Vec::new() };
+        back.signature = self.keys.sign(&back.bytes(&network)).0 .0.to_vec();
+        self.send(&Message::Back(back));
     }
 
     /// Say again what others may have missed.
@@ -2856,18 +2940,24 @@ impl<T: MessageTransport> LaneDriver<T> {
         for held in self.lanes.values().filter(|h| h.lane.producer() == me && h.lane.head.number > covered) {
             self.send_with_verdicts(held);
         }
+        // Of the checkpoints on which it stands, and of what is under way now. What it had established for itself before it came in
+        // elsewhere is none.
         let height = self.present(engine);
-        let from = height.saturating_sub(self.open.len() as u64);
-        for ((_, id), checkpoint) in self.checkpoints.range((from, [0; 32])..) {
-            if checkpoint.proposer == me {
+        let own = self.open.iter().map(|taken| (taken.checkpoint.height, taken.id));
+        let now = self.checkpoints.range((height, [0; 32])..=(height, [255; 32])).map(|(place, _)| *place);
+        for place in own.chain(now) {
+            if let Some(checkpoint) = self.checkpoints.get(&place).filter(|checkpoint| checkpoint.proposer == me) {
                 self.send(&Message::Checkpoint(Box::new(checkpoint.clone())));
             }
-            if let Some((own, _)) = self.crossings.get(&(checkpoint.height, me)) {
-                self.send(&Message::Crossing(own.clone()));
-            }
-            if let Some(own) = self.confirmations.get(&(checkpoint.height, *id)).and_then(|by| by.get(&me)) {
+        }
+        // But at which it has come in it goes on saying, wherever it stands now: that tells who was there (`29` §1.8f).
+        for (_, by) in self.confirmations.range((self.lowest_open(), [0; 32])..) {
+            if let Some(own) = by.get(&me) {
                 self.send(&Message::Confirmation(own.clone()));
             }
+        }
+        if let Some((own, _)) = self.crossings.get(&(height, me)) {
+            self.send(&Message::Crossing(own.clone()));
         }
     }
 
@@ -2877,7 +2967,7 @@ impl<T: MessageTransport> LaneDriver<T> {
     /// Production and storage failures, and the need to rebuild the state.
     pub fn tick(&mut self, engine: &RwLock<NodeEngine>) -> NodeResult<Progress> {
         if self.prepared_for.is_none() {
-            self.begin_height(engine)?;
+            self.begin_height(&mut write_lock(engine))?;
             self.remember_newest(engine);
             self.remember_open(engine)?;
         }
@@ -2893,13 +2983,16 @@ impl<T: MessageTransport> LaneDriver<T> {
             self.repeats += 1;
         }
         self.receive(engine);
+        // What users have given to this home is passed on before anybody works on it (`29` §1.4a, U3).
+        let signed = write_lock(engine).take_what_is_to_be_passed_on();
+        for some in signed.chunks(SIGNED_IN_ONE) {
+            self.send(&Message::Signed(some.to_vec()));
+        }
         self.note_answers();
         self.judge(engine);
         self.look_at_places(engine);
         self.apply_lanes(engine);
-        for tx in write_lock(engine).take_for_other_homes() {
-            self.send(&Message::Transaction(Box::new(tx)));
-        }
+        self.find_the_row(engine);
         let mut made = Ok(());
         if self.is_member() {
             // Without its TEE it can vouch for nothing. It follows the others.

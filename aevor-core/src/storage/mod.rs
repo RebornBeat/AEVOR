@@ -452,7 +452,7 @@ pub struct AccountRecord {
     /// The part of the stake that backs other validators, by validator. The rest
     /// is the account's own.
     pub delegated: Vec<(crate::primitives::Address, crate::primitives::Amount)>,
-    /// The highest nonce used.
+    /// The last version of it that a signature has used; none yet: nothing.
     pub nonce: Option<u64>,
     /// Stake on its way back: amount and the height at which it is free.
     pub unbonding: Vec<(crate::primitives::Amount, u64)>,
@@ -462,8 +462,10 @@ pub struct AccountRecord {
     /// Calls that wait at this partition. Only in the record that stands for a partition,
     /// whose address is its two bytes and then zeros; so is the next.
     pub waiting: Vec<WaitingCall>,
-    /// Objects of this partition lent to calls that run elsewhere.
+    /// Objects of this partition that are away in a side lane.
     pub lent: Vec<Loan>,
+    /// The lane it is locked in, with its money and its stake (`29` §1.4).
+    pub lane: crate::primitives::LaneId,
 }
 
 /// An object lent to a call.
@@ -472,22 +474,24 @@ pub struct Loan {
     pub object: crate::primitives::ObjectId,
     /// The hash of the transaction.
     pub to: crate::primitives::Hash256,
-    /// The height at which it was lent.
+    /// The chain's time at which it went away.
     pub since: u64,
 }
 
-/// A call on its way to the home of what it changes.
+/// A call that waits for something that is away in a side lane.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingCall {
     pub tx: crate::transaction::SignedTransaction,
-    /// What it pays for each unit of gas, fixed by its sender's home.
+    /// What it pays for each unit of gas, fixed when it was entered.
     pub price: u64,
     /// The money taken from its sender for the gas it may still use.
     pub set_aside: crate::primitives::Amount,
-    /// What its sender had when it set out. That is what the program sees.
+    /// What its sender had when it was entered. That is what the program sees.
     pub balance: crate::primitives::Amount,
-    /// The height at which it came to where it waits now.
+    /// The chain's time at which it was entered.
     pub since: u64,
+    /// The validator that entered it. It earns the gas.
+    pub by: crate::primitives::Address,
 }
 
 #[cfg(test)]

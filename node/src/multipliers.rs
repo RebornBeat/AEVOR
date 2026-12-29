@@ -155,7 +155,7 @@ fn checking_against_running_again() {
                 timed(0, &mut || lane = Some(maker.make_lane(&mut enclave, 0, given.take().unwrap()).unwrap()));
                 let lane = Arc::new(lane.unwrap());
                 assert_eq!((lane.txs.included.len(), lane.txs.failed.len()), (size, 0), "all of them ran");
-                timed(1, &mut || other.check_evidence(&lane.lane).unwrap());
+                timed(1, &mut || other.check_evidence_there(&lane).unwrap());
                 timed(2, &mut || other.check_lane_alone(&lane).unwrap());
                 other.believe_every_report(true);
                 timed(3, &mut || other.add_lane(&lane).unwrap());
@@ -192,23 +192,17 @@ fn many_lanes_at_one_node() {
     println!("| Lanes | Payments | Made a second in each lane | Together, if each validator has a machine like this (calculated) | Taken by one node | Taken a second (measured) | Bytes for a payment | Power |");
     println!("|---|---|---|---|---|---|---|---|");
     for lanes in [1usize, 2, 4, 8, 16, 32] {
-        // Enough accounts for each validator, whose home the rule decides.
-        let accounts: Vec<_> = (0..SIZE * lanes * 3 / 2 + SIZE).map(key).collect();
+        let accounts: Vec<_> = (0..SIZE * lanes).map(key).collect();
         let mut maker = engine("lanes-maker", 0, lanes, &accounts);
         let mut taker = engine("lanes-taker", lanes, lanes, &accounts);
-        let homes: Vec<Vec<&Ed25519KeyPair>> = (0..lanes)
-            .map(|v| {
-                maker.set_attestation_key(validator(v));
-                let own: Vec<_> = accounts.iter().filter(|a| maker.sender_is_assigned_to_self(&address(a))).take(SIZE).collect();
-                own
-            })
-            .collect();
-        let count: usize = homes.iter().map(Vec::len).sum();
+        // Each validator has what its own users have given to it.
+        let given: Vec<&[Ed25519KeyPair]> = accounts.chunks(SIZE).collect();
+        let count = accounts.len();
         let mut enclaves: Vec<_> = (0..lanes).map(|_| Enclave::start().unwrap()).collect();
         let (mut made, mut taken, mut bytes) = (Vec::new(), Vec::new(), 0);
         for nonce in 1..=REPEATS as u64 {
             let mut all = Vec::new();
-            for (v, own) in homes.iter().enumerate() {
+            for (v, own) in given.iter().enumerate() {
                 let txs: Vec<_> = own.iter().map(|account| transfer(account, nonce)).collect();
                 maker.set_attestation_key(validator(v));
                 let at = Instant::now();
@@ -220,7 +214,7 @@ fn many_lanes_at_one_node() {
             bytes = all.iter().map(|lane| bincode::serialized_size(lane.as_ref()).unwrap()).sum::<u64>() / count as u64;
             let at = Instant::now();
             for lane in &all {
-                taker.check_evidence(&lane.lane).unwrap();
+                taker.check_evidence_there(lane).unwrap();
                 taker.check_lane_alone(lane).unwrap();
                 taker.add_lane(lane).unwrap();
             }
@@ -257,11 +251,12 @@ fn whole_networks_on_this_machine() {
         for _ in 0..3 {
             let network = aevor_network::gossip::LocalNetwork::new();
             let engines: Vec<_> = (0..validators).map(|v| RwLock::new(engine("network", v, validators, &accounts))).collect();
-            for engine in &engines {
+            for (v, engine) in engines.iter().enumerate() {
                 let mut engine = engine.write().unwrap();
                 engine.set_waiting_limit(txs.len());
-                for tx in &txs {
-                    let _ = engine.submit(tx.clone());
+                // Each user gives what it signs to one of them.
+                for (_, tx) in txs.iter().enumerate().filter(|(n, _)| n % ACCOUNTS % validators == v) {
+                    assert!(engine.submit(tx.clone()));
                 }
             }
             let ends: Vec<_> = engines.iter().map(|_| network.connect()).collect();
@@ -400,9 +395,9 @@ fn try_waits(trial: Trial) {
     let accounts: Vec<_> = (0..200 + load * 200).map(key).collect();
     let engines: Vec<_> = (0..nodes).map(|v| RwLock::new(engine("waits", v, nodes, &accounts))).collect();
     engines.iter().for_each(|engine| engine.write().unwrap().set_waiting_limit(accounts.len()));
-    let home = |account: &Ed25519KeyPair| engines.iter().position(|e| e.read().unwrap().sender_is_assigned_to_self(&address(account))).unwrap();
-    let timed: Vec<_> = accounts[..200].iter().filter(|a| home(a) < nodes - gone).take(PAYMENTS).collect();
-    let others: Vec<(usize, SignedTransaction)> = accounts[200..].iter().map(|a| (home(a), transfer(a, 1))).filter(|(at, _)| *at < nodes - gone).collect();
+    // Each user gives what it signs to one of those that stay.
+    let timed = &accounts[..PAYMENTS];
+    let others: Vec<(usize, SignedTransaction)> = accounts[200..].iter().enumerate().map(|(n, a)| (n % (nodes - gone), transfer(a, 1))).collect();
     let far = Far { boxes: (0..nodes).map(|_| std::sync::Mutex::default()).collect(), delay: Duration::from_millis(delay), bytes: 0.into(), bells: (0..nodes).map(|_| aevor_network::gossip::Bell::default()).collect() };
     let (done, leave) = (AtomicBool::new(false), AtomicBool::new(false));
     let (mut known, mut last) = (Vec::new(), Vec::new());
@@ -455,7 +450,7 @@ fn try_waits(trial: Trial) {
             let tx = transfer(account, 1);
             let (hash, to) = (tx.hash(), paid_by(&address(account)));
             let start = Instant::now();
-            assert!(engines[home(account)].write().unwrap().submit(tx));
+            assert!(engines[n % (nodes - gone)].write().unwrap().submit(tx));
             until(&|engine| engine.balance_of(to) > Amount::ZERO || engine.lanes_ahead().iter().any(|lane| lane.txs.included.contains(&hash)));
             known.push(ms(start));
             until(&|engine| {
@@ -526,18 +521,13 @@ fn the_same_payments_in_more_lanes() {
         let accounts: Vec<_> = (0..56_000).map(key).collect();
         let mut maker = engine("same-maker", 0, lanes, &accounts);
         let mut taker = engine("same-taker", lanes, lanes, &accounts);
-        let homes: Vec<Vec<&Ed25519KeyPair>> = (0..lanes)
-            .map(|v| {
-                maker.set_attestation_key(validator(v));
-                accounts.iter().filter(|a| maker.sender_is_assigned_to_self(&address(a))).take(total / lanes).collect()
-            })
-            .collect();
-        let count: usize = homes.iter().map(Vec::len).sum();
+        let given: Vec<&[Ed25519KeyPair]> = accounts.chunks(total / lanes).take(lanes).collect();
+        let count = total;
         let mut enclaves: Vec<_> = (0..lanes).map(|_| Enclave::start().unwrap()).collect();
         let mut times: [Vec<f64>; 5] = Default::default();
         for nonce in 1..=REPEATS as u64 {
             let mut all = Vec::new();
-            for (v, own) in homes.iter().enumerate() {
+            for (v, own) in given.iter().enumerate() {
                 maker.set_attestation_key(validator(v));
                 let txs = own.iter().map(|account| transfer(account, nonce)).collect();
                 all.push(Arc::new(maker.make_lane(&mut enclaves[v], 0, txs).unwrap()));
@@ -546,7 +536,7 @@ fn the_same_payments_in_more_lanes() {
             // Copies, so that neither way finds the fingerprints of the other.
             let copy = || all.iter().map(|lane| Arc::new(lane.as_ref().clone())).collect::<Vec<_>>();
             let check = |lane: &Arc<crate::engine::lanes::ChainLane>| {
-                taker.check_evidence(&lane.lane).unwrap();
+                taker.check_evidence_there(lane).unwrap();
                 taker.check_lane_alone(lane).unwrap();
             };
             let (first, second) = (copy(), copy());

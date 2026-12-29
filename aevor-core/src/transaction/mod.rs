@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use crate::primitives::{
-    Address, Amount, ChainId, GasAmount, GasPrice, Hash256,
+    Address, Amount, ChainId, GasAmount, GasPrice, Hash256, LaneId,
     Nonce, ObjectId, Signature, TransactionHash,
 };
 use crate::crypto::{MultiPublicKey, MultiSignature};
@@ -46,6 +46,35 @@ pub enum TransactionType {
     NameService,
     /// A batch of operations executed atomically.
     Batch,
+    /// Take one's account, or things of one's own, into another lane: a [`LaneSwitch`].
+    SwitchLane,
+}
+
+/// What goes where with a [`TransactionType::SwitchLane`]: its payload. The things that go along are its
+/// inputs. It is away at once, and there with the next checkpoint (`29` §1.4, §1.7b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneSwitch {
+    /// The approved lane it goes to.
+    pub to: LaneId,
+    /// Whether the account itself goes, with its money and its stake.
+    pub account: bool,
+}
+
+impl LaneSwitch {
+    /// The payload that says this.
+    ///
+    /// # Panics
+    /// Never in practice: plain data always serializes.
+    #[must_use]
+    pub fn to_payload(&self) -> Vec<u8> {
+        bincode::serialize(self).expect("plain data always serializes")
+    }
+
+    /// What a payload says; `None` if it is not exactly one of these.
+    #[must_use]
+    pub fn from_payload(payload: &[u8]) -> Option<Self> {
+        bincode::deserialize::<Self>(payload).ok().filter(|switch| switch.to_payload() == payload)
+    }
 }
 
 /// What the stake of a [`TransactionType::Stake`] is for: its payload.
@@ -115,6 +144,7 @@ impl std::fmt::Display for TransactionType {
             Self::Bridge => write!(f, "Bridge"),
             Self::NameService => write!(f, "NameService"),
             Self::Batch => write!(f, "Batch"),
+            Self::SwitchLane => write!(f, "SwitchLane"),
         }
     }
 }
@@ -128,8 +158,8 @@ impl std::fmt::Display for TransactionType {
 pub struct TransactionInput {
     /// The object being used as input.
     pub object_id: ObjectId,
-    /// Only run if the object still has this version, meaning nobody has
-    /// changed it since. `None` accepts any.
+    /// The version that is meant: it only runs if the object still has this one. What the sender's signature unlocks has to be
+    /// named so, a thing of its own (`29` §1.4, §1.4a, U1). For anything else `None` accepts any.
     pub expected_version: Option<u64>,
     /// Only run if the object still has this fingerprint: its type, owner,
     /// privacy level and data. For a contract's code: only run this exact code.
@@ -154,8 +184,8 @@ pub enum InputAccessType {
     /// Read and change anything that a contract stores, and let it create. For contracts that
     /// choose what they touch only when they run.
     ChangeContract,
-    /// Only look at an object, wherever it is at home, without waiting for it. What the program
-    /// sees may be out of date.
+    /// Only look at an object, in whatever lane it lies, without waiting for it. What the program
+    /// sees is as the last checkpoint has it, and may be out of date.
     LookElsewhere,
 }
 
@@ -218,6 +248,9 @@ pub struct Transaction {
     pub hash: TransactionHash,
     /// Chain this transaction is for (prevents cross-chain replay).
     pub chain_id: ChainId,
+    /// The lane in which the sender's account is locked, and in which this is taken up (`29` §1.4a, U1).
+    /// [`LaneId::LIMBO`] for a [`TransactionType::SwitchLane`] of what lies in the limbo lane.
+    pub lane: LaneId,
     /// Transaction type.
     pub tx_type: TransactionType,
     /// Address that is initiating this transaction.
@@ -225,8 +258,12 @@ pub struct Transaction {
     /// Sender's scheme-tagged public key (for signature verification).
     /// A `MultiPublicKey` so any scheme — Ed25519, ML-DSA, Hybrid — can sign.
     pub sender_public_key: MultiPublicKey,
-    /// Sender's current nonce (prevents replay attacks).
+    /// The version of the sender's account that this uses: one after the last it has used, the first is
+    /// 1. A version can be used once, so nothing is carried out twice (`29` §1.4a, U4).
     pub nonce: Nonce,
+    /// The chain's time, in milliseconds, after which nobody takes this up any more. So something that
+    /// cannot be taken up does not block its account for ever. [`u64::MAX`]: no limit.
+    pub until: u64,
     /// Objects being consumed or read by this transaction.
     pub inputs: Vec<TransactionInput>,
     /// Objects this transaction creates or hands over, without a program.
@@ -292,14 +329,42 @@ impl Transaction {
         (created * OBJECT_ACTION_GAS + read * (OBJECT_ACTION_GAS + OBJECT_READ_GAS)).saturating_add(stored)
     }
 
-    /// Gas for keeping the contract code this deploys, if it does.
+    /// Gas it uses besides its size that is known beforehand: for keeping the contract code it deploys, and for
+    /// every thing it takes into another lane.
     #[must_use]
     pub fn code_gas(&self) -> u64 {
         match self.tx_type {
+            TransactionType::SwitchLane => OBJECT_ACTION_GAS.saturating_mul(self.inputs.len() as u64),
             TransactionType::Deploy => storing_gas(self.payload.len()),
             // The first 32 bytes name the contract.
             TransactionType::Upgrade => storing_gas(self.payload.len().saturating_sub(32)),
             _ => 0,
+        }
+    }
+
+    /// Whether it names the version of every thing that its sender's signature alone changes here: what it hands over or
+    /// deletes without a program, and what it takes into another lane (`29` §1.4, §1.4a, U1).
+    #[must_use]
+    pub fn names_versions(&self) -> bool {
+        let named = |id: &ObjectId| self.inputs.iter().any(|i| i.object_id == *id && i.expected_version.is_some());
+        let handed_over = self.outputs.iter().filter_map(|output| match output {
+            TransactionOutput::HandOver { object_id, .. } => Some(object_id),
+            TransactionOutput::Create { .. } => None,
+        });
+        let switches = self.tx_type == TransactionType::SwitchLane;
+        let others = self.inputs.iter().filter(|i| switches || i.access_type == InputAccessType::Consume).map(|i| &i.object_id);
+        handed_over.chain(others).all(named)
+    }
+
+    /// Say which version of an object it is about. If it does not name that object yet, it is named to be read. Before it is
+    /// signed.
+    pub fn about(&mut self, object_id: ObjectId, version: u64) {
+        let mut named = false;
+        for input in self.inputs.iter_mut().filter(|input| input.object_id == object_id) {
+            (input.expected_version, named) = (Some(version), true);
+        }
+        if !named {
+            self.inputs.push(TransactionInput { object_id, expected_version: Some(version), content_hash: None, access_type: InputAccessType::Read });
         }
     }
 
@@ -334,7 +399,7 @@ impl Transaction {
         self.inputs.iter().filter_map(whole).collect()
     }
 
-    /// The objects it only looks at, wherever they are at home.
+    /// The objects it only looks at, in whatever lane they lie.
     #[must_use]
     pub fn declared_elsewhere(&self) -> Vec<ObjectId> {
         self.inputs.iter().filter(|i| i.access_type == InputAccessType::LookElsewhere).map(|i| i.object_id).collect()
@@ -370,7 +435,7 @@ impl Transaction {
     #[must_use]
     pub fn signing_bytes(&self) -> Vec<u8> {
         bincode::serialize(&(
-            (b"aevor-transaction-v3", self.chain_id, self.tx_type, self.sender, &self.sender_public_key, self.nonce),
+            (b"aevor-transaction-v3", self.chain_id, self.lane, self.tx_type, self.sender, &self.sender_public_key, self.nonce, self.until),
             (&self.inputs, &self.outputs, self.gas_limit, self.max_gas_price, self.value),
             (&self.payload, self.privacy_level, &self.metadata),
         ))
@@ -412,10 +477,12 @@ impl Transaction {
         let mut tx = Self {
             hash: Hash256::ZERO,
             chain_id: ChainId(1),
+            lane: LaneId::FIRST,
             tx_type: TransactionType::Call,
             sender: Address([0u8; 32]),
             sender_public_key,
             nonce,
+            until: u64::MAX,
             inputs,
             outputs: Vec::new(),
             gas_limit: GasAmount(1_000_000),
@@ -505,8 +572,10 @@ pub enum FailureReason {
     /// The network did not carry out what it asks for: too little stake or money, an
     /// unknown validator, an unproven report, code that cannot be stored.
     NotCarriedOut,
-    /// Another call held an object it needs for too long.
+    /// Something it needs was away in a side lane for too long.
     WaitedTooLong,
+    /// It would have changed something of its sender's that it does not name in its version (`29` §1.4a, U1).
+    VersionNotNamed,
 }
 
 impl std::fmt::Display for FailureReason {
@@ -522,7 +591,8 @@ impl std::fmt::Display for FailureReason {
             Self::TooLarge => f.write_str("more data than an object holds"),
             Self::BadProgram => f.write_str("the program did something impossible"),
             Self::NotCarriedOut => f.write_str("the network could not carry it out"),
-            Self::WaitedTooLong => f.write_str("another call held an object it needs for too long"),
+            Self::WaitedTooLong => f.write_str("something it needs was away in a side lane for too long"),
+            Self::VersionNotNamed => f.write_str("it changes something of its sender's without naming its version"),
         }
     }
 }
@@ -541,16 +611,17 @@ pub struct TransactionOutcome {
     pub metadata: Vec<(String, Vec<u8>)>,
 }
 
-/// Where something is that goes from one home to another. One home has the word on it at any time
+/// Where something is that goes from one lane to another. It is in one place at any time
 /// (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.17).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Word {
-    /// Signed and waiting at the sender's home.
+    /// Signed and given to its lane, which does not have it yet: nobody has entered it, or the one home that has shares it
+    /// with nobody.
     Declared,
-    /// In a lane of the sender's home and away from the sender. No checkpoint has woven it in yet, so it
-    /// is not there either.
+    /// Entered and away from the sender. It is for another lane, and no checkpoint has woven it in yet, so
+    /// it is not there either.
     OnItsWay,
-    /// The home it went to has it.
+    /// It is where it was to go. Within a lane that is as soon as the lane has it.
     Arrived,
     /// It was not carried out. What was set aside for it is the sender's again.
     CameBack,
@@ -756,6 +827,56 @@ mod tests {
         assert!(!TransactionStatus::Failed.is_pending());
     }
 
+    /// U1, `29` §1.4a: what a user signs names the lane, the version it uses and until when it counts.
+    /// Nobody can change any of them.
+    #[test]
+    fn a_signature_covers_the_lane_the_version_and_the_time_limit() {
+        let key = MultiPublicKey::new(crate::crypto::SignatureSchemeId::Ed25519, vec![0u8; 32]);
+        let tx = Transaction::new_simple(key, Nonce(3), &[], &[], vec![1]);
+        assert_eq!((tx.lane, tx.until), (LaneId::FIRST, u64::MAX));
+        let signed = tx.signing_bytes();
+        let others = [
+            Transaction { lane: LaneId(2), ..tx.clone() },
+            Transaction { lane: LaneId::LIMBO, ..tx.clone() },
+            Transaction { nonce: Nonce(4), ..tx.clone() },
+            Transaction { until: 60_000, ..tx.clone() },
+            Transaction { tx_type: TransactionType::SwitchLane, ..tx.clone() },
+        ];
+        assert!(others.iter().all(|other| other.signing_bytes() != signed));
+    }
+
+    /// U1, `29` §1.4, §1.4a: this object, in this version. What a signature alone hands over, deletes or takes into another lane
+    /// it names in its version. For what a program does that can only be told when it has run.
+    #[test]
+    fn what_a_signature_alone_changes_is_named_in_its_version() {
+        let key = MultiPublicKey::new(crate::crypto::SignatureSchemeId::Ed25519, vec![0u8; 32]);
+        let (thing, other) = (ObjectId(Hash256([2; 32])), ObjectId(Hash256([3; 32])));
+        let named = |id, version, access_type| TransactionInput { object_id: id, expected_version: version, content_hash: None, access_type };
+        let give = TransactionOutput::HandOver { object_id: thing, owner: Address([1; 32]) };
+        let tx = |tx_type, inputs: Vec<TransactionInput>, outputs: Vec<TransactionOutput>| {
+            Transaction { tx_type, inputs, outputs, ..Transaction::new_simple(key.clone(), Nonce(1), &[], &[], vec![]) }.names_versions()
+        };
+        use InputAccessType::{Consume, Read, ReadWrite};
+        use TransactionType::{Call, SwitchLane};
+        assert!(!tx(Call, vec![], vec![give.clone()]) && !tx(Call, vec![named(thing, None, ReadWrite)], vec![give.clone()]));
+        assert!(!tx(Call, vec![named(other, Some(1), ReadWrite)], vec![give.clone()]), "that is the version of something else");
+        assert!(tx(Call, vec![named(thing, Some(0), ReadWrite)], vec![give]));
+        assert!(!tx(Call, vec![named(thing, None, Consume)], vec![]) && tx(Call, vec![named(thing, Some(4), Consume)], vec![]));
+        assert!(!tx(SwitchLane, vec![named(thing, Some(1), ReadWrite), named(other, None, ReadWrite)], vec![]));
+        assert!(tx(SwitchLane, vec![named(thing, Some(1), ReadWrite), named(other, Some(0), ReadWrite)], vec![]) && tx(SwitchLane, vec![], vec![]));
+        assert!(tx(Call, vec![named(thing, None, ReadWrite), named(other, None, Read)], vec![]), "a program can find another one there");
+    }
+
+    #[test]
+    fn what_switches_lanes_reads_back_as_it_was_written_and_nothing_else_does() {
+        let switch = LaneSwitch { to: LaneId(2), account: true };
+        let payload = switch.to_payload();
+        assert_eq!(LaneSwitch::from_payload(&payload), Some(switch));
+        assert_eq!(LaneSwitch::from_payload(&[&payload[..], &[0]].concat()), None);
+        assert_eq!(LaneSwitch::from_payload(&payload[1..]), None);
+        assert_eq!(LaneSwitch::from_payload(&[]), None);
+    }
+
     #[test]
     fn transaction_type_contract_modification() {
         assert!(TransactionType::Call.can_modify_contract_state());
@@ -769,10 +890,12 @@ mod tests {
         let tx = Transaction {
             hash: Hash256::ZERO,
             chain_id: ChainId::MAINNET,
+            lane: LaneId::FIRST,
             tx_type: TransactionType::Transfer,
             sender: Address::ZERO,
             sender_public_key: MultiPublicKey::new(crate::crypto::SignatureSchemeId::Ed25519, vec![0u8; 32]),
             nonce: Nonce::INITIAL,
+            until: u64::MAX,
             inputs: vec![],
             outputs: vec![],
             gas_limit: GasAmount::from_u64(21_000),

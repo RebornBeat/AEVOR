@@ -1457,7 +1457,7 @@ mod tests {
             };
             let mut vm = Interpreter::new(GasAmount(10_000_000), 16);
             vm.execute_with_objects_and_tracing(&program, &mut gate, &sender_ctx(3), &generous_heap(), &block_ctx(1), Some(cross_call))?;
-            let seen = gate.take_seen();
+            let seen: Vec<_> = gate.seen().into_iter().map(|(id, seen)| (id, seen.version)).collect();
             Ok::<_, VmError>((vm.stack, gate.into_writes().len(), seen))
         };
         let read = |key: u8| [words(&[key; 32]), vec![SlotRead]].concat();

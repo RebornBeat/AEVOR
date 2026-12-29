@@ -9,7 +9,7 @@
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use aevor_core::primitives::{Address, Amount};
+use aevor_core::primitives::{Address, Amount, LaneId};
 use aevor_core::storage::{account_state_key, setting_state_key, AccountRecord, StateArea};
 
 use super::NodeEngine;
@@ -84,14 +84,8 @@ impl<V> Table<V> {
         self.iter().map(|(_, value)| value)
     }
 
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.parts.iter().map(|part| part.rows.len()).sum()
-    }
-
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.len() == 0
+        self.parts.iter().all(|part| part.rows.is_empty())
     }
 
     pub fn insert(&mut self, account: Address, value: V) {
@@ -190,6 +184,16 @@ impl<V: Clone> Was<V> {
         Self { notes: table.parts.iter().zip(mark).flat_map(|(part, mark)| part.since(*mark)).cloned().collect(), first: std::sync::OnceLock::new() }
     }
 
+    /// Several that follow each other as one: of each account the first note counts.
+    fn first_of<'a>(all: impl Iterator<Item = &'a Self>) -> Self
+    where
+        V: 'a,
+    {
+        let mut known = HashSet::new();
+        let notes = all.flat_map(|was| &was.notes).filter(|(account, _)| known.insert(*account)).cloned().collect();
+        Self { notes, first: std::sync::OnceLock::new() }
+    }
+
     fn get(&self, account: &Address) -> Option<Option<V>> {
         let first = self.first.get_or_init(|| {
             let mut places: Vec<usize> = (0..self.notes.len()).collect();
@@ -213,6 +217,25 @@ pub(crate) struct Then {
     commitments: Was<(u64, u64)>,
     waiting: Was<Vec<aevor_core::storage::WaitingCall>>,
     lent: Was<Vec<aevor_core::storage::Loan>>,
+    lanes: Was<LaneId>,
+}
+
+impl Then {
+    /// Several that follow each other without a gap as one.
+    pub fn first_of(all: &[std::sync::Arc<Self>]) -> Self {
+        let all = || all.iter().map(std::sync::Arc::as_ref);
+        Self {
+            balances: Was::first_of(all().map(|then| &then.balances)),
+            stakes: Was::first_of(all().map(|then| &then.stakes)),
+            delegations: Was::first_of(all().map(|then| &then.delegations)),
+            tx_nonces: Was::first_of(all().map(|then| &then.tx_nonces)),
+            unbonding: Was::first_of(all().map(|then| &then.unbonding)),
+            commitments: Was::first_of(all().map(|then| &then.commitments)),
+            waiting: Was::first_of(all().map(|then| &then.waiting)),
+            lent: Was::first_of(all().map(|then| &then.lent)),
+            lanes: Was::first_of(all().map(|then| &then.lanes)),
+        }
+    }
 }
 
 /// Stake on its way back: the amount, and the height at which it is free.
@@ -228,15 +251,18 @@ pub(crate) struct Ledger {
     /// What part of an account's stake backs whom, sorted. Never more than its
     /// stake. Changed only by [`Self::set_delegated`] and [`Self::set_stake`].
     pub delegations: Table<Vec<(Address, Amount)>>,
-    /// The highest nonce used.
+    /// The version of each account that was used last (`29` §1.4a, U4).
     pub tx_nonces: Table<u64>,
     /// In the order they were asked for.
     pub unbonding: Table<Vec<Withdrawal>>,
     /// The version of a subnet's rules an account has committed to, and until when.
     pub commitments: Table<(u64, u64)>,
-    /// The calls that wait at a partition, and its objects that are lent. See [`super::calls`].
+    /// The calls that wait for something of a partition, and its objects that are away in a side
+    /// lane. See [`super::calls`].
     pub waiting: Table<Vec<aevor_core::storage::WaitingCall>>,
     pub lent: Table<Vec<aevor_core::storage::Loan>>,
+    /// The lane of every account that is not locked in the first one. See [`super::approved`].
+    pub lanes: Table<LaneId>,
     /// Accounts with a withdrawal that may be free at a height. Only a hint:
     /// `unbonding` decides.
     due: BTreeMap<u64, BTreeSet<Address>>,
@@ -246,7 +272,7 @@ pub(crate) struct Ledger {
 
 /// How far each table's notes went at some moment.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Mark([Notes; 8]);
+pub(crate) struct Mark([Notes; 9]);
 
 impl Mark {
     pub fn balances(&self) -> &Notes {
@@ -280,6 +306,7 @@ impl Ledger {
         self.commitments.forget_until(&mark.0[5]);
         self.waiting.forget_until(&mark.0[6]);
         self.lent.forget_until(&mark.0[7]);
+        self.lanes.forget_until(&mark.0[8]);
     }
 
     pub fn mark(&self) -> Mark {
@@ -292,6 +319,7 @@ impl Ledger {
             self.commitments.mark(),
             self.waiting.mark(),
             self.lent.mark(),
+            self.lanes.mark(),
         ])
     }
 
@@ -310,6 +338,7 @@ impl Ledger {
         self.commitments.take_back(&mark.0[5]);
         self.waiting.take_back(&mark.0[6]);
         self.lent.take_back(&mark.0[7]);
+        self.lanes.take_back(&mark.0[8]);
         for account in &backers {
             self.count_backing(account, true);
         }
@@ -330,6 +359,7 @@ impl Ledger {
             .chain(self.commitments.changed_since(&mark.0[5]))
             .chain(self.waiting.changed_since(&mark.0[6]))
             .chain(self.lent.changed_since(&mark.0[7]))
+            .chain(self.lanes.changed_since(&mark.0[8]))
             .collect();
         changed.par_sort_unstable_by_key(|account| account.0);
         changed.dedup();
@@ -347,6 +377,7 @@ impl Ledger {
             commitments: Was::since(&self.commitments, &mark.0[5]),
             waiting: Was::since(&self.waiting, &mark.0[6]),
             lent: Was::since(&self.lent, &mark.0[7]),
+            lanes: Was::since(&self.lanes, &mark.0[8]),
         }
     }
 
@@ -372,6 +403,7 @@ impl Ledger {
             commitment: of(account, &self.commitments, kept, |then| &then.commitments, at(5)),
             waiting: of(account, &self.waiting, kept, |then| &then.waiting, at(6)).unwrap_or_default(),
             lent: of(account, &self.lent, kept, |then| &then.lent, at(7)).unwrap_or_default(),
+            lane: of(account, &self.lanes, kept, |then| &then.lanes, at(8)).unwrap_or_default(),
         }
     }
 
@@ -401,6 +433,7 @@ impl Ledger {
         of(&mut self.commitments, kept, |then| &then.commitments);
         of(&mut self.waiting, kept, |then| &then.waiting);
         of(&mut self.lent, kept, |then| &then.lent);
+        of(&mut self.lanes, kept, |then| &then.lanes);
         backers.iter().for_each(|account| self.count_backing(account, true));
     }
 
@@ -419,6 +452,7 @@ impl Ledger {
             commitment: self.commitments.get(account).copied(),
             waiting: self.waiting.get(account).cloned().unwrap_or_default(),
             lent: self.lent.get(account).cloned().unwrap_or_default(),
+            lane: self.lanes.get(account).copied().unwrap_or_default(),
         }
     }
 
@@ -444,6 +478,9 @@ impl Ledger {
         if !record.lent.is_empty() {
             self.lent.load(account, record.lent);
         }
+        if record.lane != LaneId::FIRST {
+            self.lanes.load(account, record.lane);
+        }
         self.count_backing(&account, true);
         for (_, height) in &record.unbonding {
             self.due.entry(*height).or_default().insert(account);
@@ -457,6 +494,29 @@ impl Ledger {
         self.balances.get(account).copied().unwrap_or(Amount::ZERO)
     }
 
+    /// The version that was used last; 0 for an account that has used none.
+    pub fn version(&self, account: &Address) -> u64 {
+        self.tx_nonces.get(account).copied().unwrap_or(0)
+    }
+
+    /// Whether nobody has ever had this account: no money, no signature, nothing.
+    pub fn is_new(&self, account: &Address) -> bool {
+        !self.balances.contains_key(account)
+            && !self.tx_nonces.contains_key(account)
+            && !self.lanes.contains_key(account)
+            && !self.stakes.contains_key(account)
+            && !self.unbonding.contains_key(account)
+    }
+
+    /// Lock an account in a lane.
+    pub fn put_in_lane(&mut self, account: Address, lane: LaneId) {
+        if lane == LaneId::FIRST {
+            self.lanes.remove(&account);
+        } else {
+            self.lanes.insert(account, lane);
+        }
+    }
+
     /// Change the queue of a partition.
     pub fn change_waiting(&mut self, at: &Address, change: impl FnOnce(&mut Vec<aevor_core::storage::WaitingCall>)) {
         let mut calls = self.waiting.get(at).cloned().unwrap_or_default();
@@ -468,7 +528,9 @@ impl Ledger {
         }
     }
 
-    /// Change what a partition has lent.
+    /// Change what is away in a side lane of a partition's objects. (Only tests do so until something can go into one that
+    /// lasts: private work, P-19.)
+    #[cfg(test)]
     pub fn change_lent(&mut self, at: &Address, change: impl FnOnce(&mut Vec<aevor_core::storage::Loan>)) {
         let mut loans = self.lent.get(at).cloned().unwrap_or_default();
         change(&mut loans);
@@ -696,22 +758,52 @@ chain_state! {
     /// How often the state named other validators; each time is a record of its own.
     handovers: u64 = 0,
     validator_platforms: HashMap<Address, aevor_core::tee::TeePlatform> = HashMap::new(),
-    /// How far each validator's chain of lanes is covered: number and digest. In the state root.
-    lane_tips: BTreeMap<[u8; 32], (u64, [u8; 32])> = BTreeMap::new(),
+    /// How far each validator's strand is woven in: its newest piece there. In the state root.
+    lane_tips: BTreeMap<[u8; 32], super::lanes::Tip> = BTreeMap::new(),
     /// The enclave key each validator's lanes must come from, and the one that replaces it
     /// with the next checkpoint. In the state root.
     lane_keys: BTreeMap<[u8; 32], ([u8; 32], Option<[u8; 32]>)> = BTreeMap::new(),
-    /// The environment behind each of these keys, as its evidence showed it: which TEE, which
-    /// code, which version. In the state root.
+    /// The environment behind each of these keys, as its evidence showed it, and what each of them is: which TEE, which
+    /// code, which version (`29` §1.7b, E7). In the state root.
     environments: BTreeMap<[u8; 32], [u8; 32]> = BTreeMap::new(),
+    runs: BTreeMap<[u8; 32], aevor_tee::registry::Environment> = BTreeMap::new(),
     /// How many punishments this node has recorded; each is a record of its own.
     slashings: u64 = 0,
+    /// The lanes governance has approved, and those it has taken off; covered by the state root.
+    lanes: aevor_client::trust::Lanes = aevor_client::trust::Lanes::default(),
     code_registry: aevor_tee::registry::CodeRegistry = aevor_tee::registry::CodeRegistry::default(),
     trust_roots: aevor_tee::evidence::TeeTrustRoots = aevor_tee::evidence::TeeTrustRoots::default(),
     tee_allocator: aevor_tee::service::TeeServiceAllocator = aevor_tee::service::TeeServiceAllocator::new(),
 }
 
 impl ChainState {
+    /// The platforms on which the network accepts lanes now, in the order in which they are listed: permitted,
+    /// and with code that is accepted.
+    pub(super) fn approved_platforms(&self) -> Vec<aevor_core::tee::TeePlatform> {
+        use aevor_core::tee::TeePlatform as On;
+        let permitted = |platform: &On| self.permitted_platforms.is_empty() || self.permitted_platforms.contains(platform);
+        let all = [On::IntelSgx, On::AmdSev, On::ArmTrustZone, On::RiscvKeystone, On::AwsNitro, On::Simulation];
+        all.into_iter().filter(|platform| permitted(platform) && self.code_registry.lists(*platform)).collect()
+    }
+
+    /// Whether this environment is approved now: its platform, its code and its security version (`29` §1.7b, E2, E4).
+    pub(super) fn approves(&self, environment: &aevor_tee::registry::Environment) -> bool {
+        let permitted = self.permitted_platforms.is_empty() || self.permitted_platforms.contains(&environment.platform);
+        permitted && self.code_registry.approves(environment)
+    }
+
+    /// Whether the same code counts by both.
+    pub(super) fn accepts_the_same_code_as(&self, other: &Self) -> bool {
+        self.code_registry == other.code_registry && self.trust_roots == other.trust_roots && self.permitted_platforms == other.permitted_platforms
+    }
+
+    /// Whether evidence from this platform is taken from this validator.
+    pub(super) fn takes_evidence_from(&self, attestation: &super::ExecutionAttestation) -> bool {
+        let account = aevor_core::primitives::PublicKey(attestation.producer.0).to_address();
+        let permitted = self.permitted_platforms.is_empty() || self.permitted_platforms.contains(&attestation.platform());
+        permitted && self.validator_platforms.get(&account).is_none_or(|declared| *declared == attestation.platform())
+    }
+
     /// The accepted code as the state holds it, the same on every node.
     pub(super) fn accepted(&self) -> aevor_client::trust::AcceptedCode {
         let mut platforms: Vec<_> = self.permitted_platforms.iter().copied().collect();
@@ -728,7 +820,7 @@ fn damaged(what: &str) -> NodeError {
 }
 
 /// How the data folder is laid out. A folder of another layout is refused.
-const LAYOUT: &[u8] = b"accounts-15";
+const LAYOUT: &[u8] = b"accounts-16";
 
 /// What a unit of work starts from.
 pub(crate) struct Start {
@@ -797,7 +889,7 @@ impl NodeEngine {
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::BLOCKS), blocks.as_deref());
         let rules = (chain.rules != aevor_client::rules::RuleBook::default()).then(|| chain.rules.to_state());
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::rules::RULES), rules.as_deref());
-        let lanes = (!(chain.lane_tips.is_empty() && chain.lane_keys.is_empty() && chain.environments.is_empty())).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys, &chain.environments)).unwrap_or_default());
+        let lanes = (!(chain.lane_tips.is_empty() && chain.lane_keys.is_empty() && chain.environments.is_empty())).then(|| bincode::serialize(&(&chain.lane_tips, &chain.lane_keys, &chain.environments, &chain.runs)).unwrap_or_default());
         let _ = state.set(StateArea::Accounts, &setting_state_key("lanes"), lanes.as_deref());
         // What a checkpoint says besides its lanes, and what later ones go by. If two nodes
         // differed in it, they would decide differently one day; so it is in the root.
@@ -808,6 +900,8 @@ impl NodeEngine {
         let begun = chain.certified_run > 0 || !chain.lane_tips.is_empty() || !chain.missed.is_empty() || !chain.vanished.is_empty();
         let follows = begun.then(|| aevor_crypto::hash::Blake3Hash::hash(&bincode::serialize(&follows).unwrap_or_default()).0 .0);
         let _ = state.set(StateArea::Accounts, &setting_state_key("follows"), follows.as_ref().map(|hash| &hash[..]));
+        let approved = (chain.lanes != aevor_client::trust::Lanes::default()).then(|| chain.lanes.to_state());
+        let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::LANES), approved.as_deref());
         let accepted = chain.accepted().to_state();
         let _ = state.set(StateArea::Accounts, &setting_state_key(aevor_client::trust::ACCEPTED), Some(&accepted));
     }
@@ -818,10 +912,10 @@ impl NodeEngine {
         self.ledger.tx_nonces.get(account).copied()
     }
 
-    /// Whether a transaction of this account with this number waits for a lane here.
+    /// Whether something that uses this version of this account waits here.
     #[cfg(test)]
-    pub(crate) fn is_waiting(&self, account: &Address, nonce: u64) -> bool {
-        self.mempool.has_number(account, nonce)
+    pub(crate) fn is_waiting(&self, account: &Address, version: u64) -> bool {
+        self.mempool.at(account, version).is_some()
     }
 
     /// What whoever has taken in the same lanes has alike, whichever checkpoints it went by.
@@ -842,7 +936,7 @@ impl NodeEngine {
             ("block".to_string(), format!("{:?}", self.block(c.height))),
             ("height, time, fee, epoch".into(), format!("{:?}", (c.height, c.time, c.base_fee, c.epoch_seconds, c.certified_run, c.next_since, c.replaced_at, c.choose_again))),
             ("seats".into(), format!("{:?} before {:?}", c.seats, c.seats_before)),
-            ("tips, keys".into(), format!("{:?} {:?} {:?}", c.lane_tips, c.lane_keys, c.environments)),
+            ("tips, keys".into(), format!("{:?} {:?} {:?} {:?}", c.lane_tips, c.lane_keys, c.environments, c.runs)),
             ("presence".into(), format!("{:?} {:?} {:?}", c.missed, c.vanished, c.barred)),
             ("offers, blocks".into(), format!("{:?} {:?}", c.offers, c.blocks)),
         ];
@@ -1078,7 +1172,7 @@ mod tests {
         for step in 0..20_000u64 {
             let who = account(u8::try_from(roll(12)).unwrap());
             let amount = nano(u128::from(roll(50)));
-            match roll(10) {
+            match roll(11) {
                 0 => {
                     ledger.credit(who, amount);
                     money += amount.0;
@@ -1096,6 +1190,7 @@ mod tests {
                 3 => ledger.withdraw_at(who, amount, step + roll(300)),
                 4 => ledger.release_until(step),
                 9 => ledger.commitments.insert(who, (roll(5), step)),
+                10 => ledger.put_in_lane(who, LaneId(u32::try_from(roll(3)).unwrap())),
                 5 => ledger.tx_nonces.insert(who, step),
                 6 => ledger.change_withdrawals(&who, |(held, _)| held.0 /= 2),
                 7 if units.len() < 4 => units.push((ledger.mark(), everything(&ledger))),
@@ -1164,13 +1259,14 @@ mod tests {
                 for step in 0..roll(40) {
                     let who = account(u8::try_from(roll(12)).unwrap());
                     let amount = nano(u128::from(roll(50)));
-                    match roll(8) {
+                    match roll(9) {
                         0 | 1 => ledger.credit(who, amount),
                         2 => ledger.set_stake(who, amount),
                         3 => ledger.withdraw_at(who, amount, step),
                         4 => ledger.commitments.insert(who, (roll(5), step)),
                         5 => ledger.balances.remove(&who),
                         6 => ledger.change_withdrawals(&who, |(held, _)| held.0 /= 2),
+                        7 => ledger.put_in_lane(who, LaneId(u32::try_from(roll(3)).unwrap())),
                         _ => ledger.tx_nonces.insert(who, step),
                     }
                 }

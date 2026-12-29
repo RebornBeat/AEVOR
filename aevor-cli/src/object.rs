@@ -54,7 +54,7 @@ pub struct GiveArgs {
 pub struct ExistingArgs {
     /// The object's id (64 hex characters).
     pub id: String,
-    /// Only if it still has this version.
+    /// Only if it still has this version. If you leave it out, the version is meant that it has now.
     #[arg(long)]
     pub if_version: Option<u64>,
     /// Only if it still has this fingerprint.
@@ -116,10 +116,8 @@ impl ObjectCommand {
         let wallet = crate::validator::load_wallet(key_file.as_ref())?;
         let me = aevor_crypto::agility::derive_address(&wallet.public_key());
         let mut node = ctx.network.connect()?;
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let mut tx = Transaction::new_simple(wallet.public_key(), Nonce(nonce), &[], &[], Vec::new());
+        let mut tx = Transaction::new_simple(wallet.public_key(), Nonce::INITIAL, &[], &[], Vec::new());
+        ctx.network.account_now(&node, me)?.put_into(&mut tx);
         tx.chain_id = crate::chain_id(ctx)?;
         tx.max_gas_price = node.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         let mut created = Vec::new();
@@ -135,6 +133,7 @@ impl ObjectCommand {
             tx.outputs.push(TransactionOutput::HandOver { object_id: inputs[0].object_id, owner: Address(owner) });
         }
         tx.inputs = inputs;
+        ctx.network.name_versions(&node, me, &mut tx)?;
         crate::contract::submit_signed(&mut node, output, &aevor_crypto::agility::sign_without_program(tx, &wallet), &created)
     }
 }

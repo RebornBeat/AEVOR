@@ -32,7 +32,7 @@ pub struct ReadWriteSet {
     /// that lies in the contract's partition, the first two bytes of its address, so for the
     /// order this is as if it touched the whole partition.
     pub contracts: Vec<(Address, bool)>,
-    /// Objects it only looks at, wherever they are at home. For the order they are reads.
+    /// Objects it only looks at, in whatever lane they lie. For the order they are reads.
     pub elsewhere: Vec<ObjectId>,
 }
 

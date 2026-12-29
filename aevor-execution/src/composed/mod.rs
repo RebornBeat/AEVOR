@@ -22,7 +22,7 @@ use aevor_storage::backend::MemoryBackend;
 use aevor_storage::objects::{ObjectRecord, ObjectStore};
 use aevor_vm::context::{BlockContext, TransactionContext};
 use aevor_vm::memory::PrivateHeap;
-use aevor_vm::objects::GatedObjectStore;
+use aevor_vm::objects::{GatedObjectStore, Place, SeenAs};
 use aevor_vm::vm::VmConfig;
 
 use aevor_core::primitives::GasAmount;
@@ -59,9 +59,11 @@ pub struct ProgramOutcome {
     /// the same reason: lets a caller attribute each event to the real
     /// transaction that produced it, not just an unattributed pool.
     pub emitted_events: Vec<(aevor_core::primitives::Hash256, u64, u64)>,
-    /// Every object that any of them took from the store, failed ones included, and its version
-    /// before the batch ([`aevor_vm::objects::version_seen`]). By id.
-    pub seen: Vec<(ObjectId, u64)>,
+    /// Every object that any of them took from the store, failed ones included, as it was before the batch.
+    /// By id.
+    pub seen: Vec<(ObjectId, SeenAs)>,
+    /// The same for what they only looked at, which may have been older.
+    pub looked_at: Vec<(ObjectId, SeenAs)>,
 }
 
 /// What running one transaction produced. Nothing is stored yet.
@@ -75,8 +77,9 @@ struct Ran {
     written: Vec<ObjectId>,
     events: Vec<(u64, u64)>,
     buffered: Vec<ObjectRecord>,
-    /// Objects it took from the store, with their versions.
-    seen: Vec<(ObjectId, u64)>,
+    /// Objects it took from the store, and those it only looked at, as they were.
+    seen: Vec<(ObjectId, SeenAs)>,
+    looked_at: Vec<(ObjectId, SeenAs)>,
 }
 
 /// A transaction to execute.
@@ -166,6 +169,8 @@ pub struct ComposedExecutor {
     /// by the existing sequential final pass, which already applies writes
     /// for other reasons.
     store: ObjectStore,
+    /// The lane in which it runs, and what programs see when they only look.
+    place: Place,
 }
 
 impl ComposedExecutor {
@@ -174,6 +179,7 @@ impl ComposedExecutor {
     pub fn new() -> Self {
         Self {
             store: ObjectStore::new(Box::new(MemoryBackend::new())),
+            place: Place::default(),
         }
     }
 
@@ -184,7 +190,14 @@ impl ComposedExecutor {
     pub fn with_backend(backend: Box<dyn aevor_storage::backend::StorageBackend>) -> Self {
         Self {
             store: ObjectStore::new(backend),
+            place: Place::default(),
         }
+    }
+
+    /// Run what follows in `place`: in this lane, with these approved, and with these objects as the last
+    /// checkpoint has them for whoever only looks at them.
+    pub fn run_in(&mut self, place: Place) {
+        self.place = place;
     }
 
     /// Fetch a persisted object by id, if present.
@@ -560,17 +573,23 @@ impl ComposedExecutor {
             failures: Vec::new(),
             emitted_events: Vec::new(),
             seen: Vec::new(),
+            looked_at: Vec::new(),
         };
         // Versions only grow, so the lowest is the one from before the batch.
-        let mut seen: std::collections::BTreeMap<[u8; 32], u64> = std::collections::BTreeMap::new();
+        let mut seen: std::collections::BTreeMap<[u8; 32], SeenAs> = std::collections::BTreeMap::new();
+        let mut looked_at: std::collections::BTreeMap<[u8; 32], SeenAs> = std::collections::BTreeMap::new();
         let mut batch_tracer = aevor_vm::cross_contract::CrossContractTracer::new();
         let mut listed = std::collections::HashSet::new();
         // Reported in the order submitted, whatever the waves were.
         for (rw, (ran, written)) in txs.iter().map(|tx| &tx.declared).zip(results.into_iter().flatten()) {
             batch_tracer.merge(&ran.tracer);
-            for (id, version) in &ran.seen {
-                seen.entry(id.0 .0).and_modify(|first| *first = (*first).min(*version)).or_insert(*version);
+            for (id, as_it_was) in &ran.seen {
+                let first = seen.entry(id.0 .0).or_insert(*as_it_was);
+                if as_it_was.version < first.version {
+                    *first = *as_it_was;
+                }
             }
+            looked_at.extend(ran.looked_at.iter().map(|(id, as_it_was)| (id.0 .0, *as_it_was)));
             if let Some(reason) = ran.failure {
                 outcome.rejected += 1;
                 outcome.failures.push((rw.transaction, reason));
@@ -585,7 +604,8 @@ impl ComposedExecutor {
             outcome.objects_written += written.len();
             outcome.written_object_ids.extend(written.into_iter().filter(|id| listed.insert(*id)));
         }
-        outcome.seen = seen.into_iter().map(|(id, version)| (ObjectId(aevor_core::primitives::Hash256(id)), version)).collect();
+        let by_id = |all: std::collections::BTreeMap<[u8; 32], SeenAs>| all.into_iter().map(|(id, seen)| (ObjectId(aevor_core::primitives::Hash256(id)), seen)).collect();
+        (outcome.seen, outcome.looked_at) = (by_id(seen), by_id(looked_at));
         Ok((outcome, batch_tracer))
     }
 
@@ -621,6 +641,7 @@ impl ComposedExecutor {
             events: Vec::new(),
             buffered: Vec::new(),
             seen: Vec::new(),
+            looked_at: Vec::new(),
         };
         if !still_as_expected {
             return nothing(Some(FailureReason::ConditionNotMet));
@@ -630,10 +651,10 @@ impl ComposedExecutor {
         }
         let rw = &tx.declared;
         if tx.code.is_empty() {
-            let mut gate = GatedObjectStore::new(&self.store, rw);
+            let mut gate = GatedObjectStore::new(&self.store, rw).within(&self.place);
             let mut meter = aevor_vm::gas::GasMeter::system(gas_limit);
             let done = act_on_objects(tx, &mut gate, &mut meter);
-            let (gas_used, seen) = (meter.consumed().0, gate.take_seen());
+            let (gas_used, seen) = (meter.consumed().0, gate.seen());
             if let Err(error) = done {
                 return Ran { gas_used, seen, ..nothing(Some(error.reason())) };
             }
@@ -653,7 +674,7 @@ impl ComposedExecutor {
             entropy_seed: seed,
             sender_balance: tx.sender_balance,
         };
-        let mut gate = GatedObjectStore::new(&self.store, rw);
+        let mut gate = GatedObjectStore::new(&self.store, rw).within(&self.place);
         let mut tracer = aevor_vm::cross_contract::CrossContractTracer::new();
         tracer.begin_transaction(rw.transaction);
         let mut depth_guard = aevor_vm::cross_contract::CallDepthGuard::new(vm_config.max_call_depth);
@@ -669,29 +690,30 @@ impl ComposedExecutor {
         let mut interpreter = aevor_vm::interpreter::Interpreter::new(gas_limit, vm_config.max_call_depth);
         let done = interpreter
             .execute_with_objects_and_tracing(&program, &mut gate, &tx_context, &heap, block_context, Some(cross_call));
-        let seen = gate.take_seen();
+        let (seen, looked_at) = (gate.seen(), gate.looked_at());
+        // What belonged to whoever signed is unlocked by the signature alone, and that names the version it is about.
+        let named = |id: &ObjectId| tx.inputs.iter().any(|i| i.object_id == *id && i.expected_version.is_some());
+        let unnamed = !gate.changed_of(&tx.sender).iter().all(named);
         match done {
-            Ok(done) => Ran {
-                failure: None,
-                executed: true,
-                gas_used: done.gas_used.0,
-                tracer,
-                written: done.written_objects,
-                events: done.events,
-                buffered: gate.into_writes(),
-                seen,
-            },
-            Err(error) => Ran { gas_used: interpreter.gas_used().0, seen, ..nothing(Some(error.reason())) },
+            Ok(done) if unnamed => Ran { gas_used: done.gas_used.0, seen, looked_at, ..nothing(Some(FailureReason::VersionNotNamed)) },
+            Ok(done) => {
+                let buffered = gate.into_writes();
+                let mut written = done.written_objects;
+                // What went along with it into its lane has changed too.
+                written.extend(buffered.iter().map(|record| record.metadata.id));
+                Ran { failure: None, executed: true, gas_used: done.gas_used.0, tracer, written, events: done.events, buffered, seen, looked_at }
+            }
+            Err(error) => Ran { gas_used: interpreter.gas_used().0, seen, looked_at, ..nothing(Some(error.reason())) },
         }
     }
 
     /// Whether every object the sender set a condition for still meets it, and what was seen of
     /// them to tell.
-    fn still_as_expected(&self, inputs: &[TransactionInput]) -> (bool, Vec<(ObjectId, u64)>) {
+    fn still_as_expected(&self, inputs: &[TransactionInput]) -> (bool, Vec<(ObjectId, SeenAs)>) {
         let mut seen = Vec::new();
         let holds = inputs.iter().filter(|i| i.expected_version.is_some() || i.content_hash.is_some()).all(|input| {
             let Ok(object) = self.store.get(&input.object_id) else { return false };
-            seen.push((input.object_id, aevor_vm::objects::version_seen(object.as_ref())));
+            seen.push((input.object_id, SeenAs::of(object.as_ref())));
             let Some(object) = object else { return false };
             input.expected_version.is_none_or(|v| v == object.metadata.version)
                 && input.content_hash.is_none_or(|h| h == object.metadata.content_hash)

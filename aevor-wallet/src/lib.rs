@@ -161,7 +161,7 @@ impl Wallet {
         // special-cases Ed25519 internally to preserve the established
         // formula — no caller-side branching needed here anymore.
         let address = address_of(&public);
-        Self { keys, scheme, address, next_nonce: 0 }
+        Self { keys, scheme, address, next_nonce: 1 }
     }
 
     /// Create an Ed25519 wallet from a 32-byte seed.
@@ -234,7 +234,7 @@ impl Wallet {
         self.public_key().scheme
     }
 
-    /// The nonce the next transaction will use.
+    /// The nonce the next transaction will use: the version of the account after the one used last. The first is 1.
     #[must_use]
     pub fn next_nonce(&self) -> u64 {
         self.next_nonce
@@ -608,14 +608,14 @@ mod tests {
     #[test]
     fn signing_advances_the_nonce_and_commits_to_the_sender() {
         let mut w = Wallet::from_seed([3u8; 32]);
-        assert_eq!(w.next_nonce(), 0);
+        assert_eq!(w.next_nonce(), 1, "the first version of an account that a signature uses");
         let tx = w.sign_transaction(&[], &[], vec![1, 2, 3]);
-        assert_eq!(w.next_nonce(), 1, "nonce advances once a transaction is produced");
+        assert_eq!(w.next_nonce(), 2, "nonce advances once a transaction is produced");
         assert_eq!(tx.sender(), w.address(), "the signature commits to this sender");
         assert!(aevor_crypto::agility::verify_transaction(&tx), "signature verifies");
 
         let tx2 = w.sign_transaction(&[], &[], vec![4]);
-        assert_eq!(w.next_nonce(), 2);
+        assert_eq!(w.next_nonce(), 3);
         assert_ne!(tx.hash(), tx2.hash(), "distinct nonces give distinct transactions");
     }
 

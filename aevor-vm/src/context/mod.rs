@@ -21,37 +21,16 @@ pub struct TransactionContext {
     /// rather than a live query, because no transaction in this
     /// codebase's current design mutates another address's balance as a
     /// side effect. All programs of one sender in a lane see the balance from
-    /// before the lane's programs ran; one that comes from another home brings
-    /// along what its sender had there.
+    /// before the lane's programs ran; one that had to wait for something sees what
+    /// its sender had when it was entered.
     pub sender_balance: aevor_core::primitives::Amount,
-    /// A real, deterministic per-batch seed (§17.214/WU-26 `ea9`) — the
-    /// same value for every transaction in the same batch/round, derived
-    /// from the batch's own transaction hashes plus the checkpoint's number,
-    /// so whoever runs the lane again gets the identical value. **The producer
-    /// of the lane can choose it** by adding a transaction of its own: it is
-    /// no basis for a lottery (`29` §1.14). Deliberately NOT unique per transaction: a
-    /// contract needing per-call uniqueness mixes this with its own
-    /// transaction-specific data (its own hash, a nonce) rather than
-    /// this field alone — the same "shared beacon plus request-specific
-    /// data" pattern real randomness-beacon systems already use.
+    /// The same value for every transaction in one piece of a strand. It follows from where that piece belongs:
+    /// its number, the one before it, the checkpoint it builds on, and what its home had taken in. So whoever
+    /// runs it again gets the same, wherever the piece comes to lie and whatever else in it still counts there.
     ///
-    /// **Measured, not assumed, to not block scaling.** The producing
-    /// side's hash-accumulation loop (one `Hasher::update` per
-    /// transaction in the batch) is sequential, not parallelized like
-    /// conflict detection or execution are — but a direct benchmark of
-    /// this exact shape (BLAKE3, one 32-byte update per transaction) on
-    /// this development machine measured 20ms at 100,000 transactions in
-    /// one batch, 137ms at 1,000,000, and 529ms even at 5,000,000 — O(n),
-    /// with per-transaction cost slightly *improving* at larger n, not
-    /// degrading. Against a multi-second block interval and the real VM
-    /// execution cost of that many transactions (which dominates by a
-    /// wide margin), this is negligible at any batch size this system
-    /// would plausibly see. If a future, much larger scale ever showed
-    /// otherwise, a tree/Merkle-combine of independently-hashed chunks
-    /// would parallelize this — deliberately not built preemptively,
-    /// the same "measure, don't guess, revisit if profiling shows it
-    /// matters" discipline already applied to the conflict-detection
-    /// batch-size threshold elsewhere in this codebase.
+    /// **Whoever makes the piece can choose it,** by choosing in which of its pieces something goes. It is good
+    /// for spreading things and no basis for a lottery (`29` §1.14, §1.7a). It is not unique for a transaction
+    /// on purpose: a contract that needs that mixes in something of its own, such as the transaction's hash.
     pub entropy_seed: [u8; 32],
 }
 

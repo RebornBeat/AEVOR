@@ -347,7 +347,9 @@ The design is locked. The program follows it, not the reverse. Build it in the o
 - **Genesis is a document,** so there is neither a highest number of validators nor a least number on a platform.
 - **Tests do not make the design.** Neither do their helpers.
 
-The register now runs to **D46 and F-52**; the review above speaks of D37 and F-44.
+- **Time and chance come along with the preview** (§1.8, §1.7a, D47, F-53; the owner, 2026-12-29). There is one time, the one the checkpoint names. Nothing is settled between nodes at the end: all move along the true path towards the checkpoint, and each shows on the way what its clock says and that its part of the next random value is ready. So both are seen and hardened before the checkpoint names them.
+
+The register now runs to **D47 and F-53**; the review above speaks of D37 and F-44.
 
 **Where the text above still says it the old way.** Sections 1 to 13 are kept word for word. In these places they repeat a wording of the model that the owner has set right since: 2.1 (*single writers, the homes*), 2.2 (D7, D13, D23, D32, D34), 2.3 (F-5, F-17, F-38), 2.4 (lending from the highest partition down; *one home has the word*), 2.6 (*65,536 partitions, one home each*), 4.2, 5.2 to 5.4, 5.7, 5.8, 9, 10 and 11. Where they speak of the *home* of an account or an object, read the lane in which it is locked, and no validator. The owner's own line in section 3 had it right all along: *"A home is a lane means they have the same environment."* How that was overlooked: CHECKLIST, Part F, TOP OFFENSE NO. 4.
 
@@ -432,3 +434,4 @@ Shortened, spelling put right. Left the word, in the middle its place in `29`, r
 | 43 | No double spending and no double calls: rules for how everything enters, the gossip rule, the signing of calls and of objects, and how that propagates. A payment is an object | §1.4a, D44 | A1, A49 |
 | 44 | A lane is removed while objects are locked in it: the validators hold them in a limbo lane for governance. Their users sign, and they come back in the next checkpoint | §1.7b, D46, F-52 | A51 |
 | 45 | This is all version 3. No going back to old papers, and no stale design as the reason for a correction | [master prompt](../MASTER_PROMPT.md); CHECKLIST, Part F, 107 | – |
+| 46 | (2026-12-29) There is no network split. The one checkpoint, or the true time, goes along with the preview state, as they all move towards the checkpoint. If time or randomness give issues: we have a true path. The preview state can help harden both | §1.8, §1.7a, §1.0c, D47, F-53 | A11, A25, A33 |

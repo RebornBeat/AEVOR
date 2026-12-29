@@ -12,14 +12,14 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use aevor_core::primitives::{Address, Amount, Hash256, ObjectId};
+use aevor_core::primitives::{Address, Amount, Hash256, LaneId, ObjectId};
 use aevor_core::storage::{AccountRecord, account_state_key, object_state_key, setting_state_key, MerkleProof, StateArea, StorageKey};
 use aevor_storage::objects::ObjectRecord;
 use serde::{Deserialize, Serialize};
 
 use crate::exec::NodeConnection;
 use crate::lane::{lane_digest, transactions_commitment, ExecutionAttestation};
-use crate::transport::{BlockSummary, BlockTransaction};
+use crate::transport::{AccountNow, BlockSummary, BlockTransaction};
 use crate::{ClientError, ClientResult};
 
 /// A validator with a vote.
@@ -199,6 +199,81 @@ impl AcceptedCode {
     }
 }
 
+/// The lanes of a network, in the order in which they were approved (`29` §1.4, §1.7b). A lane is a TEE
+/// platform with the code and the versions that [`AcceptedCode`] lists for it. Upgrading it approves
+/// another version and changes nothing here (E3). A lane that is taken off is never approved again: the
+/// same platform gets a new number then, so what lies in the limbo lane stays there until its user signs
+/// it into an approved one (E9, E10). The state holds it under the setting [`LANES`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lanes {
+    /// Which platform each one is, and whether it is approved now. The first has the number 1.
+    all: Vec<(aevor_core::tee::TeePlatform, bool)>,
+}
+
+/// The name of the setting that holds the [`Lanes`].
+pub const LANES: &str = "approved-lanes";
+
+impl Lanes {
+    /// The value the state holds.
+    #[must_use]
+    pub fn to_state(&self) -> Vec<u8> {
+        bincode::serialize(self).unwrap_or_default()
+    }
+
+    fn place(lane: LaneId) -> Option<usize> {
+        usize::try_from(lane.0).ok()?.checked_sub(1)
+    }
+
+    /// Whether governance has this lane approved. The limbo lane is none of these.
+    #[must_use]
+    pub fn is_approved(&self, lane: LaneId) -> bool {
+        Self::place(lane).and_then(|at| self.all.get(at)).is_some_and(|(_, approved)| *approved)
+    }
+
+    /// The platform of a lane, approved or not.
+    #[must_use]
+    pub fn platform(&self, lane: LaneId) -> Option<aevor_core::tee::TeePlatform> {
+        Self::place(lane).and_then(|at| self.all.get(at)).map(|(platform, _)| *platform)
+    }
+
+    /// The approved lane of a platform, if it has one.
+    #[must_use]
+    pub fn of(&self, platform: aevor_core::tee::TeePlatform) -> Option<LaneId> {
+        self.approved().find(|(_, of)| *of == platform).map(|(lane, _)| lane)
+    }
+
+    /// The approved ones, each with its platform.
+    pub fn approved(&self) -> impl Iterator<Item = (LaneId, aevor_core::tee::TeePlatform)> + '_ {
+        let numbered = self.all.iter().zip(1u32..).filter(|((_, approved), _)| *approved);
+        numbered.map(|((platform, _), number)| (LaneId(number), *platform))
+    }
+
+    /// Where something lies whose lane is `locked`: there, or in the limbo lane if that one has been
+    /// taken off.
+    #[must_use]
+    pub fn now(&self, locked: LaneId) -> LaneId {
+        if self.is_approved(locked) { locked } else { LaneId::LIMBO }
+    }
+
+    /// Go by the platforms that are approved now. Returns the lanes that are taken off with it.
+    pub fn go_by(&mut self, approved: &[aevor_core::tee::TeePlatform]) -> Vec<LaneId> {
+        let mut gone = Vec::new();
+        for ((platform, is_approved), number) in self.all.iter_mut().zip(1u32..) {
+            if *is_approved && !approved.contains(platform) {
+                *is_approved = false;
+                gone.push(LaneId(number));
+            }
+        }
+        let new: Vec<_> = approved.iter().filter(|platform| self.of(**platform).is_none()).copied().collect();
+        for platform in new {
+            if self.of(platform).is_none() {
+                self.all.push((platform, true));
+            }
+        }
+        gone
+    }
+}
+
 /// A block with everything needed to check it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProvenBlock {
@@ -341,6 +416,8 @@ pub enum StateItem {
     /// All versions of the network's rules; the value is a [`crate::rules::RuleBook`], or
     /// nothing where they never changed.
     Rules,
+    /// The lanes the network has approved; the value is a [`Lanes`].
+    Lanes,
 }
 
 impl StateItem {
@@ -354,6 +431,7 @@ impl StateItem {
             Self::Blocks => (StateArea::Accounts, setting_state_key(BLOCKS)),
             Self::Accepted => (StateArea::Accounts, setting_state_key(ACCEPTED)),
             Self::Rules => (StateArea::Accounts, setting_state_key(crate::rules::RULES)),
+            Self::Lanes => (StateArea::Accounts, setting_state_key(LANES)),
         }
     }
 }
@@ -551,6 +629,54 @@ impl Reader {
             found.extend(self.object(node, id)?.filter(|object| object.metadata.owner == owner));
         }
         Ok((found, more))
+    }
+
+    /// The lanes the network has approved.
+    ///
+    /// # Errors
+    /// As [`Self::object`].
+    pub fn lanes(&mut self, node: &impl NodeConnection) -> ClientResult<Lanes> {
+        let value = match self {
+            Self::Checked(trust) => trust.ask(node, &StateItem::Lanes)?.value,
+            Self::Fast => node.proven(&StateItem::Lanes)?.filter(|answer| answer.proof.is_inclusion).map(|answer| answer.proof.value.0),
+        };
+        value.map_or_else(|| Ok(Lanes::default()), |bytes| bincode::deserialize(&bytes).map_err(|_| refused("the lanes cannot be read")))
+    }
+
+    /// What it takes to sign something for `account` (`29` §1.4a, U1). `sent`: the last version that this user has
+    /// signed itself and that the state may not show yet; 0 if there is none.
+    ///
+    /// The node's word about the version is not enough. If it named one too high, what is signed with it would lie
+    /// there until the one before it is used, and count then as well, on top of what the user has signed instead. So
+    /// one that checks believes no more than the state proves and what it has sent itself. Where the node knows of
+    /// more, it waits up to `patience` for the state to prove that.
+    ///
+    /// # Errors
+    /// As [`Self::object`]; or more is under way than can be proven.
+    pub fn account_now(&mut self, node: &impl NodeConnection, account: Address, sent: u64, patience: std::time::Duration) -> ClientResult<AccountNow> {
+        let started = std::time::Instant::now();
+        loop {
+            let said = node.account_now(account)?;
+            let Self::Checked(trust) = self else {
+                return Ok(AccountNow { version: said.version.max(sent.saturating_add(1)), ..said });
+            };
+            let proven = trust.ask(node, &StateItem::Account(account))?;
+            let record: AccountRecord = match &proven.value {
+                Some(bytes) => bincode::deserialize(bytes).map_err(|_| refused("the answer is not an account"))?,
+                None => AccountRecord::default(),
+            };
+            let version = record.nonce.unwrap_or(0).max(sent).saturating_add(1);
+            if said.version <= version {
+                let time = trust.ask_block(node, proven.height)?.map_or(said.time, |block| block.time);
+                return Ok(AccountNow { version, lane: self.lanes(node)?.now(record.lane), time });
+            }
+            if started.elapsed() >= patience {
+                return Err(ClientError::NotProvenYet {
+                    reason: format!("the node says that version {version} of this account is used, and no checkpoint shows it yet"),
+                });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100).min(patience));
+        }
     }
 
     /// The money an account can spend.
@@ -1149,6 +1275,27 @@ mod tests {
             let few = ProvenBlock { root: signed(&[1]), ..honest[at].clone() };
             assert!(ask(&mut trust, few).is_err());
         }
+    }
+
+    /// E2, E3, E9, `29` §1.7b: a lane is an approved platform. Another version of it changes nothing. One
+    /// that is taken off is gone for good: what was locked in it lies in the limbo lane, and the same
+    /// platform approved again is another lane.
+    #[test]
+    fn a_lane_that_is_taken_off_never_comes_back_under_its_number() {
+        use aevor_core::tee::TeePlatform::{AmdSev, IntelSgx, Simulation};
+        let mut lanes = Lanes::default();
+        assert!(lanes.go_by(&[Simulation, AmdSev]).is_empty());
+        let (first, second) = (LaneId::FIRST, LaneId(2));
+        assert_eq!((lanes.of(Simulation), lanes.of(AmdSev), lanes.of(IntelSgx)), (Some(first), Some(second), None));
+        assert!(lanes.go_by(&[AmdSev, Simulation, IntelSgx]).is_empty(), "nothing is taken off by approving another");
+        assert_eq!(lanes.go_by(&[Simulation, IntelSgx]), [second]);
+        assert_eq!((lanes.now(first), lanes.now(second)), (first, LaneId::LIMBO));
+        assert_eq!((lanes.platform(second), lanes.of(AmdSev)), (Some(AmdSev), None));
+        assert!(lanes.go_by(&[Simulation, IntelSgx, AmdSev]).is_empty());
+        assert_eq!(lanes.of(AmdSev), Some(LaneId(4)), "approved again it is another lane");
+        assert_eq!(lanes.now(second), LaneId::LIMBO, "what lies in limbo waits for its user");
+        assert_eq!(lanes.approved().collect::<Vec<_>>(), [(first, Simulation), (LaneId(3), IntelSgx), (LaneId(4), AmdSev)]);
+        assert!(!lanes.is_approved(LaneId::LIMBO) && !lanes.is_approved(LaneId(9)));
     }
 
     /// What a lane did is proven by its evidence, with the last checkpoint as the

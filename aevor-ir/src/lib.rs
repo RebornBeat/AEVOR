@@ -133,8 +133,8 @@ pub enum IrNode {
     ObjectWriteAt { id: IrObjectId, index: Box<IrNode>, value: Box<IrNode> },
     /// One word about an object; the fields are those of `aevor-vm`'s `ObjInfo`.
     ObjectInfo { id: IrObjectId, field: Box<IrNode> },
-    /// The word at `index` of an object that the transaction only looks at, wherever it is at
-    /// home. It may be out of date; see `aevor-vm`'s `LookAt`.
+    /// The word at `index` of an object that the transaction only looks at, in whatever lane it
+    /// lies. It may be out of date; see `aevor-vm`'s `LookAt`.
     ObjectLookAt { id: IrObjectId, index: Box<IrNode> },
     /// As [`Self::ObjectInfo`], for such an object.
     ObjectLookInfo { id: IrObjectId, field: Box<IrNode> },
@@ -205,11 +205,8 @@ pub enum IrNode {
     TxValue,
     /// Push the gas remaining in the current call (§17.214/WU-26 `ea8`).
     GasRemaining,
-    /// Push the current batch's real, deterministic entropy seed as four
-    /// stack words (§17.214/WU-26 `ea9` — `aevor-vm`'s `Entropy`). Shared
-    /// across every transaction in the same batch, on purpose — see
-    /// `Instruction::Entropy`'s own doc for what that does and doesn't
-    /// mean for a contract wanting per-call uniqueness.
+    /// Push a seed as four stack words (`aevor-vm`'s `Entropy`): the same for every transaction in one piece
+    /// of a strand. Whoever makes the piece can choose it, so it is no basis for a lottery.
     Entropy,
     /// Push the real sender's balance, snapshotted once before batch
     /// execution began, as two stack words (§17.214/WU-26 `ea4` —

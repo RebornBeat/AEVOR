@@ -63,7 +63,7 @@ fn real_tls_node(tag: &str) -> (Arc<RwLock<NodeEngine>>, SocketAddr, SelfSignedI
 }
 
 fn self_stake_tx(wallet: &Ed25519KeyPair) -> aevor_core::transaction::SignedTransaction {
-    let mut tx = Transaction::new_simple(wallet.public_key_multi(), Nonce(0), &[], &[], Vec::new());
+    let mut tx = Transaction::new_simple(wallet.public_key_multi(), Nonce(1), &[], &[], Vec::new());
     tx.tx_type = TransactionType::Stake;
     tx.value = Amount::from_nano(1_000);
     aevor_crypto::agility::sign_without_program(tx, wallet)

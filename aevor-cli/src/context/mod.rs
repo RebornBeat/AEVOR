@@ -86,6 +86,24 @@ impl NetworkContext {
         Ok(answer)
     }
 
+    /// What it takes to sign something for `account`: which version of it, in which lane, and the time. If something
+    /// is under way for it, this waits until the network has proven that.
+    ///
+    /// # Errors
+    /// As [`Self::ask`].
+    pub fn account_now(&self, node: &impl NodeConnection, account: aevor_core::primitives::Address) -> CliResult<aevor_client::transport::AccountNow> {
+        self.ask(node, |reader, node| reader.account_now(node, account, 0, std::time::Duration::from_secs(30)))
+    }
+
+    /// Have `tx` name the version of everything that the signature of its sender `me` unlocks, as it is now: see
+    /// [`aevor_client::exec::name_versions`]. Before it is signed.
+    ///
+    /// # Errors
+    /// As [`Self::ask`].
+    pub fn name_versions(&self, node: &impl NodeConnection, me: aevor_core::primitives::Address, tx: &mut aevor_core::transaction::Transaction) -> CliResult<()> {
+        self.ask(node, |reader, node| aevor_client::exec::name_versions(tx, me, |id| reader.object(node, id)))
+    }
+
     /// A connection to the node.
     ///
     /// # Errors
@@ -94,6 +112,30 @@ impl NetworkContext {
         aevor_client::transport::TcpNodeConnection::to_endpoint(&self.endpoint, self.node_fingerprint).map_err(|e| {
             crate::CliError::InvalidArgument { arg: "--endpoint".to_string(), reason: format!("{e} (see --node-fingerprint)") }
         })
+    }
+}
+
+/// On what terms something is signed: for which network, for what price at the most, and with which version of the
+/// account (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.4a, U1).
+#[derive(Clone, Copy, Debug)]
+pub struct Terms {
+    pub chain: aevor_core::primitives::ChainId,
+    pub max_gas_price: aevor_core::primitives::GasPrice,
+    pub now: aevor_client::transport::AccountNow,
+}
+
+impl Terms {
+    /// Have `tx` say so. Before it is signed.
+    pub fn put_into(&self, tx: &mut aevor_core::transaction::Transaction) {
+        self.now.put_into(tx);
+        (tx.chain_id, tx.max_gas_price) = (self.chain, self.max_gas_price);
+    }
+
+    /// For tests: the first network, at a price of 7, with this version.
+    #[cfg(test)]
+    pub(crate) fn for_test(version: u64) -> Self {
+        let now = aevor_client::transport::AccountNow { version, lane: aevor_core::primitives::LaneId(2), time: 60_000 };
+        Self { chain: aevor_core::primitives::ChainId::MAINNET, max_gas_price: aevor_core::primitives::GasPrice(7), now }
     }
 }
 
@@ -113,6 +155,15 @@ impl CliContext {
     pub fn new(network: NetworkContext, config_path: std::path::PathBuf, no_confirm: bool) -> CliResult<Self> {
         Ok(Self { network, config_path, no_confirm })
     }
+
+    /// The terms on which `account` signs something now.
+    ///
+    /// # Errors
+    /// The node cannot be reached, its answer does not hold, or the network's name says nothing.
+    pub fn terms(&self, node: &aevor_client::transport::TcpNodeConnection, account: aevor_core::primitives::Address) -> CliResult<Terms> {
+        let max_gas_price = node.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
+        Ok(Terms { chain: crate::chain_id(self)?, max_gas_price, now: self.network.account_now(node, account)? })
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +176,18 @@ mod tests {
         let nc = NetworkContext::new("testnet", "https://rpc.testnet.aevor.io").unwrap();
         assert_eq!(nc.network, "testnet");
         assert_eq!(nc.endpoint, "https://rpc.testnet.aevor.io");
+    }
+
+    /// U1, `29` §1.4a: what is signed names the network, the lane, the version of the account that it uses, the most it may
+    /// cost, and until when it counts. None of it is made up from the clock of this machine.
+    #[test]
+    fn what_is_signed_names_the_version_the_lane_and_the_time_it_was_told() {
+        use aevor_core::primitives::{ChainId, GasPrice, LaneId, Nonce};
+        let wallet = aevor_wallet::Wallet::from_seed([5; 32]);
+        let mut tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key(), Nonce::INITIAL, &[], &[], vec![1]);
+        Terms::for_test(12).put_into(&mut tx);
+        assert_eq!((tx.nonce, tx.lane, tx.until), (Nonce(12), LaneId(2), 60_000 + aevor_client::transport::SIGNED_FOR));
+        assert_eq!((tx.chain_id, tx.max_gas_price), (ChainId::MAINNET, GasPrice(7)));
     }
 
     #[test]

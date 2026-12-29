@@ -31,6 +31,9 @@ pub struct Offer {
     pub endpoint: String,
 }
 
+/// Of how many pieces a node notes when they came, before it lets go of those of long ago.
+const MOST_COME: usize = 8_192;
+
 /// What it takes to undo a checkpoint.
 pub(crate) struct Open {
     pub(super) start: super::ledger::Start,
@@ -68,6 +71,9 @@ pub(super) struct SignedState {
 struct Applied {
     fresh: FreshLane,
     lane: std::sync::Arc<super::lanes::ChainLane>,
+    /// What came out of it where the checkpoint has it, if it did not stand there. Then its evidence shows something that
+    /// did not come to be, and whoever wants proof waits for the next checkpoint.
+    anew: Option<std::sync::Arc<super::lanes::Anew>>,
     /// The objects after this lane alone, worked out when first asked for.
     after: std::sync::OnceLock<StateTree>,
 }
@@ -82,13 +88,18 @@ impl Applied {
                 round: round.clone(),
             },
             lane: lane.clone(),
+            anew: None,
             after: std::sync::OnceLock::new(),
         }
     }
 
     fn changed(&self) -> impl DoubleEndedIterator<Item = &aevor_storage::objects::ObjectRecord> {
-        let delta = &self.lane.lane.delta;
+        let delta = self.anew.as_ref().map_or(&self.lane.lane.delta, |anew| &anew.delta);
         delta.objects.iter().chain(&delta.contract_code)
+    }
+
+    fn changes(&self, id: &aevor_core::primitives::ObjectId) -> bool {
+        self.changed().any(|record| record.metadata.id == *id)
     }
 
     /// The object as this lane left it, if it changed it, provable from the lane's
@@ -97,7 +108,7 @@ impl Applied {
         &self,
         id: &aevor_core::primitives::ObjectId,
     ) -> Option<NodeResult<(FreshLane, aevor_core::storage::MerkleProof)>> {
-        let record = self.changed().rev().find(|record| record.metadata.id == *id)?;
+        let record = self.changed().rev().find(|record| record.metadata.id == *id).filter(|_| self.anew.is_none())?;
         let after = self.after.get_or_init(|| {
             let mut tree = StateTree::new();
             self.changed().for_each(|record| NodeEngine::object_into(&mut tree, record));
@@ -206,6 +217,9 @@ impl NodeEngine {
         }
         self.chain.genesis_tee = settings;
         self.accept(accepted);
+        // The first lane is the first platform the network begins with.
+        self.chain.lanes = aevor_client::trust::Lanes::default();
+        self.turn_lanes();
         self.seal_genesis();
         self.keep();
         true
@@ -244,9 +258,6 @@ impl NodeEngine {
     /// # Errors
     /// Why not; nothing has changed then.
     pub(super) fn govern(&mut self, account: Address, action: Action) -> Result<(), &'static str> {
-        if action == Action::Back {
-            return self.is_back(&account);
-        }
         if let Action::Commit { version, until } = action {
             let made = self.chain.rules.commitment(account, self.commitment_of(&account), (version, until), self.chain.height)?;
             self.ledger.commitments.insert(account, (made.version, made.until));
@@ -435,9 +446,9 @@ impl NodeEngine {
 
     /// Let new validators begin, and choose the next where that is due.
     ///
-    /// Homes move with the list, and that may happen only once. So where checkpoints can still
-    /// be undone, the change waits for one from which it is certain that the change itself is
-    /// final: `certified` says whether the checkpoint names enough confirmations of the one before.
+    /// A list may change only once. So where checkpoints can still be undone, the change waits for one from
+    /// which it is certain that the change itself is final: `certified` says whether the checkpoint names
+    /// enough confirmations of the one before.
     fn turn_seats(&mut self, punished: bool, certified: bool) {
         // The first checkpoint of an epoch.
         let epoch = self.now() / self.chain.epoch_seconds != self.chain.time_before / 1_000 / self.chain.epoch_seconds;
@@ -523,16 +534,8 @@ impl NodeEngine {
             && (self.chain.seats_before.is_empty() || height > self.chain.replaced_at + 1)
     }
 
-    /// Whether the next checkpoint moves accounts to other homes, if it is `certified`; and the
-    /// height from which lanes have known that.
-    #[must_use]
-    pub fn moves_with(&self, certified: bool) -> Option<u64> {
-        self.turns_now(self.chain.height, certified).then_some(self.chain.next_since)
-    }
-
-    /// Whether something that may happen only once is under way: a new list of validators, and with it the
-    /// homes that move (`29` §1.0e, §1.8, rules 2 and 5). For that, and only for that, it counts how many
-    /// have followed.
+    /// Whether something that may happen only once is under way: a new list of validators (`29` §1.0e, §1.8,
+    /// rules 2 and 5). For that, and only for that, it counts how many have followed.
     #[must_use]
     pub fn moves_only_once(&self) -> bool {
         self.chain.seats.next.is_some() || !self.chain.seats_before.is_empty()
@@ -606,6 +609,8 @@ impl NodeEngine {
             }
             tracing::info!(version = self.chain.rules.number(), from = self.now() + 1, "the network's rules have changed");
         }
+        // What was locked in a lane that is taken off with this checkpoint lies in the limbo lane from here on.
+        self.turn_lanes();
         if !begun.is_empty() {
             self.drop_what_no_longer_may();
         }
@@ -634,14 +639,38 @@ impl NodeEngine {
         decision: &[u8],
         root: SignedRoot,
     ) -> NodeResult<LaneRoundOutcome> {
-        let ordered = self.in_order(lanes).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
+        let picks = super::lanes::picks_by(&root.block_hash, &root.lanes);
+        let ordered = self.in_order(lanes, &picks).ok_or_else(|| failed("the checkpoint leaves out a lane that another needs"))?;
         let applied = ordered.iter().map(|l| Applied::new(l, round)).collect();
         self.calculate_all(&ordered)?;
         let certified = root.round == 1;
-        self.time_told = Some(aevor_client::trust::time_in(round));
-        let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified))?;
+        // None if too few have confirmed the one before.
+        let time = aevor_client::trust::time_in(round);
+        let outcome = self.commit_signed(applied, round, decision, root, certified, |engine| engine.cover(&ordered, new_keys, certified, time))?;
         self.know_the_list();
+        self.is_covered_now(&ordered);
         Ok(outcome)
+    }
+
+    /// These pieces are covered now. What was signed in one that did not stand, and has used no version where it came
+    /// to lie, is still as good as before: it is taken up again (`35` A1, A31).
+    fn is_covered_now(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) {
+        let mut anew = std::mem::take(&mut self.covered_anew);
+        for lane in lanes {
+            self.came.remove(&lane.digest());
+            if anew.contains_key(&lane.digest()) {
+                lane.txs.all.iter().filter(|tx| self.is_for_this_lane(tx)).cloned().collect::<Vec<_>>().iter().for_each(|tx| self.take_up_again(tx));
+            }
+        }
+        // Of a piece that no checkpoint ever covers nobody has to know for ever when it came.
+        if self.came.len() > MOST_COME {
+            let long = self.margin * super::taking_up::SETTLED_AFTER;
+            self.came.retain(|_, at| at.elapsed() < long);
+        }
+        for applied in self.signed.iter_mut().flat_map(|signed| &mut signed.lanes) {
+            applied.anew = anew.remove(&applied.lane.digest());
+        }
+        self.forget_what_is_over();
     }
 
     /// Check lanes of others as every node does, and commit a checkpoint of them that nobody has
@@ -651,7 +680,7 @@ impl NodeEngine {
     /// One is false or its evidence is not accepted. Nothing of any of them stays then.
     pub fn take_unconfirmed(&mut self, lanes: &[std::sync::Arc<super::lanes::ChainLane>]) -> NodeResult<LaneRoundOutcome> {
         for lane in lanes {
-            let holds = self.check_lane_alone(lane).and_then(|()| self.check_evidence(&lane.lane));
+            let holds = self.check_lane_alone(lane).and_then(|()| self.check_evidence_there(lane));
             let taken = holds.and_then(|()| {
                 self.add_lane(lane).map_err(|trouble| match trouble {
                     super::lanes::LaneTrouble::Wrong(error) | super::lanes::LaneTrouble::False(error) | super::lanes::LaneTrouble::Elsewhere(error) | super::lanes::LaneTrouble::Key(error) => error,
@@ -766,9 +795,9 @@ impl NodeEngine {
         }
     }
 
-    /// Go back to the bookmark before the newest open checkpoint, to go on from there on rails in which all that it has
-    /// woven in is woven in too (`29` §1.8e, §1.8f). The caller has made sure of that: nothing is taken away. The
-    /// checkpoint itself stays a bookmark, for the lanes that name it. `false` if there is none.
+    /// Step back to the bookmark before the newest open one, to come in at the checkpoint of the row in which all that this
+    /// node has woven in is woven in too (`29` §1.8e, §1.8f). The caller has made sure of that: nothing goes away. What
+    /// is left stays a bookmark, for the lanes that name it. `false` if there is none.
     pub fn undo_checkpoint(&mut self) -> bool {
         let Some(open) = self.open.pop() else { return false };
         self.take_back(open.start);
@@ -806,6 +835,7 @@ impl NodeEngine {
             (StateItem::Blocks, (blocks.count > 0).then(|| blocks.to_state())),
             (StateItem::Accepted, Some(self.chain.accepted().to_state())),
             (StateItem::Rules, (self.chain.rules != RuleBook::default()).then(|| self.chain.rules.to_state())),
+            (StateItem::Lanes, Some(self.chain.lanes.to_state()).filter(|_| self.chain.lanes != aevor_client::trust::Lanes::default())),
         ]);
         let (mut accounts, mut objects) = (None, super::along::Objects::new());
         let (height, block, chain) = (self.chain.height, self.newest_block().0, self.chain.clone());
@@ -820,6 +850,7 @@ impl NodeEngine {
             let mark = engine.ledger.mark();
             engine.executor.remember(&Self::round_purpose(root.height), decision, false).map_err(failed)?;
             engine.attendance = Some(round.iter().map(|(producer, _)| *producer).collect());
+            engine.note_who_is_back(round);
             engine.replaced_objects = Some(HashMap::new());
             let outcome = work(engine);
             objects = engine.replaced_objects.take().unwrap_or_default();
@@ -829,7 +860,7 @@ impl NodeEngine {
         let accounts = std::sync::Arc::new(accounts.unwrap_or_else(|| self.ledger.then(self.ledger.mark())));
         let objects = std::sync::Arc::new(objects);
         let lanes = applied.iter().map(|applied| applied.lane.clone()).collect();
-        self.along.note(super::along::Past { height, block, chain, tree: tree.clone(), accounts: accounts.clone(), objects: objects.clone(), lanes, settled_at: None }, self.open.len());
+        self.along.note(super::along::Past { height, block, chain, tree: tree.clone(), accounts: vec![accounts.clone()], objects: vec![objects.clone()], lanes, settled_at: None, needed_at: 0 }, self.open.len());
         self.along.forget();
         self.signed = Some(SignedState { holds, tree, replaced, objects, accounts, root, blocks, lanes: applied });
         Ok(outcome)
@@ -872,12 +903,12 @@ impl NodeEngine {
             }
             (None, StateItem::Object(id)) => self.executor.object(id).map_err(failed)?.map(|r| r.to_state()),
             (None, StateItem::Account(account)) => account_state(&account_then(account)),
-            (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted | StateItem::Rules) => None,
+            (None, StateItem::Validators | StateItem::Blocks | StateItem::Accepted | StateItem::Rules | StateItem::Lanes) => None,
         };
         let (area, key) = item.key();
         let proof = signed.tree.prove(area, &key, value.as_deref()).map_err(failed)?;
         let newer = match item {
-            StateItem::Object(id) => signed.lanes.iter().rev().find_map(|lane| lane.object(id)),
+            StateItem::Object(id) => signed.lanes.iter().rev().find(|lane| lane.changes(id)).and_then(|lane| lane.object(id)),
             _ => None,
         };
         Ok(Some(ProvenAnswer { proof, root: signed.root.clone(), newer: newer.transpose()? }))
@@ -888,7 +919,7 @@ impl NodeEngine {
     #[must_use]
     pub fn fresh_outcome(&self, hash: Hash256) -> Option<FreshOutcome> {
         let (_, signed) = self.state_to_rely_on()?;
-        let of = |lane: &&Applied| lane.lane.txs.included.contains(&hash) || lane.lane.txs.failed.iter().any(|(tx, _)| *tx == hash);
+        let of = |lane: &&Applied| lane.anew.is_none() && (lane.lane.txs.included.contains(&hash) || lane.lane.txs.failed.iter().any(|(tx, _)| *tx == hash));
         let lane = signed.lanes.iter().find(of)?;
         let transaction = lane.lane.txs.all.iter().find(|tx| tx.transaction.hash == hash)?.transaction.clone();
         Some(FreshOutcome {

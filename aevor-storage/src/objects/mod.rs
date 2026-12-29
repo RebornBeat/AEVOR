@@ -71,7 +71,9 @@ pub struct ObjectMetadata {
     pub privacy_level: PrivacyLevel,
     /// Goes up by one with every change.
     pub version: u64,
-    /// Fingerprint of everything above except id and version, and of the data.
+    /// The lane it is locked in (`29` §1.4).
+    pub lane: aevor_core::primitives::LaneId,
+    /// Fingerprint of everything above except id, version and lane, and of the data.
     pub content_hash: Hash256,
     /// Size of the serialized object data in bytes.
     pub size_bytes: usize,
@@ -99,6 +101,7 @@ impl ObjectRecord {
             deleted: false,
             privacy_level: PrivacyLevel::Public,
             version: 0,
+            lane: aevor_core::primitives::LaneId::FIRST,
             content_hash: Hash256::ZERO,
             size_bytes: 0,
         };

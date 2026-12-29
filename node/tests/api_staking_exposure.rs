@@ -119,7 +119,7 @@ async fn rest_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
-    let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 4_000, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 4_000, 1);
     let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
     let req = axum::http::Request::builder()
         .method("POST")
@@ -153,7 +153,7 @@ async fn rest_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let validator = Address::from_bytes([44u8; 32]);
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
-    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 2_500, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 2_500, 1);
     let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
     let req = axum::http::Request::builder()
         .method("POST")
@@ -190,7 +190,7 @@ async fn rest_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let payload = bincode::serialize(&evidence).unwrap();
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
-    let tx = staking_tx(&reporter, TransactionType::Slash, payload, 0, 0);
+    let tx = staking_tx(&reporter, TransactionType::Slash, payload, 0, 1);
     let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
     let req = axum::http::Request::builder()
         .method("POST")
@@ -226,7 +226,7 @@ async fn grpc_submits_a_real_self_stake_that_takes_effect_on_the_real_node() {
     engine.write().unwrap().fund(staker, Amount::from_nano(1_000_000_000));
 
     let svc = grpc_service_over(node_addr);
-    let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 3_000, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, Vec::new(), 3_000, 1);
     let json = serde_json::to_string(&tx).unwrap();
     let resp = svc
         .submit_transaction(tonic::Request::new(SubmitTransactionRequest { signed_transaction_json: json, network: String::new() }))
@@ -251,7 +251,7 @@ async fn grpc_submits_a_real_delegation_that_takes_effect_on_the_real_node() {
     let validator = Address::from_bytes([55u8; 32]);
 
     let svc = grpc_service_over(node_addr);
-    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 1_800, 0);
+    let tx = staking_tx(&wallet, TransactionType::Stake, aevor_core::transaction::StakePurpose::Back(validator).to_payload(), 1_800, 1);
     let json = serde_json::to_string(&tx).unwrap();
     let resp = svc
         .submit_transaction(tonic::Request::new(SubmitTransactionRequest { signed_transaction_json: json, network: String::new() }))
@@ -286,7 +286,7 @@ async fn grpc_submits_a_real_slash_that_takes_effect_on_the_real_node() {
     let payload = bincode::serialize(&evidence).unwrap();
 
     let svc = grpc_service_over(node_addr);
-    let tx = staking_tx(&reporter, TransactionType::Slash, payload, 0, 0);
+    let tx = staking_tx(&reporter, TransactionType::Slash, payload, 0, 1);
     let json = serde_json::to_string(&tx).unwrap();
     let resp = svc
         .submit_transaction(tonic::Request::new(SubmitTransactionRequest { signed_transaction_json: json, network: String::new() }))
@@ -355,7 +355,7 @@ async fn rest_submits_a_real_deploy_that_takes_effect_on_the_real_node() {
 
     let app = RestServer::with_node_addr(rest_config(node_addr), node_addr).router();
     let bytecode = aevor_vm::bytecode::BytecodeCodec::encode(&[aevor_vm::instructions::Instruction::Ld(55)]);
-    let deploy_nonce = 7u64;
+    let deploy_nonce = 1u64;
     let tx = staking_tx(&wallet, TransactionType::Deploy, bytecode, 0, deploy_nonce);
     let body = serde_json::to_vec(&SubmitRequest { transaction: tx }).unwrap();
     let req = axum::http::Request::builder()
@@ -415,12 +415,13 @@ async fn a_subscriber_hears_what_became_of_transactions() {
         let mut client = Client::new(wallet, TcpNodeConnection::connect(node_addr)).on_network(
             aevor_core::primitives::ChainId::MAINNET,
             aevor_core::primitives::GasPrice(1000),
-            1,
         )
         .fast();
         let paid = client.transfer(Address([5; 32]), Amount::from_nano(3)).unwrap();
-        let unpayable = client.transfer(Address([5; 32]), Amount::from_nano(u128::MAX / 2)).unwrap();
-        assert!(paid.admitted && unpayable.admitted);
+        // It is covered and well signed, and the program in it does something impossible.
+        let by_zero = [aevor_vm::instructions::Instruction::Ld(1), aevor_vm::instructions::Instruction::Ld(0), aevor_vm::instructions::Instruction::Div];
+        let fails = client.submit(&[], &[], aevor_vm::bytecode::BytecodeCodec::encode(&by_zero)).unwrap();
+        assert!(paid.admitted && fails.admitted);
         assert_eq!(client.wait_for(paid.tx_hash, std::time::Duration::from_millis(10)).unwrap(), None);
         {
             let mut e = engine.write().unwrap();
@@ -434,7 +435,7 @@ async fn a_subscriber_hears_what_became_of_transactions() {
         let block = client.connection().block(outcome.height).unwrap().expect("the node keeps the block");
         assert_eq!(block.transactions.len(), 2);
         assert_eq!(client.connection().block(outcome.height + 1).unwrap(), None);
-        ((paid.tx_hash, unpayable.tx_hash), outcome.height)
+        ((paid.tx_hash, fails.tx_hash), outcome.height)
     })
     .await
     .unwrap();

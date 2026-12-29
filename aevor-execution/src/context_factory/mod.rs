@@ -122,10 +122,12 @@ mod tests {
         let tx = Transaction {
             hash: Hash256::ZERO,
             chain_id: aevor_core::primitives::ChainId::MAINNET,
+            lane: aevor_core::primitives::LaneId::FIRST,
             tx_type: TransactionType::Transfer,
             sender: Address([1u8; 32]),
             sender_public_key: aevor_core::crypto::MultiPublicKey::new(aevor_core::crypto::SignatureSchemeId::Ed25519, vec![0u8; 32]),
             nonce: Nonce(0),
+            until: u64::MAX,
             inputs: vec![],
             outputs: vec![],
             gas_limit: GasAmount::from_u64(21_000),

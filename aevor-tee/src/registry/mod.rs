@@ -46,12 +46,36 @@ pub struct VerifiedEnclave {
     pub security_version: Option<u64>,
 }
 
+/// What an enclave runs in and what it runs: the TEE, the code and its security version (`29` §1.7b, E1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment {
+    /// Which TEE it is.
+    pub platform: TeePlatform,
+    /// The code, as [`VerifiedEnclave::measurements`] has it.
+    pub measurements: Vec<Vec<u8>>,
+    /// Its security version, where the platform reports one.
+    pub security_version: Option<u64>,
+}
+
 impl VerifiedEnclave {
-    /// Stands for everything that makes two enclaves the same: the TEE, the code and its
-    /// security version. Validators with the same one can check each other's lanes, because
-    /// what ran there would run the same with them.
+    /// What it runs in and what it runs.
+    #[must_use]
+    pub fn runs(&self) -> Environment {
+        Environment { platform: self.platform, measurements: self.measurements.clone(), security_version: self.security_version }
+    }
+
+    /// Stands for that; see [`Environment::id`].
     #[must_use]
     pub fn environment(&self) -> [u8; 32] {
+        self.runs().id()
+    }
+}
+
+impl Environment {
+    /// Stands for everything that makes two enclaves the same. Validators with the same one can check each other's
+    /// lanes, because what ran there would run the same with them.
+    #[must_use]
+    pub fn id(&self) -> [u8; 32] {
         let mut hasher = aevor_crypto::hash::Blake3Hasher::new();
         hasher.update(b"aevor-environment");
         hasher.update(self.platform.name().as_bytes());
@@ -124,6 +148,12 @@ impl CodeRegistry {
             .iter()
             .filter(|(p, _)| *p == platform)
             .all(|(_, minimum)| version.is_some_and(|v| v >= *minimum))
+    }
+
+    /// Whether what runs there is permitted now: the code, and its security version.
+    #[must_use]
+    pub fn approves(&self, environment: &Environment) -> bool {
+        self.accepts_version(environment.platform, environment.security_version) && self.accepts(environment.platform, &environment.measurements)
     }
 
     /// Whether any build is permitted on `platform`.

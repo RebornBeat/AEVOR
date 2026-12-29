@@ -142,7 +142,7 @@ struct TransactionReport {
     proven: bool,
     /// Whether a checkpoint covers it. Nothing has to wait for that.
     checkpoint: bool,
-    /// The validators, besides its home, that have it, as the node has heard. Empty: nobody has it, so it is
+    /// The validators that have it, besides the one that entered it, as the node has heard. Empty: nobody has it, so it is
     /// not transmitted yet.
     shared_with: Option<Vec<String>>,
 }

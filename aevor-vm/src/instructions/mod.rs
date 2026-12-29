@@ -153,8 +153,8 @@ pub enum Instruction {
     /// fingerprint.
     ObjInfo,
     /// Like [`Self::ObjReadAt`], for an object that the transaction only looks at
-    /// (`InputAccessType::LookElsewhere`), wherever it is at home. It is as the newest lanes
-    /// left it that the producer knows of, and **may be out of date**: never decide by it alone
+    /// (`InputAccessType::LookElsewhere`), in whatever lane it lies. It is as the last checkpoint
+    /// has it on which the lane is built, and **may be out of date**: never decide by it alone
     /// what must be right. Zero if there is no such object.
     LookAt,
     /// Like [`Self::ObjInfo`], for such an object. Field 1 tells the version seen.
@@ -221,23 +221,10 @@ pub enum Instruction {
     /// attempt X" before attempting it, rather than only discovering the
     /// answer by running out mid-operation.
     GasRemaining,
-    /// Push the current batch's real, deterministic entropy seed as 4
-    /// big-endian stack words (§17.214/WU-26 `ea9`) — the same value
-    /// `TransactionContext::entropy_seed` carries, itself derived from the
-    /// batch's own transaction hashes plus block height, so every
-    /// validator re-executing the identical batch derives the identical
-    /// value. Deliberately **not** unique per transaction: every
-    /// transaction in the same batch/round sees the same seed, the same
-    /// "shared beacon, mixed with request-specific data for uniqueness"
-    /// pattern real randomness-beacon systems already use — a contract
-    /// wanting a per-call-unique value combines this with its own
-    /// transaction hash (already reachable via the object-id/`ObjRead`
-    /// mechanism a frontend can address) rather than expecting this alone
-    /// to differ between two calls in the same batch. Not cryptographic
-    /// randomness in the sense of being unpredictable to the block's own
-    /// producer before the batch is built — a real, honest limitation of
-    /// any value derived from data known before execution, stated plainly
-    /// rather than left implied.
+    /// Push a seed as 4 big-endian stack words: `TransactionContext::entropy_seed`, the same for every
+    /// transaction in one piece of a strand, and the same for whoever runs it again. **Whoever makes the piece
+    /// can choose it,** so it is no basis for a lottery (`29` §1.14, §1.7a). A contract that needs another value
+    /// for each call mixes in something of its own, such as the transaction's hash.
     Entropy,
     /// Push the real sender's `NodeEngine`-level balance, snapshotted
     /// once before this batch's execution began, as 2 stack words, high

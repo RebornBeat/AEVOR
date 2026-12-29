@@ -147,23 +147,20 @@ fn send(ctx: &CliContext, output: &OutputWriter, key_file: Option<&std::path::Pa
     let failed = |reason: String| CliError::ConnectionFailed { reason };
     let wallet = crate::validator::load_wallet(key_file)?;
     let mut node = ctx.network.connect()?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let nonce = aevor_core::primitives::Nonce(nonce);
-    let mut tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), nonce, &[], &[], action.to_payload());
+    let mut tx = aevor_core::transaction::Transaction::new_simple(wallet.public_key_multi(), aevor_core::primitives::Nonce::INITIAL, &[], &[], action.to_payload());
+    ctx.network.account_now(&node, wallet.address())?.put_into(&mut tx);
     tx.tx_type = aevor_core::transaction::TransactionType::Governance;
     tx.chain_id = crate::chain_id(ctx)?;
     tx.max_gas_price = node.suggested_max_gas_price().map_err(|e| failed(e.to_string()))?;
     let signed = aevor_crypto::agility::sign_without_program(tx, &wallet);
     let response = node.submit_transaction(&signed).map_err(|e| failed(e.to_string()))?;
     if !response.admitted {
-        return Err(failed("the node did not take it; with several validators each sender is handled by one of them, so try another node".to_string()));
+        return Err(failed("the node did not take it up".to_string()));
     }
     let change = match action {
         Action::Propose(change) => Some(hex::encode(change.id().0)),
         Action::Approve(id) => Some(hex::encode(id.0)),
-        Action::Commit { .. } | Action::Back => None,
+        Action::Commit { .. } => None,
     };
     output.print(&Sent { tx_hash_hex: hex::encode(response.tx_hash.0), change, note: remark });
     Ok(())

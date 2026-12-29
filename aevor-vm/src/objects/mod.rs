@@ -122,23 +122,74 @@ pub struct GatedObjectStore<'a> {
     programs: std::collections::HashMap<aevor_core::primitives::Address, std::sync::Arc<[crate::instructions::Instruction]>>,
     /// Objects it only looks at, once it has.
     looked: std::collections::HashMap<aevor_core::primitives::ObjectId, Option<std::sync::Arc<aevor_storage::objects::ObjectRecord>>>,
-    /// Every object taken from `store`, and its version there; see [`version_seen`].
-    seen: std::cell::RefCell<std::collections::BTreeMap<[u8; 32], u64>>,
+    /// Every object taken from `store`, and how it was there.
+    seen: std::cell::RefCell<std::collections::BTreeMap<[u8; 32], SeenAs>>,
+    /// The same for those it only looked at.
+    looked_at: std::collections::BTreeMap<[u8; 32], SeenAs>,
+    /// Where the transaction runs. `None`: in the first lane, and nothing else is approved.
+    place: Option<&'a Place>,
 }
 
-/// The version of an object as a lane states it: 0 if there is none, otherwise one more than
-/// its version.
-#[must_use]
-pub fn version_seen(object: Option<&aevor_storage::objects::ObjectRecord>) -> u64 {
-    object.map_or(0, |record| record.metadata.version.saturating_add(1))
+/// An object as somebody took it from the state. Two that are the same in this are the same in all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SeenAs {
+    /// 0 if there was none, otherwise one more than its version.
+    pub version: u64,
+    /// The lane in which it was locked.
+    pub lane: aevor_core::primitives::LaneId,
+    /// The fingerprint of its contents. The version alone would not do: two calls that did not know of
+    /// each other can both have made version 5 of something, with different contents.
+    pub content: aevor_core::primitives::Hash256,
+}
+
+impl SeenAs {
+    /// How `object` is now; `None`: there is none.
+    #[must_use]
+    pub fn of(object: Option<&aevor_storage::objects::ObjectRecord>) -> Self {
+        object.map_or_else(Self::default, |record| Self {
+            version: record.metadata.version.saturating_add(1),
+            lane: record.metadata.lane,
+            content: record.metadata.content_hash,
+        })
+    }
+}
+
+/// Objects as they were at some moment; `None`: there was none.
+pub type Shown = std::collections::HashMap<aevor_core::primitives::ObjectId, Option<std::sync::Arc<aevor_storage::objects::ObjectRecord>>>;
+
+/// Where a batch runs (`docs/review/29_CANONICAL_DESIGN_RECORD.md` §1.4, §1.5).
+#[derive(Clone, Debug)]
+pub struct Place {
+    /// The lane whose validators run it. What is made there is locked there.
+    pub lane: aevor_core::primitives::LaneId,
+    /// The lanes that are approved. What is locked in any other lies in the limbo lane.
+    pub approved: Vec<aevor_core::primitives::LaneId>,
+    /// What programs only look at, as the last checkpoint has it, where that differs from the present state.
+    pub shown: Shown,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        let first = aevor_core::primitives::LaneId::FIRST;
+        Self { lane: first, approved: vec![first], shown: Shown::new() }
+    }
+}
+
+/// The lane of something that is on its way from one lane to another: it is in neither.
+pub const ON_ITS_WAY: aevor_core::primitives::LaneId = aevor_core::primitives::LaneId(u32::MAX);
+
+/// Whether `object` is a contract's own: its code, or something it made and still has.
+fn is_a_contracts(object: &aevor_storage::objects::ObjectRecord) -> bool {
+    object.metadata.maker == Some(object.metadata.owner) || crate::cross_contract::code_in(&object.data).is_some()
 }
 
 /// One object during a transaction.
 struct Held {
     /// As the transaction left it so far. `None` if it does not exist.
     now: Option<aevor_storage::objects::ObjectRecord>,
-    /// Its version before the transaction.
+    /// Its version and its owner before the transaction.
     version: Option<u64>,
+    owner: Option<aevor_core::primitives::Address>,
     changed: bool,
 }
 
@@ -172,24 +223,52 @@ impl<'a> GatedObjectStore<'a> {
             programs: std::collections::HashMap::new(),
             looked: std::collections::HashMap::new(),
             seen: std::cell::RefCell::default(),
+            looked_at: std::collections::BTreeMap::new(),
+            place: None,
         }
     }
 
-    /// Every object it has taken from the store, read or not found, with its version there
-    /// ([`version_seen`]). By this others see that it worked on the true state.
-    pub fn take_seen(&mut self) -> Vec<(aevor_core::primitives::ObjectId, u64)> {
-        let seen = std::mem::take(self.seen.get_mut());
-        seen.into_iter().map(|(id, version)| (aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id)), version)).collect()
+    /// Run in `place`.
+    #[must_use]
+    pub fn within(mut self, place: &'a Place) -> Self {
+        self.place = Some(place);
+        self
+    }
+
+    fn lane(&self) -> aevor_core::primitives::LaneId {
+        self.place.map_or(aevor_core::primitives::LaneId::FIRST, |place| place.lane)
+    }
+
+    /// Whether something locked in `lane` lies in an approved one.
+    fn is_approved(&self, lane: aevor_core::primitives::LaneId) -> bool {
+        self.place.map_or(lane == aevor_core::primitives::LaneId::FIRST, |place| place.approved.contains(&lane))
+    }
+
+    /// Every object it has taken from the store, read or not found, and how it was there. By this others
+    /// see that it worked on the true state.
+    #[must_use]
+    pub fn seen(&self) -> Vec<(aevor_core::primitives::ObjectId, SeenAs)> {
+        self.seen.borrow().iter().map(|(id, seen)| (aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(*id)), *seen)).collect()
+    }
+
+    /// Every object it has only looked at, and how it was then.
+    #[must_use]
+    pub fn looked_at(&self) -> Vec<(aevor_core::primitives::ObjectId, SeenAs)> {
+        self.looked_at.iter().map(|(id, seen)| (aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(*id)), *seen)).collect()
     }
 
     fn fetch(&self, id: &aevor_core::primitives::ObjectId) -> crate::VmResult<Option<aevor_storage::objects::ObjectRecord>> {
         let object = self.store.get(id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?;
-        self.seen.borrow_mut().entry(id.0 .0).or_insert_with(|| version_seen(object.as_ref()));
+        self.seen.borrow_mut().entry(id.0 .0).or_insert_with(|| SeenAs::of(object.as_ref()));
+        if object.as_ref().is_some_and(|object| object.metadata.lane == ON_ITS_WAY) {
+            // It is in neither lane until the checkpoint (`29` §1.5).
+            return Err(crate::VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
+        }
         Ok(object)
     }
 
-    /// An object declared to be looked at only, as it is in the store: without what this
-    /// transaction may have changed. `None` if there is none.
+    /// An object declared to be looked at only, as the last checkpoint has it: a moment old perhaps, never
+    /// false, and without what this transaction may have changed. `None` if there is none.
     ///
     /// # Errors
     /// It was not declared so, cannot be read, or `meter` runs out.
@@ -204,7 +283,11 @@ impl<'a> GatedObjectStore<'a> {
         if let Some(looked) = self.looked.get(id) {
             return Ok(looked.clone());
         }
-        let object = self.fetch(id)?.map(std::sync::Arc::new);
+        let object = match self.place.and_then(|place| place.shown.get(id)) {
+            Some(shown) => shown.clone(),
+            None => self.store.get(id).map_err(|e| crate::VmError::ObjectStorageError(e.to_string()))?.map(std::sync::Arc::new),
+        };
+        self.looked_at.insert(id.0 .0, SeenAs::of(object.as_deref()));
         let bytes = object.as_ref().map_or(0, |r| r.data.len()).saturating_sub(OBJECT_BYTES_INCLUDED);
         meter.charge(aevor_core::primitives::GasAmount(FIRST_LOOK_GAS + bytes.div_ceil(OBJECT_BYTES_PER_GAS) as u64))?;
         self.looked.insert(*id, object.clone());
@@ -213,15 +296,41 @@ impl<'a> GatedObjectStore<'a> {
 
     /// What the transaction changed, in the order of first change, each object
     /// one version on. Consumes the gate so that nothing is stored twice.
+    ///
+    /// An object stays in its lane. What is new is locked in the lane in which it was made, and what a
+    /// contract has in the limbo lane goes along into the one in which it is called: whoever may call it may
+    /// unlock it (`35` A51, 5).
     #[must_use]
     pub fn into_writes(mut self) -> Vec<aevor_storage::objects::ObjectRecord> {
         let mut writes = Vec::with_capacity(self.changed.len());
-        for id in &self.changed {
-            let Some(Held { now: Some(mut record), version, .. }) = self.held.remove(id) else { continue };
+        for id in std::mem::take(&mut self.changed) {
+            let Some(Held { now: Some(mut record), version, .. }) = self.held.remove(&id) else { continue };
             record.metadata.version = version.map_or(0, |v| v.saturating_add(1));
+            if version.is_none() || !self.is_approved(record.metadata.lane) {
+                record.metadata.lane = self.lane();
+            }
             writes.push(record.sealed());
         }
+        let left_behind = self.seen.borrow().iter().filter(|(_, seen)| seen.version > 0 && !self.is_approved(seen.lane)).map(|(id, _)| *id).collect::<Vec<_>>();
+        for id in left_behind {
+            let id = aevor_core::primitives::ObjectId(aevor_core::primitives::Hash256(id));
+            if writes.iter().any(|record| record.metadata.id == id) {
+                continue;
+            }
+            let lane = self.lane();
+            if let Some(record) = self.store.get(&id).ok().flatten().filter(is_a_contracts) {
+                writes.push(record.changed(|record| record.metadata.lane = lane));
+            }
+        }
         writes
+    }
+
+    /// What it has changed that was there before and belonged to `owner`: only the signature of that one unlocks it, so
+    /// the signature has to name its version (`29` §1.4, §1.4a, U1).
+    #[must_use]
+    pub fn changed_of(&self, owner: &aevor_core::primitives::Address) -> Vec<aevor_core::primitives::ObjectId> {
+        let of_that_one = |id: &&aevor_core::primitives::ObjectId| self.held.get(*id).is_some_and(|held| held.owner.as_ref() == Some(owner));
+        self.changed.iter().filter(of_that_one).copied().collect()
     }
 
     /// The object the last instruction changed, if it changed one.
@@ -273,8 +382,8 @@ impl<'a> GatedObjectStore<'a> {
             }
             let bytes = now.as_ref().map_or(0, |r| r.data.len()).saturating_sub(OBJECT_BYTES_INCLUDED);
             meter.charge(aevor_core::primitives::GasAmount(bytes.div_ceil(OBJECT_BYTES_PER_GAS) as u64))?;
-            let version = now.as_ref().map(|r| r.metadata.version);
-            self.held.insert(*id, Held { now, version, changed: false });
+            let (version, owner) = now.as_ref().map(|r| (r.metadata.version, r.metadata.owner)).unzip();
+            self.held.insert(*id, Held { now, version, owner, changed: false });
         }
         Ok(self.held.get(id).and_then(|held| held.now.as_ref()))
     }
@@ -291,6 +400,10 @@ impl<'a> GatedObjectStore<'a> {
         self.declared(id, "write")?;
         if let Some(object) = self.held.get(id).and_then(|held| held.now.as_ref()) {
             self.belongs(object, "write")?;
+            // What belongs to a person leaves the limbo lane only when that person signs it into another.
+            if object.metadata.maker.is_none() && crate::cross_contract::code_in(&object.data).is_none() && !self.is_approved(object.metadata.lane) {
+                return Err(crate::VmError::UnauthorizedAccess { object_id: format!("{id:?}") });
+            }
         }
         let Some(held) = self.held.get_mut(id) else { return Ok(()) };
         if let Some(record) = &mut held.now {
@@ -418,8 +531,8 @@ impl<'a> GatedObjectStore<'a> {
         self.declared(&id, "write")?;
         self.belongs(record, "write")?;
         if !self.held.contains_key(&id) {
-            let before = self.fetch(&id)?;
-            self.held.insert(id, Held { version: before.map(|r| r.metadata.version), now: None, changed: false });
+            let (version, owner) = self.fetch(&id)?.map(|r| (r.metadata.version, r.metadata.owner)).unzip();
+            self.held.insert(id, Held { now: None, version, owner, changed: false });
         }
         if let Some(held) = self.held.get_mut(&id) {
             held.now = Some(record.clone());
@@ -549,6 +662,69 @@ mod tests {
             !store.exists(&oid(6)).unwrap(),
             "a refused write must never reach the backend — checked directly, not just the return value"
         );
+    }
+
+    /// `29` §1.4, §1.5, §1.7b, `35` A51: what is new is locked in the lane in which it was made, and what
+    /// was there stays in its own. What a contract has in the limbo lane goes along into the lane in which it
+    /// is called; what belongs to a person does not.
+    #[test]
+    fn every_object_stays_in_its_lane_and_a_contract_comes_along_out_of_limbo() {
+        use aevor_core::primitives::LaneId;
+        let shop = Address([9; 32]);
+        let mut store = fresh_store();
+        let put = |store: &mut ObjectStore, id: u8, lane: LaneId, maker: Option<Address>| {
+            let owner = maker.unwrap_or(Address([1; 32]));
+            let object = ObjectRecord::new(oid(id), owner, vec![id]).changed(|r| (r.metadata.lane, r.metadata.maker) = (lane, maker));
+            store.put(&object).unwrap();
+        };
+        // Lane 1 was taken off; 2 and 3 are approved, and this runs in 3.
+        put(&mut store, 1, LaneId(2), None);
+        put(&mut store, 2, LaneId(1), None);
+        put(&mut store, 3, LaneId(1), Some(shop));
+        put(&mut store, 4, LaneId(1), Some(shop));
+        put(&mut store, 5, ON_ITS_WAY, None);
+        let place = Place { lane: LaneId(3), approved: vec![LaneId(2), LaneId(3)], shown: Shown::new() };
+        let declared = rw_set(vec![oid(4)], vec![oid(1), oid(2), oid(3), oid(5), oid(6)]);
+        let mut gate = GatedObjectStore::new(&store, &declared).within(&place);
+        let mut meter = crate::gas::GasMeter::system(aevor_core::primitives::GasAmount(1_000_000));
+        for id in [1, 2, 3, 4, 6] {
+            gate.load(&oid(id), &mut meter).unwrap();
+        }
+        assert!(matches!(gate.load(&oid(5), &mut meter), Err(crate::VmError::UnauthorizedAccess { .. })), "it is on its way");
+        gate.change(&oid(1), |r| r.data.push(0)).unwrap();
+        gate.change(&oid(3), |r| r.data.push(0)).unwrap();
+        assert!(matches!(gate.change(&oid(2), |r| r.data.push(0)), Err(crate::VmError::UnauthorizedAccess { .. })), "its owner has to sign it out");
+        gate.write(&record(oid(6))).unwrap();
+        let writes: Vec<_> = gate.into_writes().iter().map(|r| (r.metadata.id, r.metadata.lane, r.metadata.version)).collect();
+        let (third, second) = (LaneId(3), LaneId(2));
+        assert_eq!(writes, [(oid(1), second, 2), (oid(3), third, 2), (oid(6), third, 0), (oid(4), third, 2)]);
+    }
+
+    /// X9, `29` §1.3a: whoever only looks sees what the last checkpoint has, and says so apart from what it took.
+    #[test]
+    fn looking_shows_the_last_checkpoint_and_is_noted_apart() {
+        let mut store = fresh_store();
+        let old = record(oid(1));
+        store.put(&old.clone().changed(|r| r.data = vec![9])).unwrap();
+        let place = Place { shown: Shown::from([(oid(1), Some(std::sync::Arc::new(old.clone())))]), ..Place::default() };
+        let declared = ReadWriteSet { elsewhere: vec![oid(1), oid(2)], writes: vec![oid(1)], ..ReadWriteSet::default() };
+        let mut gate = GatedObjectStore::new(&store, &declared).within(&place);
+        let mut meter = crate::gas::GasMeter::system(aevor_core::primitives::GasAmount(1_000_000));
+        assert_eq!(gate.look(&oid(1), &mut meter).unwrap().unwrap().data, old.data);
+        assert_eq!(gate.load(&oid(1), &mut meter).unwrap().unwrap().data, [9], "what it takes is as it is now");
+        assert!(gate.look(&oid(2), &mut meter).unwrap().is_none());
+        assert_eq!(gate.looked_at(), [(oid(1), SeenAs::of(Some(&old))), (oid(2), SeenAs::default())]);
+        assert_eq!(gate.seen(), [(oid(1), SeenAs::of(store.get(&oid(1)).unwrap().as_ref()))]);
+    }
+
+    /// Two that did not know of each other can both have made version 5 of something. The fingerprint tells
+    /// them apart, the version does not.
+    #[test]
+    fn one_version_with_two_contents_is_not_taken_for_the_same() {
+        let (one, other) = (record(oid(1)).changed(|r| r.data = vec![1]), record(oid(1)).changed(|r| r.data = vec![2]));
+        assert_eq!(one.metadata.version, other.metadata.version);
+        assert_ne!(SeenAs::of(Some(&one)), SeenAs::of(Some(&other)));
+        assert_ne!(SeenAs::of(Some(&one)), SeenAs::of(None));
     }
 
     #[test]

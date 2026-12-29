@@ -1,8 +1,8 @@
 //! Payments of a lane, side by side.
 //!
 //! In the Micro-DAG (`29` §1.3a) two transactions depend on each other if one changes what the
-//! other goes by. A payment goes by its sender's account and nothing else: what it pays is
-//! credited to the receiver when the receiver's home names the lane. So the payments of one
+//! other goes by. A payment goes by its sender's account and nothing else: what it pays is only
+//! added to the receiver's once the whole lane is done. So the payments of one
 //! sender run one after the other, and those of different senders side by side.
 //!
 //! Only for senders who do nothing but pay in this lane. Whoever also runs a program or stakes
@@ -23,8 +23,8 @@ pub(super) struct Paid {
     /// Those that were let in, and whether they were carried out.
     pub run: Vec<(Hash256, Address, bool)>,
     pub credits: Vec<(Address, u128)>,
-    /// The highest nonce used, by sender.
-    pub nonces: Vec<(Address, u64)>,
+    /// The last version used by each sender, before and after.
+    pub nonces: Vec<super::Used>,
     pub gas: u64,
     pub fees: u128,
     pub insufficient_funds: usize,
@@ -34,9 +34,12 @@ pub(super) struct Paid {
 struct Sender {
     account: Address,
     left: Amount,
-    nonce: Option<u64>,
+    /// The version used last, before and after.
+    before: u64,
+    last: u64,
     run: Vec<(usize, Hash256, Option<(Address, u128)>)>,
     refused: Vec<(Hash256, &'static str)>,
+    not_yet: Vec<Hash256>,
     gas: u64,
     fees: u128,
     insufficient_funds: usize,
@@ -65,10 +68,13 @@ impl NodeEngine {
             for (hash, reason) in sender.refused {
                 self.dropped.note(hash, reason);
             }
+            self.not_yet.extend(sender.not_yet);
             paid.insufficient_funds += sender.insufficient_funds;
-            let Some(nonce) = sender.nonce else { continue };
-            paid.nonces.push((sender.account, nonce));
-            self.ledger.tx_nonces.insert(sender.account, nonce);
+            if sender.last == sender.before {
+                continue;
+            }
+            paid.nonces.push((sender.account, sender.before, sender.last));
+            self.ledger.tx_nonces.insert(sender.account, sender.last);
             if self.balance_of(sender.account) != sender.left {
                 self.ledger.balances.insert(sender.account, sender.left);
             }
@@ -90,23 +96,31 @@ impl NodeEngine {
     fn pay_for_one(&self, own: &[(usize, SignedTransaction)]) -> Sender {
         let account = own.first().map_or(Address::ZERO, |(_, tx)| tx.sender());
         let mut left = self.balance_of(account);
+        let (before, lies) = (self.ledger.version(&account), self.lane_of(&account));
         let mut sender = Sender {
             account,
             left,
-            nonce: None,
+            before,
+            last: before,
             run: Vec::with_capacity(own.len()),
             refused: Vec::new(),
+            not_yet: Vec::new(),
             gas: 0,
             fees: 0,
             insufficient_funds: 0,
         };
         let (mut let_in, mut set_aside) = (Vec::with_capacity(own.len()), Amount::ZERO);
         for (at, tx) in own {
-            let nonce = tx.transaction.nonce.0;
-            let last = sender.nonce.as_ref().or_else(|| self.ledger.tx_nonces.get(&account));
-            if last.is_some_and(|last| nonce <= *last) {
-                sender.refused.push((tx.hash(), "another transaction used its nonce"));
-                continue;
+            match self.out_of_turn(tx, sender.last, lies) {
+                None => {}
+                Some(super::Turned::NotYet) => {
+                    sender.not_yet.push(tx.hash());
+                    continue;
+                }
+                Some(super::Turned::Away(reason)) => {
+                    sender.refused.push((tx.hash(), reason));
+                    continue;
+                }
             }
             if let Some(reason) = self.refusal(tx) {
                 sender.refused.push((tx.hash(), reason));
@@ -119,7 +133,7 @@ impl NodeEngine {
                 continue;
             };
             (left, set_aside) = (rest, set_aside.saturating_add(cost));
-            sender.nonce = Some(nonce);
+            sender.last = tx.transaction.nonce.0;
             let_in.push((*at, tx));
         }
         for (at, tx) in &let_in {

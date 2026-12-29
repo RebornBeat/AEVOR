@@ -4,19 +4,21 @@
 //! only from its own calculation: a stolen key or a broken chip can sign anything. So every lane
 //! of another is run here with the same inputs, and compared.
 //!
-//! What a home had just before a lane follows from two things alone: the state of the checkpoint
-//! that the lane names, and the home's own lanes since. What others did meanwhile does not touch
-//! it, since everything between homes crosses at a checkpoint (`29` §1.5). So a lane on an older
-//! checkpoint is calculated as exactly as one on the newest: for the time of the calculation the
-//! state goes back to that checkpoint.
+//! What a home had just before a lane follows from the lane alone: the state of the checkpoint that it
+//! names, with its home's own lanes since and those it names of others on top, in the one order (`35` A8).
+//! What happened elsewhere meanwhile does not matter. So a lane on an older checkpoint is calculated as
+//! exactly as one on the newest: for the time of the calculation the state goes back to that checkpoint.
+//!
+//! Mostly that is not needed. Where nothing that is here and that the lane does not name has touched
+//! anything it uses, the state here tells the same.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use aevor_core::primitives::{Address, Hash256, ObjectId};
-use aevor_core::transaction::Word;
+use aevor_core::transaction::{TransactionType, Word};
 
-use super::lanes::{account_of, wrong, ChainLane, Hash, LaneState, Making};
+use super::lanes::{wrong, ChainLane, Hash, LaneState, IN_THE_PREVIEW};
 use super::ledger::{ChainState, Then};
 use super::NodeEngine;
 use crate::{NodeError, NodeResult};
@@ -24,7 +26,7 @@ use crate::{NodeError, NodeResult};
 /// For how many checkpoints more a node can calculate from a checkpoint, once everybody has followed it.
 /// Whoever names an older one is judged by the present state, and if that gives something else, by those who
 /// still can.
-const REACH: u64 = 64;
+pub(crate) const REACH: u64 = 64;
 
 /// Of how many lanes a node notes who has them, before it lets go of those it no longer has itself.
 const MOST_NOTED: usize = 8_192;
@@ -32,7 +34,10 @@ const MOST_NOTED: usize = 8_192;
 /// Objects as they were: in the form the store keeps, `None` for one that was not there.
 pub(super) type Objects = HashMap<ObjectId, Option<Vec<u8>>>;
 
-/// A checkpoint's state as it was, told by what has changed since.
+/// So many notes of a bookmark are put together to one, before there are too many of them.
+const TOGETHER: usize = 64;
+
+/// A bookmark: a checkpoint's state as it was, told by what has changed since, up to the next bookmark here.
 pub(super) struct Past {
     /// The height of that state and its newest block: what a lane built on it names.
     pub height: u64,
@@ -40,13 +45,40 @@ pub(super) struct Past {
     pub chain: ChainState,
     /// The state tree as it was, for a section that begins here.
     pub tree: aevor_storage::merkle::StateTree,
-    /// What accounts and objects had, where the next checkpoint changed it.
-    pub accounts: Arc<Then>,
-    pub objects: Arc<Objects>,
+    /// What accounts and objects had, where the next checkpoint changed it, and then the one after it, if there is no
+    /// bookmark there any more. The first note counts.
+    pub accounts: Vec<Arc<Then>>,
+    pub objects: Vec<Arc<Objects>>,
     /// The lanes that the next checkpoint wove in.
     pub lanes: Vec<Arc<ChainLane>>,
     /// The height at which everybody had followed it. `None`: it is open still.
     pub settled_at: Option<u64>,
+    /// The height at which it was last the place where somebody stood who has not been heard since.
+    pub needed_at: u64,
+}
+
+impl Past {
+    /// Whether a node goes back to it at `height` whoever was away: everybody has not been past it for long enough.
+    fn is_recent(&self, height: u64) -> bool {
+        self.settled_at.is_none_or(|at| at + REACH >= height)
+    }
+
+    /// The bookmark after this one goes. What it tells is told from here on.
+    fn take_over(&mut self, gone: Self) {
+        self.accounts.extend(gone.accounts);
+        self.objects.extend(gone.objects);
+        // Whoever stood here last can have taken in what builds on this checkpoint or an earlier one.
+        let height = self.height;
+        self.lanes.extend(gone.lanes.into_iter().filter(|lane| lane.head.base <= height));
+        if self.accounts.len() > TOGETHER {
+            self.accounts = vec![Arc::new(Then::first_of(&self.accounts))];
+            let mut first = Objects::new();
+            for (id, state) in self.objects.iter().flat_map(|objects| objects.iter()) {
+                first.entry(*id).or_insert_with(|| state.clone());
+            }
+            self.objects = vec![Arc::new(first)];
+        }
+    }
 }
 
 /// A checkpoint of a section: what it takes to calculate it along.
@@ -58,6 +90,14 @@ pub struct Step {
     pub root: aevor_client::trust::SignedRoot,
 }
 
+/// A section that could not be calculated to its end.
+#[derive(Debug)]
+pub struct Halted {
+    /// The checkpoint at which it halted, by its place in the section. `None`: it could not even begin.
+    pub at: Option<usize>,
+    pub error: NodeError,
+}
+
 /// What a node's own calculation of a lane gives.
 #[derive(Debug)]
 pub enum Calculated {
@@ -65,7 +105,7 @@ pub enum Calculated {
     Same,
     /// Something else, on the very state the lane names: it is false, whoever says otherwise.
     Different(NodeError),
-    /// It names a checkpoint that this node does not have (after a cut). That says nothing about the lane:
+    /// It names a checkpoint that this node does not have: its home did not hear the others for a while. That says nothing about the lane:
     /// it is calculated from the bookmark, once the way there is known ([`NodeEngine::look_along`], `29`
     /// §1.0c, §1.8f). Until then nobody else's word stands for it.
     NotYet(NodeError),
@@ -74,14 +114,22 @@ pub enum Calculated {
     CannotTell(NodeError),
 }
 
+/// What came out of a calculation.
+enum Judged {
+    Same,
+    /// It says something else than what follows from what it names.
+    False(NodeError),
+    /// Something it names is not here.
+    NotHere(NodeError),
+}
+
 /// Checkpoints a node can go back to, and the lanes it has found good.
 #[derive(Default)]
 pub(crate) struct Along {
     pub(super) past: VecDeque<Past>,
-    /// The lanes that gave the same here, and the state on which: its height and block. On the very state a
-    /// lane names once is for good: what is valid stands (`29` §1.8f, D40), whatever other checkpoints there
-    /// are.
-    good: HashMap<Hash, (u64, Hash)>,
+    /// The lanes that gave the same here: whose they are, and their numbers. That is for good: what is valid stands
+    /// (`29` §1.8f, D40), whatever other checkpoints there are, and however long it takes until one weaves it in.
+    good: HashMap<Hash, (Hash, u64)>,
     /// Lanes whose calculation this node leaves to others who say they have done it.
     pub(super) vouched: std::collections::HashSet<Hash>,
     /// Lanes of the last checkpoint tried here of which this node could not tell, and which
@@ -97,6 +145,11 @@ pub(crate) struct Along {
     /// Places (height and block) that this node cannot reach any more: it has lost the bookmark from which the way
     /// goes there. It goes by others who have calculated what names them, and never says that it has.
     lost: HashSet<(u64, Hash)>,
+    /// The heights at which the others stood by their last signs. The last beacon of whoever drops out stays (`29`
+    /// §1.0p): from there what it brings is calculated.
+    stood_at: BTreeSet<u64>,
+    /// While a section is calculated no bookmark goes.
+    in_a_section: bool,
     /// Who has which lane.
     who_has: HashMap<Hash, BTreeSet<Hash>>,
     /// How often a lane was really calculated.
@@ -112,8 +165,10 @@ impl std::fmt::Debug for Along {
 
 impl Along {
     /// `open`: how many of the newest checkpoints not everybody has followed yet. All of these stay, and each for
-    /// [`REACH`] more checkpoints after that: when the parts of a cut network hear each other again, the
-    /// bookmark from which they went on is where the strands of the others are calculated from (`29` §1.8f).
+    /// [`REACH`] more checkpoints after that: when somebody comes in who was not heard for a while, the
+    /// bookmark from which it went on by itself is where its strands are calculated from (`29` §1.8f). For the same
+    /// reason that one stays as long as somebody is away who stood there last, however long that is, and for so many
+    /// checkpoints more.
     pub(super) fn note(&mut self, past: Past, open: usize) {
         let height = past.height;
         self.past.push_back(past);
@@ -124,15 +179,34 @@ impl Along {
             }
             past.settled_at = Some(height);
         }
-        while self.past.front().and_then(|past| past.settled_at).is_some_and(|at| at + REACH < height) {
-            self.past.pop_front();
+        if self.in_a_section {
+            return;
+        }
+        let mut n = 0;
+        while let Some(past) = self.past.get(n).filter(|past| !past.is_recent(height)) {
+            let (from, to) = (past.height, self.past.get(n + 1).map_or(u64::MAX, |next| next.height));
+            if self.stood_at.range(from..to).next().is_some() {
+                self.past[n].needed_at = height;
+            }
+            if self.past[n].needed_at > 0 && self.past[n].needed_at + REACH >= height {
+                n += 1;
+            } else if let (Some(gone), Some(before)) = (self.past.remove(n), n.checked_sub(1)) {
+                self.past[before].take_over(gone);
+            }
         }
     }
 
-    /// Forget lanes that no checkpoint to which this node could go back needs any more.
+    /// Forget lanes that were woven in already where the oldest bookmark is to which this node itself could go back: it
+    /// never lays them again.
     pub(super) fn forget(&mut self) {
-        let oldest = self.past.front().map_or(0, |past| past.height);
-        self.good.retain(|_, (height, _)| *height >= oldest);
+        if self.in_a_section {
+            return;
+        }
+        let newest = self.past.back().map_or(0, |past| past.height);
+        if let Some(oldest) = self.past.iter().find(|past| past.is_recent(newest)) {
+            let woven_in = |who: &Hash| oldest.chain.lane_tips.get(who).map_or(0, |tip| tip.number);
+            self.good.retain(|_, (who, number)| *number > woven_in(who));
+        }
         if self.known_false.len() > 4096 {
             self.known_false.clear();
         }
@@ -148,25 +222,15 @@ impl NodeEngine {
             || height <= self.chain.height && self.block_hash_at_height(height).unwrap_or(Hash256::ZERO).0 == *block
     }
 
-    /// Whether this node knows that another checkpoint than this one is on its path at that height.
-    fn is_elsewhere(&self, height: u64, block: &Hash) -> bool {
-        let here = if height == self.chain.height { Some(self.newest_block()) } else { self.block_hash_at_height(height) };
-        height <= self.chain.height && here.is_some_and(|here| here.0 != *block) && !self.is_on_path(height, block)
+    /// The settings of the network in the checkpoint of this height and block, if this node has them still.
+    pub(super) fn settings_then(&self, height: u64, block: &Hash) -> Option<&ChainState> {
+        self.along.past.iter().find(|past| past.height == height && past.block == *block).map(|past| &past.chain)
     }
 
-    /// Whether this node has calculated the lane, on the state it names or on the present one.
+    /// Whether this node has calculated the lane, on the state it names.
     #[must_use]
     pub fn has_calculated(&self, lane: &ChainLane) -> bool {
-        self.along.good.get(&lane.digest()).is_some_and(|(height, block)| {
-            let present = (self.chain.height, self.newest_block().0) == (*height, *block);
-            // On the state it names once is for good. On another it holds for that one only.
-            present || (*height, *block) == (lane.head.base, lane.head.on)
-        })
-    }
-
-    /// Whether it has done so on the very state the lane names.
-    pub(super) fn has_calculated_there(&self, lane: &ChainLane) -> bool {
-        self.along.good.get(&lane.digest()) == Some(&(lane.head.base, lane.head.on))
+        self.along.good.contains_key(&lane.digest())
     }
 
     /// Whether the way to this place cannot be calculated here any more.
@@ -177,36 +241,41 @@ impl NodeEngine {
 
     /// This validator has made the lane itself, on the state it names.
     pub(super) fn made(&mut self, lane: &ChainLane) {
-        self.along.good.insert(lane.digest(), (lane.head.base, lane.head.on));
+        self.along.good.insert(lane.digest(), (lane.producer(), lane.head.number));
     }
 
     /// Calculate a section (`29` §1.0c, D31): from the bookmark `from`, the height and block of a checkpoint that this
     /// node has, over the checkpoints in `steps`, and then the lanes in `wanted` that name one of these
-    /// places. Nothing of its own state changes, no checkpoint of its own is
+    /// places. `more`: other lanes that are here, which those can name. Nothing of its own state changes, no checkpoint of its own is
     /// laid aside, and it does not go over to anything. What stays is that it knows of these lanes
-    /// whether they are right. `right`: whether a step says the truth about the time and the confirmations it names,
-    /// on the state before it. Returns the height and block at the end.
+    /// whether they are right. `right`: whether a step says the truth about who established it, the time and the confirmations it
+    /// names, on the state before it. Returns the height and block at the end.
     ///
     /// # Errors
-    /// This node does not have that bookmark any more, or a step does not hold.
+    /// This node does not have that bookmark any more, or a step does not hold; [`Self::could_not_tell`] says whether that
+    /// is only because something is missing here.
     pub fn look_along(
         &mut self,
         from: (u64, Hash),
         steps: &[Step],
         wanted: &[Arc<ChainLane>],
+        more: &[Arc<ChainLane>],
         mut right: impl FnMut(&Self, usize) -> bool,
-    ) -> NodeResult<(u64, Hash)> {
+    ) -> Result<(u64, Hash), Halted> {
         let failed = |reason: &str| NodeError::SubsystemCrash { subsystem: "section".to_string(), reason: reason.to_string() };
         let back = self.along.past.iter().position(|past| (past.height, past.block) == from);
         if back.is_none() && from != (self.chain.height, self.newest_block().0) {
-            return Err(failed("this node does not have that bookmark any more"));
+            return Err(Halted { at: None, error: failed("this node does not have that bookmark any more") });
         }
+        self.along.undecided.clear();
+        let mut at = None;
         let noted = self.replaced_objects.take();
         let ahead = self.ahead.take();
         let waiting = std::mem::replace(&mut self.mempool, super::waiting::WaitingList::new(0));
         let signed = self.signed.take();
         let mut later = VecDeque::new();
         let before = self.along.past.len();
+        self.along.in_a_section = true;
         let done = self.on_trial(|engine| {
             if let Some(back) = back {
                 engine.go_back_to(back, ahead.as_ref())?;
@@ -216,30 +285,51 @@ impl NodeEngine {
                 engine.go_below(ahead)?;
             }
             for (n, step) in steps.iter().enumerate() {
+                at = Some(n);
                 if !right(engine, n) {
-                    return Err(failed("a checkpoint is not right about the one before it"));
+                    return Err(failed("a checkpoint is not right about who established it, the one before it or the time"));
                 }
                 engine.commit_checkpoint(&step.lanes, &step.keys, &step.round, b"", step.root.clone())?;
             }
-            let mut wanted: Vec<&Arc<ChainLane>> = wanted.iter().collect();
-            wanted.sort_by_key(|lane| lane.head.number);
-            for (n, lane) in wanted.iter().enumerate() {
-                let own: Vec<Arc<ChainLane>> = wanted[..n].iter().filter(|other| other.producer() == lane.producer()).map(|other| Arc::clone(other)).collect();
-                let _ = engine.calculate(lane, &own);
+            for lane in wanted {
+                let _ = engine.calculate(lane, more);
             }
             Ok((engine.chain.height, engine.newest_block().0))
         });
+        self.along.in_a_section = false;
         self.along.past.truncate(back.unwrap_or(before));
         self.along.past.append(&mut later);
         (self.signed, self.mempool, self.ahead, self.replaced_objects) = (signed, waiting, ahead, noted);
         self.know_the_list();
-        done
+        done.map_err(|error| Halted { at, error })
     }
 
     /// Whether a section can begin at this place.
     #[must_use]
     pub fn has_bookmark(&self, place: (u64, Hash)) -> bool {
         place == (self.chain.height, self.newest_block().0) || self.along.past.iter().any(|past| (past.height, past.block) == place)
+    }
+
+    /// The heights at which the others stood by their last signs: see [`Along::note`].
+    pub fn others_stood_at(&mut self, heights: BTreeSet<u64>) {
+        self.along.stood_at = heights;
+    }
+
+    /// Whether there is a bookmark below this height from which a section could begin.
+    #[must_use]
+    pub fn has_bookmark_below(&self, height: u64) -> bool {
+        self.along.past.front().is_some_and(|past| past.height < height)
+    }
+
+    /// These lanes lie in checkpoints that this node has gone past itself. It knows that they are right.
+    pub fn has_been_past(&mut self, lanes: &[Arc<ChainLane>]) {
+        self.along.good.extend(lanes.iter().map(|lane| (lane.digest(), (lane.producer(), lane.head.number))));
+    }
+
+    /// For tests: whether it never had to go by others who have calculated.
+    #[cfg(test)]
+    pub(crate) fn calculates_all_itself(&self) -> bool {
+        self.along.lost.is_empty()
     }
 
     /// The way to this place cannot be calculated here any more.
@@ -262,9 +352,8 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Calculate a lane and compare. `before`: lanes of the same home that come before it and are
-    /// not applied here yet.
-    pub(super) fn calculate(&mut self, lane: &ChainLane, before: &[Arc<ChainLane>]) -> Calculated {
+    /// Calculate a lane and compare. `more`: lanes that are here and lie nowhere yet; what it names can be among them.
+    pub(super) fn calculate(&mut self, lane: &ChainLane, more: &[Arc<ChainLane>]) -> Calculated {
         #[cfg(test)]
         if self.along.believes {
             return Calculated::Same;
@@ -280,118 +369,162 @@ impl NodeEngine {
         if self.along.known_false.contains(&lane.digest()) {
             return Calculated::Different(wrong(lane, "is known to be false"));
         }
-        let head = &lane.head;
-        let newest = (self.chain.height, self.newest_block().0);
-        let back = self.along.past.iter().position(|past| (past.height, past.block) == (head.base, head.on));
-        let exact = back.is_some() || newest == (head.base, head.on);
-        match self.run_along(lane, before, back, exact) {
-            Ok(true) => {
-                self.along.good.insert(lane.digest(), if exact { (head.base, head.on) } else { newest });
+        #[cfg(test)]
+        {
+            self.along.runs += 1;
+        }
+        // Where the state here tells the same as the one it names, that is enough if the same comes out. Something else
+        // is no proof before it has been calculated exactly.
+        let quick = self.tells_the_same(lane) && matches!(self.run_here(lane), Ok(Judged::Same));
+        let judged = if quick { Ok(Judged::Same) } else { self.run_there(lane, more) };
+        match judged {
+            Ok(Judged::Same) => {
+                self.along.good.insert(lane.digest(), (lane.producer(), lane.head.number));
                 Calculated::Same
             }
-            Ok(false) if exact => {
+            Ok(Judged::False(why)) => {
                 self.along.known_false.insert(lane.digest());
-                Calculated::Different(self.what_is_wrong(lane))
+                Calculated::Different(why)
             }
-            Ok(false) if self.is_elsewhere(head.base, &head.on) && !self.along.lost.contains(&(head.base, head.on)) => {
-                Calculated::NotYet(wrong(lane, "names a checkpoint that this node does not have yet"))
-            }
-            Ok(false) => Calculated::CannotTell(wrong(lane, "its result does not come out on the present state")),
+            Ok(Judged::NotHere(why)) if self.along.lost.contains(&(lane.head.base, lane.head.on)) => Calculated::CannotTell(why),
+            Ok(Judged::NotHere(why)) => Calculated::NotYet(why),
             // This node could not calculate it. That says nothing about the lane.
             Err(error) => Calculated::CannotTell(error),
         }
     }
 
-    /// Say of a false lane what is wrong, if more than its result is.
-    fn what_is_wrong(&mut self, lane: &ChainLane) -> NodeError {
-        let noted = self.replaced_objects.take();
-        let applied = self.on_trial(|engine| engine.apply_chain_lane(lane));
-        self.replaced_objects = noted;
-        applied.err().unwrap_or_else(|| wrong(lane, "calculating it gives another result than it claims"))
+    /// Calculate a lane without taking it in, and say what came out. `None`: that cannot be told here, or not yet. `more`:
+    /// lanes that are here and that it may name.
+    pub fn calculate_only(&mut self, lane: &ChainLane, more: &[Arc<ChainLane>]) -> Option<bool> {
+        match self.calculate(lane, more) {
+            Calculated::Same => Some(true),
+            Calculated::Different(_) => Some(false),
+            Calculated::NotYet(_) | Calculated::CannotTell(_) => None,
+        }
     }
 
-    /// Whether the same comes out.
-    ///
-    /// # Errors
-    /// It could not be calculated here.
-    fn run_along(&mut self, lane: &ChainLane, before: &[Arc<ChainLane>], back: Option<usize>, exact: bool) -> NodeResult<bool> {
-        #[cfg(test)]
-        {
-            self.along.runs += 1;
+    /// Whether the state as it is here tells the same about a lane as the one it names: it builds on this very
+    /// checkpoint, all that it names lies here as it was calculated, and nothing else here has touched anything that
+    /// it uses.
+    fn tells_the_same(&self, lane: &ChainLane) -> bool {
+        if (lane.head.base, lane.head.on) != (self.chain.height, self.newest_block().0) {
+            return false;
         }
-        let home = account_of(&lane.producer());
-        let own = |other: &&Arc<ChainLane>| other.producer() == lane.producer() && other.head.number < lane.head.number;
-        // What of its home came after the checkpoint it names has to be done again there.
-        let mut again: Vec<Arc<ChainLane>> = Vec::new();
+        let Some(ahead) = &self.ahead else { return lane.head.names.is_empty() && lane.head.number == self.covered_tip(&lane.producer()).0 + 1 };
+        if !ahead.lies_as_calculated() || !self.ledger.lent.is_empty() || (lane.head.number, lane.head.previous) != self.next_place(&lane.producer()) {
+            return false;
+        }
+        let here = |(who, number, digest): &(Hash, u64, Hash)| {
+            *number <= self.covered_tip(who).0 || ahead.lanes.iter().any(|other| other.head.number == *number && other.producer() == *who && other.digest() == *digest)
+        };
+        let named = |other: &ChainLane| other.producer() == lane.producer() || other.head.number <= lane.head.has_seen(&other.producer());
+        let knows_what_those_name = |other: &ChainLane| other.head.names.iter().all(|(who, number, _)| {
+            *number <= self.covered_tip(who).0 || *number <= lane.head.has_seen(who) || *who == lane.producer() && *number < lane.head.number
+        });
+        lane.head.names.iter().all(here)
+            && ahead.lanes.iter().all(|other| if named(other) { knows_what_those_name(other) } else { !other.meets(lane) })
+    }
+
+    /// What comes out of a lane on the state as it is.
+    fn run_here(&mut self, lane: &ChainLane) -> NodeResult<Judged> {
+        self.on_trial(|engine| engine.run(lane))
+    }
+
+    /// What comes out of a lane on the state that it names: that of its checkpoint, and on top, in the one order, all
+    /// that its home had taken in.
+    fn run_there(&mut self, lane: &ChainLane, more: &[Arc<ChainLane>]) -> NodeResult<Judged> {
+        let place = (lane.head.base, lane.head.on);
+        let back = self.along.past.iter().position(|past| (past.height, past.block) == place);
+        if back.is_none() && place != (self.chain.height, self.newest_block().0) {
+            return Ok(Judged::NotHere(wrong(lane, "names a checkpoint that this node does not have")));
+        }
+        let mut here: HashMap<Hash, Arc<ChainLane>> = more.iter().map(|other| (other.digest(), other.clone())).collect();
+        here.extend(self.lanes_ahead().iter().map(|other| (other.digest(), other.clone())));
         if let Some(back) = back {
-            again.extend(self.along.past.range(back..).flat_map(|past| &past.lanes).filter(own).cloned());
-            again.extend(self.lanes_ahead().iter().filter(own).cloned());
+            here.extend(self.along.past.range(back..).flat_map(|past| &past.lanes).map(|other| (other.digest(), other.clone())));
         }
-        again.extend(before.iter().filter(own).cloned());
-        again.sort_by_key(|other| other.head.number);
-        again.dedup_by_key(|other| other.head.number);
-        let noted = self.replaced_objects.take();
-        let ahead = self.ahead.take();
-        let mut is_false = false;
-        let ours = self.on_trial(|engine| {
-            // What has changed since the checkpoint that the lane names.
-            let mut replaced = Objects::new();
+        let (noted, ahead) = (self.replaced_objects.take(), self.ahead.take());
+        let judged = self.on_trial(|engine| {
             if let Some(back) = back {
                 engine.go_back_to(back, ahead.as_ref())?;
             } else if let Some(ahead) = &ahead {
-                replaced.clone_from(&ahead.replaced);
+                engine.go_below(ahead)?;
             }
-            if exact && engine.accepted_lane_key(&lane.producer()).is_some_and(|key| key != lane.head.lane_key) {
-                return Err(wrong(lane, "comes from an enclave that was not accepted there"));
-            }
-            if exact {
-                // On the very checkpoint it names there is no doubt about these: what does not fit there is false.
-                let right = engine.chain.time == lane.head.time && engine.check_homes_at(&lane.lane, lane.head.time, true).is_ok();
-                if !right {
-                    is_false = true;
-                    return Err(wrong(lane, "goes against the time or the homes of the checkpoint it names"));
-                }
-            }
-            let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| engine.environment_in(evidence));
-            if exact && engine.accepted_environment(&lane.producer()).is_some_and(|there| shown.is_some_and(|shown| shown != there)) {
-                return Err(wrong(lane, "ran in another environment than its enclave was accepted with"));
-            }
+            let named = match engine.what_it_names(lane, &here) {
+                Ok(named) => named,
+                Err(judged) => return Ok(judged),
+            };
+            let Some(ordered) = engine.in_order(&named, &IN_THE_PREVIEW) else {
+                return Ok(Judged::False(wrong(lane, "names what cannot have been there together")));
+            };
             engine.replaced_objects = Some(Objects::new());
-            for other in &again {
-                if other.head.number > engine.lane_tip(&other.producer()).0 {
-                    engine.apply_chain_lane(other)?;
-                }
+            for other in &ordered {
+                engine.lay(other)?;
             }
-            for (id, state) in engine.replaced_objects.take().unwrap_or_default() {
-                replaced.entry(id).or_insert(state);
-            }
-            engine.running_lane_of = Some(home);
-            engine.look_from(&replaced, &lane.txs.all)?;
-            // A lane goes by the time of the checkpoint it names.
-            engine.chain.time = lane.head.time;
-            engine.building_at = lane.head.hash(&engine.chain.genesis);
-            engine.governed.clear();
-            engine.making = Some(Making { previous: lane.head.previous, checked: false, reports: Vec::new() });
-            let produced = engine.produce_attested_batch(lane.txs.all.clone());
-            (engine.making, engine.running_lane_of, engine.building_at) = (None, None, [0; 32]);
-            let (_, attested, delta) = produced?;
-            let told = (std::mem::take(&mut engine.last_included), std::mem::take(&mut engine.last_failed), std::mem::take(&mut engine.last_events));
-            Ok::<_, NodeError>((delta, attested, told))
+            engine.run(lane)
         });
-        self.ahead = ahead;
-        self.replaced_objects = noted;
+        (self.replaced_objects, self.ahead) = (noted, ahead);
         if back.is_some() {
             self.know_the_list();
         }
-        if is_false {
-            return Ok(false);
+        judged
+    }
+
+    /// All that the home of a lane had taken in when it made it, its own lanes and those of others, as far as the
+    /// checkpoint it names does not cover them. The state is at that checkpoint. `here`: the lanes this node has.
+    fn what_it_names(&self, lane: &ChainLane, here: &HashMap<Hash, Arc<ChainLane>>) -> Result<Vec<Arc<ChainLane>>, Judged> {
+        let me = lane.producer();
+        let mut named: Vec<Arc<ChainLane>> = Vec::new();
+        let own = (me, lane.head.number - 1, lane.head.previous);
+        for (who, up_to, newest) in lane.head.names.iter().chain([&own]) {
+            let covered = self.covered_tip(who);
+            let (mut number, mut digest) = (*up_to, *newest);
+            while number > covered.0 {
+                let Some(other) = here.get(&digest).filter(|other| other.producer() == *who && other.head.number == number) else {
+                    return Err(Judged::NotHere(wrong(lane, "names something that is not here")));
+                };
+                named.push(other.clone());
+                (number, digest) = (number - 1, other.head.previous);
+            }
+            if number == covered.0 && *up_to >= covered.0 && digest != covered.1 {
+                return Err(Judged::False(wrong(lane, "names another strand than the checkpoint it builds on")));
+            }
         }
-        let (delta, ours, told) = ours?;
+        // Whoever has taken something in knows what that names. On which checkpoint it builds does not matter: it can come
+        // from somebody who went on by itself for a while, and got further there (`29` §1.8f).
+        let knows = |(who, number, _): &(Hash, u64, Hash)| {
+            *number <= self.covered_tip(who).0 || *number <= lane.head.has_seen(who) || *who == me && *number < lane.head.number
+        };
+        if !named.iter().all(|other| other.head.names.iter().all(knows)) {
+            return Err(Judged::False(wrong(lane, "names something, and not what that names")));
+        }
+        Ok(named)
+    }
+
+    /// Carry out a lane on the state as it is, and compare. Only on trial.
+    fn run(&mut self, lane: &ChainLane) -> NodeResult<Judged> {
+        let head = &lane.head;
+        let maker = lane.producer();
+        if self.accepted_lane_key(&maker).is_some_and(|key| key != head.lane_key) {
+            return Err(wrong(lane, "comes from an enclave that was not accepted there"));
+        }
+        let shown = lane.lane.attestation.tee_evidence.as_ref().and_then(|evidence| self.environment_in(evidence));
+        if self.accepted_environment(&maker).is_some_and(|there| shown.is_some_and(|shown| shown != there)) {
+            return Err(wrong(lane, "ran in another environment than its enclave was accepted with"));
+        }
+        // On the very checkpoint it names there is no doubt about these: what does not fit there is false.
+        let approved = head.lane != aevor_core::primitives::LaneId::LIMBO && self.lane_of_validator(&maker) == head.lane;
+        if (self.time_for(&maker), self.current_base_fee()) != (head.time, head.price) || !approved {
+            return Ok(Judged::False(wrong(lane, "goes against the time, the price or the lanes of the checkpoint it names")));
+        }
+        let (ours, delta) = self.carry_out(head, maker, lane.txs.all.clone(), false, true)?;
+        let told = (&self.last_included, &self.last_failed, &self.last_events);
         let theirs = &lane.lane.attestation;
-        Ok(delta == lane.lane.delta
-            && (&told.0, &told.1, &told.2) == (&lane.txs.included, &lane.txs.failed, &lane.txs.events)
+        let same = delta == lane.lane.delta
+            && told == (&lane.txs.included, &lane.txs.failed, &lane.txs.events)
             && (ours.new_root, ours.flow_commitment, ours.settled_fees, ours.issuance)
-                == (theirs.new_root, theirs.flow_commitment, theirs.settled_fees, theirs.issuance))
+                == (theirs.new_root, theirs.flow_commitment, theirs.settled_fees, theirs.issuance);
+        Ok(if same { Judged::Same } else { Judged::False(wrong(lane, "calculating it gives another result than it claims")) })
     }
 
     /// Put the state back to where it was `back` steps from the oldest remembered checkpoint.
@@ -399,8 +532,8 @@ impl NodeEngine {
     fn go_back_to(&mut self, back: usize, ahead: Option<&super::lanes::Ahead>) -> NodeResult<()> {
         let (mut accounts, mut objects) = (Vec::new(), Objects::new());
         for past in self.along.past.range(back..) {
-            accounts.push(past.accounts.clone());
-            for (id, state) in past.objects.iter() {
+            accounts.extend(past.accounts.iter().cloned());
+            for (id, state) in past.objects.iter().flat_map(|objects| objects.iter()) {
                 objects.entry(*id).or_insert_with(|| state.clone());
             }
         }
@@ -430,58 +563,35 @@ impl NodeEngine {
         Ok(())
     }
 
-    /// Before a lane runs: what its programs only look at, they see as the checkpoint has it that
-    /// the lane names (`29` §1.3a), a moment old perhaps, but the same for everybody. That is what is
-    /// at home elsewhere, and what is lent: whoever has it changes it meanwhile. What else is at home
-    /// they see as it is. `replaced`: objects as the checkpoint has them, where they have changed
-    /// since. Only on trial.
-    fn look_from(&mut self, replaced: &Objects, txs: &[aevor_core::transaction::SignedTransaction]) -> NodeResult<()> {
-        if replaced.is_empty() {
-            return Ok(());
-        }
-        let lent: std::collections::HashSet<ObjectId> = self.ledger.lent.values().flatten().map(|loan| loan.object).collect();
-        let waiting = self.ledger.waiting.values().flatten().map(|call| &call.tx);
-        let looked_at = txs.iter().chain(waiting).flat_map(|tx| tx.transaction.declared_elsewhere());
-        let as_it_was = |id: &ObjectId| {
-            let at = super::calls::place(&id.0 .0);
-            self.homes.of(&at).is_some_and(|home| *home != self.lane_owner())
-                || lent.contains(id)
-                || lent.contains(&aevor_vm::cross_contract::whole_partition_id(&at))
-        };
-        let then: Objects = looked_at.filter(as_it_was).filter_map(|id| Some((id, replaced.get(&id)?.clone()))).collect();
-        self.put_as_they_were(&then)
-    }
-
-    /// The same for a lane that this validator makes out of `txs`. Only on trial.
-    pub(super) fn look_from_the_checkpoint(&mut self, txs: &[aevor_core::transaction::SignedTransaction]) -> NodeResult<()> {
-        let Some(ahead) = self.ahead.take() else { return Ok(()) };
-        let done = self.look_from(&ahead.replaced, txs);
-        self.ahead = Some(ahead);
-        done
-    }
-
-    /// Calculate every lane that a checkpoint covers and that this node has not calculated yet,
-    /// on the state of the checkpoint before. `ordered`: as they will be applied.
+    /// Calculate every lane that a checkpoint covers and that this node has not calculated yet: one after the other on
+    /// top of the checkpoint before, as they would have come. `ordered`: each after those that it names.
     ///
     /// # Errors
     /// One is false; or it cannot be told here, and nobody vouches for it.
     pub(super) fn calculate_all(&mut self, ordered: &[Arc<ChainLane>]) -> NodeResult<()> {
-        let me = self.attestation_key.public_key_bytes();
         self.along.undecided.clear();
-        for (n, lane) in ordered.iter().enumerate() {
-            if lane.producer() == me && self.is_on_path(lane.head.base, &lane.head.on) {
-                continue;
-            }
-            match self.calculate(lane, &ordered[..n]) {
-                Calculated::Same => {}
-                Calculated::CannotTell(_) if self.along.vouched.contains(&lane.digest()) => {}
-                Calculated::Different(error) => return Err(error),
-                Calculated::NotYet(error) | Calculated::CannotTell(error) => {
-                    self.along.undecided.push(lane.digest());
-                    return Err(error);
-                }
-            }
+        let me = self.attestation_key.public_key_bytes();
+        let known = |engine: &Self, lane: &ChainLane| engine.has_calculated(lane) || lane.producer() == me && engine.is_on_path(lane.head.base, &lane.head.on);
+        if ordered.iter().all(|lane| known(self, lane)) {
+            return Ok(());
         }
+        for lane in ordered {
+            let vouched = self.along.vouched.contains(&lane.digest());
+            let trouble = match self.take_in(lane, vouched) {
+                Ok(()) => continue,
+                Err(trouble) => trouble,
+            };
+            self.back_to_checkpoint();
+            return Err(match trouble {
+                super::lanes::LaneTrouble::Elsewhere(error) => {
+                    self.along.undecided.push(lane.digest());
+                    error
+                }
+                super::lanes::LaneTrouble::Wrong(error) | super::lanes::LaneTrouble::False(error) | super::lanes::LaneTrouble::Key(error) => error,
+                other => wrong(lane, &format!("{other:?}")),
+            });
+        }
+        self.back_to_checkpoint();
         Ok(())
     }
 
@@ -523,30 +633,55 @@ impl NodeEngine {
         Some(self.along.who_has.get(&lane.digest()).into_iter().flatten().copied().collect())
     }
 
-    /// Where something that crosses from one home to another is (`29` §1.17, D34), as this node has
-    /// it; `None` if it knows nothing of it.
+    /// Whether somebody besides its maker has this lane and has calculated it, as far as this node has heard.
+    pub(super) fn somebody_has(&self, lane: &Hash) -> bool {
+        self.along.who_has.get(lane).is_some_and(|by| !by.is_empty())
+    }
+
+    /// Whether a lane is one of this home's own that no other home of its lane has yet. Then it was never transmitted
+    /// (`29` §1.4).
+    fn is_shared_with_nobody(&self, lane: &ChainLane) -> bool {
+        let me = self.attestation_key.public_key_bytes();
+        lane.producer() == me && !self.somebody_has(&lane.digest()) && self.homes_of_this_lane().iter().any(|home| *home != me)
+    }
+
+    /// Where something is that a user has signed (`29` §1.5, §1.17, D34), as this node has it; `None` if it knows
+    /// nothing of it.
     #[must_use]
     pub fn word_of(&self, tx: Hash256) -> Option<Word> {
         if let Some(outcome) = self.transaction_outcome(tx) {
             return Some(if outcome.succeeded { Word::Arrived } else { Word::CameBack });
         }
         if self.ledger.waiting.values().flatten().any(|call| call.tx.hash() == tx) {
-            return Some(Word::Arrived);
+            return Some(Word::OnItsWay);
         }
-        for lane in self.lanes_ahead() {
-            if lane.txs.failed.iter().any(|(failed, _)| *failed == tx) {
+        let mut declared = self.mempool.holds(&tx);
+        for lane in self.lanes_ahead().iter().rev() {
+            let Some(signed) = lane.txs.all.iter().find(|signed| signed.hash() == tx) else { continue };
+            if self.is_shared_with_nobody(lane) {
+                declared = true;
+                continue;
+            }
+            let out = self.came_out_of(lane);
+            if out.failed.iter().any(|(failed, _)| *failed == tx) {
                 return Some(Word::CameBack);
             }
-            let Some(signed) = lane.txs.all.iter().find(|signed| signed.hash() == tx) else { continue };
-            let home = account_of(&lane.producer());
-            let crosses = |account: &Address| self.homes.of(account).is_some_and(|at| *at != home);
-            let paid = signed.transaction.tx_type == aevor_core::transaction::TransactionType::Transfer;
-            let to = <[u8; 32]>::try_from(signed.transaction.payload.as_slice()).ok().filter(|_| paid).map(Address);
-            let to = to.filter(|to| crosses(to));
-            let sent_on = lane.lane.delta.calls.passed.iter().any(|(at, call)| call.tx.hash() == tx && crosses(at));
-            return Some(if to.is_some() || sent_on { Word::OnItsWay } else { Word::Arrived });
+            if !out.included.contains(&tx) {
+                // It is not carried out where it lies here. Perhaps in another one.
+                continue;
+            }
+            let body = &signed.transaction;
+            let to = <[u8; 32]>::try_from(body.payload.as_slice()).ok().filter(|_| body.tx_type == TransactionType::Transfer).map(Address);
+            let crosses = body.tx_type == TransactionType::SwitchLane || to.is_some_and(|to| self.lane_of(&to) != lane.head.lane);
+            return Some(if crosses { Word::OnItsWay } else { Word::Arrived });
         }
-        self.mempool.holds(&tx).then_some(Word::Declared)
+        declared.then_some(Word::Declared)
+    }
+
+    /// What came out of a lane where it lies on top of the newest checkpoint.
+    fn came_out_of<'a>(&'a self, lane: &'a ChainLane) -> super::lanes::CameOut<'a> {
+        let anew = self.ahead.as_ref().and_then(|ahead| ahead.anew.get(&lane.digest()));
+        super::lanes::CameOut::of(lane, anew.map(Arc::as_ref))
     }
 
     #[cfg(test)]

@@ -76,7 +76,7 @@ fn disjoint_batch(wallet: &Ed25519KeyPair, count: u32) -> Vec<SignedTransaction>
         .map(|i| {
             let tx = Transaction::new_simple(
                 wallet.public_key_multi(),
-                Nonce(u64::from(i)),
+                Nonce(u64::from(i) + 1),
                 &[],
                 &[obj_n(i)],
                 program.clone(),
@@ -98,7 +98,7 @@ fn disjoint_batch_offset_from(
         .map(|i| {
             let mut tx = Transaction::new_simple(
                 wallet.public_key_multi(),
-                Nonce(u64::from(i)),
+                Nonce(u64::from(i) + 1),
                 &[],
                 &[obj_n(offset + i)],
                 program.clone(),
@@ -309,15 +309,15 @@ fn bench_signature_wire_size() {
     let program = BytecodeCodec::encode(&[Ld(2), Ld(3), Add]);
 
     let ed = Ed25519KeyPair::from_seed([9u8; 32]);
-    let tx = Transaction::new_simple(ed.public_key_multi(), Nonce(0), &[], &[obj_n(0)], program.clone());
+    let tx = Transaction::new_simple(ed.public_key_multi(), Nonce(1), &[], &[obj_n(0)], program.clone());
     let size_ed = bincode::serialize(&sign_transaction(tx, &ed)).unwrap().len();
 
     let ml = MlDsa65KeyPair::generate().unwrap();
-    let tx = Transaction::new_simple(ml.public_key_multi(), Nonce(0), &[], &[obj_n(0)], program.clone());
+    let tx = Transaction::new_simple(ml.public_key_multi(), Nonce(1), &[], &[obj_n(0)], program.clone());
     let size_ml = bincode::serialize(&sign_transaction(tx, &ml)).unwrap().len();
 
     let hy = HybridKeyPair::generate().unwrap();
-    let tx = Transaction::new_simple(hy.public_key_multi(), Nonce(0), &[], &[obj_n(0)], program.clone());
+    let tx = Transaction::new_simple(hy.public_key_multi(), Nonce(1), &[], &[obj_n(0)], program.clone());
     let size_hy = bincode::serialize(&sign_transaction(tx, &hy)).unwrap().len();
 
     println!("  Ed25519 (classical):      {size_ed:>6} bytes   (1.0x baseline)");
@@ -350,18 +350,18 @@ fn bench_execution_by_signature_scheme() {
     // Build the three batches (unmeasured setup).
     let batch_ed: Vec<_> = (0..count)
         .map(|i| {
-            let tx = Transaction::new_simple(ed.public_key_multi(), Nonce(u64::from(i)), &[], &[obj_n(i)], program.clone());
+            let tx = Transaction::new_simple(ed.public_key_multi(), Nonce(u64::from(i) + 1), &[], &[obj_n(i)], program.clone());
             sign_transaction(tx, &ed)
         })
         .collect();
     let batch_ml: Vec<_> = (0..count)
         .map(|i| {
-            let tx = Transaction::new_simple(ml.public_key_multi(), Nonce(u64::from(i)), &[], &[obj_n(i)], program.clone());
+            let tx = Transaction::new_simple(ml.public_key_multi(), Nonce(u64::from(i) + 1), &[], &[obj_n(i)], program.clone());
             sign_transaction(tx, &ml)
         })
         .collect();
     let batch_mix: Vec<_> = {
-        let (mut en, mut mn) = (0u64, 0u64);
+        let (mut en, mut mn) = (1u64, 1u64);
         (0..count)
             .map(|i| {
                 if i % 2 == 0 {
@@ -430,7 +430,7 @@ fn bench_gas_and_fee_estimates() {
         let n_instrs = blocks * 3;
         let tx = Transaction::new_simple(
             wallet.public_key_multi(),
-            Nonce(1000 + i as u64),
+            Nonce(1),
             &[],
             &[obj_n(1_000_000 + blocks)],
             program,
@@ -522,9 +522,9 @@ fn bench_fee_market_dynamics() {
     bench_fund(&mut n_ed);
     let mut n_pq = NodeEngine::open_on_subnet(bench_dir("fm-pq"), owner, big(), PrivacyLevel::Public, SecurityLevel::Minimal).unwrap();
     bench_fund(&mut n_pq);
-    let ed_fee = n_ed.process_block(vec![sx(&ed, 0, 0, &prog)]).unwrap().fee_charged.as_nano();
+    let ed_fee = n_ed.process_block(vec![sx(&ed, 1, 0, &prog)]).unwrap().fee_charged.as_nano();
     let pq = MlDsa65KeyPair::generate().unwrap();
-    let pq_fee = n_pq.process_block(vec![sx(&pq, 0, 0, &prog)]).unwrap().fee_charged.as_nano();
+    let pq_fee = n_pq.process_block(vec![sx(&pq, 1, 0, &prog)]).unwrap().fee_charged.as_nano();
     println!("\nbloat premium: Ed25519 tx {ed_fee} nanoAVR  vs  post-quantum tx {pq_fee} nanoAVR  ({}x)", pq_fee / ed_fee.max(1));
 
     // Fiat cost of the Ed25519 tx at several hypothetical token prices.

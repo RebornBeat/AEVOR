@@ -218,9 +218,9 @@ Own work always goes before all five.
 > **The dilemma** (owner, 2026-12-28): the resources for previews are limited. Everybody should be seen by as many as possible, and each can look only at as much as it has room for beside its own work. A10, A14 and A16 are what settles it: splices instead of whole branches, a budget with rules for pruning, a share by lot, and a margin.
 
 ### A11 Setting a beacon
-*Rules:* D15, D31, D38, P1, P2, P4, P6, P12, §1.0c, §1.0p, F-23, F-37, F-45. *Who, when:* each home, while it works. *State:* ☐ R-149, R-173.
+*Rules:* D15, D31, D38, D47, P1, P2, P4, P6, P12, T3, §1.0c, §1.0p, F-23, F-37, F-45, F-53. *Who, when:* each home, while it works. *State:* ☐ R-149, R-173.
 
-1. At the end of every piece, and within a long one after every stretch of W3, note: **the place · what was taken in up to there · how far I am · the fingerprint of my branch.**
+1. At the end of every piece, and within a long one after every stretch of W3, note: **the place · what was taken in up to there · how far I am · the fingerprint of my branch · what the clock in my enclave shows (A25) · that my part of the next random value is ready (A33), and never the part itself.**
 2. Sign it in the enclave with the strand key, *as a preview*: the words it signs are other ones than for a piece, so it can never be taken for one.
 3. Send it to those who watch me (A14, A35). Only the newest counts: one that has not gone out yet is replaced by the next. If sending falls behind, own work does not.
 4. Each beacon is at the same time a **joint** at which others can begin a splice (A8).
@@ -452,7 +452,7 @@ Only two things need a number: a new list of those present, and a new enclave ke
 7. **More than half are gone at once:** the others go on. Only these two things wait. ☐ After 14 epochs of silence the silent no longer count, if a third of the list before signs that it has waited so long.
 
 ### A25 The chain's time
-*Rules:* T1, C17, §1.8, §1.18. *Who, when:* with each checkpoint that names more than half. *State:* ☑.
+*Rules:* T1, T3, D47, C17, §1.8, §1.18, F-53. *Who, when:* with each checkpoint that names more than half. *State:* ☑, ☐ step 7 (R-149).
 
 1. Every enclave has a clock of its own. It is told the chain's time once and then measures by itself. No clock from outside decides anything.
 2. With coming in, each signs what its clock shows (A21, 7).
@@ -460,6 +460,7 @@ Only two things need a number: a new list of those present, and a new enclave ke
 4. Fewer than half have come in: the time stands still and catches up later. Stake is bound longer then, never shorter.
 5. **A piece goes by the time of the checkpoint it names,** and never by one before that of its home's last piece.
 6. Order is the number of the checkpoint and nothing else. Durations (loans, epochs, notice) go by this time.
+7. **There is one time, and it goes along with the preview** (owner, 2026-12-29). ☐ Each beacon shows what its home's clock says (A11). Whoever compares beacons (A12) compares the clocks as well. **[M]** A reading before an earlier one of the same enclave, or before the time of the checkpoint it stands on, contradicts itself: a flag (A15). By step 3 everybody can say beforehand what the next checkpoint will name. The checkpoint decides, as before; without previews all goes on as in 1 to 6.
 
 *Testnet / hardware:* on hardware the operator cannot turn the clock where the chip has one of its own. The rule of the third holds in both.
 
@@ -562,7 +563,7 @@ Money is an object. It is locked in a lane, and its user moves it. No validator 
 9. **What no vote can do:** end mainnet, change what was, touch balances or objects, make coins, open what is private, shut out a person.
 
 ### A33 A value nobody chooses, and drawing by it
-*Rules:* T2, C5, V8, D27, §1.7a. *State:* ☐ R-142, R-43. Today the hash of a block 16 checkpoints back.
+*Rules:* T2, T3, D47, C5, V8, D27, §1.7a, F-53. *State:* ☐ R-142, R-43. Today the hash of a block 16 checkpoints back.
 
 1. When a list begins, the enclaves of its validators make one secret together. Each holds only its parts, by its stake. The whole exists nowhere.
 2. With that, the value of every later checkpoint is fixed, and nobody knows it.
@@ -570,6 +571,7 @@ Money is an object. It is locked in a lane, and its user moves it. No validator 
 4. A new list makes a new secret. The old parts are deleted.
 5. **Drawing by stake [M]:** a number from the value, from what it is drawn for, and from a counter, taken over the sum of all stake left, points at one validator. It is taken out, and the next is drawn. The same for everybody.
 6. A contract does not ask for *a number now*. It asks for the value that belongs to an object: that of the first checkpoint **after** the one that covers the object's last change.
+7. **Hardened by the preview** (owner, 2026-12-29). **[M]** A beacon says that its home's part is ready (A11). What comes out of the parts is taken together with the fingerprint of the picture the checkpoint locks in (A13). Never from the picture alone: whoever establishes the checkpoint sees it last. ☐ First a model.
 
 *Testnet / hardware:* on testnet the operators can read their own parts, so there it rests on more than half not working together.
 
@@ -951,6 +953,7 @@ Every rule of `29` (§1.9, §1.7b and the register of §1.19), every decision (�
 | D44 | Everything enters by the gossip rule | A1, A26, A49 |
 | D45 | A call, a loan and private work go the same way | A2, A27, A28, A50 |
 | D46 | When governance takes a lane off, all validators hold its objects in the limbo lane, for governance, until their users sign them into an approved lane | A51 |
+| D47 | There is one time, the one the checkpoint names | A11, A25, A33 |
 
 **Lanes, homes and strands**
 
@@ -1091,6 +1094,7 @@ Every rule of `29` (§1.9, §1.7b and the register of §1.19), every decision (�
 |---|---|---|
 | T1 | Order is the checkpoint number | A25 |
 | T2 | Random values nobody chooses or knows beforehand | A33 |
+| T3 | One time, the one the checkpoint names | A11, A25, A33 |
 
 **Money**
 
@@ -1188,6 +1192,7 @@ Every rule of `29` (§1.9, §1.7b and the register of §1.19), every decision (�
 | F-50 An object is locked in a lane | A1, A26, A31, A49 |
 | F-51 Calls in side lanes | A27, A50 |
 | F-52 The limbo lane | A51 |
+| F-53 Time and chance come along | A11, A25, A33 |
 
 **The sections**
 

@@ -256,8 +256,6 @@ pub enum Action {
     /// An account commits to the present version until a second of the chain's time, and keeps its fees and its
     /// membership until then, unless a change ends earlier commitments.
     Commit { version: u64, until: u64 },
-    /// A validator that was taken off the list for being absent is back.
-    Back,
 }
 
 impl Action {
@@ -431,7 +429,6 @@ impl RuleBook {
     ) -> Result<(), &'static str> {
         let id = match action {
             Action::Commit { .. } => return Err("a commitment stands with its account"),
-            Action::Back => return Err("only a network keeps a list of who is there"),
             _ if !voters.voices.contains_key(&account) => return Err("only validators propose and approve"),
             Action::Approve(id) => id,
             Action::Propose(change) => {

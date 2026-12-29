@@ -53,7 +53,6 @@ pub struct FaucetAccount {
     wallet: aevor_wallet::Wallet,
     chain: ChainId,
     node: TcpNodeConnection,
-    last_nonce: u64,
 }
 
 impl FaucetAccount {
@@ -75,7 +74,7 @@ impl FaucetAccount {
         if status.chain_id != chain.0 {
             return Err(fail(format!("the node is on another network than '{}'", config.network)));
         }
-        Ok(Self { wallet, chain, node, last_nonce: 0 })
+        Ok(Self { wallet, chain, node })
     }
 
     /// The account tokens are sent from.
@@ -100,18 +99,10 @@ impl FaucetAccount {
         if available <= amount {
             return Err(FaucetError::InsufficientBalance { available, requested: amount });
         }
-        // Strictly increasing, as the node's per-sender nonce rule requires.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        self.last_nonce = now.max(self.last_nonce.saturating_add(1));
-        let mut tx = Transaction::new_simple(
-            self.wallet.public_key(),
-            Nonce(self.last_nonce),
-            &[],
-            &[],
-            recipient.0.to_vec(),
-        );
+        // Its own node knows what it has sent before.
+        let now = self.node.account_now(self.address()).map_err(|e| FaucetError::Node { reason: e.to_string() })?;
+        let mut tx = Transaction::new_simple(self.wallet.public_key(), Nonce::INITIAL, &[], &[], recipient.0.to_vec());
+        now.put_into(&mut tx);
         tx.tx_type = TransactionType::Transfer;
         tx.chain_id = self.chain;
         tx.max_gas_price = self.node.suggested_max_gas_price().map_err(|e| FaucetError::Node { reason: e.to_string() })?;
@@ -122,7 +113,7 @@ impl FaucetAccount {
             .map_err(|e| FaucetError::Node { reason: e.to_string() })?;
         if !response.admitted {
             return Err(FaucetError::Node {
-                reason: "the node did not admit the transfer (wrong --network, or another validator handles this account)".into(),
+                reason: "the node did not take the transfer up (wrong --network, or not enough money for what waits already)".into(),
             });
         }
         Ok(response.tx_hash)

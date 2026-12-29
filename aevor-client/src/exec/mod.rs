@@ -12,16 +12,19 @@
 use aevor_core::crypto::MultiPublicKey;
 use std::time::{Duration, Instant};
 
-use aevor_core::primitives::{Address, Amount, ChainId, GasPrice, Nonce, ObjectId, TransactionHash};
+use aevor_core::primitives::{Address, Amount, ChainId, GasPrice, LaneId, Nonce, ObjectId, TransactionHash};
 use aevor_core::storage::MerkleProof;
 use aevor_core::transaction::{
-    created_object_id, SignedTransaction, Transaction, TransactionInput, TransactionOutcome, TransactionOutput, TransactionType,
+    created_object_id, InputAccessType, SignedTransaction, Transaction, TransactionInput, TransactionOutcome, TransactionOutput, TransactionType,
 };
 use aevor_crypto::agility::{sign_transaction, sign_without_program, Signer};
 use aevor_storage::objects::ObjectRecord;
 
 use crate::trust::{Reader, Reading, SharedReader, Trust};
 use crate::{ClientError, ClientResult};
+
+/// How long a client waits for a checkpoint to prove what others have signed for its account, before it signs itself.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Result of submitting a transaction.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -72,7 +75,17 @@ pub trait NodeConnection {
         Ok(None)
     }
 
-    /// With whom a transaction is shared: the validators, besides its home, that have its lane and have
+    /// What it takes to sign something for `account`: which version of it the next signature uses, in which lane it
+    /// lies, and the chain's time.
+    ///
+    /// # Errors
+    /// The transport fails, or this kind of connection cannot answer it.
+    fn account_now(&self, account: Address) -> ClientResult<crate::transport::AccountNow> {
+        let _ = account;
+        Err(ClientError::InvalidResponse { reason: "this connection does not say how an account stands".to_string() })
+    }
+
+    /// With whom a transaction is shared: the validators, besides the one that entered it, that have its lane and have
     /// calculated it (`29` §1.4, §1.10). Empty: nobody has it, so it is not transmitted yet. `None`: the
     /// node has no lane with it in memory, or this kind of connection cannot say. The word of that node.
     ///
@@ -207,22 +220,46 @@ pub fn object_in(proof: &MerkleProof, id: ObjectId) -> ClientResult<ObjectRecord
     Ok(record)
 }
 
+/// Name the version of everything that `tx` unlocks with the signature of its sender `me`, as `look` has it now (`29` §1.4,
+/// §1.4a, U1): what it hands over, deletes or takes into another lane, and whatever else it declares to change that is `me`'s own.
+/// Where a version is named already, that one is meant.
+///
+/// # Errors
+/// What `look` says.
+pub fn name_versions(tx: &mut Transaction, me: Address, mut look: impl FnMut(ObjectId) -> ClientResult<Option<ObjectRecord>>) -> ClientResult<()> {
+    let handed_over = tx.outputs.iter().filter_map(|output| match output {
+        TransactionOutput::HandOver { object_id, .. } => Some(*object_id),
+        TransactionOutput::Create { .. } => None,
+    });
+    for object_id in handed_over {
+        if tx.inputs.iter().all(|input| input.object_id != object_id) {
+            tx.inputs.push(TransactionInput { object_id, expected_version: None, content_hash: None, access_type: InputAccessType::ReadWrite });
+        }
+    }
+    let changed = |input: &&mut TransactionInput| matches!(input.access_type, InputAccessType::ReadWrite | InputAccessType::Consume);
+    for input in tx.inputs.iter_mut().filter(changed).filter(|input| input.expected_version.is_none()) {
+        input.expected_version = look(input.object_id)?.filter(|there| there.metadata.owner == me).map(|there| there.metadata.version);
+    }
+    Ok(())
+}
+
 /// A client that submits transactions and reads from a node. It checks every
 /// answer against the state the validators have signed, unless told to be
 /// [`Client::fast`].
 pub struct Client<C: NodeConnection, S: Signer> {
     wallet: S,
     connection: C,
-    nonce: u64,
     chain: ChainId,
     max_gas_price: GasPrice,
     reader: SharedReader,
+    /// The last version of its account that it has signed.
+    signed: u64,
 }
 
 impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// Create a client with a wallet and a node connection.
     pub fn new(wallet: S, connection: C) -> Self {
-        Self { wallet, connection, nonce: 0, chain: ChainId::MAINNET, max_gas_price: GasPrice::ZERO, reader: SharedReader::default() }
+        Self { wallet, connection, chain: ChainId::MAINNET, max_gas_price: GasPrice::ZERO, reader: SharedReader::default(), signed: 0 }
     }
 
     /// Check answers from what is already known about the network: a [`Trust`] kept
@@ -251,8 +288,14 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
         self.reader.ask(&self.connection, question)
     }
 
+    /// The account of this wallet.
+    #[must_use]
+    pub fn account(&self) -> Address {
+        aevor_crypto::agility::derive_address(&self.wallet.public_key_multi())
+    }
+
     /// Build, sign, and submit a transaction that reads `reads`, writes
-    /// `writes`, and carries `bytecode`. The client's nonce increments per call.
+    /// `writes`, and carries `bytecode`.
     ///
     /// # Errors
     /// Returns a client error if submission fails.
@@ -264,7 +307,7 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     ) -> ClientResult<SubmitResponse> {
         let tx = Transaction::new_simple(
             self.wallet.public_key_multi(),
-            Nonce(self.nonce),
+            Nonce::INITIAL,
             reads,
             writes,
             bytecode,
@@ -295,25 +338,43 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// # Errors
     /// As [`Self::submit`].
     pub fn act_on_objects(&mut self, outputs: Vec<TransactionOutput>, inputs: Vec<TransactionInput>) -> ClientResult<SubmitResponse> {
-        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce(self.nonce), &[], &[], Vec::new());
+        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce::INITIAL, &[], &[], Vec::new());
         (tx.outputs, tx.inputs) = (outputs, inputs);
         self.send(tx)
     }
 
     /// The id of the `index`-th object the next transaction creates.
-    #[must_use]
-    pub fn created_id(&self, index: u64) -> ObjectId {
-        let me = aevor_crypto::agility::derive_address(&self.wallet.public_key_multi());
-        created_object_id(&me, &me, Nonce(self.nonce), index)
+    ///
+    /// # Errors
+    /// The node cannot be reached.
+    pub fn created_id(&self, index: u64) -> ClientResult<ObjectId> {
+        let me = self.account();
+        Ok(created_object_id(&me, &me, Nonce(self.now()?.version), index))
     }
 
-    /// Send transactions for this network, paying at most `max_gas_price`, with
-    /// nonces from `nonce` on. A nonce must be above the account's last one; the
-    /// time in milliseconds always is.
+    /// Which version of its account the next signature uses, in which lane it lies, and the chain's time.
+    fn now(&self) -> ClientResult<crate::transport::AccountNow> {
+        self.read(|reader, node| reader.account_now(node, self.account(), self.signed, PATIENCE))
+    }
+
+    /// Send transactions for this network, paying at most `max_gas_price`.
     #[must_use]
-    pub fn on_network(mut self, chain: ChainId, max_gas_price: GasPrice, nonce: u64) -> Self {
-        (self.chain, self.max_gas_price, self.nonce) = (chain, max_gas_price, nonce);
+    pub fn on_network(mut self, chain: ChainId, max_gas_price: GasPrice) -> Self {
+        (self.chain, self.max_gas_price) = (chain, max_gas_price);
         self
+    }
+
+    /// Take this account, with its money and its stake, or things of its own, into another lane (`29` §1.4, §1.7b). They
+    /// are away at once, and there with the next checkpoint. It is also the way out of the limbo lane, when the lane in which
+    /// something lay has been taken off.
+    ///
+    /// # Errors
+    /// As [`Self::submit`].
+    pub fn switch_lane(&mut self, to: LaneId, account: bool, things: &[ObjectId]) -> ClientResult<SubmitResponse> {
+        let switch = aevor_core::transaction::LaneSwitch { to, account };
+        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce::INITIAL, &[], things, switch.to_payload());
+        tx.tx_type = TransactionType::SwitchLane;
+        self.send(tx)
     }
 
     /// Send `amount` to `recipient`.
@@ -321,7 +382,7 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     /// # Errors
     /// As [`Self::submit`].
     pub fn transfer(&mut self, recipient: Address, amount: Amount) -> ClientResult<SubmitResponse> {
-        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce(self.nonce), &[], &[], recipient.0.to_vec());
+        let mut tx = Transaction::new_simple(self.wallet.public_key_multi(), Nonce::INITIAL, &[], &[], recipient.0.to_vec());
         tx.tx_type = TransactionType::Transfer;
         tx.value = amount;
         self.send(tx)
@@ -330,7 +391,10 @@ impl<C: NodeConnection, S: Signer> Client<C, S> {
     fn send(&mut self, mut tx: Transaction) -> ClientResult<SubmitResponse> {
         tx.chain_id = self.chain;
         tx.max_gas_price = self.max_gas_price;
-        self.nonce += 1;
+        let me = self.account();
+        name_versions(&mut tx, me, |id| self.get_object(id))?;
+        self.now()?.put_into(&mut tx);
+        self.signed = tx.nonce.0;
         let signed = if tx.tx_type == TransactionType::Call && !tx.acts_on_objects() {
             sign_transaction(tx, &self.wallet)
         } else {

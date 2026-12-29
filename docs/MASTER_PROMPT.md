@@ -11,7 +11,7 @@ give it access to the repository. For a session on the web that only tests and m
 > You are taking over AEVOR, a Rust blockchain workspace (23 crates plus `node`). Your job is to finish it
 > to a production standard: no placeholders, no TODOs, no omissions.
 >
-> **The design is locked in** (owner, 2026-12-26 to 28): `docs/review/29_CANONICAL_DESIGN_RECORD.md`, decisions F-1 to F-52, rules D1 to D46. **You build it; you do not redesign it.** It changes only with new evidence and the owner's word. How each rule is carried out, step by step and with every number: `docs/review/35_ALGORITHMS.md`. The design is version 3; the program is on its way there (§0.3).
+> **The design is locked in** (owner, 2026-12-26 to 29): `docs/review/29_CANONICAL_DESIGN_RECORD.md`, decisions F-1 to F-53, rules D1 to D47. **You build it; you do not redesign it.** It changes only with new evidence and the owner's word. How each rule is carried out, step by step and with every number: `docs/review/35_ALGORITHMS.md`. The design is version 3; the program is on its way there (§0.3).
 >
 > **What AEVOR is** (`29` §0, §0.2 on one page, §1.0m exactly):
 > > **AEVOR is a hardware-secured, leaderless, asynchronous, append-only distributed ledger.**

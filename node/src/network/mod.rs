@@ -108,7 +108,7 @@ impl ValidatorNetwork {
                     Ok(Progress::Waiting(missing)) => {
                         if quiet_since.elapsed() > timing.idle_interval + std::time::Duration::from_secs(10) {
                             quiet_since = std::time::Instant::now();
-                            tracing::warn!(missing, "no checkpoint for a while; this node may be cut off from the others");
+                            tracing::warn!(missing, "no checkpoint for a while; this node may not be heard by the others");
                         }
                     }
                     Err(error) => {
@@ -186,7 +186,7 @@ mod tests {
             aevor_crypto::agility::sign_transaction(
                 aevor_core::transaction::Transaction::new_simple(
                     wallet.public_key_multi(),
-                    aevor_core::primitives::Nonce(0),
+                    aevor_core::primitives::Nonce(1),
                     &[],
                     &[],
                     vec![0], // one `Nop`
@@ -201,8 +201,9 @@ mod tests {
         let handle_a = net_a.run_continuous(engine_a.clone(), keys_a, 0, timing, None).unwrap();
         let handle_b = net_b.run_continuous(engine_b.clone(), keys_b, 1, timing, None).unwrap();
 
-        // Both go on, each on its own path, and nobody asks whether their checkpoints are the same. Once
-        // both have taken in the same lanes, they have the same (`29` §1.0e, L8).
+        // Each goes on by its own calculation, and nobody waits to be confirmed. There is one row of checkpoints (`29`
+        // §1.8f): what both have, both have alike. And once both have taken in the same lanes, they have the same state
+        // (§1.0e, L8).
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -212,7 +213,11 @@ mod tests {
             };
             let (a, b) = (state(&engine_a), state(&engine_b));
             if a.0 >= 9 && b.0 >= 9 && a.1 > 0 && a.1 == b.1 {
-                assert_eq!(a.2, b.2);
+                let blocks = |engine: &std::sync::RwLock<crate::engine::NodeEngine>| {
+                    let e = engine.read().unwrap();
+                    (1..=8).map(|height| e.block_hash_at_height(height)).collect::<Vec<_>>()
+                };
+                assert_eq!((a.2, blocks(&engine_a)), (b.2, blocks(&engine_b)));
                 break;
             }
             assert!(std::time::Instant::now() < deadline, "at {} and {}, {} and {} lanes", a.0, b.0, a.1, b.1);

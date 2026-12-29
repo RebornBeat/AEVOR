@@ -74,9 +74,9 @@ impl CallDepthGuard {
     pub fn exit(&mut self) { self.current_depth = self.current_depth.saturating_sub(1); }
 }
 
-/// An id in the partition of `account`, which its first two bytes name (`29` §1.4): a
-/// contract, its code and its storage have one home. The other 30 bytes keep ids apart.
-fn at_home_with(account: &Address, mut id: [u8; 32]) -> aevor_core::primitives::ObjectId {
+/// An id in the partition of `account`, which its first two bytes name (`29` §4.1): a
+/// contract, its code and its storage lie beside each other in the state. The other 30 bytes keep ids apart.
+fn beside(account: &Address, mut id: [u8; 32]) -> aevor_core::primitives::ObjectId {
     id[..2].copy_from_slice(&account.0[..2]);
     aevor_core::primitives::ObjectId(Hash256(id))
 }
@@ -91,7 +91,7 @@ pub fn contract_code_object_id(address: &Address) -> aevor_core::primitives::Obj
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"aevor-contract-code-v1");
     hasher.update(&address.0);
-    at_home_with(address, *hasher.finalize().as_bytes())
+    beside(address, *hasher.finalize().as_bytes())
 }
 
 /// Whether `object` is what `contract` stores: its slots, what it made, and to read, its code.
@@ -136,7 +136,7 @@ pub fn slot_object_id(owner: &Address, key: &[u8; 32]) -> aevor_core::primitives
     hasher.update(b"aevor-storage-slot-v1");
     hasher.update(&owner.0);
     hasher.update(key);
-    at_home_with(owner, *hasher.finalize().as_bytes())
+    beside(owner, *hasher.finalize().as_bytes())
 }
 
 /// Everything a nested cross-contract call needs to carry forward through
@@ -501,7 +501,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_contract_and_all_it_stores_have_one_home() {
+    fn a_contract_and_all_it_stores_lie_beside_each_other() {
         let [shop, other] = [Address([7; 32]), Address([8; 32])];
         let ids = [contract_code_object_id(&shop), slot_object_id(&shop, &[1; 32]), slot_object_id(&shop, &[2; 32])];
         assert!(ids.iter().all(|id| id.0 .0[..2] == shop.0[..2]));

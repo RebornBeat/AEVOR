@@ -1,6 +1,7 @@
 //! `aevor transfer`: send tokens to another account.
 
 use aevor_client::exec::NodeConnection;
+use aevor_client::transport::AccountNow;
 use aevor_core::transaction::{SignedTransaction, Transaction, TransactionType};
 
 use crate::context::CliContext;
@@ -36,16 +37,11 @@ fn build_transfer(
     wallet: &aevor_wallet::Wallet,
     to: [u8; 32],
     amount: u64,
-    nonce: u64,
+    now: AccountNow,
     note: Option<&str>,
 ) -> SignedTransaction {
-    let mut tx = Transaction::new_simple(
-        wallet.public_key(),
-        aevor_core::primitives::Nonce(nonce),
-        &[],
-        &[],
-        to.to_vec(),
-    );
+    let mut tx = Transaction::new_simple(wallet.public_key(), aevor_core::primitives::Nonce::INITIAL, &[], &[], to.to_vec());
+    now.put_into(&mut tx);
     tx.tx_type = TransactionType::Transfer;
     tx.chain_id = chain;
     tx.max_gas_price = max_gas_price;
@@ -70,18 +66,14 @@ impl TransferArgs {
         }
         let wallet = crate::validator::load_wallet(self.key_file.as_ref())?;
         let mut node = ctx.network.connect()?;
-        // Milliseconds since the epoch: increasing across invocations, as the
-        // node's per-sender nonce rule requires.
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let now = ctx.network.account_now(&node, wallet.address())?;
         let limit = node.suggested_max_gas_price().map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         let response = node
-            .submit_transaction(&build_transfer(crate::chain_id(ctx)?, limit, &wallet, to, self.amount, nonce, self.note.as_deref()))
+            .submit_transaction(&build_transfer(crate::chain_id(ctx)?, limit, &wallet, to, self.amount, now, self.note.as_deref()))
             .map_err(|e| CliError::ConnectionFailed { reason: e.to_string() })?;
         if !response.admitted {
             return Err(CliError::ConnectionFailed {
-                reason: "the node did not admit the transfer; with several validators each sender is handled by one of them, so try another node".into(),
+                reason: "the node did not take the transfer up: the account must have the money for it, what waits for it included".into(),
             });
         }
         output.print(&TransferSubmitted {

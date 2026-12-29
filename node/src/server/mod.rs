@@ -397,6 +397,7 @@ impl NodeServer {
             NodeRequest::WhyDropped(hash) => Some(NodeResponse::WhyDropped(engine.why_dropped(hash).map(str::to_string))),
             NodeRequest::TransactionStatus(hash) => Some(NodeResponse::TransactionStatus(engine.transaction_outcome(*hash))),
             NodeRequest::SharedWith(hash) => Some(NodeResponse::SharedWith(engine.shared_with(*hash))),
+            NodeRequest::Account(address) => Some(NodeResponse::Account(engine.account_now(address))),
             NodeRequest::TransactionEvents(hash) => Some(NodeResponse::TransactionEvents(engine.events_for_transaction(*hash))),
             NodeRequest::Submit(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
         }
@@ -408,7 +409,7 @@ impl NodeServer {
         if let NodeRequest::Submit(tx) = request {
             let tx_hash = tx.hash();
             let genuine = aevor_crypto::agility::verify_transaction(&tx);
-            let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).accept_checked(tx);
+            let admitted = genuine && engine.write().unwrap_or_else(PoisonError::into_inner).submit_checked(tx);
             return NodeResponse::Submit(SubmitResponse { admitted, tx_hash });
         }
         if let Some(response) = Self::process_read(&engine.read().unwrap_or_else(PoisonError::into_inner), &request) {
@@ -427,7 +428,7 @@ impl NodeServer {
         }
         match request {
             NodeRequest::Submit(tx) => {
-                let admitted = engine.accept_transaction(tx.clone());
+                let admitted = engine.submit(tx.clone());
                 NodeResponse::Submit(SubmitResponse {
                     admitted,
                     tx_hash: tx.hash(),
@@ -573,7 +574,10 @@ mod tests {
         let mut elsewhere = good.transaction.clone();
         elsewhere.chain_id = aevor_core::primitives::ChainId(elsewhere.chain_id.0 + 1);
         let elsewhere = aevor_crypto::agility::sign_transaction(elsewhere, &wallet);
-        for refused in [altered, other_kind, as_another, elsewhere] {
+        let mut another_lane = good.transaction.clone();
+        another_lane.lane = aevor_core::primitives::LaneId(2);
+        let another_lane = aevor_crypto::agility::sign_transaction(another_lane, &wallet);
+        for refused in [altered, other_kind, as_another, elsewhere, another_lane] {
             assert!(!send(&refused));
         }
         assert!(send(&good));
@@ -581,14 +585,18 @@ mod tests {
         assert_eq!(engine.read().unwrap().stake_of(account), Amount::from_nano(600));
         assert!(!send(&good), "a second time");
 
-        // Its sender hears about one that will never run.
+        // Of two for one version the first one stays, however much the other pays, and its sender hears about the one that
+        // will never run (`29` §1.4a, U4).
         let first = staking(&wallet, TransactionType::Stake, 1, 2);
         let mut better = first.transaction.clone();
         better.max_gas_price = aevor_core::primitives::GasPrice(engine.read().unwrap().current_base_fee() + 1);
         let better = aevor_crypto::agility::sign_transaction(better, &wallet);
-        assert!(send(&first) && send(&better));
-        assert!(conn.why_dropped(first.hash()).unwrap().is_some_and(|why| why.contains("replaced")));
-        assert_eq!(conn.why_dropped(better.hash()).unwrap(), None);
+        assert!(send(&first) && !send(&better));
+        assert!(conn.why_dropped(better.hash()).unwrap().is_some_and(|why| why.contains("something else for the same version")));
+        assert_eq!(conn.why_dropped(first.hash()).unwrap(), None);
+        // What it takes to sign the next one, it can ask.
+        let now = conn.account_now(account).unwrap();
+        assert_eq!((now.version, now.lane, now.time), (3, aevor_core::primitives::LaneId::FIRST, engine.read().unwrap().time()));
     }
 
     #[test]
@@ -1111,9 +1119,10 @@ mod tests {
         assert!(engine.try_write().is_ok(), "a writer must succeed once all readers have released");
     }
 
-    /// Anybody can give a payment to any validator. One that is not its sender's home sends it on.
+    /// U2 and U3, `29` §1.4a: a payment can be given to any validator of the lane, and to several. Each takes it up and passes
+    /// it on. What nobody has signed like that none does.
     #[test]
-    fn a_validator_that_is_not_the_home_sends_a_payment_on() {
+    fn whoever_gets_a_payment_takes_it_up_and_passes_it_on() {
         use aevor_crypto::agility::{sign_without_program, Signer};
         use aevor_crypto::signatures::Ed25519KeyPair;
         let keys: Vec<_> = (0..4u8).map(|n| Ed25519KeyPair::from_seed([n + 60; 32])).collect();
@@ -1122,7 +1131,6 @@ mod tests {
         let mut tx = aevor_core::transaction::Transaction::new_simple(sender.public_key_multi(), aevor_core::primitives::Nonce(1), &[], &[], vec![7; 32]);
         (tx.tx_type, tx.value) = (aevor_core::transaction::TransactionType::Transfer, Amount::from_nano(5));
         let tx = sign_without_program(tx, &sender);
-        let mut at_home = 0;
         for (n, key) in keys.iter().enumerate() {
             let dir = std::env::temp_dir().join(format!("aevor-server-forward-{n}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1134,21 +1142,18 @@ mod tests {
             engine.set_attestation_key(key.clone());
             engine.know_the_list();
             engine.set_independent();
-            let home = engine.sender_is_assigned_to_self(&payer);
             let engine = RwLock::new(engine);
-            let NodeResponse::Submit(answer) = NodeServer::answer(&engine, NodeRequest::Submit(tx.clone())) else { panic!("no answer") };
-            assert!(answer.admitted, "whoever gets it takes it");
-            let mut engine = engine.into_inner().unwrap();
-            assert_eq!(engine.pending_count(), usize::from(home));
-            assert_eq!(engine.take_for_other_homes(), if home { vec![] } else { vec![tx.clone()] });
+            let admitted = |tx: &SignedTransaction| match NodeServer::answer(&engine, NodeRequest::Submit(tx.clone())) {
+                NodeResponse::Submit(answer) => answer.admitted,
+                other => panic!("no answer: {other:?}"),
+            };
             let mut forged = tx.clone();
             forged.transaction.value = Amount::from_nano(50);
-            let engine = RwLock::new(engine);
-            let NodeResponse::Submit(answer) = NodeServer::answer(&engine, NodeRequest::Submit(forged)) else { panic!("no answer") };
-            assert!(!answer.admitted);
-            at_home += usize::from(home);
+            assert!(!admitted(&forged) && admitted(&tx), "none is the right one");
+            let mut engine = engine.write().unwrap();
+            assert_eq!(engine.pending_count(), 1);
+            assert_eq!(engine.take_what_is_to_be_passed_on(), vec![tx.clone()]);
         }
-        assert_eq!(at_home, 1);
     }
 
 }

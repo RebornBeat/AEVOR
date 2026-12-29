@@ -124,6 +124,12 @@ enum Commands {
         #[command(subcommand)]
         cmd: aevor_cli::object::ObjectCommand,
     },
+    /// Lanes: which there are, in which one an account lies, and switching into another one.
+    Lane {
+        /// Lane subcommand.
+        #[command(subcommand)]
+        cmd: aevor_cli::lane::LaneCommand,
+    },
     /// The network as the node sees it.
     Network {
         /// Network subcommand.
@@ -213,6 +219,7 @@ fn dispatch(
         Commands::Transfer(args) => args.run(ctx, output),
         Commands::Contract { cmd } => cmd.run(ctx, output),
         Commands::Object { cmd } => cmd.run(ctx, output),
+        Commands::Lane { cmd } => cmd.run(ctx, output),
         Commands::Network { cmd } => cmd.run(ctx, output),
         Commands::Tee { cmd } => cmd.run(ctx, output),
         Commands::Keys { cmd } => cmd.run(ctx, output),
