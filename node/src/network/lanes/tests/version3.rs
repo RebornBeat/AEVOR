@@ -92,6 +92,21 @@ mod ask {
         not_built("R-147 (5), signing off something false")
     }
 
+    /// At how many beacons of others `node` has compared its own state, and at how many it differs.
+    pub fn held_against_the_beacons(_node: &Node) -> (usize, usize) {
+        not_built("R-173, beacons")
+    }
+
+    /// Up to which height the last beacon goes that `node` has of this validator.
+    pub fn last_beacon_of(_node: &Node, _who: &Hash) -> Option<u64> {
+        not_built("R-173, beacons")
+    }
+
+    /// How far somebody may be ahead or behind before the others let go of it.
+    pub fn set_the_margin(_nodes: &mut [Node], _checkpoints: u64) {
+        not_built("R-173, the gap and its margin")
+    }
+
     /// The newest preview that `node` has of `home`.
     pub fn preview(_node: &Node, _home: &Hash) -> Option<Place> {
         not_built("R-149, previews")
@@ -454,6 +469,17 @@ fn every_section_has_several_and_nobody_has_them_all() {
     assert!(everybody.iter().all(|who| sections.iter().any(|drawn| !drawn.contains(who))), "somebody has to do all of it");
 }
 
+/// As [`until`], in a network in which a message takes long. So nobody seems silent only because this
+/// machine is slow.
+fn until_unhurried(nodes: &mut [Node], what: &str, done: impl Fn(&[Node]) -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(nodes) {
+        nodes.iter_mut().for_each(|n| n.driver.answers = Answers::guess(Duration::from_millis(400)));
+        turn(nodes, 1);
+        assert!(Instant::now() < end, "{what}");
+    }
+}
+
 /// `29` §1.8c, F-43: before a checkpoint is reached all know who was the fastest, and it is the same
 /// one for everybody. It establishes the checkpoint; the others trail and hold up no lane of their own.
 #[test]
@@ -463,10 +489,10 @@ fn the_fastest_is_the_candidate_and_the_others_trail() {
     for nonce in 1..=5 {
         assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
         let height = read_lock(&nodes[at].engine).height();
-        until(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+        until_unhurried(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
         let candidates: BTreeSet<Hash> = nodes.iter().filter_map(|n| ask::candidate(n, height)).collect();
         assert_eq!(candidates.len(), 1, "all trail behind the same one");
-        until(&mut nodes, "the checkpoint is not reached", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
+        until_unhurried(&mut nodes, "the checkpoint is not reached", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
         let decision: Decision = bincode::deserialize(&read_lock(&nodes[at].engine).decided_round(height).unwrap()).unwrap();
         assert!(candidates.contains(&decision.checkpoint.proposer), "the fastest establishes it");
     }
@@ -563,11 +589,17 @@ fn all_who_come_on_the_true_path_fall_in_behind_the_fastest() {
 fn the_next_in_line_takes_over_from_a_silent_candidate() {
     let (_net, mut nodes) = network("silent", 4, 4);
     turn(&mut nodes, 10);
-    let height = nodes.iter().map(|n| read_lock(&n.engine).height()).max().unwrap() + 1;
-    until(&mut nodes, "nobody is the candidate", |nodes| nodes.iter().all(|n| ask::candidate(n, height).is_some()));
+    // At a moment at which all are at one place, know the candidate, and nothing is established yet.
+    let known = |nodes: &[Node]| {
+        let height = nodes[0].driver.present_height();
+        let ready = |n: &Node| n.driver.base == nodes[0].driver.base && n.driver.in_line(&read_lock(&n.engine)).is_empty() && n.driver.trail(&read_lock(&n.engine)).len() == 4;
+        nodes.iter().all(ready) && nodes.iter().all(|n| ask::candidate(n, height).is_some())
+    };
+    until_unhurried(&mut nodes, "nobody is the candidate", known);
+    let height = nodes[0].driver.present_height();
     let candidate = ask::candidate(&nodes[0], height).unwrap();
     nodes.retain(|n| n.driver.me() != candidate);
-    until(&mut nodes, "they wait for somebody who is gone", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
+    until_unhurried(&mut nodes, "they wait for somebody who is gone", |nodes| nodes.iter().all(|n| read_lock(&n.engine).height() > height));
     assert!(nodes.iter().all(|n| ask::candidate(n, height).is_some_and(|who| who != candidate)));
 }
 
@@ -728,10 +760,64 @@ fn whom_one_looks_at_changes_no_result() {
         assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, nonce)));
         turn(&mut nodes, 3);
     }
-    let height = run_until_quiet(&mut nodes);
+    run_until_quiet(&mut nodes);
     let looked: BTreeSet<Vec<(Hash, Option<u32>)>> = nodes.iter().map(ask::attention).collect();
     assert!(looked.len() > 1, "they do look at different ones");
     same_state(&mut nodes);
+}
+
+/// P12, `29` §1.0p, D38: everybody leaves beacons on its way. Whoever comes to that place later holds its own
+/// state against them, and nobody ahead has to wait for it.
+#[test]
+#[ignore = "version 3, R-173: beacons"]
+fn whoever_gets_there_later_finds_the_beacons_of_those_ahead() {
+    let (_net, mut nodes) = network("beacons", 4, 4);
+    let at = home(&nodes);
+    let late = (at + 1) % 4;
+    assert!(write_lock(&nodes[at].engine).submit(transfer(5, 1, 1)));
+    let without = |nodes: &mut [Node]| (0..4).filter(|i| *i != late).for_each(|i| drop(nodes[i].driver.tick(&nodes[i].engine).unwrap()));
+    let here = read_lock(&nodes[late].engine).height();
+    while read_lock(&nodes[at].engine).height() < here + 4 {
+        without(&mut nodes);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    until(&mut nodes, "it never gets there", |nodes| read_lock(&nodes[late].engine).height() > here + 4);
+    let (compared, differs) = ask::held_against_the_beacons(&nodes[late]);
+    assert!(compared > 0 && differs == 0, "{compared} compared, {differs} differ");
+}
+
+/// P13, `29` §1.0p, D38: whoever is slow or drops out slows nobody. Its last beacon stays in the picture.
+#[test]
+#[ignore = "version 3, R-173: dropped baggage"]
+fn dropped_baggage_slows_nobody_and_stays_in_the_picture() {
+    let (_net, mut nodes) = network("baggage", 4, 4);
+    run(&mut nodes, 3);
+    let gone = nodes.pop().expect("four of them");
+    let who = gone.driver.me();
+    let last = read_lock(&gone.engine).height();
+    run(&mut nodes, last + 10);
+    let beacon = ask::last_beacon_of(&nodes[0], &who).expect("it is still in the picture");
+    assert!(beacon <= last, "nobody makes one up for it");
+}
+
+/// F5, `29` §1.0p, D38: the margin of the gap is for attention only. The fastest is never held back by it, and
+/// some are always drawn to look at it, however far ahead it is.
+#[test]
+#[ignore = "version 3, R-173: the gap and its margin"]
+fn whoever_is_far_ahead_is_not_held_back_and_never_without_eyes() {
+    let (_net, mut nodes) = network("gap", 8, 8);
+    run(&mut nodes, 3);
+    let (fast, start) = (nodes[0].driver.me(), read_lock(&nodes[0].engine).height());
+    ask::set_the_margin(&mut nodes, 1);
+    while read_lock(&nodes[0].engine).height() < start + 20 {
+        for node in &mut nodes[..1] {
+            node.driver.tick(&node.engine).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    turn(&mut nodes, 1);
+    let looking = nodes[1..].iter().filter(|n| ask::attention(n).iter().any(|(who, _)| *who == fast)).count();
+    assert!(looking > 0 && looking < 7, "{looking} look at it");
 }
 
 /// `29` §1.8b, F-41: what governance settles holds from the next epoch on, for everybody at once.
@@ -949,6 +1035,36 @@ fn a_lane_that_nobody_has_calculated_waits_and_holds_up_nothing() {
     let height = read_lock(&nodes[0].engine).height();
     until(&mut nodes, "the checkpoints stand still", |nodes| read_lock(&nodes[0].engine).height() > height + 3);
     assert!(nodes.iter().all(|n| read_lock(&n.engine).covered_tip(&who).0 == 0), "woven in though nobody looked");
+}
+
+/// C15, D41, `29` §1.4, §1.10: "The sender can identify if shared and with whom, however many have it." It is no
+/// number that anybody waits for; it is what the sender sees.
+#[test]
+fn the_sender_sees_with_whom_its_payment_is_shared() {
+    let (_net, mut nodes) = network("shared-with", 4, 4);
+    run(&mut nodes, 2);
+    let at = home(&nodes);
+    let me = nodes[at].driver.me();
+    let tx = transfer(5, 7, 1);
+    let hash = tx.hash();
+    let sees = |node: &Node| read_lock(&node.engine).shared_with(hash);
+    assert!(write_lock(&nodes[at].engine).submit(tx));
+    assert_eq!(sees(&nodes[at]), None, "it is in no lane yet");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sees(&nodes[at]).is_none() {
+        let Node { driver, engine } = &mut nodes[at];
+        driver.tick(engine).unwrap();
+        assert!(Instant::now() < deadline, "it makes no lane");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(sees(&nodes[at]), Some(Vec::new()), "nobody else can have it yet");
+    until(&mut nodes, "nobody has it", |nodes| sees(&nodes[at]).is_some_and(|with| with.len() == 3));
+    let with = sees(&nodes[at]).unwrap();
+    assert!(!with.contains(&me), "its own home does not count: that is no sharing");
+    assert!(with.iter().all(|who| set(4).contains(who)), "somebody who is no validator");
+    // Everybody else can say so too, and nobody knows anything of what does not exist.
+    until(&mut nodes, "the others do not see it", |nodes| (0..4).all(|i| sees(&nodes[i]).is_some_and(|with| with.len() == 3 && !with.contains(&me))));
+    assert_eq!(read_lock(&nodes[at].engine).shared_with(aevor_core::primitives::Hash256([9; 32])), None);
 }
 
 /// X7, `29` §1.5: the lane was false, what the user signed in it was right. It is not lost.

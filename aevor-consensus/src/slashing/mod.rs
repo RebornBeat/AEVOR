@@ -254,23 +254,23 @@ pub struct LivenessViolation {
 /// Processes slashing evidence and computes penalties.
 pub struct SlashingMechanism {
     double_sign_pct: u32,
-    liveness_pct_per_epoch: u32,
+    vanishing_bps: u32,
 }
 
 impl SlashingMechanism {
     /// Create a slashing mechanism.
     ///
     /// - `double_sign_pct`: percentage of stake slashed for double-signing (basis points, e.g. 500 = 5%)
-    /// - `liveness_pct_per_epoch`: percentage of stake slashed per missed epoch (basis points)
-    pub fn new(double_sign_pct: u32, liveness_pct_per_epoch: u32) -> Self {
-        Self { double_sign_pct, liveness_pct_per_epoch }
+    /// - `vanishing_bps`: percentage of stake slashed per missed epoch (basis points)
+    pub fn new(double_sign_pct: u32, vanishing_bps: u32) -> Self {
+        Self { double_sign_pct, vanishing_bps }
     }
 
     /// The double-sign penalty in basis points (100 = 1%).
     pub fn double_sign_penalty_bps(&self) -> u32 { self.double_sign_pct }
 
     /// The per-epoch liveness penalty in basis points.
-    pub fn liveness_penalty_bps(&self) -> u32 { self.liveness_pct_per_epoch }
+    pub fn liveness_penalty_bps(&self) -> u32 { self.vanishing_bps }
 
     /// Compute the slash amount for a double-sign infraction.
     pub fn double_sign_slash(&self, stake: aevor_core::primitives::Amount) -> aevor_core::primitives::Amount {
@@ -279,11 +279,11 @@ impl SlashingMechanism {
         )
     }
 
-    /// Compute the slash amount for `epochs_missed` consecutive missed epochs.
-    pub fn liveness_slash(&self, stake: aevor_core::primitives::Amount, epochs_missed: u64) -> aevor_core::primitives::Amount {
-        aevor_core::primitives::Amount::from_nano(
-            stake.as_nano() * u128::from(self.liveness_pct_per_epoch) * u128::from(epochs_missed) / 10_000
-        )
+    /// What vanishing costs: once for each absence, however long it lasts, and only the validator itself
+    /// (`docs/review/29` §1.8). When it is due, the running node decides (`node/src/engine/presence.rs`).
+    #[must_use]
+    pub fn vanishing_slash(&self, stake: aevor_core::primitives::Amount) -> aevor_core::primitives::Amount {
+        aevor_core::primitives::Amount::from_nano(stake.as_nano() * u128::from(self.vanishing_bps) / 10_000)
     }
 }
 
@@ -370,11 +370,9 @@ mod tests {
     }
 
     #[test]
-    fn liveness_slash_scales_with_epochs_missed() {
-        let m = SlashingMechanism::new(500, 100); // 1% per epoch
-        let slash_1 = m.liveness_slash(stake(1_000_000_000_000), 1);
-        let slash_3 = m.liveness_slash(stake(1_000_000_000_000), 3);
-        assert_eq!(slash_3.as_nano(), slash_1.as_nano() * 3);
+    fn vanishing_costs_a_hundredth_once_for_each_absence() {
+        let m = SlashingMechanism::new(500, 100);
+        assert_eq!(m.vanishing_slash(stake(1_000)).as_nano(), 10);
     }
 
     #[test]
@@ -388,7 +386,7 @@ mod tests {
     fn zero_stake_slash_is_zero() {
         let m = SlashingMechanism::new(500, 100);
         assert_eq!(m.double_sign_slash(Amount::ZERO).as_nano(), 0);
-        assert_eq!(m.liveness_slash(Amount::ZERO, 5).as_nano(), 0);
+        assert_eq!(m.vanishing_slash(Amount::ZERO).as_nano(), 0);
     }
 
     // ── ViolationSeverity ─────────────────────────────────────────────────

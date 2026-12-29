@@ -295,6 +295,8 @@ pub enum NodeRequest {
     /// directly as the wire payload: the evidence carries its own proof, so whoever
     /// sends it need not sign.
     SlashReport(aevor_consensus::slashing::SlashingEvidence),
+    /// With whom a transaction is shared: which validators, besides its home, have its lane.
+    SharedWith(aevor_core::primitives::Hash256),
 }
 
 /// A node's response to a [`NodeRequest`].
@@ -343,6 +345,9 @@ pub enum NodeResponse {
     /// Result of a slash report — the real, applied penalties, only present
     /// when the evidence genuinely verified.
     SlashReport(Vec<aevor_consensus::slashing::SlashingPenalty>),
+    /// Their keys. Empty: nobody has it, it is not transmitted yet. `None`: this node has no lane with it in
+    /// memory.
+    SharedWith(Option<Vec<[u8; 32]>>),
     /// The node failed to process the request.
     Error(String),
 }
@@ -661,6 +666,14 @@ impl NodeConnection for TcpNodeConnection {
             NodeResponse::WhyDropped(reason) => Ok(reason),
             NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
             other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to why dropped") }),
+        }
+    }
+
+    fn shared_with(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<[u8; 32]>>> {
+        match self.round_trip(&NodeRequest::SharedWith(hash))? {
+            NodeResponse::SharedWith(with) => Ok(with),
+            NodeResponse::Error(reason) => Err(ClientError::InvalidResponse { reason }),
+            other => Err(ClientError::InvalidResponse { reason: format!("unexpected {other:?} response to shared with") }),
         }
     }
 

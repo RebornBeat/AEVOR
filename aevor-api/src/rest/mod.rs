@@ -177,9 +177,13 @@ pub struct TransactionStatusReply {
     /// Whether a checkpoint covers it. Nothing has to wait for that.
     #[serde(default)]
     pub checkpoint: bool,
+    /// The keys of the validators, besides its home, that have it and got the same, as this node has heard.
+    /// Empty: nobody has it, so it is not transmitted yet. `null`: the node has no lane with it in memory.
+    #[serde(default)]
+    pub shared_with: Option<Vec<String>>,
 }
 
-fn status_reply(found: Option<&ProvenOutcome>, dropped: Option<String>, checked: bool) -> TransactionStatusReply {
+fn status_reply(found: Option<&ProvenOutcome>, dropped: Option<String>, shared_with: Option<Vec<[u8; 32]>>, checked: bool) -> TransactionStatusReply {
     let outcome = found.map(|found| &found.outcome);
     TransactionStatusReply {
         included_at_height: outcome.map(|o| o.height),
@@ -189,6 +193,7 @@ fn status_reply(found: Option<&ProvenOutcome>, dropped: Option<String>, checked:
         note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
         proven: checked && found.is_some(),
         checkpoint: found.is_some_and(|found| found.checkpoint),
+        shared_with: shared_with.map(|with| with.iter().map(hex::encode).collect()),
     }
 }
 
@@ -395,6 +400,14 @@ impl<C: NodeConnection> RestBridge<C> {
         self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner).why_dropped(hash)
     }
 
+    /// With whom a transaction is shared, as one node has heard; see [`NodeConnection::shared_with`].
+    ///
+    /// # Errors
+    /// The node cannot be reached.
+    pub fn shared_with(&self, hash: Hash256) -> ClientResult<Option<Vec<[u8; 32]>>> {
+        self.next_connection().lock().unwrap_or_else(std::sync::PoisonError::into_inner).shared_with(hash)
+    }
+
     /// What the block at `height` contains, and whether a checkpoint covers it.
     ///
     /// # Errors
@@ -508,6 +521,16 @@ impl<C: NodeConnection + Send + Sync + 'static> RestBridge<C> {
             None => Ok((None, self.why_dropped(hash)?)),
             found => Ok((found, None)),
         })
+            .await
+            .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction query task panicked: {e}") })?
+    }
+
+    /// As [`Self::shared_with`], off the async runtime.
+    ///
+    /// # Errors
+    /// As there, or the task panicked.
+    pub async fn shared_with_async(self: std::sync::Arc<Self>, hash: Hash256) -> ClientResult<Option<Vec<[u8; 32]>>> {
+        tokio::task::spawn_blocking(move || self.shared_with(hash))
             .await
             .map_err(|e| ClientError::InvalidResponse { reason: format!("blocking transaction query task panicked: {e}") })?
     }
@@ -1061,8 +1084,12 @@ async fn handle_transaction_status<C: NodeConnection + Send + Sync + 'static>(
     };
     let hash = Hash256(bytes);
     let checked = bridge.reader.is_checked();
+    let shared = match bridge.clone().shared_with_async(hash).await {
+        Ok(shared) => shared,
+        Err(e) => return error_response(&e),
+    };
     match bridge.outcome_async(hash).await {
-        Ok((outcome, dropped)) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref(), dropped, checked), success: true })).into_response(),
+        Ok((outcome, dropped)) => (axum::http::StatusCode::OK, axum::extract::Json(JsonResponse { data: status_reply(outcome.as_ref(), dropped, shared, checked), success: true })).into_response(),
         Err(e) => error_response(&e),
     }
 }
@@ -1552,6 +1579,8 @@ mod tests {
         let parsed: JsonResponse<TransactionStatusReply> = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed.data.included_at_height, Some(777), "the real value FakeConnection provides must flow all the way through the real HTTP route unchanged");
         assert_eq!(parsed.data.note, [("reference".to_string(), "order 42".to_string())].into());
+        // The sender sees with whom it is shared (`29` §1.4).
+        assert_eq!(parsed.data.shared_with, Some(vec!["ab".repeat(32), "cd".repeat(32)]));
     }
 
     #[tokio::test]
@@ -2038,6 +2067,10 @@ mod tests {
             // 424_242 above: None would let a genuinely broken route pass
             // a test asserting "not found" by accident.
             Ok(Some(aevor_core::transaction::TransactionOutcome { height: 777, succeeded: true, failure: None, metadata: vec![("reference".into(), b"order 42".to_vec())] }))
+        }
+
+        fn shared_with(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<[u8; 32]>>> {
+            Ok(Some(vec![[0xab; 32], [0xcd; 32]]))
         }
 
         fn events_for_transaction(&self, _hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<(u64, u64)>>> {

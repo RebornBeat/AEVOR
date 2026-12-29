@@ -18,22 +18,9 @@ pub struct ConsensusConfig {
     pub attestation: AttestationConfig,
     /// Minimum stake required to become a validator in nanoAEVOR.
     pub min_validator_stake: u128,
-    /// Maximum number of validators in the **active set** for a given epoch.
-    ///
-    /// Those with the most stake behind them are in; it is chosen anew with every
-    /// epoch.
-    pub max_validators: usize,
     /// Number of blocks per epoch. An epoch is meant to be a day: validators
     /// change with it, and waiting and jail times count in it.
     pub epoch_seconds: u64,
-    /// How many validators a TEE platform needs to take part, since they check each
-    /// other. A single validator is a network of its own.
-    #[serde(default = "two")]
-    pub min_validators_per_platform: usize,
-}
-
-fn two() -> usize {
-    2
 }
 
 impl Default for ConsensusConfig {
@@ -45,9 +32,7 @@ impl Default for ConsensusConfig {
             round_timing: RoundTimingConfig::default(),
             attestation: AttestationConfig::default(),
             min_validator_stake: 100_000 * 1_000_000_000u128, // 100,000 AEVOR
-            max_validators: 256,
             epoch_seconds: 86_400,
-            min_validators_per_platform: 4,
         }
     }
 }
@@ -191,7 +176,7 @@ mod tests {
     #[test]
     fn consensus_config_default_validators() {
         let cfg = ConsensusConfig::default();
-        assert_eq!((cfg.epoch_seconds, cfg.min_validators_per_platform), (86_400, 4));
+        assert_eq!(cfg.epoch_seconds, 86_400);
         assert!(cfg.min_validator_stake > 0);
     }
 

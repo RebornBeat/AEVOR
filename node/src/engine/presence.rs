@@ -160,7 +160,7 @@ impl NodeEngine {
             // candidate for the next epoch like everybody else.
             let may = !self.is_barred(&account)
                 && (!self.is_open() || self.candidates().any(|(candidate, _)| *candidate == account));
-            if may && seats.len() < self.chain.max_validators && seats.iter().all(|other| other.key != seat.key) {
+            if may && seats.iter().all(|other| other.key != seat.key) {
                 seats.extend(self.seats_for([seat.key]).into_iter().map(|new| Seat { endpoint: seat.endpoint.clone(), ..new }));
             }
         }

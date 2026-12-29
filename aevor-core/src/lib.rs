@@ -263,22 +263,6 @@ pub const MIN_VALIDATOR_PARTICIPATION_STRONG: f64 = 0.33;
 /// Minimum validator participation fraction for full security (67%).
 pub const MIN_VALIDATOR_PARTICIPATION_FULL: f64 = 0.67;
 
-/// Typical confirmation time for minimal security in milliseconds
-/// (measured on reference hardware; not a guaranteed bound or ceiling).
-pub const TYPICAL_CONFIRMATION_MS_MINIMAL: u64 = 50;
-
-/// Typical confirmation time for basic security in milliseconds
-/// (measured on reference hardware; not a guaranteed bound or ceiling).
-pub const TYPICAL_CONFIRMATION_MS_BASIC: u64 = 200;
-
-/// Typical confirmation time for strong security in milliseconds
-/// (measured on reference hardware; not a guaranteed bound or ceiling).
-pub const TYPICAL_CONFIRMATION_MS_STRONG: u64 = 800;
-
-/// Typical confirmation time for full security in milliseconds
-/// (measured on reference hardware; not a guaranteed bound or ceiling).
-pub const TYPICAL_CONFIRMATION_MS_FULL: u64 = 1_000;
-
 /// Number of supported TEE hardware platforms.
 pub const SUPPORTED_TEE_PLATFORMS: usize = 5;
 
@@ -344,12 +328,6 @@ mod tests {
         assert!(MIN_VALIDATOR_PARTICIPATION_FULL < 1.0);
     }
 
-    #[test]
-    fn confirmation_ceilings_are_ordered() {
-        assert!(TYPICAL_CONFIRMATION_MS_MINIMAL < TYPICAL_CONFIRMATION_MS_BASIC);
-        assert!(TYPICAL_CONFIRMATION_MS_BASIC < TYPICAL_CONFIRMATION_MS_STRONG);
-        assert!(TYPICAL_CONFIRMATION_MS_STRONG <= TYPICAL_CONFIRMATION_MS_FULL);
-    }
 
     #[test]
     fn hash_and_address_sizes_are_correct() {

@@ -81,7 +81,7 @@ pub mod prelude {
     };
     pub use crate::macro_dag::{
         MacroDag, MacroDagBlock, BlockParents, ConcurrentProducers,
-        MacroDagBuilder, ForkResolution, BlockOrdering,
+        MacroDagBuilder, BlockOrdering,
     };
     pub use crate::frontier::{
         UncorruptedFrontier, FrontierBlock, FrontierAdvancement,
@@ -152,13 +152,6 @@ pub enum DagError {
         actual: usize,
         /// Configured default maximum.
         max: usize,
-    },
-
-    /// Fork resolution failed.
-    #[error("fork resolution failed: {reason}")]
-    ForkResolutionFailed {
-        /// Reason for failure.
-        reason: String,
     },
 }
 

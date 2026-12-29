@@ -6,7 +6,9 @@ use aevor_core::primitives::ValidatorWeight;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct QuorumRequirement { pub min_participation_pct: u8, pub approval_threshold_pct: u8 }
 impl Default for QuorumRequirement {
-    fn default() -> Self { Self { min_participation_pct: 33, approval_threshold_pct: 67 } }
+    /// 80% of the stake on the list, for now (`docs/review/29` §1.8d, D37). It is counted of the whole list,
+    /// so nobody decides because others stay away.
+    fn default() -> Self { Self { min_participation_pct: 80, approval_threshold_pct: 80 } }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,9 +52,10 @@ mod tests {
     }
 
     #[test]
-    fn quorum_check_meets_quorum_at_threshold() {
-        let req = QuorumRequirement { min_participation_pct: 33, approval_threshold_pct: 67 };
-        assert!(check(33, 100).meets_quorum(&req));
-        assert!(!check(32, 100).meets_quorum(&req));
+    fn four_fifths_of_the_list_are_needed_and_not_less() {
+        let req = QuorumRequirement::default();
+        assert!(check(80, 100).meets_quorum(&req));
+        assert!(!check(79, 100).meets_quorum(&req));
+        assert_eq!(req.approval_threshold_pct, 80);
     }
 }

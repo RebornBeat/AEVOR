@@ -1953,31 +1953,6 @@ impl NodeEngine {
         self.chain.genesis
     }
 
-    /// Whether every platform the network permits by name has enough validators to
-    /// check each other. For the first validators; later ones wait until it has.
-    ///
-    /// # Errors
-    /// One has too few.
-    pub fn check_permitted_platforms(&self) -> NodeResult<()> {
-        if self.chain.height > 0 || self.chain.seats.now.len() < 2 {
-            return Ok(());
-        }
-        for platform in &self.chain.permitted_platforms {
-            let n = self.platform_verifier_count(*platform);
-            if n > 0 && n < self.chain.min_per_platform {
-                return Err(NodeError::InitializationFailed {
-                    subsystem: "genesis".to_string(),
-                    reason: format!(
-                        "{n} validators on {}, but a TEE platform needs {} to check each other",
-                        platform.name(),
-                        self.chain.min_per_platform
-                    ),
-                });
-            }
-        }
-        Ok(())
-    }
-
     /// Set which TEE platforms this network accepts lanes from (ep5.6).
     ///
     /// Intended to be set once, at genesis — local config may *propose*
@@ -2005,21 +1980,10 @@ impl NodeEngine {
     }
 
     /// pa3 + pa4: how many registered validators can verify this platform.
-    /// Used by the admission threshold (reject lanes whose platform has too
-    /// few verifiers — the empty-quorum `DoS` defence) and exposed via RPC so
-    /// a network's per-platform verification floor is visible, not inferred.
+    /// Shown so that everybody can see how many there are of each. No number of them is needed.
     #[must_use]
     pub fn platform_verifier_count(&self, platform: aevor_core::tee::TeePlatform) -> usize {
         self.chain.validator_platforms.values().filter(|p| **p == platform).count()
-    }
-
-    /// pa3: whether this platform has enough configured verifiers to form
-    /// a quorum. The threshold is 2 (a minimum viable quorum); a platform
-    /// with fewer is rejected at admission, not held — the empty-quorum
-    /// `DoS` defence from §17.245.
-    #[must_use]
-    pub fn platform_has_sufficient_verifiers(&self, platform: aevor_core::tee::TeePlatform) -> bool {
-        self.platform_verifier_count(platform) >= self.chain.min_per_platform
     }
 
     /// pa2: the sorted indices (into the sorted registry) of validators
@@ -2114,11 +2078,7 @@ impl NodeEngine {
     /// draw is a pure function of agreed state.
     ///
     /// A lane whose platform has NO capable validators is assigned to
-    /// nobody — withheld everywhere (sh1c decision 1), which is exactly
-    /// the pa3 empty-quorum `DoS` posture: such a lane should have been
-    /// rejected at admission (`platform_has_sufficient_verifiers`), and
-    /// assigning it to nobody here is the second, stateless line of
-    /// defence.
+    /// nobody. (Sharded mode only, which stays as it is until the state is split, P-10.)
     ///
     /// Uses `self.own_validator_index` (not a caller-supplied index) in the
     /// platform-aware path deliberately: the draw's index space is the
@@ -3626,7 +3586,6 @@ impl NodeEngine {
         consensus: &aevor_config::consensus::ConsensusConfig,
     ) -> NodeResult<()> {
         self.set_min_validator_stake(Amount::from_nano(consensus.min_validator_stake));
-        self.chain.min_per_platform = consensus.min_validators_per_platform.max(1);
         // Balances come only from the explicit allocation list, so every
         // node builds the same ledger. A chain with neither allocations
         // nor validators is a local scratch chain: its operator holds
@@ -3672,7 +3631,6 @@ impl NodeEngine {
             self.offer(addr, signed::Offer { key, platform, endpoint: String::new() });
             self.keep();
         }
-        self.chain.max_validators = consensus.max_validators;
         let staking = aevor_config::economics::StakingConfig::default();
         self.chain.min_delegation = Amount::from_nano(staking.min_delegation_nano);
         self.chain.max_delegations = staking.max_delegations_per_address;
@@ -3684,9 +3642,7 @@ impl NodeEngine {
         self.begin_with(seats)?;
         let rules = bincode::serialize(&(
             consensus.min_validator_stake,
-            consensus.max_validators as u64,
             consensus.epoch_seconds,
-            consensus.min_validators_per_platform as u64,
             PROTOCOL_RULES_VERSION,
         ));
         self.chain.genesis_rules = aevor_crypto::hash::Blake3Hash::hash(&rules.unwrap_or_default()).0;
@@ -3875,6 +3831,15 @@ impl NodeEngine {
             self.put_back(tx);
         } else {
             self.dropped.note(tx.hash(), "it is not what its sender signed");
+        }
+    }
+
+    /// A transaction from a lane of this home that belongs to another path. If it has not been done on this
+    /// one, it is done here. Its signature was checked with the lane.
+    pub(crate) fn take_up_again(&mut self, tx: &SignedTransaction) {
+        let done = self.ledger.tx_nonces.get(&tx.sender()).is_some_and(|last| tx.transaction.nonce.0 <= *last);
+        if !done && !self.mempool.contains(&tx.sender(), tx.transaction.nonce.0, &tx.hash()) {
+            self.put_back(tx.clone());
         }
     }
 
@@ -5465,7 +5430,7 @@ mod staking_tests {
     }
 
     #[test]
-    fn unbonding_matures_and_releases_funds_after_enough_blocks() {
+    fn unbonding_matures_and_releases_funds_after_its_time() {
         let addr = Address::from_bytes([9u8; 32]);
         let mut node = funded("unstake-matures", addr, Amount::from_nano(1_000));
         node.stake(addr, Amount::from_nano(600)).unwrap();

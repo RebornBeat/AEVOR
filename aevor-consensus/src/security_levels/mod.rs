@@ -15,9 +15,6 @@ pub use aevor_core::consensus::SecurityLevel;
 pub struct SecurityLevelConfig {
     pub level: SecurityLevel,
     pub min_participation_pct: u8,
-    /// Typical confirmation time estimate in milliseconds for current networks.
-    /// This is **not a hard limit** — actual confirmation may be faster.
-    pub typical_confirmation_ms_estimate: u64,
     pub requires_tee: bool,
 }
 
@@ -28,7 +25,6 @@ impl SecurityLevelConfig {
         Self {
             level,
             min_participation_pct: (level.min_participation() * 100.0) as u8,
-            typical_confirmation_ms_estimate: level.typical_confirmation_ms_estimate(),
             requires_tee: true,
         }
     }

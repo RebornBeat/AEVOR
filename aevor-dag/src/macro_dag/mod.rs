@@ -71,16 +71,6 @@ impl Default for MacroDagBuilder {
     fn default() -> Self { Self::new() }
 }
 
-/// Resolves competing fork branches in the DAG.
-pub struct ForkResolution;
-
-impl ForkResolution {
-    pub fn resolve(tips: &[BlockHash]) -> Option<BlockHash> {
-        // Deterministic: pick the lexicographically smallest hash.
-        tips.iter().min_by_key(|h| h.0).copied()
-    }
-}
-
 /// Total ordering of blocks from the DAG.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockOrdering {
@@ -160,8 +150,8 @@ impl LaneAssignment {
 
 /// A snapshot of the Macro-DAG at a specific consensus timestamp.
 ///
-/// Used by finality gadgets to anchor the DAG state at a given point in time
-/// and verify that no conflicting forks exist before the snapshot timestamp.
+/// Shows how many tips there were at a given moment. Several are no conflict: they are several views of the
+/// same strands (`29` §1.17, step 3), and the next block can stand on all of them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DagSnapshot {
     /// The consensus timestamp at which this snapshot was taken.
@@ -275,12 +265,9 @@ mod tests {
         // block 3 at height 2 references both concurrent parents
         builder.add_block(block(3, 2, Some(1), vec![1, 2]));
         let dag = builder.build();
-        assert_eq!(dag.tip_count(), 1); // 3 is the only tip — merged the fork
+        assert_eq!(dag.tip_count(), 1); // 3 stands on both, so it is the only tip
         assert_eq!(dag.block_count(), 3);
     }
-
-    // ── Fork resolution determinism ───────────────────────────────────────
-    // Whitepaper: "Mathematical ordering of concurrent blocks through attestation"
 
     // ── ConcurrentProducers ───────────────────────────────────────────────
     // Whitepaper: "multiple validators producing blocks simultaneously"
@@ -311,9 +298,6 @@ mod tests {
 
     // ── Concurrent producers contribute all at once ───────────────────────
     // Whitepaper: "validators produce blocks simultaneously" — throughput scales
-
-    // ── Fork resolution produces no state reversal ────────────────────────
-    // Whitepaper S3: "corrupted branches are isolated — finalized txs never reversed"
 
     // ── Frontier advancement tracking ──────────────────────────────────────
     // Whitepaper: "Frontier Progression Mechanics: Logical Ordering"

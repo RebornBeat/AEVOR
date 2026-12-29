@@ -49,7 +49,7 @@ runs again and has caught up, it asks for its seat.
 
 **If more than half vanish at the same moment,** the others go on with everything that is at home with them, but what
 may happen only once (a new list, a move to another home) waits until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
-parts of a split network could both spend the same money. Taking the silent off the list after 14 epochs in that case
+groups that do not hear each other could both give one account a home. Taking the silent off the list after 14 epochs in that case
 (`29` §1.8, rule 6) is not built yet.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
@@ -162,8 +162,7 @@ aevor --network <chain id> network approve <id> --key-file validator-2.json     
 aevor --network <chain id> network rules                                             # versions, and what is under way
 ```
 
-It is decided once two thirds of the validators have approved it. On public networks it takes two thirds of all stake
-(this is what the program does today; decided on 2026-12-27 are 80%, `29` §1.8d, not built yet), and
+It is decided once 80% of the validators have approved it. On public networks it takes 80% of all stake, and
 only `[tee]` can be changed this way. Approving costs validators nothing.
 Whether a proposal was refused is in `aevor status transaction <hash>`; the log of the nodes says why.
 

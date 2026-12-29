@@ -396,6 +396,7 @@ impl NodeServer {
             NodeRequest::Balance(addr) => Some(NodeResponse::Balance(engine.balance_of(*addr))),
             NodeRequest::WhyDropped(hash) => Some(NodeResponse::WhyDropped(engine.why_dropped(hash).map(str::to_string))),
             NodeRequest::TransactionStatus(hash) => Some(NodeResponse::TransactionStatus(engine.transaction_outcome(*hash))),
+            NodeRequest::SharedWith(hash) => Some(NodeResponse::SharedWith(engine.shared_with(*hash))),
             NodeRequest::TransactionEvents(hash) => Some(NodeResponse::TransactionEvents(engine.events_for_transaction(*hash))),
             NodeRequest::Submit(_) | NodeRequest::SlashReport(_) | NodeRequest::RegisterTeeProvider(_) | NodeRequest::AllocateTeeService(_) => None,
         }

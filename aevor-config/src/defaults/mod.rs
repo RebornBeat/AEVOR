@@ -40,7 +40,6 @@ pub fn mainnet_defaults() -> AevorConfig {
         },
         consensus: ConsensusConfig {
             min_validator_stake: 100_000 * 1_000_000_000u128,
-            max_validators: 256,
             epoch_seconds: 86_400,
             ..Default::default()
         },
@@ -63,8 +62,6 @@ pub fn testnet_defaults() -> AevorConfig {
     config.network.network_type = NetworkType::Testnet;
     config.tee.attestation.require_production = false;
     config.consensus.min_validator_stake = 1_000 * 1_000_000_000u128;
-    config.consensus.max_validators = 64;
-    config.consensus.min_validators_per_platform = 2;
     config.deployment.mode = DeploymentMode::PublicTestnet;
     config
 }
@@ -77,7 +74,6 @@ pub fn devnet_defaults() -> AevorConfig {
     // The software TEE is for testnet only.
     config.tee.attestation.require_production = true;
     config.consensus.min_validator_stake = 1_000_000_000u128; // 1 AEVOR
-    config.consensus.max_validators = 16;
     config.consensus.epoch_seconds = 100;
     config.deployment.mode = DeploymentMode::PublicDevnet;
     config

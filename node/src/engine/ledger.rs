@@ -679,11 +679,8 @@ chain_state! {
     first_seats: Vec<aevor_client::trust::Seat> = Vec::new(),
     /// Who wants to be a validator.
     offers: BTreeMap<Address, super::signed::Offer> = BTreeMap::new(),
-    max_validators: usize = usize::MAX,
     /// Seconds in an epoch. Validators change with the epoch.
     epoch_seconds: u64 = 86_400,
-    /// Validators a TEE platform needs to take part.
-    min_per_platform: usize = 2,
     /// The least that can be delegated to one validator, and to how many.
     min_delegation: Amount = Amount::ZERO,
     max_delegations: usize = 16,
@@ -737,8 +734,8 @@ const LAYOUT: &[u8] = b"accounts-15";
 pub(crate) struct Start {
     pub(super) mark: Mark,
     pub(super) tree_at: Mark,
-    chain: ChainState,
-    state: aevor_storage::merkle::StateTree,
+    pub(super) chain: ChainState,
+    pub(super) state: aevor_storage::merkle::StateTree,
     validator_info: aevor_core::validator::ValidatorInfo,
     topology: (usize, usize),
     events: usize,

@@ -184,10 +184,10 @@ pub const DEFAULT_TIME_LOCK_ROUNDS: u64 = 7_200; // ~1 week
 pub const MIN_PROPOSAL_STAKE_FRACTION: f64 = 0.001; // 0.1%
 
 /// Default quorum requirement (fraction of total stake that must participate).
-pub const DEFAULT_QUORUM_FRACTION: f64 = 0.15; // 15%
+pub const DEFAULT_QUORUM_FRACTION: f64 = 0.80; // of the stake on the list (`docs/review/29` §1.8d)
 
 /// Default approval threshold (fraction of votes that must be in favor).
-pub const DEFAULT_APPROVAL_FRACTION: f64 = 0.67; // 67%
+pub const DEFAULT_APPROVAL_FRACTION: f64 = 0.80; // of the stake on the list, for now (D37)
 
 /// Default maximum number of simultaneous active proposals.
 /// Configurable per deployment through governance parameter changes.
@@ -204,8 +204,8 @@ mod tests {
     #[test]
     fn governance_fractions_are_in_range() {
         assert!(MIN_PROPOSAL_STAKE_FRACTION > 0.0);
-        assert!(DEFAULT_QUORUM_FRACTION > 0.0 && DEFAULT_QUORUM_FRACTION < 1.0);
-        assert!(DEFAULT_APPROVAL_FRACTION > 0.5 && DEFAULT_APPROVAL_FRACTION <= 1.0);
+        // 80% of the stake on the list, whoever stays away (`29` §1.8d).
+        assert!((DEFAULT_QUORUM_FRACTION - 0.80).abs() < 1e-9 && (DEFAULT_APPROVAL_FRACTION - 0.80).abs() < 1e-9);
         // DEFAULT_MAX_ACTIVE_PROPOSALS is a configurable default, not a hard ceiling
         assert!(DEFAULT_MAX_ACTIVE_PROPOSALS > 0);
     }

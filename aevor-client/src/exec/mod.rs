@@ -72,6 +72,17 @@ pub trait NodeConnection {
         Ok(None)
     }
 
+    /// With whom a transaction is shared: the validators, besides its home, that have its lane and have
+    /// calculated it (`29` §1.4, §1.10). Empty: nobody has it, so it is not transmitted yet. `None`: the
+    /// node has no lane with it in memory, or this kind of connection cannot say. The word of that node.
+    ///
+    /// # Errors
+    /// Returns a client error if the underlying transport fails.
+    fn shared_with(&self, hash: aevor_core::primitives::Hash256) -> ClientResult<Option<Vec<[u8; 32]>>> {
+        let _ = hash;
+        Ok(None)
+    }
+
     /// The ids of `owner`'s objects after `after`, up to `most`. The word of that node; see
     /// [`crate::trust::Reader::objects_of`] for objects that are checked.
     ///

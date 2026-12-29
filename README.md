@@ -12,7 +12,7 @@
 
 > **How to read this** (2026-12-27). The design is settled and locked in, in one place: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md). ☑ runs in the node today, ☐ is designed and not built yet. Open work, in order: [`CHECKLIST`](docs/review/CHECKLIST.md).
 >
-> **What is not there yet, in short:** the program is version 2, the design described here is version 3, and building it begins now. No run on real TEE hardware and none between separate machines; no privacy (only Public objects are accepted); validators earn fees and nothing beyond; contracts cannot hold money; accounts cannot change their key; no bridges; no Move, Rust, WASM or Solidity compiler; no outside review.
+> **What is not there yet, in short:** the design described here is version 3, and the program is on its way there: some of it runs, much of it is still to be built (☐ below). No run on real TEE hardware and none between separate machines; no privacy (only Public objects are accepted); validators earn fees and nothing beyond; contracts cannot hold money; accounts cannot change their key; no bridges; no Move, Rust, WASM or Solidity compiler; no outside review.
 
 > **Testers:** see the [developer-preview guides](docs/guides/testing/README.md). Not ready for real value or public networks.
 
@@ -55,8 +55,8 @@ What it promises by the names research uses, what it assumes, every term with it
 | Part | What it is | |
 |---|---|---|
 | **Environment** | Sealed, approved by governance. Same objects in, same rules, same result out | ☑ software TEE ☐ real hardware |
-| **Home** | Every account and object has one place where it is changed. That place gives the order | ☑ |
-| **Lane** | What a home has done, signed with proof, one after the other, as fast as it can | ☑ |
+| **Home** | A validator's environment, replicated and shared with all in the lane. Every account and object is changed at one home, and that gives the order | ☑ |
+| **Lane** | What all with the same environment share. A home spreads across it what it has done, signed with proof, one after the other. The lane locks a payment, not the home | ☑ |
 | **Dual-DAG** | Within a lane, side by side what does not touch (*Micro-DAG*). Between lanes, side by side always; each names what it uses of others (*Macro-DAG*) | ☑ |
 | **Execution DAG** | Which contract called which, signed with the result | ☑ |
 | **AevorVM** | One bytecode for all languages | ☑ ☐ compilers |
@@ -67,13 +67,13 @@ What it promises by the names research uses, what it assumes, every term with it
 | **Attention** | Limited; spent on whoever is aligned, proven and keeps my pace, and always in part by lot | ☐ |
 | **Neighbourhood** | Near by nature; what is new ripples through; what differs is patched | ☐ |
 | **Tree** | Homes are branches; everybody signs off as it goes | ☐ |
-| **Candidate line** | Shortly before a checkpoint: the first on the true path goes ahead, the others trail and watch it like hawks | ☐ |
+| **Candidate line** | Shortly before a checkpoint: the first on the true path goes ahead, the others trail and watch it like hawks | ☑ ☐ with previews |
 | **Beacons, baggage, the gap** | The fastest is never unchecked: it leaves beacons, others behind it watch and calculate. They never slow it down, and whoever drops out stays in the picture | ☐ |
 | **Checkpoint** | Locks in the picture of all branches and previews. Confirmations add up afterwards | ☑ ☐ previews in it |
 | **Flags** | Warnings that are always heard | ☐ |
 | **Ball of vines** | With every checkpoint all lies tighter. Nothing is ever declared final | ☑ links ☐ as a whole |
 | **Stake** | Lost at once by whoever is proven wrong. It decides nothing about truth | ☑ double lanes ☐ false results |
-| **Governance** | Votes are objects on the same path; they settle rules, never results | ☑ accepted code, subnets ☐ 80%, the rest |
+| **Governance** | Votes are objects on the same path; they settle rules, never results | ☑ accepted code, subnets, 80% ☐ the rest |
 | **Epoch** | The ground governance stands on. It limits no lane and no validator | ☐ |
 | **Genesis** | A document. Whoever releases it launches the network | ☑ ☐ between separate machines |
 | **Privacy** | Belongs to the object, in five levels | ☐ |
@@ -85,10 +85,10 @@ By design; ☐ marks what the program does differently today.
 
 1. **You sign.** The payment goes to the home of your account. That home is the only one that can change it.
 2. **It runs,** inside the sealed environment, beside everything that does not touch it. What you signed as the most it may cost is set aside first.
-3. **It stands in the lane,** signed by the validator and by the hardware. From now on it is proven. If the money stays in the same home, it can be used at once.
+3. **It stands in the lane,** signed by the validator and by the hardware. From now on it is proven. As soon as others in the lane have it, it is transmitted, and the lane holds it, not that one validator. You see whether it is shared, with whom, and how many have it. If the money stays in the same home, it can be used at once.
 4. **Others see it already.** ☐ While the lane is being made, its home shows where it is and with which state. Whoever follows calculates it along and has the same, or sees at once that something is wrong.
 5. **To another home it goes locked.** ☑ You cannot use it any more, the receiver sees it on its way and can look at it, and it does not count there yet.
-6. **At the checkpoint it arrives.** ☑ The first validator to get there on the true path establishes it (☐ today a drawn order still decides whose is taken first). Now the receiver can use it. Nothing was ever in two places or in none.
+6. **At the checkpoint it arrives.** ☑ The first validator to get there on the true path establishes it. Now the receiver can use it. Nothing was ever in two places or in none.
 7. **Trust grows.** Each validator that arrives adds its confirmation, and every further checkpoint lies over it. You see how many there are and decide for yourself when it is enough.
 
 ## How it moves
@@ -120,7 +120,7 @@ By design; ☐ marks what the program does differently today.
 
 ## Checkpoints and the candidate line
 
-**Who establishes a checkpoint?** ☐ The first to get there on a path that can be verified. Nobody votes, and nobody waits for a number.
+**Who establishes a checkpoint?** ☑ The first to get there on a path that can be verified. Nobody votes, and nobody waits for a number.
 
 1. Validators race. Shortly before the checkpoint lies the **candidate line.**
 2. The fastest on the true path that crosses it is the candidate. That does not say yet that it is right.
@@ -128,13 +128,17 @@ By design; ☐ marks what the program does differently today.
 4. If it is honest, it establishes the checkpoint. If it is false it is dropped at once: everybody goes on along its own path, and the next fastest is the candidate.
 5. **All who come to the line on the true path fall in behind it and say so.** That makes one list, the same for everybody. Nobody leads it and nobody follows it. If the candidate is dropped, the next in it is there already.
 6. Head to head, one is picked at random, each with the same chance.
-7. Whoever knows the candidate and competes all the same loses stake.
+7. ☐ Whoever knows the candidate and competes all the same loses stake.
 
-**A checkpoint holds nobody up.** ☐ Everybody comes in side by side. Each has checked strands of others on its way and lays them on the rails of the checkpoint; only what is missing is still calculated, in parallel. In whatever order they come, the picture is the same ([`29` §1.8e](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**A checkpoint holds nobody up.** ☑ (whole lanes, ☐ in sections) Everybody comes in side by side. Each has checked strands of others on its way and lays them on the rails of the checkpoint; only what is missing is still calculated, in parallel. In whatever order they come, the picture is the same ([`29` §1.8e](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+
+**One true path.** ☐ Connections can break; the network does not split. Everybody goes on, and there is one row of checkpoints, each by the fastest on the true path. Who is in is settled checkpoint by checkpoint: whoever keeps to the margin and the rules is in, and may show itself again after a silence. Whoever does not is dropped for this checkpoint and can be in again with the next. Whoever was not there comes in, never those who were ([`29` §1.8f](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+
+**What is valid stands.** ☑ A valid payment that was shared has been sent. It is not made again and its fee does not change, also when its home was not heard by all for a while. What a home has shared with nobody was never transmitted; it goes out when the home is heard again, and you see that all along.
 
 How far ahead the line lies follows from how long a preview takes round the world; [a small model](docs/review/models/candidate_line.py) says about twice that.
 
-**Being the fastest is no threat.** ☐ The fastest leaves beacons as it goes, and everybody who comes to that place holds its own state against them. Those behind it are its baggage: they watch and calculate, and never slow it down. Whoever is slow, drops out or is caught cheating slows nobody either, and stays in the picture with what it had done ([`29` §1.0p](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**Being the fastest is no threat.** ☐ The fastest leaves beacons as it goes, and everybody who comes to that place holds its own state against them. Those behind it are its baggage: they watch and calculate, and never slow it down. Whoever is slow, drops out or is caught cheating slows nobody either. The gap has a margin at both ends, and whoever breaks it is slashed. What it had done stays in the picture ([`29` §1.0p](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
 **The checkpoint locks in the picture.** Where everybody was, and with which state. Whoever is still behind can hold itself against it, and whatever branches off later carries it along. The previews are the rails.
 
@@ -142,7 +146,7 @@ How far ahead the line lies follows from how long a preview takes round the worl
 
 ## Governance, epochs, genesis
 
-**Governance runs on the same path.** Proposals and votes are objects that go through the lanes like everything else, seen and counted by whoever follows. 80% decide for now (☐ the program still counts two thirds). They settle which rule holds from now on, never what is true. Everybody sees a change coming and has notice. Whoever does not want to go along can continue by the old rules: that is a true fork, open to everybody, and nothing past is changed by it. Nobody can end the public network, its governance included.
+**Governance runs on the same path.** Proposals and votes are objects that go through the lanes like everything else, seen and counted by whoever follows. 80% decide for now. They settle which rule holds from now on, never what is true. Everybody sees a change coming and has notice. Whoever does not want to go along can continue by the old rules: that is a true fork, open to everybody, and nothing past is changed by it. Nobody can end the public network, its governance included.
 
 **The rules carry it.** Governance settles what makes a lane: its environment, its version, how data is handled, and that the proof decides. Whoever breaks these rules is not on the lane; it shows, and it costs stake. Broken hardware is out until it is repaired and approved again.
 
@@ -167,7 +171,7 @@ How far ahead the line lies follows from how long a preview takes round the worl
 ## Price and pay
 
 - **One formula:** gas times price. Gas is the work done, the bytes signed and the bytes kept. 100 gas plus 1 per byte for every transaction, so a large (quantum-safe) signature pays for exactly the data it adds. ☑ ☐ measured amounts for each instruction
-- **One price for a whole network,** by how full it is, second by second. ☑ In a lane the price of the checkpoint it names holds, so everybody who calculates along gets the same. ☐ Room grows with the validators for computing, and stays that of one node for storing. ☐
+- **One price for a whole network,** by how full it is, second by second. ☑ No lane has a price of its own: it goes by the global price as it stood at the checkpoint it names, so everybody who calculates along gets the same. ☐ Room grows with the validators for computing, and stays that of one node for storing. ☐
 - **Subnets** set their own: by demand, flat, or none. ☑
 - **Fees go to whoever did the work,** ☑ and a share to those who calculated it along. ☐ No new coins are ever made.
 - **Cheating costs stake,** at once and on proof: 5% for two lanes with one number ☑, 10% for a false result ☐, 1% for signing off something false ☐ or for vanishing again and again ☑. Those who delegated lose nothing.
@@ -196,7 +200,7 @@ More: [Tokenomics](./Tokenomics.md).
 
 **Where Bitcoin is stronger:** it trusts no maker of chips, admits everybody, and has run in the open since 2009. AEVOR needs approved chips and much more code, and has not run in the open for a day.
 
-☑ **Since 2026-12-28 the node does this:** it calculates every lane it follows and never takes in a false one, however many stand by it; and it neither stops nor rebuilds because others have something else. ☐ **Not yet as designed:** at checkpoints the fastest still waits for a drawn turn. The reasoning, claim by claim: [`29` §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md).
+☑ **Since 2026-12-28 the node does this:** it calculates every lane it follows and never takes in a false one, however many stand by it; and it neither stops nor rebuilds because others have something else. At checkpoints the fastest waits for nobody. The reasoning, claim by claim: [`29` §1.0a](docs/review/29_CANONICAL_DESIGN_RECORD.md).
 
 For the vision, technology and economics in full, see the **[Whitepaper](./WHITEPAPER.md)**.
 
@@ -209,7 +213,7 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Hardware proof** | Five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), checked against the makers' published roots of trust | ☑ checks written, tested with generated evidence ☐ never on a real TEE |
 | **Hardware as the multiplier** | No repeated work, all cores used, validators add up and do not slow each other | ☑ ☐ more work and more fees for faster machines |
 | **A clock of its own** | Time is measured inside the validators' sealed areas and counts once more than a third of the stake has reached it. Nobody can turn it forward, and no outside clock decides anything | ☑ |
-| **No fixed waits** | Checkpoints follow each other as fast as the network confirms them | ☑ |
+| **No fixed waits** | Checkpoints follow each other as fast as the fastest gets there; nobody waits for confirmations | ☑ |
 | **One home for everything** | Every account and object belongs to one validator's lane, and every node checks that. So two lanes never collide | ☑ |
 | **Contracts** | Deploy, call, upgrade; calls between contracts at different homes; declare single objects or a whole contract | ☑ ☐ holding money |
 | **One proven state** | One tree over objects, accounts and settings. Clients can check every answer themselves, or trust their node and be faster. History lies in files of its own and does not fill the memory | ☑ |
@@ -221,7 +225,7 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
 | **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains, with adapters of their own and an open accord for the rest | ☐ |
 
-**The versions.** Version 1 had a fixed pause between checkpoints. **Version 2 is what the program is today.** Version 3 is the design described here. The tests demand it already: 48 of them fail on purpose until their part is built. Now the program is built to it, step by step ([`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**The versions.** Version 1 had a fixed pause between checkpoints. Version 2 went without that pause, but counted confirmations and drew whose turn it is. Version 3 is the design described here, and the program is built to it, step by step: calculating along, crossing at checkpoints, the candidate line and governance with 80% are in it. 37 tests fail on purpose until their part is built ([`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
 **Measured on one laptop with two cores and the software TEE, partly with version 1 and partly with version 2** ([ledger](docs/review/BENCHMARK_LEDGER.md)). It says how the parts behave, not how fast a network is, and is not a comparison with others:
 
@@ -288,7 +292,7 @@ AEVOR is a standard Cargo workspace (Rust, edition 2021).
 # Build the whole workspace (use the stable toolchain)
 cargo +stable build
 
-# Run all tests (2,194 on 2026-12-28)
+# Run all tests (2,217 on 2026-12-28)
 cargo +stable test
 
 # Run the end-to-end suite (stands up a live node and drives
@@ -303,17 +307,17 @@ cargo +stable clippy
 
 ## Project status
 
-**In short (2026-12-28).** The design is finalized and written down in one place; [all insights in one table](docs/review/29_CANONICAL_DESIGN_RECORD.md), `29` §0.4. Built and tested: the proof decides, whoever follows calculates it, everything crosses at the checkpoint. Not built: previews, sections, attention, the finished candidate line. **It is sound by reasoning and small models, and new as far as we have found. It is not proven:** nothing has run between separate machines or on real chips, and nobody from outside has reviewed it.
+**In short (2026-12-28).** The design is finalized and written down in one place; [all insights in one table](docs/review/29_CANONICAL_DESIGN_RECORD.md), `29` §0.4. Built and tested: the proof decides, whoever follows calculates it, everything crosses at the checkpoint. Not built: previews, sections, attention, the finished candidate line, one row of checkpoints when some did not hear the others. **It is sound by reasoning and small models, and new as far as we have found. It is not proven:** nothing has run between separate machines or on real chips, and nobody from outside has reviewed it.
 
 **Payments per second:** there is no number for version 3. One validator made 32,000 a second in version 2 (one laptop, 2 cores, software TEE). Since then every node calculates the lanes of all others, so for now more validators bring no more payments. Sections are meant to bring that back; measuring comes when they are built.
 
 **AEVOR is real, extensively-tested software — and it is not yet a finished mainnet.** Both are true, and we state them plainly.
 
-**Runs in the node today:** independent lanes without a vote, each with its evidence and calculated along by whoever follows; crossing between homes at checkpoints; checkpoints that anybody may publish; the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts with calls across homes; staking, delegation and punishment for double lanes and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; payments between accounts; REST, gRPC, GraphQL and WebSocket with rate limiting, pooled connections and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
+**Runs in the node today:** independent lanes without a vote, each with its evidence and calculated along by whoever follows; crossing between homes at checkpoints; checkpoints established by the fastest on the true path, with the others in the trail behind it; when some validators do not hear the others for a while, all go on and no payment is lost (what was shared keeps its lane and its fee; ☐ how they then come to one row of checkpoints is still built otherwise than designed, R-181); the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts with calls across homes; staking, delegation and punishment for double lanes and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; payments between accounts; REST, gRPC, GraphQL and WebSocket with rate limiting, pooled connections and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
 
 **Written and tested, not used by a running node yet:** hardware acceleration (AES-NI, ARM Crypto, SIMD), erasure-coded data availability, discovery and topology-aware routing, further transports, TEE services, and parts of earlier designs that stay until the step that needs them.
 
-**How it has been tested:** 2,194 automated tests, all passing, among them networks that are split at random, restarted all at once, or lied to by one validator, always inside one program. 48 more wait for version 3. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. On 2026-12-27 every test was held against the design: those that demanded something given up, or checked nothing, are gone or corrected; every rule of the design has at least one ([R-164, R-171](docs/review/CHECKLIST.md)).
+**How it has been tested:** 2,217 automated tests, all passing, among them networks in which connections break at random, restarted all at once, or lied to by one validator, always inside one program. 37 more wait for version 3. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. On 2026-12-27 every test was held against the design: those that demanded something given up, or checked nothing, are gone or corrected; every rule of the design has at least one ([R-164, R-171](docs/review/CHECKLIST.md)).
 
 **The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet, and is for testing among people you trust.
 
@@ -322,11 +326,11 @@ The engineering approach is review-first: the entire codebase has been audited c
 **What comes next, in order:**
 
 1. **The path, in full** ([order](docs/review/CHECKLIST.md)):
-   1. the proof decides, never the number, and whoever follows calculates along, in sections;
-   2. the crossing from home to home at the checkpoint;
-   3. no "final" any more; the candidate line instead of a drawn turn; signing on a path of its own;
-   4. no fixed number of open lanes; punishment for false results; showing how much has followed;
-   5. validators that are in at the same checkpoint; governance with 80%, holding for an epoch; the price by the room of the whole network;
+   1. ☑ the proof decides, never the number, and whoever follows calculates along; ☐ in sections;
+   2. ☑ the crossing from home to home at the checkpoint;
+   3. ☑ no "final" any more; the candidate line instead of a drawn turn; ☑ what was shared stands; ☐ **next:** one row of checkpoints, and who is in for which; signing on a path of its own;
+   4. ☑ no fixed number of open lanes; ☐ punishment for false results; showing how much has followed;
+   5. validators that are in at the same checkpoint; ☑ governance with 80%, ☐ holding for an epoch; the price by the room of the whole network;
    6. previews in full, neighbourhoods, flags and attention, signing off branches of the tree.
 2. Bids and bets that nobody can backdate, then random values that nobody chooses.
 3. More work for faster machines.
@@ -340,6 +344,7 @@ The engineering approach is review-first: the entire codebase has been audited c
 ## Documentation
 
 - **[Design record](docs/review/29_CANONICAL_DESIGN_RECORD.md)** — the one design document. Where another text differs, it wins.
+- **[The algorithms](docs/review/35_ALGORITHMS.md)** — how each rule is carried out, step by step, with all weights, on testnet and on real hardware.
 - **[Checklist](docs/review/CHECKLIST.md)** — what is open, in order, and every mistake made on the way.
 - **[Master prompt](docs/MASTER_PROMPT.md)** — how to take over the work.
 - **[Guides](docs/guides/README.md)** — concepts, running a node, writing contracts, security.

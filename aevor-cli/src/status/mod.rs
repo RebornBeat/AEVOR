@@ -142,6 +142,9 @@ struct TransactionReport {
     proven: bool,
     /// Whether a checkpoint covers it. Nothing has to wait for that.
     checkpoint: bool,
+    /// The validators, besides its home, that have it, as the node has heard. Empty: nobody has it, so it is
+    /// not transmitted yet.
+    shared_with: Option<Vec<String>>,
 }
 
 impl ObjectsArgs {
@@ -275,6 +278,7 @@ impl StatusCommand {
                 let found = ctx.network.ask(&conn, |reader, node| reader.outcome(node, hash))?;
                 let outcome = found.as_ref().map(|found| &found.outcome);
                 let dropped = if outcome.is_none() { conn.why_dropped(hash).ok().flatten() } else { None };
+                let shared_with = conn.shared_with(hash).ok().flatten().map(|with| with.iter().map(hex::encode).collect());
                 output.print(&TransactionReport {
                     hash_hex: hex::encode(hash.0),
                     included_at_height: outcome.map(|o| o.height),
@@ -284,6 +288,7 @@ impl StatusCommand {
                     note: outcome.map(aevor_client::exec::readable_note).unwrap_or_default(),
                     proven: found.is_some() && ctx.network.reading != Reading::Fast,
                     checkpoint: found.as_ref().is_some_and(|found| found.checkpoint),
+                    shared_with,
                 });
                 Ok(())
             }

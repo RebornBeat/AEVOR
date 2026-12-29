@@ -244,6 +244,8 @@ pub enum LaneTrouble {
     /// It does not hold here, or this node cannot tell: the lane builds on a checkpoint that is not on
     /// this path, or was too long ago, and on the present one its result does not come out.
     Elsewhere(NodeError),
+    /// It comes from an enclave whose key this path does not know, or not yet: a checkpoint takes it in first.
+    Key(NodeError),
 }
 
 impl From<NodeError> for LaneTrouble {
@@ -306,6 +308,12 @@ impl NodeEngine {
     #[must_use]
     pub fn accepted_lane_key(&self, producer: &Hash) -> Option<Hash> {
         self.chain.lane_keys.get(producer).map(|(key, _)| *key)
+    }
+
+    /// Whether the network has accepted this enclave of that validator, or is about to.
+    #[must_use]
+    pub fn knows_lane_key(&self, producer: &Hash, enclave: &Hash) -> bool {
+        self.chain.lane_keys.get(producer).is_some_and(|(key, next)| key == enclave || next.as_ref() == Some(enclave))
     }
 
     /// Whether this validator's enclave key is being replaced: no more lanes of the old one
@@ -413,7 +421,9 @@ impl NodeEngine {
             subsystem: "attestation".to_string(),
             reason: e.to_string(),
         })?;
-        Ok(ChainLane { head, lane, signature, txs, known: Fingerprint::default() })
+        let lane = ChainLane { head, lane, signature, txs, known: Fingerprint::default() };
+        self.made(&lane);
+        Ok(lane)
     }
 
     /// Whether a lane holds in itself: signatures, and that it is what its attestation says.
@@ -466,22 +476,17 @@ impl NodeEngine {
     /// It needs another first, is old, or false. Nothing of it stays then.
     pub fn add_lane(&mut self, lane: &Arc<ChainLane>) -> Result<(), LaneTrouble> {
         self.fits(lane)?;
-        // What a home has made stands for it at once and stays (`29` §1.0, point 8), also when it goes on
-        // on a path whose time is not that far yet. A checkpoint weaves it in when it is.
-        if self.is_ahead_of_time(lane) && lane.producer() != self.attestation_key.public_key_bytes() {
-            return Err(LaneTrouble::Old);
-        }
         if self.ahead.is_none() {
             let start = self.begin();
             self.ahead = Some(Ahead { start, lanes: Vec::new(), replaced: HashMap::new() });
         }
-        // Its own it has calculated when it made them, unless the state below has changed since.
+        // Its own it has calculated when it made them.
         let own = lane.producer() == self.attestation_key.public_key_bytes() && self.is_on_path(lane.head.base, &lane.head.on);
         if !own {
             match self.calculate(lane, &[]) {
                 Calculated::Same => {}
                 Calculated::Different(error) => return Err(LaneTrouble::False(error)),
-                Calculated::NotHere(error) | Calculated::CannotTell(error) => return Err(LaneTrouble::Elsewhere(error)),
+                Calculated::NotYet(error) | Calculated::CannotTell(error) => return Err(LaneTrouble::Elsewhere(error)),
             }
         }
         self.replaced_objects = Some(HashMap::new());
@@ -504,12 +509,6 @@ impl NodeEngine {
         ahead.lanes
     }
 
-    /// Whether a lane was made on another path, where the chain's time was further on than it is here.
-    #[must_use]
-    pub fn is_ahead_of_time(&self, lane: &ChainLane) -> bool {
-        lane.head.time > self.chain.time && !self.is_on_path(lane.head.base, &lane.head.on)
-    }
-
     /// Whether it is the turn of this lane.
     fn fits(&self, lane: &ChainLane) -> Result<(), LaneTrouble> {
         let (producer, head) = (lane.producer(), &lane.head);
@@ -523,13 +522,22 @@ impl NodeEngine {
         if head.previous != digest {
             return Err(wrong(lane, "does not follow the one before").into());
         }
-        if self.accepted_lane_key(&producer).is_some_and(|key| key != head.lane_key) {
-            return Err(wrong(lane, "comes from an enclave the network does not know").into());
-        }
         // It needs a checkpoint that is not there yet. How old it is does not matter (`29` §1.8a):
         // calculating it tells whether it holds.
         if head.base > self.chain.height {
             return Err(LaneTrouble::Old);
+        }
+        if self.accepted_lane_key(&producer).is_some_and(|key| key != head.lane_key) {
+            // In one part of a cut network another enclave can have taken its place meanwhile. What this one had
+            // shared in the other part stands (`29` §1.8, rule 7, §1.8f), if this node has calculated it on the very
+            // checkpoint it names, where that enclave was accepted. Here, where it has been replaced, it signs
+            // nothing more: nobody runs two at once.
+            if self.is_on_path(head.base, &head.on) || self.is_out_of_reach((head.base, head.on)) {
+                return Err(LaneTrouble::Key(wrong(lane, "comes from an enclave the network does not know")));
+            }
+            if !self.has_calculated_there(lane) {
+                return Err(LaneTrouble::Elsewhere(wrong(lane, "names a checkpoint that this node does not have yet")));
+            }
         }
         let named = self.along.past.iter().find(|past| past.height == head.base).map(|past| past.chain.time);
         let named = if head.base == self.chain.height { Some(self.chain.time) } else { named };
@@ -545,7 +553,11 @@ impl NodeEngine {
         let (producer, head) = (lane.producer(), &lane.head);
         let home = account_of(&producer);
         let block = &lane.lane;
-        self.check_homes_at(block, head.time, true)?;
+        // Who is home to what is told by the checkpoint it names, like price and time (`29` §1.8f). If that is one of the
+        // other part of a cut network, it was looked at there, when the lane was calculated from it.
+        if self.is_on_path(head.base, &head.on) || !self.has_calculated_there(lane) {
+            self.check_homes_at(block, head.time, true)?;
+        }
         if !self.nonces_are_genuinely_valid(&block.delta.nonces) {
             return Err(wrong(lane, "uses a nonce again"));
         }
@@ -624,11 +636,8 @@ impl NodeEngine {
         let mut verified = Vec::with_capacity(ordered.len());
         let mut objects_applied = 0;
         for lane in &ordered {
-            if self.is_ahead_of_time(lane) {
-                return Err(wrong(lane, "names a time that has not come yet"));
-            }
             self.fits(lane).map_err(|trouble| match trouble {
-                LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error) => error,
+                LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error) | LaneTrouble::Key(error) => error,
                 other => wrong(lane, &format!("{other:?}")),
             })?;
             let called = self.calls_taken_by(&lane.lane);
@@ -659,6 +668,11 @@ impl NodeEngine {
             }
         }
         self.go_on_to_the_next_height();
+        // A lane goes by the time of the checkpoint it names (`29` §1.18). If that is one of the other part of a cut
+        // network, where time went on, the chain's time has got as far: more than a third of the stake had reached it
+        // there, as everybody has seen who has calculated the way. It never goes back.
+        let reached = ordered.iter().map(|lane| lane.head.time).max().unwrap_or_default();
+        self.chain.time = self.chain.time.max(reached);
         self.persist_height();
         self.process_matured_unbonding();
         self.publish_checkpoint_established();
@@ -936,7 +950,7 @@ pub(crate) mod tests {
                 left.retain(|lane| match self.nodes[n].add_lane(lane) {
                     Ok(()) | Err(LaneTrouble::Old) => false,
                     Err(LaneTrouble::Needs(..)) => true,
-                    Err(LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error)) => panic!("{error}"),
+                    Err(LaneTrouble::Wrong(error) | LaneTrouble::False(error) | LaneTrouble::Elsewhere(error) | LaneTrouble::Key(error)) => panic!("{error}"),
                 });
                 if left.is_empty() || left.len() == before {
                     assert!(!all || left.is_empty());
@@ -1067,6 +1081,61 @@ pub(crate) mod tests {
         }
         assert_eq!((net.home_of(&contract), net.count(&contract)), (0, 1));
         assert!(net.nodes[0].balance_of(address(from)).0 > set_aside, "the rest came back with the answer");
+    }
+
+    /// C12, `29` §1.8e, D39: validators come in at a checkpoint side by side, each with the strands it brings.
+    /// In whatever order they are laid down, everybody has the same.
+    #[test]
+    fn strands_laid_together_in_any_order_give_the_same_picture() {
+        for seed in 1..=12 {
+            let mut net = Net::new("any-order", 4, seed);
+            for round in 0..3 {
+                for step in 0..10 {
+                    let from = u8::try_from(net.dice.roll(usize::from(USERS))).unwrap();
+                    let to = (from + 1 + step % (USERS - 1)) % USERS;
+                    let at = net.home_of(&address(from));
+                    // What this home has not taken in yet cannot be sent on by it.
+                    let tx = net.pay(from, to, 3);
+                    net.make(at, vec![tx]);
+                }
+                // Each lays down what it has not got, in an order of its own.
+                (0..4).for_each(|n| net.hear(n, true));
+                let orders: Vec<Vec<Hash>> = net.nodes.iter().map(|e| e.lanes_ahead().iter().map(|lane| lane.digest()).collect()).collect();
+                assert!(orders.iter().any(|order| *order != orders[0]), "the orders were alike; this shows nothing");
+                let mut pictures = BTreeSet::new();
+                for node in &mut net.nodes {
+                    // It goes into the checkpoint in that order too.
+                    let covered = node.back_to_checkpoint();
+                    assert_eq!(covered.len(), 10);
+                    take(node, &covered, &[]);
+                    pictures.insert((node.state_root().0 .0, node.accounts_and_objects()));
+                }
+                assert_eq!(pictures.len(), 1, "seed {seed}, round {round}: the order made a difference");
+            }
+        }
+    }
+
+    /// C13, `29` §1.8e: what one has calculated on its way is there when it comes in. At the checkpoint only
+    /// what is missing is calculated.
+    #[test]
+    fn whoever_comes_in_calculates_only_what_is_missing() {
+        let mut net = Net::new("only-missing", 2, 3);
+        for _ in 0..8 {
+            let (from, to) = one_at_each_home(&net);
+            let tx = net.pay(from, to, 3);
+            net.make(0, vec![tx]);
+        }
+        let all = net.made.clone();
+        // It has six of the eight on its way.
+        let node = &mut net.nodes[1];
+        for lane in &all[..6] {
+            node.add_lane(lane).unwrap();
+        }
+        let before = node.along.runs;
+        assert_eq!(before, 6);
+        node.back_to_checkpoint();
+        take(node, &all, &[]);
+        assert_eq!(node.along.runs - before, 2, "only the two it lacked");
     }
 
     /// X6, `29` §1.5: a payment asks nothing of the other side. It arrives.
@@ -1687,7 +1756,7 @@ pub(crate) mod tests {
             net.nodes[1].add_lane(&lane)
         };
         let mut early = Enclave::start().unwrap();
-        assert!(matches!(of_new(&mut net, &mut early), Err(LaneTrouble::Wrong(_))));
+        assert!(matches!(of_new(&mut net, &mut early), Err(LaneTrouble::Key(_))));
         let environment = net.nodes[0].accepted_environment(&producer).expect("its first lane showed it");
         let keys = [NewKey { validator: producer, key: fresh.lane_key(), environment }];
         for node in &mut net.nodes {
@@ -1695,11 +1764,11 @@ pub(crate) mod tests {
             assert!(node.lane_key_is_closing(&producer));
         }
         let mut other = Enclave::start().unwrap();
-        assert!(matches!(of_new(&mut net, &mut other), Err(LaneTrouble::Wrong(_))));
+        assert!(matches!(of_new(&mut net, &mut other), Err(LaneTrouble::Key(_))));
         net.nodes.iter_mut().for_each(|node| take(node, &[], &[]));
         assert_eq!(net.nodes[1].accepted_lane_key(&producer), Some(fresh.lane_key()));
         let mut again = Enclave::start().unwrap();
-        assert!(matches!(of_new(&mut net, &mut again), Err(LaneTrouble::Wrong(_))));
+        assert!(matches!(of_new(&mut net, &mut again), Err(LaneTrouble::Key(_))));
         of_new(&mut net, &mut fresh).unwrap();
         assert_eq!(net.nodes[1].lane_tip(&producer).0, 2);
     }

@@ -237,23 +237,6 @@ pub const STRONG_SECURITY_THRESHOLD: f64 = 0.33;
 /// Minimum fraction of validators for full security level.
 pub const FULL_SECURITY_THRESHOLD: f64 = 0.67;
 
-/// Typical confirmation time estimate for minimal security in milliseconds.
-/// This is an approximate reference for current network conditions — NOT a hard limit.
-/// Actual confirmation may be faster and will improve as network infrastructure grows.
-pub const TYPICAL_CONFIRMATION_MS_MINIMAL: u64 = 50;
-
-/// Typical confirmation time estimate for basic security in milliseconds.
-/// Approximate reference — NOT a hard limit. Hardware-dependent, scales with network.
-pub const TYPICAL_CONFIRMATION_MS_BASIC: u64 = 200;
-
-/// Typical confirmation time estimate for strong security in milliseconds.
-/// Approximate reference — NOT a hard limit. Hardware-dependent, scales with network.
-pub const TYPICAL_CONFIRMATION_MS_STRONG: u64 = 800;
-
-/// Typical confirmation time estimate for full security in milliseconds.
-/// Approximate reference — NOT a hard limit. Hardware-dependent, scales with network.
-pub const TYPICAL_CONFIRMATION_MS_FULL: u64 = 1_000;
-
 /// Number of consensus rounds per epoch.
 pub const ROUNDS_PER_EPOCH: u64 = 1_000;
 

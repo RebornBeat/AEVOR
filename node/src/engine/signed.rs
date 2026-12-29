@@ -304,16 +304,9 @@ impl NodeEngine {
                 if list.is_empty() {
                     return Some("a network needs validators");
                 }
-                if list.len() > self.chain.max_validators {
-                    return Some("more validators than this network allows");
-                }
                 platforms = list.iter().map(|v| v.platform).collect();
             }
             for platform in &platforms {
-                let peers = platforms.iter().filter(|other| *other == platform).count();
-                if listed.is_some() && platforms.len() > 1 && peers < self.chain.min_per_platform {
-                    return Some("a TEE platform would have too few validators to check each other");
-                }
                 if (listed.is_some() || accepted(*platform, code)) && !accepted(*platform, next) {
                     return Some("validators would be left on a TEE platform without accepted code");
                 }
@@ -424,20 +417,10 @@ impl NodeEngine {
         })
     }
 
-    /// The candidates with the most stake behind them, as many as the network
-    /// allows. Those on a TEE platform with too few to check each other wait, unless
-    /// there is only one validator in all.
+    /// All who may be validators, however many there are and whatever they run (`29` §1.8a).
     fn choose_seats(&self) -> Option<Vec<Seat>> {
         let mut chosen: Vec<_> = self.candidates().map(|(account, offer)| (self.weight(account), offer)).collect();
         chosen.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
-        chosen.truncate(self.chain.max_validators);
-        if chosen.len() > 1 {
-            let mut on = HashMap::<TeePlatform, usize>::new();
-            for (_, offer) in &chosen {
-                *on.entry(offer.platform).or_default() += 1;
-            }
-            chosen.retain(|(_, offer)| on[&offer.platform] >= self.chain.min_per_platform);
-        }
         let seats = self.seats_for(chosen.iter().map(|(_, offer)| offer.key));
         // Somebody has to go on, even if all of them want to leave.
         (!seats.is_empty()).then_some(seats)
@@ -671,7 +654,7 @@ impl NodeEngine {
             let holds = self.check_lane_alone(lane).and_then(|()| self.check_evidence(&lane.lane));
             let taken = holds.and_then(|()| {
                 self.add_lane(lane).map_err(|trouble| match trouble {
-                    super::lanes::LaneTrouble::Wrong(error) | super::lanes::LaneTrouble::False(error) | super::lanes::LaneTrouble::Elsewhere(error) => error,
+                    super::lanes::LaneTrouble::Wrong(error) | super::lanes::LaneTrouble::False(error) | super::lanes::LaneTrouble::Elsewhere(error) | super::lanes::LaneTrouble::Key(error) => error,
                     other => failed(format!("{other:?}")),
                 })
             });
@@ -783,8 +766,9 @@ impl NodeEngine {
         }
     }
 
-    /// Lay the newest open checkpoint aside, to come together with others after a split. Lanes on top
-    /// of it must have been taken back; they are laid on the other one again. `false` if there is none.
+    /// Go back to the bookmark before the newest open checkpoint, to go on from there on rails in which all that it has
+    /// woven in is woven in too (`29` §1.8e, §1.8f). The caller has made sure of that: nothing is taken away. The
+    /// checkpoint itself stays a bookmark, for the lanes that name it. `false` if there is none.
     pub fn undo_checkpoint(&mut self) -> bool {
         let Some(open) = self.open.pop() else { return false };
         self.take_back(open.start);
@@ -845,7 +829,7 @@ impl NodeEngine {
         let accounts = std::sync::Arc::new(accounts.unwrap_or_else(|| self.ledger.then(self.ledger.mark())));
         let objects = std::sync::Arc::new(objects);
         let lanes = applied.iter().map(|applied| applied.lane.clone()).collect();
-        self.along.note(super::along::Past { height, block, chain, accounts: accounts.clone(), objects: objects.clone(), lanes }, self.open.len());
+        self.along.note(super::along::Past { height, block, chain, tree: tree.clone(), accounts: accounts.clone(), objects: objects.clone(), lanes, settled_at: None }, self.open.len());
         self.along.forget();
         self.signed = Some(SignedState { holds, tree, replaced, objects, accounts, root, blocks, lanes: applied });
         Ok(outcome)
@@ -1016,17 +1000,11 @@ mod tests {
     }
 
     #[test]
-    fn a_tee_platform_takes_part_once_it_has_enough_to_check_each_other() {
+    fn one_alone_on_its_platform_is_a_validator_like_any_other() {
         use TeePlatform::{AmdSev, IntelSgx, Simulation};
         let all = [(1, 10, AmdSev), (2, 10, AmdSev), (3, 10, AmdSev), (4, 900, IntelSgx), (5, 10, Simulation), (6, 10, Simulation)];
-        let mut node = node("platforms", &all);
-        assert_eq!(chosen(&node), [1, 2, 3, 5, 6], "one alone waits, whatever its stake");
-        node.chain.min_per_platform = 3;
-        assert_eq!(chosen(&node), [1, 2, 3]);
-        node.chain.min_per_platform = 4;
-        assert_eq!(chosen(&node), [0u8; 0], "so everything stays as it is");
-        let alone = self::node("alone", &all[3..4]);
-        assert_eq!(chosen(&alone), [4], "a single validator is a network of its own");
+        assert_eq!(chosen(&node("platforms", &all)), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(chosen(&node("alone", &all[3..4])), [4], "a single validator is a network of its own");
     }
 
     #[test]
@@ -1146,10 +1124,8 @@ mod tests {
 
     /// `29` §1.8a: nobody is pushed out because others have more stake.
     #[test]
-    #[ignore = "version 3, R-150: no highest number of validators"]
     fn however_many_validators_there_are_all_of_them_are_in() {
         let mut node = node("many", &[]);
-        node.chain.max_validators = aevor_config::consensus::ConsensusConfig::default().max_validators;
         for n in 0..300u32 {
             let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed(std::array::from_fn(|i| n.to_le_bytes().get(i).copied().unwrap_or(1))).public_key_bytes();
             let account = PublicKey(key).to_address();

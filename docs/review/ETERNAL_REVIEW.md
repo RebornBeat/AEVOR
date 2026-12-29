@@ -333,11 +333,18 @@ The design is locked. The program follows it, not the reverse. Build it in the o
 - **The rules are the agreement** (`29` §1). Nothing in the network is agreed on by voting, confirming or waiting. Governance settles the rules, they hold for their epoch, and everybody works by them along its own path.
 - **Nobody leads and nobody follows blindly** (§1.8c). The checkpoint does not choose anybody. It records who was the fastest on the true path, so that there is no dispute later. The candidate can be dropped at any time; there is always a true path. This makes sections 2.5 and 9 above more exact: where they say "settles who goes ahead", it is speed on the true path that settles it.
 - **The trail** (§1.8c, F-45). All who come to the line on the true path say so and fall in behind: one list, the same for everybody.
-- **Beacons, baggage and the gap** (§1.0p, D38, F-45). The fastest is never unchecked and never slowed. Dropped baggage stays in the picture. The gap has a margin, for attention only.
+- **One true path, and who is in for which checkpoint** (§1.8, §1.8f, D42, D43, F-49). There is no network split: broken connections halt nobody and make no second network. There is one row of checkpoints. Validators are per checkpoint: whoever keeps to the margin and the rules is in, and may show itself again after a silence; whoever breaks them is dropped for this checkpoint, cannot come back into it, and can be in again with the next. Whoever was not there comes in, never those who were.
+- **Beacons, baggage and the gap** (§1.0p, D38, F-45). The fastest is never unchecked and never slowed. Dropped baggage stays in the picture. The gap has a margin, for the fastest and for the slowest; whoever breaks it breaks the rules, is slashed and is dropped baggage. Nobody waits for a stalled node (owner, 2026-12-28).
 - **Coming in side by side** (§1.8e, D39, F-46). A checkpoint holds nobody up. Strands already checked are laid on its rails; only what is missing is calculated, in parallel.
+- **What is valid stands** (§1.8f, D40, F-47; the owner's answer to R-174). *"If the payment is valid and made on a lane it is sent and propagated."* Nothing that was shared is made anew, also when its home was not heard by all for a while: it is woven in as it is.
+- **Home and lane** (§1.4, D41, F-48). A home is a validator's environment, replicated and shared with all in the lane. The lane locks a payment, not the home. What a home has shared with nobody was never transmitted; the sender sees whether it is shared, with whom, and how many have it. So a home that moves is no exception to the point above: the others in the lane hold what was shared.
+- **One global price** (§5.1, D35, F-10). No lane has a price of its own. It goes by the global one as it stood at the checkpoint it names.
+- **The dilemma of the previews** (§1.0n, §1.0p): what each can look at is limited. Splices, a budget with rules for pruning, a share by lot and a margin settle it.
+- **All algorithms are written down** ([35](35_ALGORITHMS.md)): what the rules come to when they are carried out, with every weight, and with what differs between the software TEE on testnet and hardware on devnet and mainnet.
+- **Genesis is a document,** so there is neither a highest number of validators nor a least number on a platform.
 - **Tests do not make the design.** Neither do their helpers.
 
-The register now runs to **D39 and F-46**; the review above speaks of D37 and F-44.
+The register now runs to **D43 and F-49**; the review above speaks of D37 and F-44.
 
 ## B. The three worst gaps of section 5.1
 
@@ -346,8 +353,8 @@ All three are closed in the program (`38d1257`): a node takes in no false lane, 
 ## C. What was found that this review had not named
 
 - **Tests called version 3 leaned on helpers of version 2.** 45 of 93 network tests waited until more than half had confirmed. The review counted the waiting tests rightly, but nobody had looked at what the others wait for.
-- **After a split the parts came together by what more than half had followed** (`worth`, `go_on`), against section 9, second point. In the committed program this is still so.
-- **Two paths can have different prices after a split** (R-174, for the owner to decide).
+- **After a split the parts came together by what more than half had followed** (`worth`, `go_on`), against section 9, second point. Gone since `838a061`. **What the model put in its place was drift again,** twice: first the path that got further won and lanes were made anew; then two rows of checkpoints were laid together, still chosen by length. There are no two rows (§1.8f). ☑ That shared strands stand is built (R-178) ☐ one row, and who is in for which (R-181).
+- **What somebody did who was not heard by all.** Answered by the owner: what is valid stands (§1.8f). A small model says why it matters: of 77,705 payments made in smaller groups meanwhile, 57,279 would have cost another fee or not been possible any more if made anew; taken as they are, none.
 - **Calculating every lane whole on every node costs the adding up of lanes** until there are sections (`29` §0.4).
 
 ## D. The work list of section 11, as it stands
@@ -356,14 +363,57 @@ All three are closed in the program (`38d1257`): a node takes in no false lane, 
 |---|---|
 | 1. R-147 (1), R-158, R-162 | ☑ built. ☐ R-167 sections |
 | 2. R-160 | ☑ built |
-| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ written in part, not passing all tests, not committed |
-| 4. R-147 (4) to (7) | ◌ (4) written; ☐ punishments, showing how much has followed |
-| 5. R-150, R-170, R-165, R-166 | ◌ 80% written; ☐ the rest |
+| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ (2), R-169 without previews and R-172 built and committed (`838a061`); what was shared stands (R-178). ☐ **Next:** one row of checkpoints and who is in for which (R-181, R-180, R-182), then R-161, R-148 |
+| 4. R-147 (4) to (7) | ◌ (4) built; ☐ punishments, showing how much has followed |
+| 5. R-150, R-170, R-165, R-166 | ◌ 80%, no highest number of validators and no least number on a platform built; ☐ the rest |
 | 6. R-149, R-151, R-154, R-157, R-152, R-156, R-153; with them R-173 (beacons, gap) and R-176 (side by side) | ☐ |
 | 7. Baselines, first run, weights | ☐ |
 
-**Before going on with 3:** all tests, their helpers and the code are gone over again against these documents (R-177).
+**R-177 is done:** 2,244 tests and 572 helpers were read. **Before going on with 3** the same once more against §1.8f as it stands now (R-181): documents ☑, then tests and helpers by reading, then the code, then the run.
 
 ## E. The assessment of section 10
 
-It stands. The design has become simpler and more of a piece: what is said about the candidate, the trail, the previews and the checkpoint is now one movement. That is a reason to build it, not a proof. Nothing has run between separate machines or on real chips, and nobody from outside has reviewed it.
+It stands. The design has become simpler and more of a piece: what is said about the candidate, the trail, the previews and the checkpoint is now one movement. That is a reason to build it, not a proof. Nothing has run between separate machines or on real chips, and nobody from outside has reviewed it. No speed of version 3 is measured; the numbers of version 2 do not hold for it (`29` §0.4).
+
+## F. The owner's words of 2026-12-28, and where each stands
+
+Shortened, spelling put right. Left the word, in the middle its place in `29`, right the algorithm in [`35`](35_ALGORITHMS.md) that carries it out.
+
+| | The owner | `29` | `35` |
+|---|---|---|---|
+| 1 | The rules are the agreement. Governance sets them for their epochs; they are no agreement of a network, and nothing stalls for one | §1, §1.0l, §1.8b, §1.8d | A32 |
+| 2 | What quorum, if there is no quorum? The proof decides, never a number | §1.0a, D13 | A9, A24 |
+| 3 | The checkpoint chooses no leader. It records who came fastest on the true path, so that there is no dispute later | §1.8c | A18, A20 |
+| 4 | The candidate can be dropped at any time; there is always a true path; the moment it proves a cheat, everybody goes on along its own | §1.8c | A19 |
+| 5 | A checkpoint needs no agreement. It is made as it is reached, with the first signature, the proofs and the state of the previews | §1.8c | A20 |
+| 6 | Everybody follows its own true path, by its own calculation | §1.0, §1.0a | A8, A9 |
+| 7 | At the candidate line all who come on the true path declare with their preview and fall in line. A list, no blind following, no chaos | §1.8c (the trail) | A18 |
+| 8 | Watching those in front as they get closer | §1.8c, §1.0p | A12, A19 |
+| 9 | The rules for handling objects | §1.5, §1.12 | A41, A1 to A3, A26, A27 |
+| 10 | The pruning rule, our trees, and the right words for all of it | §1.0n, §1.0m | A14 |
+| 11 | The dilemma: the resources for previews are limited, and each preview has its splices | §1.0n, §1.0p | A10, A14, A16 |
+| 12 | Everybody checks pieces as they come in | §1.0c, §1.8b | A8, A12 |
+| 13 | The full state of the previews; the previews are the rails | §1.0c, §1.8c, §1.0j | A11 to A13 |
+| 14 | The fastest does not go unchecked. All are interwoven by the rules alongside the true path. Baggage: acknowledged, no burden | §1.0p | Part 0, A16 |
+| 15 | Beacons: set by whoever goes ahead, captured by the others in their previews | §1.0p | A11, A12 |
+| 16 | Slow, dropped or stalled slows nobody. It lies in the state of the previews with what it accomplished; others bring its picture along | §1.0p | A13, A16, A21 |
+| 17 | The gap has a margin, for the fastest and for the slowest. Whoever breaks it breaks the rules, is slashed, and is dropped baggage | §1.0p, D38 | A16, A34 |
+| 18 | The design is not changed around stalled nodes, and nobody waits for them | §1.0p, §1.8f | A17, A23 |
+| 19 | Rules define, constrain and interweave; the constraints tighten towards the checkpoint | §1.0k, §1.0p, §1.8e | Part 0, A13, A22 |
+| 20 | Whoever is first is known: a leader, but not one to be followed blindly, ahead because it has the records | §1.8e | A20 |
+| 21 | A checkpoint holds nobody up. All come in side by side, like poles along a track, with strands they have checked on their way | §1.8e, D39 | A21 |
+| 22 | The parallel in the parallel, as they all come in | §1.8e | Part 0, A21 |
+| 23 | A valid payment made on a lane is sent and propagated to all in its lane | §1.8f, D40 | A6, A26 |
+| 24 | A home is a validator's environment, replicated and shared with all in the lane. The lane locks a payment, not the home. Shared with nobody was never transmitted. The sender sees with whom | §1.4, §1.10, D41 | A6, A29 |
+| 25 | No rollback, no side chain | §1.11, §1.8f, F-1 | A2, A23 |
+| 26 | There is no network split. It ignores that, because it knows its true path | §1.8f, D42 | A23 |
+| 27 | Two against two: each goes by its true path, its own calculation and those who keep to the rules | §1.8f | A9, A23 |
+| 28 | Validators are per checkpoint. Dropped, one cannot come back during that checkpoint; whoever keeps to the rules can rejoin with the next | §1.8, §1.8f, D43 | A23 |
+| 29 | They can show themselves again as long as they stay within the margin or the rules | §1.8f | A23, A24 |
+| 30 | Global prices, not prices for each lane | §5.1, D35 | A5 |
+| 31 | Lanes are approved environments that can be replicated, with versions that can be upgraded and can stop being valid | §1.7b | A7, A32 |
+| 32 | Genesis is a document | §1.0h | A30 |
+| 33 | The weights come from the baselines | §1.0n, §1.17 step 4 | A40, Part 9 |
+| 34 | The software TEE for testnet, real hardware for devnet and mainnet | §3.6 | Part 10 |
+| 35 | Capture all algorithms, because all the rules shape them | all | 35, whole |
+| 36 | Tests do not make the design. Documents, then all tests by reading, then the code, then the run | CHECKLIST, Part F; [master prompt](../MASTER_PROMPT.md) | – |

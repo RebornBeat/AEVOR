@@ -313,7 +313,6 @@ impl NodeOrchestrator {
         if !engine.begin_accepting(tee.accepted().map_err(|reason| invalid("[tee]", reason))?) {
             tracing::warn!("[tee] differs from what this network began with and is not used; its validators change it with `aevor network propose`");
         }
-        engine.check_permitted_platforms()?;
         let known = genesis.genesis_hash.as_deref().map(str::to_lowercase);
         if known.as_ref().is_some_and(|known| *known != hex::encode(engine.genesis_hash().0)) {
             return Err(NodeError::InvalidConfiguration {
@@ -360,27 +359,6 @@ impl NodeOrchestrator {
                 Ok(keys)
             };
             let first = parse(&genesis.genesis_validators)?;
-            {
-                let set = &first;
-                let mut on_platform = std::collections::BTreeMap::<&str, usize>::new();
-                for platform in set.iter().filter_map(|key| engine.declared_platform(key)) {
-                    *on_platform.entry(platform.name()).or_default() += 1;
-                }
-                // Validators of a platform check each other (§17.245).
-                let least = consensus.min_validators_per_platform.max(1);
-                if let (true, Some((name, n))) = (set.len() > 1, on_platform.iter().find(|(_, n)| **n < least)) {
-                    return Err(invalid(format!(
-"{n} validators are declared on {name}, but a TEE platform needs {least} on this network, because its validators check each other's lanes"
-                    )));
-                }
-                if set.len() > consensus.max_validators {
-                    return Err(invalid(format!(
-                        "{} validators, but this network allows {}",
-                        set.len(),
-                        consensus.max_validators
-                    )));
-                }
-            }
             // The first validators have no address in the state yet.
             let me = signing_key.public_key_bytes();
             if engine.height() == 0 && first.contains(&me) && self.config.peers.len() + 1 < first.len() {
@@ -935,21 +913,17 @@ mod tests {
     }
 
     #[test]
-    fn a_permitted_platform_needs_enough_validators_to_check_each_other() {
+    fn a_network_starts_with_whoever_its_genesis_names_on_whatever_platform() {
+        // `29` §1.0h, §1.8a: genesis is a document. One alone on its platform is no obstacle.
         let key = |seed: u8| {
             let key = aevor_crypto::signatures::Ed25519KeyPair::from_seed([seed; 32]);
             hex::encode(key.public_key_bytes())
         };
-        let start = |tag: &str, platforms: [&str; 3]| {
-            let mut cfg = unique_config("testnet", tag);
-            cfg.genesis_validators = platforms.iter().zip(70..).map(|(p, seed)| format!("{}@{p}", key(seed))).collect();
-            cfg.tee.permitted_platforms = vec!["simulation".into(), "amd-sev".into()];
-            NodeOrchestrator::new(cfg).unwrap().start()
-        };
-        let error = start("alone", ["simulation", "simulation", "amd-sev"]).err().map(|e| e.to_string());
-        assert!(error.is_some_and(|e| e.contains("check each other")));
-        // One that nobody has yet is no obstacle.
-        start("none", ["simulation"; 3]).unwrap();
+        let mut cfg = unique_config("testnet", "alone");
+        cfg.genesis_validators = ["simulation", "simulation", "amd-sev"].iter().zip(70..).map(|(p, seed)| format!("{}@{p}", key(seed))).collect();
+        cfg.tee.permitted_platforms = vec!["simulation".into(), "amd-sev".into()];
+        let handle = NodeOrchestrator::new(cfg).unwrap().start().unwrap();
+        assert_eq!(handle.engine().unwrap().read().unwrap().seats().now.len(), 3);
     }
 
     #[test]

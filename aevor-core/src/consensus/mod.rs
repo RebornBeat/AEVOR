@@ -64,22 +64,6 @@ impl SecurityLevel {
         }
     }
 
-    /// Estimated typical confirmation time in milliseconds on current networks.
-    ///
-    /// **These are estimates, not hard limits or performance ceilings.**
-    /// Actual confirmation times depend on network conditions, validator count,
-    /// geographic distribution, and hardware capabilities. The architecture
-    /// imposes no artificial constraint — real-world performance may and should
-    /// exceed these estimates as the network grows and hardware improves.
-    pub fn typical_confirmation_ms_estimate(&self) -> u64 {
-        match self {
-            Self::Minimal => 50,
-            Self::Basic => 200,
-            Self::Strong => 800,
-            Self::Full => 1_000,
-        }
-    }
-
     /// Returns `true` if this level provides Byzantine fault tolerance
     /// (requires >33% honest validator participation — mathematically proven
     /// to tolerate up to 1/3 of validators acting maliciously).
@@ -616,23 +600,6 @@ mod tests {
         assert!(!SecurityLevel::Strong.satisfies(SecurityLevel::Full));
     }
 
-    #[test]
-    fn confirmation_estimates_are_ordered_not_ceilings() {
-        // Estimates reflect current-network typical latency — NOT hard limits.
-        // Higher security levels query more validators so estimates are larger,
-        // but actual confirmation can and should be faster as hardware improves.
-        let estimates = [
-            SecurityLevel::Minimal.typical_confirmation_ms_estimate(),
-            SecurityLevel::Basic.typical_confirmation_ms_estimate(),
-            SecurityLevel::Strong.typical_confirmation_ms_estimate(),
-            SecurityLevel::Full.typical_confirmation_ms_estimate(),
-        ];
-        for w in estimates.windows(2) {
-            assert!(w[0] <= w[1], "estimates must be monotonically non-decreasing");
-        }
-        // All estimates must be non-zero (we are measuring real latency)
-        for e in &estimates { assert!(*e > 0); }
-    }
 
     /// `29` D3, §1.10: how much of the stake has confirmed something. It tells a wallet how long
     /// to wait and decides nothing.
