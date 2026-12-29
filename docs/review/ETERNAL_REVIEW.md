@@ -336,24 +336,30 @@ The design is locked. The program follows it, not the reverse. Build it in the o
 - **One true path, and who is in for which checkpoint** (§1.8, §1.8f, D42, D43, F-49). There is no network split: broken connections halt nobody and make no second network. There is one row of checkpoints. Validators are per checkpoint: whoever keeps to the margin and the rules is in, and may show itself again after a silence; whoever breaks them is dropped for this checkpoint, cannot come back into it, and can be in again with the next. Whoever was not there comes in, never those who were.
 - **Beacons, baggage and the gap** (§1.0p, D38, F-45). The fastest is never unchecked and never slowed. Dropped baggage stays in the picture. The gap has a margin, for the fastest and for the slowest; whoever breaks it breaks the rules, is slashed and is dropped baggage. Nobody waits for a stalled node (owner, 2026-12-28).
 - **Coming in side by side** (§1.8e, D39, F-46). A checkpoint holds nobody up. Strands already checked are laid on its rails; only what is missing is calculated, in parallel.
-- **What is valid stands** (§1.8f, D40, F-47; the owner's answer to R-174). *"If the payment is valid and made on a lane it is sent and propagated."* Nothing that was shared is made anew, also when its home was not heard by all for a while: it is woven in as it is.
-- **Home and lane** (§1.4, D41, F-48). A home is a validator's environment, replicated and shared with all in the lane. The lane locks a payment, not the home. What a home has shared with nobody was never transmitted; the sender sees whether it is shared, with whom, and how many have it. So a home that moves is no exception to the point above: the others in the lane hold what was shared.
+- **What is valid stands** (§1.8f, D40, F-47; the owner's answer to R-174). *"If the payment is valid and made on a lane it is sent and propagated."* Nothing that was shared is made anew, also when whoever entered it was not heard by all for a while: it is woven in as it is.
+- **The path of an object** (§1.4, D7, D41, F-48, F-50; the owner in the evening). Everything is an object: payments, contracts, calls, work in the VM, things, votes. It is locked in a **lane.** A lane is an environment that governance has approved, a platform at an accepted version, that can be reproduced; all its validators store the object and can validate the work on it. A **home** is a validator's own copy of that environment. A user has none, and need not be a validator or run a node. The user unlocks the object by signing and gossips that to the lane; there it moves, and it can switch lanes. **No validator holds, locks or controls it.** What is shared with nobody was never transmitted; the user sees whether it is shared, with whom, and how many have it.
+- **The gossip rule: how everything enters** (§1.4a, D44). Signed, to the lane, passed on first; one version, one use; whoever is ready enters it; one order for all. So nothing is spent twice and no call runs twice.
+- **Side lanes** (§1.5, D45, F-51). A call goes the same way as a loan and private work: its objects go out into an execution lane and come back with the checkpoint.
+- **The limbo lane** (§1.7b, D46, F-52). When governance takes a lane off, the validators hold its objects for governance, until their users sign them into an approved lane. They are there with the next checkpoint.
 - **One global price** (§5.1, D35, F-10). No lane has a price of its own. It goes by the global one as it stood at the checkpoint it names.
 - **The dilemma of the previews** (§1.0n, §1.0p): what each can look at is limited. Splices, a budget with rules for pruning, a share by lot and a margin settle it.
 - **All algorithms are written down** ([35](35_ALGORITHMS.md)): what the rules come to when they are carried out, with every weight, and with what differs between the software TEE on testnet and hardware on devnet and mainnet.
 - **Genesis is a document,** so there is neither a highest number of validators nor a least number on a platform.
 - **Tests do not make the design.** Neither do their helpers.
 
-The register now runs to **D43 and F-49**; the review above speaks of D37 and F-44.
+The register now runs to **D46 and F-52**; the review above speaks of D37 and F-44.
+
+**Where the text above still says it the old way.** Sections 1 to 13 are kept word for word. In these places they repeat a wording of the model that the owner has set right since: 2.1 (*single writers, the homes*), 2.2 (D7, D13, D23, D32, D34), 2.3 (F-5, F-17, F-38), 2.4 (lending from the highest partition down; *one home has the word*), 2.6 (*65,536 partitions, one home each*), 4.2, 5.2 to 5.4, 5.7, 5.8, 9, 10 and 11. Where they speak of the *home* of an account or an object, read the lane in which it is locked, and no validator. The owner's own line in section 3 had it right all along: *"A home is a lane means they have the same environment."* How that was overlooked: CHECKLIST, Part F, TOP OFFENSE NO. 4.
 
 ## B. The three worst gaps of section 5.1
 
-All three are closed in the program (`38d1257`): a node takes in no false lane, whoever confirms it; whoever follows calculates it itself; a lane that charges another price than its checkpoint had is refused. Crossing at the checkpoint (5.3) is built too. ☐ Still open of them: sections (R-167), and apps that check the proof before the number.
+All three are closed in the program (`38d1257`): a node takes in no false lane, whoever confirms it; whoever follows calculates it itself; a lane that charges another price than its checkpoint had is refused. Crossing at the checkpoint (5.3) is built too, but between validators instead of lanes (R-184). ☐ Still open of them: sections (R-167), and apps that check the proof before the number.
 
 ## C. What was found that this review had not named
 
 - **Tests called version 3 leaned on helpers of version 2.** 45 of 93 network tests waited until more than half had confirmed. The review counted the waiting tests rightly, but nobody had looked at what the others wait for.
 - **After a split the parts came together by what more than half had followed** (`worth`, `go_on`), against section 9, second point. Gone since `838a061`. **What the model put in its place was drift again,** twice: first the path that got further won and lanes were made anew; then two rows of checkpoints were laid together, still chosen by length. There are no two rows (§1.8f). ☑ That shared strands stand is built (R-178) ☐ one row, and who is in for which (R-181).
+- **Every account and object hung on one validator.** The review took that for the design, and so did `29`. It was the model's (R-184).
 - **What somebody did who was not heard by all.** Answered by the owner: what is valid stands (§1.8f). A small model says why it matters: of 77,705 payments made in smaller groups meanwhile, 57,279 would have cost another fee or not been possible any more if made anew; taken as they are, none.
 - **Calculating every lane whole on every node costs the adding up of lanes** until there are sections (`29` §0.4).
 
@@ -362,14 +368,14 @@ All three are closed in the program (`38d1257`): a node takes in no false lane, 
 | Step | State |
 |---|---|
 | 1. R-147 (1), R-158, R-162 | ☑ built. ☐ R-167 sections |
-| 2. R-160 | ☑ built |
-| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ (2), R-169 without previews and R-172 built and committed (`838a061`); what was shared stands (R-178). ☐ **Next:** one row of checkpoints and who is in for which (R-181, R-180, R-182), then R-161, R-148 |
+| 2. R-160 | ◌ built between validators instead of lanes. ☐ **Next: R-184,** the path of an object: locked in a lane, the gossip rule, side lanes, the limbo lane |
+| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ (2), R-169 without previews and R-172 built and committed (`838a061`); what was shared stands (R-178). ☐ after R-184: one row of checkpoints and who is in for which (R-181, R-182; R-180 falls away), then R-161, R-148 |
 | 4. R-147 (4) to (7) | ◌ (4) built; ☐ punishments, showing how much has followed |
 | 5. R-150, R-170, R-165, R-166 | ◌ 80%, no highest number of validators and no least number on a platform built; ☐ the rest |
 | 6. R-149, R-151, R-154, R-157, R-152, R-156, R-153; with them R-173 (beacons, gap) and R-176 (side by side) | ☐ |
 | 7. Baselines, first run, weights | ☐ |
 
-**R-177 is done:** 2,244 tests and 572 helpers were read. **Before going on with 3** the same once more against §1.8f as it stands now (R-181): documents ☑, then tests and helpers by reading, then the code, then the run.
+**R-177 is done:** 2,244 tests and 572 helpers were read. **Before going on with 3** the same once more against the path of an object (R-184) and against §1.8f as it stands now (R-181): documents ☑, then tests and helpers by reading, then the code, then the run.
 
 ## E. The assessment of section 10
 
@@ -389,7 +395,7 @@ Shortened, spelling put right. Left the word, in the middle its place in `29`, r
 | 6 | Everybody follows its own true path, by its own calculation | §1.0, §1.0a | A8, A9 |
 | 7 | At the candidate line all who come on the true path declare with their preview and fall in line. A list, no blind following, no chaos | §1.8c (the trail) | A18 |
 | 8 | Watching those in front as they get closer | §1.8c, §1.0p | A12, A19 |
-| 9 | The rules for handling objects | §1.5, §1.12 | A41, A1 to A3, A26, A27 |
+| 9 | The rules for handling objects | §1.4, §1.4a, §1.5, §1.12 | A41, A1 to A3, A26, A27 |
 | 10 | The pruning rule, our trees, and the right words for all of it | §1.0n, §1.0m | A14 |
 | 11 | The dilemma: the resources for previews are limited, and each preview has its splices | §1.0n, §1.0p | A10, A14, A16 |
 | 12 | Everybody checks pieces as they come in | §1.0c, §1.8b | A8, A12 |
@@ -404,7 +410,7 @@ Shortened, spelling put right. Left the word, in the middle its place in `29`, r
 | 21 | A checkpoint holds nobody up. All come in side by side, like poles along a track, with strands they have checked on their way | §1.8e, D39 | A21 |
 | 22 | The parallel in the parallel, as they all come in | §1.8e | Part 0, A21 |
 | 23 | A valid payment made on a lane is sent and propagated to all in its lane | §1.8f, D40 | A6, A26 |
-| 24 | A home is a validator's environment, replicated and shared with all in the lane. The lane locks a payment, not the home. Shared with nobody was never transmitted. The sender sees with whom | §1.4, §1.10, D41 | A6, A29 |
+| 24 | A home is a validator's environment, replicated and shared with all in the lane. The lane locks a payment, not the home. Shared with nobody was never transmitted. The sender sees with whom (said more exactly in 37 to 41) | §1.4, §1.10, D41 | A6, A29 |
 | 25 | No rollback, no side chain | §1.11, §1.8f, F-1 | A2, A23 |
 | 26 | There is no network split. It ignores that, because it knows its true path | §1.8f, D42 | A23 |
 | 27 | Two against two: each goes by its true path, its own calculation and those who keep to the rules | §1.8f | A9, A23 |
@@ -417,3 +423,12 @@ Shortened, spelling put right. Left the word, in the middle its place in `29`, r
 | 34 | The software TEE for testnet, real hardware for devnet and mainnet | §3.6 | Part 10 |
 | 35 | Capture all algorithms, because all the rules shape them | all | 35, whole |
 | 36 | Tests do not make the design. Documents, then all tests by reading, then the code, then the run | CHECKLIST, Part F; [master prompt](../MASTER_PROMPT.md) | – |
+| 37 | Who holds a payment? Lanes. A home is for validators; whoever transacts need not be a node or a validator. It is locked in a lane, and it has to be unlocked: they gossip to that lane first to move it | §1.4, D7, F-50 | A1, A26 |
+| 38 | A user unlocks on a lane and gossips; it moves there. There is no validator's home on the lane that locks it or controls it. They can switch lanes | §1.4, F-50 | A1, A31, A41 |
+| 39 | "When I say home, I meant the lane they are locked in" | §1.5, F-38 | A26, A50 |
+| 40 | Look at everything as the path of an object: payments, VMs, execution. All of it is object based | §1.4 | Part 5, all of it |
+| 41 | Lanes are set by governance: accepted environments that can be replicated, each a platform accepted by version. Homes are the validators' homes. Each lane stores a locked object, because these environments can validate the work | §1.0b, §1.4, §1.7b | A7, A32 |
+| 42 | A side lane can be established for private work or for loans. The same for a call, and for how it handles objects: it goes to the execution lane | §1.3a, §1.5, D45, F-51 | A2, A27, A28, A50 |
+| 43 | No double spending and no double calls: rules for how everything enters, the gossip rule, the signing of calls and of objects, and how that propagates. A payment is an object | §1.4a, D44 | A1, A49 |
+| 44 | A lane is removed while objects are locked in it: the validators hold them in a limbo lane for governance. Their users sign, and they come back in the next checkpoint | §1.7b, D46, F-52 | A51 |
+| 45 | This is all version 3. No going back to old papers, and no stale design as the reason for a correction | [master prompt](../MASTER_PROMPT.md); CHECKLIST, Part F, 107 | – |

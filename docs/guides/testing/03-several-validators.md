@@ -47,9 +47,9 @@ runs again and has caught up, it asks for its seat.
 | Vanishing for the third time within 14 epochs, or staying away for more than one epoch | Costs a validator 1% of its own stake, never that of others. How many others are gone makes no difference |
 | To leave for good | Unstake |
 
-**If more than half vanish at the same moment,** the others go on with everything that is at home with them, but what
-may happen only once (a new list, a move to another home) waits until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
-groups that do not hear each other could both give one account a home. Taking the silent off the list after 14 epochs in that case
+**If more than half vanish at the same moment,** the others go on, but what
+may happen only once (a new list) waits until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
+groups that do not hear each other could both make a list of their own. Today every account is still tied to one validator, so accounts of those who are gone wait as well; by design none is (`29` §1.4). Taking the silent off the list after 14 epochs in that case
 (`29` §1.8, rule 6) is not built yet.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
@@ -68,13 +68,12 @@ On a subnet the validators themselves decide who is a validator: [below](#changi
 ## Declaring TEE platforms
 
 A validator key in `genesis_validators` may name its hardware: `"ed25519:<key>@amd-sev"` (also `intel-sgx`,
-`arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way. Lanes
-from that validator are then refused unless they carry evidence from that platform.
+`arm-trustzone`, `risc-v-keystone`, `aws-nitro`, `simulation`). Everyone must list it the same way. Work
+from that validator is then refused unless it carries evidence from that platform.
 
-**Each platform needs at least two validators.** Validators check the lanes of their own platform and sign the
-result; the others rely on those signatures, so an SGX machine never has to understand SEV evidence. A node
-refuses to start if a platform has only one. If a platform's validators are away, its lanes wait and the rest of
-the network carries on. The declaration alone decides which TEE is used, never what the machine has: without one it is the
+**One validator on a platform is enough.** Every node checks the evidence itself, with the public keys of the maker of the
+chip, and calculates the work along, whatever its own TEE is. Those who have the same platform also sign what they found, as
+information for the others; nobody waits for that. The declaration alone decides which TEE is used, never what the machine has: without one it is the
 software TEE (`simulation`), and a validator declared on hardware its machine lacks does not start.
 
 **The software TEE works on `testnet` only.** Set `network = "testnet"`. On `mainnet`, on `devnet` and in a subnet validators must be declared on a
@@ -187,7 +186,7 @@ validators left without accepted TEE code or without enough others on their plat
 4. Leave the old one out with a second change.
 
 **This works between releases with the same rules version** (`rules_version` in `aevor status node`). Releases with
-different ones refuse each other's lanes whatever is listed; until that is built, such an upgrade means a new network.
+different ones refuse each other's work whatever is listed; until that is built, such an upgrade means a new network.
 
 Hardware TEEs have never been tried with this software. If you have one, your report is especially useful;
 include the output of `aevor tee attest`.

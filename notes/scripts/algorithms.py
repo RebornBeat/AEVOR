@@ -7,9 +7,9 @@ rules={}
 sec=r[r.index('### 1.9 The rules by number'):r.index('**Superseded:** Tendermint')]
 for m in re.finditer(r'^\| (D\d+) \| (.*?) \| [^|]* \|$',sec,re.M): rules[m[1]]=m[2]
 reg=r[r.index('### 1.19 The rules register'):]; reg=reg[:reg.index('\n---')]
-for m in re.finditer(r'^\| ([LVXPCFRGTMS]\d+) \| (.*?) \| [^|]* \| .* \|$',reg,re.M): rules[m[1]]=m[2]
+for m in re.finditer(r'^\| ([LUVXPCFRGTMSK]\d+) \| (.*?) \| [^|]* \| .* \|$',reg,re.M): rules[m[1]]=m[2]
 env=r[r.index('### 1.7b Environments have versions'):r.index('### 1.7a Random values')]
-for m in re.finditer(r'^\| (E\d) \| (.*?) \| [^|]* \|$',env,re.M): rules[m[1]]=m[2]
+for m in re.finditer(r'^\| (E\d+) \| (.*?) \| [^|]* \|$',env,re.M): rules[m[1]]=m[2]
 body=a[:a.index('## 11. Which rule shapes what')]
 algos={}; used={}
 parts=re.split(r'^### (A\d+) (.*)$',body,flags=re.M)
@@ -24,7 +24,7 @@ for i in range(1,len(parts),3):
     for x in ids:
         if x in rules: used.setdefault(x,[]).append(n)
         elif not re.match(r'O|P\d',x): print(n,'names an unknown rule',x)
-key=lambda x:('DLVXPCFRGTMSE'.index(x[0]),int(x[1:]))
+key=lambda x:('DLUVXPCFRGTMSKE'.index(x[0]),int(x[1:]))
 missing=[x for x in sorted(rules,key=key) if x not in used]
 print(len(rules),'rules,',len(algos),'algorithms; carried out by none:',missing)
 nums=sorted(int(n[1:]) for n in algos); print('numbered without a gap:',nums==list(range(1,len(nums)+1)))
@@ -59,7 +59,7 @@ for f,(title,text) in decisions.items():
     by_dec[f]=named
 print(len(decisions),'decisions; without an algorithm and without a reason:',[f for f in decisions if not by_dec[f] and f not in NO_DEC])
 if '--write' in sys.argv:
-    names={'D':'The numbered rules (§1.9)','L':'Lanes and homes','V':'Validity and calculating along','X':'Objects and crossing','P':'Previews','C':'Checkpoints','F':'Attention, flags, neighbourhoods','R':'Validators','G':'Governance','T':'Time and chance','M':'Money','S':'Punishment','E':'Environments (§1.7b)'}
+    names={'D':'The numbered rules (§1.9)','L':'Lanes, homes and strands','U':'How everything enters (§1.4a)','K':'Privacy','V':'Validity and calculating along','X':'Objects and crossing','P':'Previews','C':'Checkpoints','F':'Attention, flags, neighbourhoods','R':'Validators','G':'Governance','T':'Time and chance','M':'Money','S':'Punishment','E':'Environments (§1.7b)'}
     def short(t):
         t=re.sub(r'\*\*|☑|☐','',t); t=re.sub(r' \((owner|§)[^)]*\)','',t)
         first=re.split(r'(?<=[.:;]) ',t)[0].rstrip('.:;')

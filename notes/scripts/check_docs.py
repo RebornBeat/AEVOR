@@ -10,9 +10,9 @@ d=rd('docs/review/29_CANONICAL_DESIGN_RECORD.md'); e=rd('docs/review/ETERNAL_REV
 own=e[:e.index('# Addition of 2026-12-28')]
 if hashlib.sha256(own.encode()).hexdigest()[:20]!='9bdd4fbb8dc19f97fe67': say('the owner\'s part of the Eternal Review has changed')
 Ds=[int(x) for x in re.findall(r'^\| D(\d+) \|',d,re.M)]
-if sorted(set(Ds))!=list(range(1,44)): say('rules D',sorted(set(range(1,44))-set(Ds)))
+if sorted(set(Ds))!=list(range(1,max(Ds)+1)): say('rules D missing',sorted(set(range(1,max(Ds)+1))-set(Ds)))
 Fs=sorted({int(x) for x in re.findall(r'^\| F-(\d+) ',d,re.M)})
-if Fs!=list(range(1,50)): say('decisions F',Fs)
+if Fs!=list(range(1,max(Fs)+1)): say('decisions F missing',sorted(set(range(1,max(Fs)+1))-set(Fs)))
 files=subprocess.run(['git','ls-files','-co','--exclude-standard'],capture_output=True,text=True).stdout.split('\n')
 md=[f for f in files if f.endswith('.md')]; rs=[f for f in files if f.endswith('.rs')]
 old={'docs/review/CHECKLIST_REVIEW_ARCHIVE.md','docs/review/CHANGELOG.md'}

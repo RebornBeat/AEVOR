@@ -1,0 +1,947 @@
+diff --git a/node/src/engine/presence.rs b/node/src/engine/presence.rs
+index 0cb2260..a349960 100644
+--- a/node/src/engine/presence.rs
++++ b/node/src/engine/presence.rs
+@@ -211,6 +211,9 @@ mod tests {
+         }
+     }
+ 
++    /// So many heights after it is noted, a new list has come to count, and whoever vanished again and again has paid.
++    const COUNTS: u64 = 3;
++
+     fn list(node: &NodeEngine) -> Vec<u8> {
+         let seats = node.chain.seats.next.as_ref().unwrap_or(&node.chain.seats.now);
+         (1..9).filter(|n| seats.iter().any(|seat| seat.key == key(*n))).collect()
+@@ -241,11 +244,32 @@ mod tests {
+         assert_eq!(list(&node), [1]);
+     }
+ 
++    /// C19, D43, `29` §1.8, rule 4, §1.8f (owner, 2026-12-28): "They can show themselves again as long as they stay within the
++    /// margin or rules." Somebody was silent for too long and is noted as vanished. It is there again before its removal
++    /// counts: the note falls, it stays on the list, and nothing is held against it. Whoever has not shown itself goes.
++    #[test]
++    fn whoever_is_there_again_before_its_removal_counts_stays_on_the_list() {
++        let mut node = node("again", 5);
++        pass(&mut node, MISSED_UNTIL_OUT, &[1, 2, 3]);
++        assert!(node.is_away(&key(4)) && node.is_away(&key(5)) && node.chain.seats.now.len() == 5, "they are not noted, or it counts already; this shows nothing");
++        pass(&mut node, 1, &[1, 2, 3, 4]);
++        assert!(!node.is_away(&key(4)) && node.is_away(&key(5)));
++        // Of the list as it is now it has to be certain anew that more than half have followed (rule 2).
++        assert_eq!(node.chain.next_since, node.chain.height);
++        pass(&mut node, COUNTS, &[1, 2, 3, 4]);
++        assert_eq!((list(&node), node.chain.seats.now.len()), (vec![1, 2, 3, 4], 4));
++        assert!(!node.chain.vanished.contains_key(&key(4)) && !node.was_missing(&key(4)), "it is held against it");
++        // Once a removal counts, whoever was removed has to say that it is back.
++        pass(&mut node, MISSED_UNTIL_OUT + COUNTS, &[1, 2, 3]);
++        pass(&mut node, COUNTS, &[1, 2, 3, 4]);
++        assert_eq!(list(&node), [1, 2, 3]);
++    }
++
+     #[test]
+     fn vanishing_again_and_again_or_for_long_costs_the_validator_and_nobody_else() {
+         let mut node = node("punished", 4);
+         for time in 1..=3u128 {
+-            pass(&mut node, MISSED_UNTIL_OUT, &[1, 2, 3]);
++            pass(&mut node, MISSED_UNTIL_OUT + COUNTS, &[1, 2, 3]);
+             assert_eq!(node.stake_of(account(4)), Amount(if time < 3 { 1_000 } else { 990 }), "time {time}");
+             node.is_back(&account(4)).unwrap();
+             // Leaving and coming back each count once they are final.
+@@ -255,7 +279,7 @@ mod tests {
+         assert_eq!(node.stake_of(account(104)), Amount(500), "whoever delegated to it loses nothing");
+         assert_eq!(list(&node), [1, 2, 3, 4]);
+ 
+-        pass(&mut node, MISSED_UNTIL_OUT, &[1, 2, 4]);
++        pass(&mut node, MISSED_UNTIL_OUT + COUNTS, &[1, 2, 4]);
+         assert_eq!(node.stake_of(account(3)), Amount(1_000));
+         pass(&mut node, 101, &[1, 2, 4]);
+         assert_eq!(node.stake_of(account(3)), Amount(990), "away for more than an epoch");
+diff --git a/node/src/network/lanes/tests.rs b/node/src/network/lanes/tests.rs
+index b3da238..6b8d694 100644
+--- a/node/src/network/lanes/tests.rs
++++ b/node/src/network/lanes/tests.rs
+@@ -1066,29 +1066,44 @@ fn staking_does_not_give_accounts_to_someone_who_produces_no_lanes() {
+     assert!((0..50).all(|a| handlers(&nodes, a) == 1));
+ }
+ 
+-/// A network that can be cut into parts. Messages carry who sent them.
++/// Connections that can break: only those in the same group hear each other. For all others that is a silence, and no
++/// second network (`29` §1.8f). Messages carry who sent them.
+ struct Cable {
+     end: LocalEndpoint,
+     who: u8,
+-    /// The part each is in.
+-    parts: Arc<std::sync::Mutex<[u8; 8]>>,
++    silence: Arc<std::sync::Mutex<Silence>>,
++}
++
++/// Who does not hear whom at the moment.
++#[derive(Default)]
++struct Silence {
++    group: [u8; 8],
++    /// These hear everybody, and only those of their own group hear them.
++    not_heard: [bool; 8],
++}
++
++impl Silence {
++    fn reaches(&self, from: u8, to: u8) -> bool {
++        let group = |who: u8| self.group[usize::from(who)];
++        group(from) == group(to) || self.not_heard[usize::from(to)] && !self.not_heard[usize::from(from)]
++    }
+ }
+ 
+ impl MessageTransport for Cable {
+     fn broadcast(&self, message: NetworkMessage) {
+         let NetworkMessage::Block(mut bytes) = message else { return };
+-        bytes.push(self.who);
+-        bytes.push(self.parts.lock().unwrap()[usize::from(self.who)]);
++        // Whom it reaches is told by the moment in which it is sent.
++        let now = self.silence.lock().unwrap();
++        bytes.extend((0..8u8).map(|to| u8::from(now.reaches(self.who, to))));
++        drop(now);
+         self.end.broadcast(NetworkMessage::Block(bytes));
+     }
+ 
+     fn drain_inbound(&self) -> Vec<NetworkMessage> {
+-        let own = self.parts.lock().unwrap()[usize::from(self.who)];
+         let heard = self.end.drain_inbound().into_iter().filter_map(|message| {
+             let NetworkMessage::Block(mut bytes) = message else { return None };
+-            let part = bytes.pop()?;
+-            bytes.pop()?;
+-            (part == own).then_some(NetworkMessage::Block(bytes))
++            let reaches = bytes.split_off(bytes.len().checked_sub(8)?);
++            (reaches[usize::from(self.who)] == 1).then_some(NetworkMessage::Block(bytes))
+         });
+         heard.collect()
+     }
+@@ -1096,27 +1111,74 @@ impl MessageTransport for Cable {
+     fn set_peers(&self, _: &[[u8; 32]], _: &[std::net::SocketAddr]) {}
+ }
+ 
+-struct Cut {
++struct Links {
+     nodes: Vec<(LaneDriver<Cable>, RwLock<NodeEngine>)>,
+-    parts: Arc<std::sync::Mutex<[u8; 8]>>,
++    silence: Arc<std::sync::Mutex<Silence>>,
+     /// The last payment of the funded account that each node has carried out as its home.
+     carried_out: Vec<u64>,
++    /// Accounts into which money only comes, and the most that each node has seen in each.
++    watched: BTreeMap<u8, Vec<u128>>,
++    /// Those that were home to the funded account. What a home has shared with nobody was never transmitted (`29` §1.4),
++    /// so there alone it may be on its way once more.
++    homes: BTreeSet<usize>,
++    /// How often the funded account has given somebody money.
++    given: u64,
++}
++
++/// `by` pays, once.
++fn pays(by: &Ed25519KeyPair, to: Address, amount: u128, nonce: u64) -> aevor_core::transaction::SignedTransaction {
++    use aevor_crypto::agility::Signer;
++    let mut tx = aevor_core::transaction::Transaction::new_simple(by.public_key_multi(), Nonce(nonce), &[], &[], to.0.to_vec());
++    tx.tx_type = aevor_core::transaction::TransactionType::Transfer;
++    tx.value = Amount::from_nano(amount);
++    aevor_crypto::agility::sign_without_program(tx, by)
++}
++
++fn numbered(to: u8) -> Address {
++    Address::from_bytes([to; 32])
+ }
+ 
+-impl Cut {
++/// Something happens now and then, and not a thousand times a second.
++const CALM: Duration = Duration::from_millis(40);
++
++impl Links {
+     fn new(tag: &str, n: u8) -> Self {
+-        let (net, parts) = (LocalNetwork::new(), Arc::new(std::sync::Mutex::new([0; 8])));
+-        // Not a thousand empty checkpoints a second.
+-        let calm = Timing { idle_interval: Duration::from_millis(40), ..Timing::fast() };
++        let (net, silence) = (LocalNetwork::new(), Arc::new(std::sync::Mutex::new(Silence::default())));
++        let calm = Timing { idle_interval: CALM, ..Timing::fast() };
+         let start = |i: u8| {
+-            let cable = Cable { end: net.connect(), who: i, parts: parts.clone() };
++            let cable = Cable { end: net.connect(), who: i, silence: silence.clone() };
+             (LaneDriver::new(cable, keys(i), u32::from(i), None, calm).unwrap(), validator(tag, i, n))
+         };
+-        Self { nodes: (0..n).map(start).collect(), parts, carried_out: vec![0; usize::from(n)] }
++        let nodes = (0..n).map(start).collect();
++        Self { nodes, silence, carried_out: vec![0; usize::from(n)], watched: BTreeMap::new(), homes: BTreeSet::new(), given: 0 }
++    }
++
++    /// From now on only those with the same number hear each other.
++    fn hear_in_groups(&self, group: &[u8]) {
++        let mut silence = self.silence.lock().unwrap();
++        *silence = Silence::default();
++        silence.group[..group.len()].copy_from_slice(group);
+     }
+ 
+-    fn split(&self, parts: &[u8]) {
+-        self.parts.lock().unwrap()[..parts.len()].copy_from_slice(parts);
++    /// These hear nobody but each other, and nobody else hears them.
++    fn not_heard(&self, those: &[usize]) {
++        let group: Vec<u8> = (0..self.nodes.len()).map(|i| u8::from(those.contains(&i))).collect();
++        self.hear_in_groups(&group);
++    }
++
++    /// These hear everybody, and nobody but each other hears them.
++    fn only_listen(&self, those: &[usize]) {
++        self.not_heard(those);
++        those.iter().for_each(|i| self.silence.lock().unwrap().not_heard[*i] = true);
++    }
++
++    fn hear_each_other(&self) {
++        self.hear_in_groups(&[0; 8]);
++    }
++
++    /// From now on this account is watched: money only comes in.
++    fn watch(&mut self, to: u8) {
++        self.watched.insert(to, vec![0; self.nodes.len()]);
+     }
+ 
+     fn go(&mut self, which: &[usize], what: &str, done: impl Fn(&Self) -> bool) {
+@@ -1125,12 +1187,12 @@ impl Cut {
+             for i in which {
+                 let (driver, engine) = &mut self.nodes[*i];
+                 driver.tick(engine).unwrap();
+-                // What a home has done is never lost (`29` §1.0, point 8). At no moment it is in no lane and
+-                // not waiting either. This looks only for a loss. That what is *shared* stands as it is, and is not
+-                // made anew, is asked by `what_both_parts_have_shared_stands_as_it_is` (§1.8f). (At another
+-                // home it arrives with the checkpoint that weaves it in, §1.5, so balances say nothing.)
+                 let e = read_lock(engine);
++                // What a home has done is never lost (`29` §1.0, point 8). At no moment it is in no lane and
++                // not waiting either. This looks only for a loss. (At another home it arrives with the checkpoint
++                // that weaves it in, §1.5, so balances say nothing here.)
+                 if e.sender_is_assigned_to_self(&funded().1) {
++                    self.homes.insert(*i);
+                     let done = e.last_nonce_of(&funded().1).unwrap_or(0);
+                     // Only what it is still going to lay counts, not what it has laid aside.
+                     let to_come = driver.own_to_come(&e);
+@@ -1143,6 +1205,12 @@ impl Cut {
+                     }
+                     self.carried_out[*i] = self.carried_out[*i].max(done);
+                 }
++                // C16, `29` §1.8f: whoever has something never sees it go away, whatever happens to the connections.
++                for (to, most) in &mut self.watched {
++                    let has = e.balance_of(numbered(*to)).0;
++                    assert!(has >= most[*i] || self.homes.contains(i), "{what}: node {i} saw {} in account {to}, and now {has}", most[*i]);
++                    most[*i] = most[*i].max(has);
++                }
+             }
+             std::thread::sleep(Duration::from_millis(1));
+             let heights: Vec<_> = self.nodes.iter().map(|(d, e)| (read_lock(e).height(), d.open.len())).collect();
+@@ -1157,13 +1225,39 @@ impl Cut {
+         read_lock(&self.nodes[i].1).height()
+     }
+ 
++    fn highest(&self) -> u64 {
++        (0..self.nodes.len()).map(|i| self.height(i)).max().unwrap()
++    }
++
+     fn balance(&self, i: usize, to: u8) -> u128 {
+-        read_lock(&self.nodes[i].1).balance_of(Address::from_bytes([to; 32])).0
++        read_lock(&self.nodes[i].1).balance_of(numbered(to)).0
++    }
++
++    /// The row of checkpoints that node `i` stands on, up to this height, by the block after each.
++    fn row(&self, i: usize, up_to: u64) -> Vec<Option<Hash256>> {
++        (1..=up_to).map(|height| read_lock(&self.nodes[i].1).block_hash_at_height(height)).collect()
++    }
++
++    /// Up to which height all of these stand on the same row.
++    fn together(&self, those: &[usize]) -> u64 {
++        let lowest = those.iter().map(|i| self.height(*i)).min().unwrap();
++        let rows: Vec<_> = those.iter().map(|i| self.row(*i, lowest)).collect();
++        (0..usize::try_from(lowest).unwrap()).take_while(|n| rows.iter().all(|row| row[*n] == rows[0][*n])).count() as u64
++    }
++
++    /// The first on the list, by key. Where exactly half have come in, it tells (`29` §1.8, rule 5).
++    fn first(&self) -> usize {
++        (0..self.nodes.len()).min_by_key(|i| self.nodes[*i].0.me()).unwrap()
++    }
++
++    /// Of four: two that are half of the list with the first on it; and the two others, who are never more than half.
++    fn two_and_two(&self) -> ([usize; 2], [usize; 2]) {
++        let first = self.first();
++        ([first, (first + 1) % 4], [(first + 2) % 4, (first + 3) % 4])
+     }
+ 
+     /// An object never has two homes (`29` §1.0e, §1.8, rule 5): of all homes that the funded account has
+-    /// on any node, one at most is another than at the beginning. Checkpoints are not compared: each
+-    /// part establishes its own, and nobody has to agree.
++    /// on any node, one at most is another than at the beginning.
+     fn one_home(&self, at_first: Option<Address>) {
+         let homes: BTreeSet<Address> = self.nodes.iter().filter_map(|(_, e)| read_lock(e).home_of(&funded().1)).collect();
+         let moved = homes.iter().filter(|home| Some(**home) != at_first).count();
+@@ -1182,8 +1276,25 @@ impl Cut {
+     /// An account that is at home with somebody else than the funded one: nothing comes there but with a
+     /// checkpoint that weaves the lane in (`29` §1.5).
+     fn elsewhere(&self) -> u8 {
+-        let e = read_lock(&self.nodes[self.at()].1);
+-        (100..200).find(|to| !e.sender_is_assigned_to_self(&Address::from_bytes([*to; 32]))).unwrap()
++        self.not_at(self.at())
++    }
++
++    fn not_at(&self, home: usize) -> u8 {
++        let e = read_lock(&self.nodes[home].1);
++        (100..200).find(|to| !e.sender_is_assigned_to_self(&numbered(*to))).unwrap()
++    }
++
++    /// Somebody at home with node `home`, with money. All have heard of it.
++    fn somebody_at(&mut self, home: usize) -> Ed25519KeyPair {
++        const MONEY: u128 = 100_000_000;
++        let at_home = |key: &Ed25519KeyPair| read_lock(&self.nodes[home].1).sender_is_assigned_to_self(&account_of_key(key));
++        let key = (30..=250u8).map(|seed| Ed25519KeyPair::from_seed([seed; 32])).find(at_home).unwrap();
++        let account = account_of_key(&key);
++        self.given += 1;
++        assert!(self.submit(&pays(&funded().0, account, MONEY, self.given)));
++        let all: Vec<usize> = (0..self.nodes.len()).collect();
++        self.go(&all, "it does not get its money", |n| n.nodes.iter().all(|(_, e)| read_lock(e).balance_of(account).0 == MONEY));
++        key
+     }
+ 
+     /// The last payment of the funded account that is done at its home.
+@@ -1196,38 +1307,221 @@ impl Cut {
+         read_lock(&self.nodes[at].1).covered_tip(&self.nodes[at].0.me()).0
+     }
+ 
+-    /// With whom node `at` says that this payment of the funded account is shared. `None`: in no lane.
++    /// With whom node `at` says that this payment is shared. `None`: in no lane.
+     fn shared(&self, at: usize, tx: &aevor_core::transaction::SignedTransaction) -> Option<Vec<Hash>> {
+         read_lock(&self.nodes[at].1).shared_with(tx.hash())
+     }
+ 
++    /// The lanes with this payment in the checkpoints that node `i` stands on.
++    fn lanes_with(&self, i: usize, tx: &aevor_core::transaction::SignedTransaction) -> BTreeSet<Hash> {
++        let decided = (0..self.height(i)).filter_map(|h| read_lock(&self.nodes[i].1).decided_round(h));
++        let lanes = decided.filter_map(|bytes| bincode::deserialize::<Decision>(&bytes).ok()).flat_map(|d| d.lanes);
++        lanes.filter(|lane| lane.txs.all.iter().any(|signed| signed.hash() == tx.hash())).map(|lane| lane.digest()).collect()
++    }
++
++    /// Whoever is its home takes it.
++    fn submit(&self, tx: &aevor_core::transaction::SignedTransaction) -> bool {
++        self.nodes.iter().any(|(_, e)| write_lock(e).submit(tx.clone()))
++    }
++
+     fn pay(&self, to: u8, amount: u128, nonce: u64) -> bool {
+-        self.nodes.iter().any(|(_, e)| write_lock(e).submit(transfer(to, amount, nonce)))
++        self.submit(&transfer(to, amount, nonce))
++    }
++
++    /// How long these do nothing, if nothing is to be done, before a checkpoint only notes who is there.
++    fn quiet_for(&mut self, those: &[usize], long: Duration) {
++        those.iter().for_each(|i| self.nodes[*i].0.timing.idle_interval = long);
++    }
++
++    /// Clocks that measure, as in a live network. So nobody is silent for long enough to leave the list in a short test.
++    fn measure(&mut self) {
++        self.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = false);
+     }
+ }
+ 
+-/// `29` §1.0d, §1.8c, C9: two and two of four, without a word between them. A cut halts nobody: both
+-/// parts go on along the true path with what is at home there, and establish checkpoints of their own.
+-/// Nothing gets two homes. When they hear each other again nothing true is lost.
++/// C18, C9, D42, `29` §1.8f: two and two of four do not hear each other for a while. That halts nobody. The two with the first
++/// on the list were there (§1.8, rule 5). The other two run ahead, much further. When all hear each other again
++/// there is one row of checkpoints: that of those who were there, and they do not change a single one of it. The
++/// others come in. What they have established meanwhile is none, and what they have shared stands.
+ #[test]
+-fn a_split_network_goes_on_in_both_parts_and_comes_together_again() {
+-    let mut net = Cut::new("cut", 4);
++fn whoever_was_not_there_comes_in_and_never_those_who_were() {
++    let mut net = Links::new("who-was-there", 4);
+     let all = [0, 1, 2, 3];
+-    net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+-    let home = net.home();
+-    net.split(&[0, 0, 1, 1]);
+-    let before = net.height(0).max(net.height(2));
+-    assert!(net.pay(50, 7, 1));
+-    net.go(&all, "apart", |n| (0..4).all(|i| n.height(i) > before + 4));
+-    net.one_home(home);
+-    let paid = (0..4).filter(|i| net.balance(*i, 50) == 7).count();
+-    assert_eq!(paid, 2, "the part with its home has the payment");
+-    net.split(&[0, 0, 0, 0]);
+-    net.go(&all, "together", |n| (0..4).all(|i| n.balance(i, 50) == 7));
+-    net.one_home(home);
+-    assert!(net.pay(50, 1, 2));
+-    net.go(&all, "afterwards", |n| (0..4).all(|i| n.balance(i, 50) == 8));
+-    net.one_home(home);
++    net.measure();
++    net.go(&all, "beginning", |n| all.iter().all(|i| n.height(*i) >= 2));
++    let (there, away) = net.two_and_two();
++    let (one, another) = (net.somebody_at(there[0]), net.somebody_at(away[0]));
++    net.not_heard(&away);
++    net.quiet_for(&away, Duration::ZERO);
++    [50, 51].into_iter().for_each(|to| net.watch(to));
++    let from = net.highest();
++    assert!(net.submit(&pays(&one, numbered(50), 3, 1)) && net.submit(&pays(&another, numbered(51), 4, 1)));
++    net.go(&all, "somebody halts", |n| {
++        there.iter().all(|i| n.height(*i) > from + 4 && n.balance(*i, 50) == 3) && away.iter().all(|i| n.height(*i) > from + 60 && n.balance(*i, 51) == 4)
++    });
++    let up_to = net.together(&there);
++    assert!(up_to > from + 2, "those who were there have not gone on together; this shows nothing");
++    assert!(net.together(&all) < up_to, "all have the same row; this shows nothing");
++    let row = net.row(there[0], up_to);
++    net.quiet_for(&away, CALM);
++    net.hear_each_other();
++    net.go(&all, "there is no one row again", |n| {
++        for i in there {
++            assert_eq!(n.row(i, up_to), row, "node {i} was there, and stands on other checkpoints now");
++        }
++        away.iter().all(|i| n.height(*i) > up_to && n.row(*i, up_to) == row) && all.iter().all(|i| n.balance(*i, 50) == 3 && n.balance(*i, 51) == 4)
++    });
++}
++
++/// C18, `29` §1.8f, `35` A23: several checkpoints stand on the same state. The one row goes on along the one at which more than half
++/// of the list have come in, or exactly half with the first on it, however far another has got. Only
++/// where nowhere so many were there it goes as at the line: whoever is ahead, and head to head if they are as good as level.
++#[test]
++fn the_list_tells_which_is_the_one_row_and_length_only_where_it_cannot() {
++    let (_net, mut nodes) = network("which-row", 4, 1);
++    let Node { driver, engine } = &mut nodes[0];
++    driver.prepare(engine).unwrap();
++    let e = read_lock(engine);
++    let list: Vec<Hash> = driver.weights.keys().copied().collect();
++    let (height, here) = (driver.present_height(), driver.base);
++    let row = |by: Hash, length: u64| {
++        let mut base = here;
++        let mut next = |height: u64| {
++            let round = vec![established_by(&by), stands_on(&base.before)];
++            let c = Checkpoint { height, base, round, keys: Vec::new(), before: Vec::new(), proposer: by, enclave: [0; 32], proof: Vec::new() };
++            base = Base { before: c.id(), block: sha(&[b"block", &c.id()]), ..base };
++            c
++        };
++        (height..height + length).map(&mut next).collect::<Vec<_>>()
++    };
++    // Who has come in at the last of these, and with that at all before it.
++    type There<'a> = (&'a [Checkpoint], &'a [usize]);
++    let mut goes_on = |rows: [&[Checkpoint]; 2], there: &[There<'_>]| {
++        driver.checkpoints = rows.into_iter().flatten().map(|c| ((c.height, c.id()), c.clone())).collect();
++        driver.confirmations.clear();
++        for (row, who) in there {
++            let (at, before) = row.split_last().unwrap();
++            for who in *who {
++                let above = before.iter().map(|c| (c.height, c.id())).collect();
++                let clock = Reading { time: 0, enclave: [0; 32], signature: Vec::new() };
++                let c = Confirmation { height: at.height, id: at.id(), names_enough: false, voter: list[*who], signature: Vec::new(), above, above_signature: Vec::new(), clock };
++                driver.confirmations.entry((at.height, at.id())).or_default().insert(c.voter, c);
++            }
++        }
++        let first = driver.in_line(&e)[0];
++        rows.into_iter().position(|row| row[0].id() == first).unwrap()
++    };
++    let (short, long) = (row(list[0], 3), row(list[2], 40));
++    assert_eq!(goes_on([&short, &long], &[(&short, &[0, 1]), (&long, &[2, 3])]), 0, "exactly half were there, with the first on the list");
++    assert_eq!(goes_on([&short, &long], &[(&short[..1], &[1, 2, 3]), (&long, &[0])]), 0, "three of four were there");
++    assert_eq!(goes_on([&short, &long], &[(&short, &[1]), (&long, &[2, 3])]), 1, "nowhere more than half: whoever is ahead");
++    // More than half have come in at both, one after the other. Where that is highest they are now.
++    let later = row(list[1], 9);
++    assert_eq!(goes_on([&short, &later], &[(&short, &[0, 1, 2]), (&later, &[1, 2, 3])]), 1);
++    assert_eq!(goes_on([&short, &later], &[(&short[..1], &[0, 1, 2, 3]), (&later, &[1, 2, 3])]), 0, "nobody goes below where all have been");
++    // As good as level: the same pick as at the line, whichever is a little further.
++    for (n, m) in [(3, 6), (6, 3)] {
++        let (one, other) = (row(list[0], n), row(list[3], m));
++        let at = goes_on([&one, &other], &[(&one, &[0]), (&other, &[3])]);
++        let lowest = sha(&[b"aevor-head-to-head", &e.genesis_hash().0, &height.to_le_bytes(), &list[0]]) < sha(&[b"aevor-head-to-head", &e.genesis_hash().0, &height.to_le_bytes(), &list[3]]);
++        assert_eq!(at, usize::from(!lowest));
++    }
++}
++
++/// C19, D43, `29` §1.8f (owner, 2026-12-28): "Once it's dropped it can't come back during the checkpoint." Whoever proves false is
++/// out until this checkpoint is over: not in the trail, not the candidate, and no checkpoint of it for this
++/// height is taken, true or not. With the next one it can be in again.
++#[test]
++fn whoever_was_dropped_is_out_for_this_checkpoint_and_can_be_in_again_with_the_next() {
++    let (_net, mut nodes) = network("dropped", 4, 4);
++    run(&mut nodes, 3);
++    let at_one_place = |nodes: &[Node]| nodes.iter().all(|n| n.driver.base == nodes[0].driver.base && n.driver.in_line(&read_lock(&n.engine)).is_empty());
++    run_until(&mut nodes, "the moment in which all are at one place", at_one_place);
++    let cheat = home(&nodes);
++    let (honest, other) = ((cheat + 1) % 4, (cheat + 2) % 4);
++    let who = nodes[cheat].driver.me();
++    let lane = false_lane(&mut nodes[cheat], u8::try_from(cheat).unwrap(), Address::from_bytes([6; 32]));
++    let digest = lane.digest();
++    // True, and proven by its enclave.
++    let establish = |by: &mut Node, height: u64, base: Base| {
++        let me = by.driver.me();
++        let mut round = vec![established_by(&me), stands_on(&base.before), (me, WITHOUT_LANE)];
++        round.sort_unstable();
++        let mut c = Checkpoint { height, base, round, keys: Vec::new(), before: Vec::new(), proposer: me, enclave: by.driver.enclave.lane_key(), proof: Vec::new() };
++        by.driver.enclave.forget_for_test();
++        c.proof = by.driver.enclave.sign_checkpoint(height, &c.id()).unwrap();
++        c
++    };
++    let comes_to_the_line = |node: &Node, by: usize| {
++        let key = keys(u8::try_from(by).unwrap());
++        let mut c = Crossing { height: node.driver.present_height(), base: node.driver.base, who: key.public_key_bytes(), behind: Vec::new(), signature: Vec::new() };
++        c.signature = key.sign(&c.bytes()).0 .0.to_vec();
++        Message::Crossing(c)
++    };
++    let (height, base) = (nodes[honest].driver.present_height(), nodes[honest].driver.base);
++    let (its_own, of_another) = (establish(&mut nodes[cheat], height, base), establish(&mut nodes[other], height, base));
++    let node = &mut nodes[honest];
++    node.driver.crossings.clear();
++    node.driver.answers = Answers::guess(Duration::from_secs(40));
++    let message = comes_to_the_line(node, cheat);
++    node.driver.handle(message, &node.engine);
++    assert_eq!(node.driver.candidate(&read_lock(&node.engine)), Some(who), "it is not the fastest; this shows nothing");
++    node.driver.handle(Message::Lane(Box::new(lane)), &node.engine);
++    node.driver.judge(&node.engine);
++    node.driver.apply_lanes(&node.engine);
++    assert_eq!(node.driver.known(&digest), Some(Known::False), "it is not known to be false; this shows nothing");
++    let out = |node: &Node| !node.driver.trail(&read_lock(&node.engine)).contains(&who) && node.driver.candidate(&read_lock(&node.engine)) != Some(who);
++    assert!(out(node), "it has proven false and is still in the trail");
++    // Whatever it sends now.
++    let message = comes_to_the_line(node, cheat);
++    node.driver.handle(message, &node.engine);
++    node.driver.take_checkpoint(its_own, false, &node.engine);
++    assert!(out(node) && node.driver.in_line(&read_lock(&node.engine)).is_empty(), "it has come back during the checkpoint");
++    node.driver.take_checkpoint(of_another, false, &node.engine);
++    assert!(node.driver.take_next(&node.engine).unwrap().is_some(), "nobody goes on");
++    assert_eq!(node.driver.present_height(), height + 1);
++    let message = comes_to_the_line(node, cheat);
++    node.driver.handle(message, &node.engine);
++    assert!(node.driver.trail(&read_lock(&node.engine)).contains(&who), "it keeps to the rules again and is not let in");
++}
++
++/// `29` §1.8f; `35` A23: whoever was not there and has something that the others do not have yet comes in with the
++/// checkpoint that weaves it in. Until then it establishes none of its own, since that would be none, and its own
++/// work goes on. Here the others do not hear it, though it hears them, so that takes long. When it hears
++/// nobody of them any more, it goes on by itself.
++#[test]
++fn whoever_is_to_come_in_establishes_none_of_its_own_as_long_as_it_hears_the_others() {
++    let mut net = Links::new("to-come-in", 4);
++    let all = [0, 1, 2, 3];
++    net.measure();
++    net.go(&all, "beginning", |n| all.iter().all(|i| n.height(*i) >= 2));
++    let (there, away) = net.two_and_two();
++    let payer = net.somebody_at(away[0]);
++    let to = net.not_at(away[0]);
++    net.watch(to);
++    net.not_heard(&away);
++    let from = net.highest();
++    assert!(net.submit(&pays(&payer, numbered(to), 1, 1)));
++    net.go(&all, "it is not shared", |n| away.iter().all(|i| n.balance(*i, to) == 1 && n.height(*i) > from + 4) && there.iter().all(|i| n.height(*i) > from + 4));
++    net.only_listen(&away);
++    // It hears of the row, and that takes a moment.
++    let known = net.together(&there);
++    let hears = |n: &Links, i: usize| n.nodes[i].0.checkpoints.keys().any(|(height, _)| *height >= known);
++    net.go(&all, "it hears nothing", |n| away.iter().all(|i| hears(n, *i)));
++    let settle = Instant::now() + Duration::from_millis(300);
++    net.go(&all, "time stands still", |_| Instant::now() > settle);
++    let own: Vec<u64> = away.iter().map(|i| net.height(*i)).collect();
++    // Its home works on.
++    assert!(net.submit(&pays(&payer, numbered(to), 1, 2)));
++    let on = net.height(there[0]) + 10;
++    net.go(&all, "the others stand still, or its home does", |n| n.height(there[0]) > on && read_lock(&n.nodes[away[0]].1).last_nonce_of(&account_of_key(&payer)) == Some(2));
++    for (i, before) in away.iter().zip(&own) {
++        assert!(net.height(*i) <= before + 1, "node {i} hears those who were there, and goes on with a row of its own");
++    }
++    net.not_heard(&away);
++    net.go(&all, "it stands still for good", |n| away.iter().zip(&own).all(|(i, before)| n.height(*i) > before + 4));
++    net.hear_each_other();
++    net.go(&all, "there is no one row again", |n| all.iter().all(|i| n.balance(*i, to) == 2) && n.together(&all) > on);
+ }
+ 
+ /// Three of four vanish at the same moment. The one that stays goes on (`29` §1.0, point 9): it does its
+@@ -1236,13 +1530,11 @@ fn a_split_network_goes_on_in_both_parts_and_comes_together_again() {
+ /// happen only once (§1.8, rule 5). When the others are back everything goes out, and nothing is lost.
+ #[test]
+ fn one_that_is_left_alone_goes_on_and_nothing_of_it_is_lost() {
+-    let mut net = Cut::new("alone", 4);
++    let mut net = Links::new("alone", 4);
+     let all = [0, 1, 2, 3];
+     net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+     let (first, home, to) = (net.home(), net.at(), net.elsewhere());
+-    let mut parts = [1u8; 4];
+-    parts[home] = 0;
+-    net.split(&parts);
++    net.not_heard(&[home]);
+     let woven = net.woven_in(home);
+     for n in 1..=5 {
+         assert!(net.pay(to, 1, n));
+@@ -1253,7 +1545,7 @@ fn one_that_is_left_alone_goes_on_and_nothing_of_it_is_lost() {
+     assert_eq!(net.balance(home, to), 0, "it has arrived though nobody else has it");
+     assert_eq!(net.woven_in(home), woven, "a checkpoint names what only its maker has");
+     net.one_home(first);
+-    net.split(&[0; 4]);
++    net.hear_each_other();
+     net.go(&all, "back", |n| (0..4).all(|i| n.balance(i, to) == 5));
+     net.one_home(first);
+ }
+@@ -1355,30 +1647,32 @@ fn two_lanes_for_one_number_cost_stake_and_seat() {
+     same_state(&mut nodes);
+ }
+ 
+-/// One goes on alone for very long, and so do the others. Whoever has less is behind, not different
+-/// (`29` §1.0e): as soon as they hear each other it takes in what it lacks, without going through all
+-/// of the long stretch.
++/// C18, `29` §1.0e, §1.8f: one goes on alone for very long, and so do the others. It gets further than they do; they were
++/// three of four, so they were there and change nothing. It is behind, not different: as soon as they hear each
++/// other it takes in what it lacks, without going through all of the long stretch.
+ #[test]
+-fn one_that_was_alone_for_long_catches_up_at_once() {
+-    let mut net = Cut::new("long-alone", 4);
++fn one_that_was_alone_for_long_comes_in_at_once() {
++    let mut net = Links::new("long-alone", 4);
+     let all = [0, 1, 2, 3];
+     net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+     let first = net.home();
+     let far = (0..4).find(|i| !read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1)).unwrap();
+-    let mut parts = [0u8; 4];
+-    parts[far] = 1;
+-    net.split(&parts);
++    let there: Vec<usize> = (0..4).filter(|i| *i != far).collect();
++    net.not_heard(&[far]);
+     for (driver, _) in &mut net.nodes {
+-        driver.timing = Timing { idle_interval: Duration::ZERO, guess: Duration::from_millis(5), ..driver.timing };
++        driver.timing = Timing { idle_interval: Duration::from_millis(5), guess: Duration::from_millis(5), ..driver.timing };
+     }
+-    let start = (0..4).map(|i| net.height(i)).max().unwrap();
++    net.quiet_for(&[far], Duration::ZERO);
++    let start = net.highest();
+     assert!(net.pay(52, 3, 1));
+-    net.go(&all, "alone", |n| (0..4).all(|i| n.height(i) > start + 60));
++    net.go(&all, "alone", |n| there.iter().all(|i| n.height(*i) > start + 60 && n.height(far) > n.height(*i) + 10));
+     assert_eq!(net.balance(far, 52), 0, "it has not heard of it");
++    let up_to = net.together(&there);
++    let row = net.row(there[0], up_to);
+     for (driver, _) in &mut net.nodes {
+-        driver.timing = Timing { idle_interval: Duration::from_millis(40), ..Timing::fast() };
++        driver.timing = Timing { idle_interval: CALM, ..Timing::fast() };
+     }
+-    net.split(&[0; 4]);
++    net.hear_each_other();
+     // Its look through the long stretch has just passed the place that matters. Going through
+     // all of it once more would take two steps for each checkpoint.
+     net.nodes[far].0.ticks = 24;
+@@ -1391,6 +1685,8 @@ fn one_that_was_alone_for_long_catches_up_at_once() {
+         steps += 1;
+         assert!(steps < 60, "{}", net.nodes[far].0.describe(&net.nodes[far].1));
+     }
++    net.go(&all, "there is no one row again", |n| n.height(far) >= up_to && n.row(far, up_to) == row);
++    there.iter().for_each(|i| assert_eq!(net.row(*i, up_to), row, "node {i} was there, and stands on other checkpoints now"));
+     net.one_home(first);
+ }
+ 
+@@ -1429,13 +1725,11 @@ fn whoever_starts_a_new_enclave_stays_with_the_others() {
+ /// it all along, and with whom it is shared as soon as it is. Hearing somebody is not sharing with it.
+ #[test]
+ fn what_is_shared_with_nobody_was_never_transmitted() {
+-    let mut net = Cut::new("not-transmitted", 4);
++    let mut net = Links::new("not-transmitted", 4);
+     let all = [0, 1, 2, 3];
+     net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+     let (at, to) = (net.at(), net.elsewhere());
+-    let mut parts = [0u8; 4];
+-    parts[at] = 1;
+-    net.split(&parts);
++    net.not_heard(&[at]);
+     let tx = transfer(to, 7, 1);
+     assert_eq!(net.shared(at, &tx), None, "it is in no lane yet");
+     let (from, woven) = (net.height(at), net.woven_in(at));
+@@ -1449,149 +1743,104 @@ fn what_is_shared_with_nobody_was_never_transmitted() {
+     assert_eq!(net.shared(at, &tx), Some(Vec::new()), "nobody has it, and that is what the sender has to see");
+     assert_eq!(net.balance(at, to), 0, "it has arrived though it was never sent");
+     assert_eq!(net.woven_in(at), woven, "a checkpoint names what only its maker has");
+-    net.split(&[0; 4]);
++    net.hear_each_other();
+     net.go(&all, "it is never transmitted", |n| (0..4).all(|i| n.balance(i, to) == 7));
+     assert!(net.shared(at, &tx).is_none_or(|with| !with.is_empty()), "it has arrived, and nobody has it?");
+ }
+ 
+-/// C14, D40, `29` §1.8f: "If the payment is valid and made on a lane it is sent." The home of an account is with
+-/// one other in one part of a cut network, and pays. Meanwhile the other part gets much further. When they
+-/// hear each other again the payment stands **as it is**, in the very lane it was made in, on every node:
+-/// the same place, the same result, the same fee. Nothing is made anew because somebody else got further.
++/// C14, C17, D40, `29` §1.8f: "If the payment is valid and made on a lane it is sent." The home of an account is one of two
++/// that are not heard for a while and were not there. It pays, and the other one has it. Time and with it the one price
++/// go on for those who were there, and stand still for these two. When all hear each other again, the
++/// payment stands **as it is**, on every node: in the very lane in which it was made, with the same result, and
++/// with the fee of the global price as it stood at the checkpoint which that lane names.
+ #[test]
+-fn what_both_parts_have_shared_stands_as_it_is() {
+-    let mut net = Cut::new("both-parts", 4);
++fn what_somebody_shared_who_was_not_heard_stands_as_it_is() {
++    let mut net = Links::new("stands", 4);
+     let all = [0, 1, 2, 3];
+     // One payment makes gas dearer.
+     net.nodes.iter().for_each(|(_, engine)| write_lock(engine).set_block_gas_limit(100));
+-    // Nobody is away long enough to leave the list. What may happen only once is not what this is about.
+-    net.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = false);
+-    net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+-    let (at, to) = (net.at(), net.elsewhere());
+-    // The first on the list is in this part, so the chain's time goes on here and the price can move (§1.8).
+-    let first = (0..4).min_by_key(|i| net.nodes[*i].0.me()).unwrap();
+-    let with = if first == at { (at + 1) % 4 } else { first };
+-    let others: Vec<usize> = (0..4).filter(|i| ![at, with].contains(i)).collect();
+-    let far = others[0];
+-    let mut parts = [1u8; 4];
+-    (parts[at], parts[with]) = (0, 0);
+-    net.split(&parts);
+-    for i in &others {
+-        net.nodes[*i].0.timing.idle_interval = Duration::ZERO;
+-    }
+-    let from = net.height(far);
+-    // The first ones make the price here another than there. The last one is the one that is watched.
+-    let price = |n: &Cut, i: usize| read_lock(&n.nodes[i].1).current_base_fee();
++    net.measure();
++    net.go(&all, "beginning", |n| all.iter().all(|i| n.height(*i) >= 2));
++    let (there, away) = net.two_and_two();
++    let payer = net.somebody_at(away[0]);
++    let to = net.not_at(away[0]);
++    net.watch(to);
++    net.not_heard(&away);
++    let price = |n: &Links, i: usize| read_lock(&n.nodes[i].1).current_base_fee();
+     let began = Instant::now();
+-    let mut n = 0;
+-    while price(&net, at) == price(&net, far) {
+-        assert!(began.elapsed() < Duration::from_secs(8), "both parts have the same price; this shows nothing");
+-        n += 1;
+-        assert!(net.pay(to, 1, n));
+-        net.go(&all, "apart", |net| net.balance(at, to) == u128::from(n) && net.balance(with, to) == u128::from(n));
+-    }
+-    let last = n + 1;
+-    assert!(net.pay(to, 1, last));
+-    net.go(&all, "apart", |n| n.balance(at, to) == u128::from(last) && n.balance(with, to) == u128::from(last) && n.height(far) > from + 60);
+-    // The lanes with this payment in the checkpoints that node `i` stands on.
+-    let tx = transfer(to, 1, last).hash();
+-    let lanes = |n: &Cut, i: usize| -> BTreeSet<Hash> {
+-        let decided = (0..n.height(i)).filter_map(|h| read_lock(&n.nodes[i].1).decided_round(h));
+-        let lanes = decided.filter_map(|bytes| bincode::deserialize::<Decision>(&bytes).ok()).flat_map(|d| d.lanes);
+-        lanes.filter(|lane| lane.txs.all.iter().any(|signed| signed.hash() == tx)).map(|lane| lane.digest()).collect()
+-    };
+-    let shared = lanes(&net, with);
+-    assert!(shared.len() == 1 && shared == lanes(&net, at), "nothing was shared; this shows nothing");
+-    for i in &others {
+-        net.nodes[*i].0.timing.idle_interval = Duration::from_millis(40);
+-    }
+-    net.split(&[0; 4]);
+-    net.go(&all, "together", |n| (0..4).all(|i| n.balance(i, to) == u128::from(last)));
++    net.go(&all, "the price does not move; this shows nothing", |n| {
++        assert!(began.elapsed() < Duration::from_secs(20), "the price does not move; this shows nothing");
++        there.iter().all(|i| price(n, *i) != price(n, away[0])) && price(n, away[0]) == price(n, away[1])
++    });
++    let from = net.height(there[0]);
++    let tx = pays(&payer, numbered(to), 1, 1);
++    assert!(net.submit(&tx));
++    net.go(&all, "it is not shared", |n| away.iter().all(|i| n.balance(*i, to) == 1) && n.height(there[0]) > from + 5);
++    let has = |n: &Links, i: usize| read_lock(&n.nodes[i].1).balance_of(account_of_key(&payer)).0;
++    let (lanes, left) = (net.lanes_with(away[1], &tx), has(&net, away[1]));
++    assert!(lanes.len() == 1 && lanes == net.lanes_with(away[0], &tx), "nothing was shared; this shows nothing");
++    net.hear_each_other();
++    net.go(&all, "it does not arrive", |n| all.iter().all(|i| n.balance(*i, to) == 1) && n.together(&all) > from + 5);
+     for i in all {
+-        assert_eq!(lanes(&net, i), shared, "node {i} has the payment, and not in the lane in which it was made");
++        assert_eq!(net.lanes_with(i, &tx), lanes, "node {i} has the payment, and not in the lane in which it was made");
++        assert_eq!(has(&net, i), left, "node {i} has taken another fee for it");
+     }
+ }
+ 
+-/// `29` §1.8, rule 4: right after a change of the list both have to agree, the one before and the new one. So whoever the
+-/// change has taken off still confirms what follows it. Without it the chain's time would stand still if the
+-/// others of the old list are not more than half.
++/// `29` §1.8, rule 4: right after a change of the list both have to agree, the one before and the new one. Here the change
++/// takes the first of two off the list. It is half of the old one and decides for it, so it confirms once more
++/// what follows the change. Without that the chain's time would stand still for good.
+ #[test]
+-fn whoever_a_change_takes_off_the_list_still_confirms_for_the_old_one() {
+-    let (_net, mut nodes) = network("both-lists", 4, 1);
+-    let Node { driver, engine } = &mut nodes[0];
+-    driver.tick(engine).unwrap();
+-    let me = driver.me();
+-    let old = driver.weights.clone();
+-    let mut new = old.clone();
+-    new.remove(&me);
+-    (driver.weights, driver.lists) = (new.clone(), vec![new, old]);
+-    assert!(!driver.is_member() && driver.is_asked());
+-    driver.lists.pop();
+-    assert!(!driver.is_asked(), "once the old list no longer counts nobody asks it");
+-}
+-
+-/// `29` §1.8f: what was received in one part of a cut network and passed on there stands too. The second payment uses
+-/// what had arrived with the first, at a checkpoint that only this part has. When the parts hear each other, both
+-/// arrive everywhere, and nobody who has the money already sees it go away again on the way.
++fn whoever_a_change_takes_off_the_list_confirms_once_more_for_the_old_one() {
++    let (_net, mut nodes) = network("both-lists", 2, 2);
++    nodes.iter().for_each(|n| write_lock(&n.engine).set_epoch(2));
++    tick_until(&mut nodes, 2);
++    let stays = usize::from(nodes[0].driver.me() < nodes[1].driver.me());
++    let left = aevor_client::rules::ListedValidator { key: nodes[stays].driver.me(), platform: aevor_core::tee::TeePlatform::Simulation, endpoint: String::new() };
++    decide(&nodes, 1, &[0, 1], &aevor_client::rules::Change { validators: Some(vec![left]), ..no_change(14) });
++    run_until(&mut nodes, "the change", |nodes| nodes.iter().all(|n| read_lock(&n.engine).seats().now.len() == 1));
++    let from = nodes.iter().map(|n| read_lock(&n.engine).time()).max().unwrap();
++    let goes_on = |n: &Node| read_lock(&n.engine).time() > from + 3_000 && !read_lock(&n.engine).moves_only_once();
++    run_until(&mut nodes, "the end of the change, with time that goes on,", |nodes| nodes.iter().all(goes_on));
++}
++
++/// C16, `29` §1.8f: two are not heard for a while and were not there. What one of them has received meanwhile and passed on
++/// stands too: the second payment uses what had arrived with the first, at a checkpoint that only these two
++/// have. When all hear each other again both arrive everywhere, and nobody who has the money sees it go away on the way
++/// there (that is asked at every step, [`Links::go`]).
+ #[test]
+-fn what_was_received_and_passed_on_in_one_part_stands_too() {
+-    use aevor_crypto::agility::Signer;
+-    let mut net = Cut::new("passed-on", 4);
++fn what_was_received_and_passed_on_meanwhile_stands_and_never_goes_away() {
++    let mut net = Links::new("passed-on", 4);
+     let all = [0, 1, 2, 3];
+-    net.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = false);
+-    net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 2));
+-    let at = net.at();
+-    // Somebody who is at home with another validator, and has nothing yet.
+-    let (with, middle) = (30..=250u8)
+-        .map(|seed| Ed25519KeyPair::from_seed([seed; 32]))
+-        .find_map(|key| Some(((0..4).find(|i| *i != at && read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&account_of_key(&key)))?, key)))
+-        .unwrap();
+-    let pays_on = |to: u8, amount: u128| {
+-        let mut tx = aevor_core::transaction::Transaction::new_simple(middle.public_key_multi(), Nonce(1), &[], &[], vec![to; 32]);
+-        tx.tx_type = aevor_core::transaction::TransactionType::Transfer;
+-        tx.value = Amount::from_nano(amount);
+-        aevor_crypto::agility::sign_without_program(tx, &middle)
+-    };
+-    let first = {
+-        let (key, _) = funded();
+-        let mut tx = aevor_core::transaction::Transaction::new_simple(key.public_key_multi(), Nonce(1), &[], &[], account_of_key(&middle).0.to_vec());
+-        tx.tx_type = aevor_core::transaction::TransactionType::Transfer;
+-        tx.value = Amount::from_nano(100_000_000);
+-        aevor_crypto::agility::sign_without_program(tx, &key)
+-    };
+-    let others: Vec<usize> = (0..4).filter(|i| ![at, with].contains(i)).collect();
+-    let mut parts = [1u8; 4];
+-    (parts[at], parts[with]) = (0, 0);
+-    net.split(&parts);
+-    for i in &others {
+-        net.nodes[*i].0.timing.idle_interval = Duration::ZERO;
+-    }
+-    let from = net.height(others[0]);
+-    assert!(write_lock(&net.nodes[at].1).submit(first));
+-    net.go(&all, "it does not arrive", |n| read_lock(&n.nodes[with].1).balance_of(account_of_key(&middle)).0 == 100_000_000);
+-    let to = (100..200).find(|to| read_lock(&net.nodes[at].1).sender_is_assigned_to_self(&Address::from_bytes([*to; 32]))).unwrap();
+-    assert!(write_lock(&net.nodes[with].1).submit(pays_on(to, 5)));
+-    net.go(&all, "it is not passed on", |n| [at, with].iter().all(|i| n.balance(*i, to) == 5) && n.height(others[0]) > from + 40);
+-    for i in &others {
+-        net.nodes[*i].0.timing.idle_interval = Duration::from_millis(40);
+-    }
+-    net.split(&[0; 4]);
+-    let gone = std::cell::Cell::new(false);
+-    net.go(&all, "together", |n| {
+-        gone.set(gone.get() || [at, with].iter().any(|i| n.balance(*i, to) != 5));
+-        (0..4).all(|i| n.balance(i, to) == 5)
+-    });
+-    assert!(!gone.get(), "whoever had it saw it go away again");
+-}
+-
+-/// `29` §1.0, points 4, 8 and 9, D5, D12: the network is cut at random, again and again. That halts nobody:
+-/// each goes on, alone too. What is true stays true: a payment that its home has made is done there at once and
+-/// is never lost. It arrives elsewhere once somebody has it (§1.4). In the end everybody who has heard of
+-/// everything has the same, without having agreed on anything. Nobody is asked how many have confirmed what.
++    net.measure();
++    net.go(&all, "beginning", |n| all.iter().all(|i| n.height(*i) >= 2));
++    let (there, away) = net.two_and_two();
++    let payer = net.somebody_at(away[0]);
++    // At home with the other one, and has nothing yet.
++    let at_home = |home: usize, account: &Address| read_lock(&net.nodes[home].1).sender_is_assigned_to_self(account);
++    let middle = (30..=250u8).map(|seed| Ed25519KeyPair::from_seed([seed; 32])).find(|key| at_home(away[1], &account_of_key(key))).unwrap();
++    let to = (100..200).find(|to| at_home(away[0], &numbered(*to))).unwrap();
++    net.watch(to);
++    net.not_heard(&away);
++    net.quiet_for(&away, Duration::ZERO);
++    let from = net.highest();
++    assert!(net.submit(&pays(&payer, account_of_key(&middle), 50_000_000, 1)));
++    net.go(&all, "it does not arrive", |n| read_lock(&n.nodes[away[1]].1).balance_of(account_of_key(&middle)).0 == 50_000_000);
++    assert!(write_lock(&net.nodes[away[1]].1).submit(pays(&middle, numbered(to), 5, 1)));
++    net.go(&all, "it is not passed on", |n| away.iter().all(|i| n.balance(*i, to) == 5) && there.iter().all(|i| n.height(*i) > from + 4));
++    net.quiet_for(&away, CALM);
++    net.hear_each_other();
++    net.go(&all, "there is no one row again", |n| all.iter().all(|i| n.balance(*i, to) == 5) && n.together(&all) > from + 4);
++}
++
++/// `29` §1.0, points 4, 8 and 9, §1.8f, D5, D12, D42: connections break at random, again and again. That halts nobody: each goes
++/// on, alone too. What is true stays true: a payment that its home has made is done there at once and is never
++/// lost. It arrives elsewhere once somebody has it (§1.4), and whoever has it never sees it go away. In the end
++/// all stand on one row of checkpoints, and whoever has heard of everything has the same. Nobody was asked for it.
+ #[test]
+-fn cuts_at_random_halt_nobody_and_nothing_true_is_lost() {
+-    // Half of them with clocks that measure, as in a live network. Six are few: whoever changes how parts come
+-    // together tries many more, such as `AEVOR_SEEDS=100-199`.
++fn connections_that_break_at_random_halt_nobody_and_nothing_true_is_lost() {
++    // Half of them with clocks that measure, as in a live network. Six are few: whoever changes how somebody
++    // comes in tries many more, such as `AEVOR_SEEDS=100-199`.
+     let asked_for = std::env::var("AEVOR_SEEDS").ok();
+     let asked_for = asked_for.as_deref().and_then(|text| text.split_once('-')).and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)));
+     let (from, to) = asked_for.unwrap_or((1u64, 6));
+@@ -1601,31 +1850,34 @@ fn cuts_at_random_halt_nobody_and_nothing_true_is_lost() {
+             dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+             (dice >> 33) % sides
+         };
+-        let mut net = Cut::new(&format!("random-{seed}"), 4);
++        let mut net = Links::new(&format!("random-{seed}"), 4);
+         net.nodes.iter_mut().for_each(|(driver, _)| driver.timing.counts = seed % 2 == 0);
++        net.watch(80);
+         let all = [0, 1, 2, 3];
+         net.go(&all, "beginning", |n| (0..4).all(|i| n.height(i) >= 1));
+         let first = net.home();
+         let mut paid = 0;
+         for _ in 0..12 {
+             let kinds = 1 + roll(3);
+-            let parts: Vec<u8> = (0..4).map(|_| u8::try_from(roll(kinds)).unwrap()).collect();
+-            net.split(&parts);
++            let groups: Vec<u8> = (0..4).map(|_| u8::try_from(roll(kinds)).unwrap()).collect();
++            net.hear_in_groups(&groups);
+             let home = (0..4).find(|i| read_lock(&net.nodes[*i].1).sender_is_assigned_to_self(&funded().1));
+             if net.pay(80, 1, paid + 1) {
+                 paid += 1;
+             }
+             let from: Vec<u64> = (0..4).map(|i| net.height(i)).collect();
+-            // Whoever was away for long is off the list and home to nothing, until it says that it is back
++            // Whoever was silent for long is off the list and home to nothing, until it says that it is back
+             // (`29` §1.8, rule 4).
+-            net.go(&all, "a cut halts somebody", |n| (0..4).all(|i| n.height(i) > from[i] || !n.nodes[i].0.is_member()));
++            net.go(&all, "somebody halts", |n| (0..4).all(|i| n.height(i) > from[i] || !n.nodes[i].0.is_member()));
+             if let Some(home) = home {
+-                net.go(&all, &format!("seed {seed}, parts {parts:?}: home {home} does not make payment {paid}"), |n| n.done(home) >= paid);
++                net.go(&all, &format!("seed {seed}, groups {groups:?}: home {home} does not make payment {paid}"), |n| n.done(home) >= paid);
+             }
+             net.one_home(first);
+         }
+-        net.split(&[0; 4]);
++        net.hear_each_other();
+         net.go(&all, "at the end", |n| (0..4).all(|i| n.balance(i, 80) == u128::from(paid) && n.nodes[i].0.is_member()));
++        let on = net.highest();
++        net.go(&all, "there is no one row at the end", |n| n.together(&all) > on);
+         net.one_home(first);
+         assert!(paid > 3);
+     }
+@@ -1643,6 +1895,12 @@ pub(super) fn same_result(id: Hash, engine: &NodeEngine) {
+         assert!(a == b, "one checkpoint, two results:\n{a:?}\n{b:?}");
+     }
+     assert_eq!(before.len(), now.len());
++    // The chain's time is the one that the checkpoint names. No lane moves it (`29` §1.8, §1.18, T1).
++    let decided = engine.height().checked_sub(1).and_then(|height| engine.decided_round(height));
++    let checkpoint = decided.and_then(|bytes| bincode::deserialize::<Decision>(&bytes).ok()).map(|d| d.checkpoint);
++    if let Some(named) = checkpoint.and_then(|c| time_in(&c.round)) {
++        assert_eq!(engine.time(), named, "something else than the checkpoint has moved the chain's time");
++    }
+ }
+ 
+ /// How long somebody waits for a silent validator is what the network needs to answer, without
+@@ -1836,14 +2094,14 @@ fn the_root_covers_the_first_enclave_keys() {
+     assert!(a.0 == b.0 && a.1 != b.1, "{a:?} {b:?}");
+ }
+ 
+-/// Two of five that are cut off go on at their pace.
++/// `29` §1.8f: two of five that do not hear the others go on at their own pace. Nobody waits longer because somebody is silent.
+ #[test]
+-fn a_part_that_is_cut_off_does_not_lose_patience() {
+-    let mut net = Cut::new("cut-pace", 5);
++fn those_who_do_not_hear_the_others_go_on_at_their_pace() {
++    let mut net = Links::new("own-pace", 5);
+     net.go(&[0, 1, 2, 3, 4], "beginning", |n| (0..5).all(|i| n.height(i) >= 2));
+-    net.split(&[1, 1, 0, 0, 0]);
++    net.not_heard(&[0, 1]);
+     let (from, usual) = (net.height(0), net.nodes[0].0.answers.usual);
+-    net.go(&[0, 1], "apart", |n| n.height(0) > from + 8);
++    net.go(&[0, 1], "they stand still", |n| n.height(0) > from + 8);
+     assert!(net.nodes[0].0.answers.usual <= usual * 2, "{:?} was {usual:?}", net.nodes[0].0.answers);
+ }
+ 
