@@ -10,9 +10,9 @@
 
 ---
 
-> **How to read this** (2026-12-27). The design is settled and locked in, in one place: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md). ☑ runs in the node today, ☐ is designed and not built yet. Open work, in order: [`CHECKLIST`](docs/review/CHECKLIST.md).
+> **How to read this** (2026-12-29). The design is settled and locked in, in one place: [`docs/review/29`](docs/review/29_CANONICAL_DESIGN_RECORD.md). ☑ runs in the node today, ☐ is designed and not built yet. Open work, in order: [`CHECKLIST`](docs/review/CHECKLIST.md).
 >
-> **What is not there yet, in short:** the design described here is version 3, and the program is on its way there: some of it runs, much of it is still to be built (☐ below). No run on real TEE hardware and none between separate machines; no privacy (only Public objects are accepted); validators earn fees and nothing beyond; contracts cannot hold money; accounts cannot change their key; no bridges; no Move, Rust, WASM or Solidity compiler; no outside review.
+> **What is not there yet, in short:** the design described here is version 3, and the program is on its way there: the path of an object and the checkpoints run, while previews, sections, random values and more are still to be built (☐ below). No run on real TEE hardware and none between separate machines; no privacy (only Public objects are accepted); validators earn fees and nothing beyond; contracts cannot hold money; accounts cannot change their key; no bridges; no Move, Rust, WASM or Solidity compiler; no outside review.
 
 > **Testers:** see the [developer-preview guides](docs/guides/testing/README.md). Not ready for real value or public networks.
 
@@ -20,7 +20,7 @@
 
 ## What is AEVOR?
 
-**AEVOR brings blockchain back to hardware.** A validator does its work once, inside a sealed area of its processor (a *Trusted Execution Environment*, TEE). The hardware signs a proof: this exact code ran, on this state, with this result. Everybody else can go on with it at once. Nobody repeats everything: each calculates along, live, only what it follows.
+**AEVOR brings blockchain back to hardware.** A validator does its work once, inside a sealed area of its processor (a *Trusted Execution Environment*, TEE). The hardware signs a proof: this exact code ran, on this state, with this result. Everybody else can go on with it at once. Each calculates along, live, what it follows, so nobody has to believe the proof alone. (☐ Not everybody will have to follow everything. Today everybody still does.)
 
 | | What makes you trust a result | What hardware is for |
 |---|---|---|
@@ -55,24 +55,24 @@ What it promises by the names research uses, what it assumes, every term with it
 | Part | What it is | |
 |---|---|---|
 | **Environment** | Sealed, approved by governance. Same objects in, same rules, same result out | ☑ software TEE ☐ real hardware |
-| **Lane** | An approved environment: a platform at an accepted version, that anybody can reproduce. All its validators store what is locked in it. The lane locks, and no validator does | ☐ |
+| **Lane** | An approved environment: a platform at an accepted version, that anybody can reproduce. All its validators store what is locked in it. The lane locks, and no validator does | ☑ |
 | **Home** | A validator's own copy of that environment. You have none and need none | ☑ |
-| **Object** | Everything is one, locked in one lane, in one version. Whoever it belongs to unlocks it by signing | ☐ the program ties each to one validator |
+| **Object** | Everything is one, locked in one lane, in one version. Whoever it belongs to unlocks it by signing | ☑ |
 | **Strand** | What a home has done, piece after piece, signed with proof and shared with the lane | ☑ |
-| **Dual-DAG** | What touches the same goes one after the other into one execution lane, everything else runs side by side (*Micro-DAG*). Strands name what they have taken in, and that gives one order for all (*Macro-DAG*) | ☑ ☐ execution lanes that hold their objects |
+| **Dual-DAG** | What touches the same goes one after the other into one execution lane, everything else runs side by side (*Micro-DAG*). Strands name what they have taken in, and that gives one order for all (*Macro-DAG*) | ☑ |
 | **Execution DAG** | Which contract called which, signed with the result | ☑ |
 | **AevorVM** | One bytecode for all languages | ☑ ☐ compilers |
 | **Proof** | Decides what is true. Never the number, never the order, never the nearness | ☑ whatever the number says |
 | **Calculating along** | Whoever follows a branch calculates it itself, live, in sections, beside its own work. Some are always drawn for it | ☑ whole pieces, by everybody ☐ in sections, drawn |
-| **Crossing** | From lane to lane: declared, locked, looked at, arrived at the checkpoint | ☐ built between validators |
-| **Side lanes** | A call, a loan, private work: their objects go out into a lane of their own and come back with the checkpoint | ☐ |
-| **Limbo lane** | Where the validators hold the objects of a lane that governance has taken off, until their users sign them into an approved one | ☐ |
+| **Crossing** | From lane to lane: declared, locked, looked at, arrived at the checkpoint | ☑ ☐ looked at in the preview |
+| **Side lanes** | A call, a loan, private work: their objects go out into a lane of their own and come back with the checkpoint | ☑ calls ☐ private work |
+| **Limbo lane** | Where the validators hold the objects of a lane that governance has taken off, until their users sign them into an approved one | ☑ |
 | **Preview** | Everybody shows where it is while it works | ☐ |
 | **Attention** | Limited; spent on whoever is aligned, proven and keeps my pace, and always in part by lot | ☐ |
 | **Neighbourhood** | Near by nature; what is new ripples through; what differs is patched | ☐ |
 | **Tree** | Strands are branches; everybody signs off as it goes | ☐ |
 | **Candidate line** | Shortly before a checkpoint: the first on the true path goes ahead, the others trail and watch it like hawks | ☑ ☐ with previews |
-| **Beacons, baggage, the gap** | The fastest is never unchecked: it leaves beacons, others behind it watch and calculate. They never slow it down, and whoever drops out stays in the picture | ☐ |
+| **Beacons, baggage, the gap** | The fastest is never unchecked: it leaves beacons, others behind it watch and calculate. They never slow it down, and whoever drops out stalls nobody and stays in the picture | ☑ dropping out ☐ the rest |
 | **Checkpoint** | Locks in the picture of all branches and previews. Confirmations add up afterwards | ☑ ☐ previews in it |
 | **Flags** | Warnings that are always heard | ☐ |
 | **Ball of vines** | With every checkpoint all lies tighter. Nothing is ever declared final | ☑ links ☐ as a whole |
@@ -89,16 +89,16 @@ Everything on AEVOR is an object: a payment, a contract, a call, a thing you own
 
 1. **It lies locked in a lane.** A lane is an environment that governance has approved: a platform at an accepted version, that anybody can reproduce. All its validators store your object. None of them holds it, locks it or controls it.
 2. **You unlock it by signing:** this object, in this version, is to do this. You need no node, and you are no validator.
-3. **It goes to the lane.** ☐ Your app gives it to any validator there, or to several, and each passes it on. However many get it, it counts once. (Today every account is tied to one validator, and everything has to go through that one.)
+3. **It goes to the lane.** Your app gives it to any validator there, or to several, and each passes it on before doing anything else. However many get it, it counts once. If one does not enter it, the next one does.
 4. **It runs,** inside the sealed environment, beside everything that does not touch it. What you signed as the most it may cost is set aside first.
 5. **It is locked again,** in its next version, as soon as others in the lane have it. From then on it has been sent. You see whether it is shared, with whom, and how many have it. If the money of the one you pay lies in the same lane, it is there. If a validator vanishes, nothing is missing.
 6. **Everybody sees it already.** ☐ While it runs, others calculate it along and have the same, or see at once that something is wrong.
-7. **It can go to another lane.** ☐ Then it is on its way, in exactly one place, and arrives with the next checkpoint. The first validator to get there on the true path establishes that one. Nothing is ever in two places or in none. (Today this happens between validators instead of lanes.)
+7. **It can go to another lane.** Then it is on its way, in exactly one place, and arrives with the next checkpoint. The first validator to get there on the true path establishes that one. Nothing is ever in two places or in none.
 8. **Trust grows.** Each validator that arrives adds its confirmation, and every further checkpoint lies over it. You see how many there are and decide for yourself when it is enough.
 
-**A call to a contract** ☐ makes one more stop: what you give and the contract go into an *execution lane*, run there, and come back with the checkpoint. Loans and private work do the same in a side lane of their own. Several calls to one contract run one after the other, in one order for everybody. None runs twice, none is lost, and no validator can put its own in front.
+**A call to a contract** makes one more stop: what you give and the contract go into an *execution lane*, run there, and come back with the checkpoint. Loans and private work (☐) do the same in a side lane of their own. Several calls to one contract run one after the other, in one order for everybody. None runs twice, none is lost, and no validator can put its own in front.
 
-**If governance takes a lane off** ☐, the validators hold its objects in a *limbo lane*. Nothing happens to them there. You sign yours into an approved lane, and with the next checkpoint it is there.
+**If governance takes a lane off,** the validators hold its objects in a *limbo lane*. Nothing happens to them there. You sign yours into an approved lane, and with the next checkpoint it is there.
 
 ## How it moves
 
@@ -111,9 +111,9 @@ Everything on AEVOR is an object: a payment, a contract, a call, a thing you own
 - **There is no "final".** The chain only goes forward. A result is true by its proof at once, trust in it keeps growing, and nobody waits for a moment that finishes it.
 - **Nothing stops it.** Every validator has work of its own. If some vanish, the others go on, down to the last.
 
-**Computed on the machine, signed onto the chain.** Each validator calculates first what has come to it, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything on the chain is signed by whoever made it. Nobody signs for another, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
+**Computed on the machine, signed onto the chain.** You sign each thing you do, once. Validators sign their pieces and beacons, one signature for thousands of payments, and at a checkpoint the state they come in with; never payment by payment. Each validator calculates first what has come to it, as fast as it can, and beside that follows others, near and far. The environment is the same for all, so whoever calculates the same thing gets the same. Everything on the chain is signed by whoever made it. Nobody signs for another, and nobody waits for the signature of another. (☐ Within one node, its own signing still takes turns with its own computing.)
 
-**From one lane to another, nothing can get lost or be doubled.** ☐ (Built between validators instead of lanes.) That holds for payments, objects, calls, deployments and private work alike. It is declared and locked on one side, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it asks something of the other side that is not done in time, it is sent back from there. An object is in one lane at any time. So something false is seen while it is still outside, and never reaches anybody.
+**From one lane to another, nothing can get lost or be doubled.** ☑ (One test of the program still fails here, see [status](#project-status).) That holds for payments, objects, calls, deployments and private work alike. It is declared and locked on one side, the other side sees it on its way and can check it, and at the next checkpoint it arrives. If it asks something of the other side that is not done in time, it is sent back from there. An object is in one lane at any time. So something false is seen while it is still outside, and never reaches anybody.
 
 **Honesty can be seen, in real time.** ☐ Because the rules are the same for all, validators can show each other a **preview** while they work: what they are working on, how far they are, and a fingerprint of their state. If it matches yours, you know they are right, because you have the same. If it does not, a cheater stands out *while* it cheats, and word of it runs through the network as fast as messages travel. A preview is a bookmark and not a fork: from it anybody can calculate a **section**, many at once and beside their own work. It is like a graphics processor: very many small parts side by side, each with its own, and nothing is checked a second time afterwards. For every strand some are drawn, whatever their hardware, so that surely somebody looks. Nobody waits for it, private contents stay private, and the proof has the last word.
 
@@ -141,13 +141,13 @@ Everything on AEVOR is an object: a payment, a contract, a call, a thing you own
 
 **A checkpoint holds nobody up.** ☑ (whole pieces, ☐ in sections) Everybody comes in side by side. Each has checked strands of others on its way and lays them on the rails of the checkpoint; only what is missing is still calculated, in parallel. In whatever order they come, the picture is the same ([`29` §1.8e](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
-**One true path.** ☐ Connections can break; the network does not split. Everybody goes on, and there is one row of checkpoints, each by the fastest on the true path. Who is in is settled checkpoint by checkpoint: whoever keeps to the margin and the rules is in, and may show itself again after a silence. Whoever does not is dropped for this checkpoint and can be in again with the next. Whoever was not there comes in, never those who were ([`29` §1.8f](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**One true path.** ☑ Connections can break; the network does not split. Everybody goes on, and there is one row of checkpoints, each by the fastest on the true path. Who is in is settled checkpoint by checkpoint: whoever keeps to the margin and the rules is in, and may show itself again after a silence. Whoever does not is dropped for this checkpoint and can be in again with the next. Whoever was not there comes in, never those who were ([`29` §1.8f](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
 **What is valid stands.** ☑ A valid payment that was shared has been sent. It is not made again and its fee does not change, also when whoever took it up was not heard by all for a while. What was shared with nobody was never transmitted; you see that all along, and your app gives it to another validator.
 
 How far ahead the line lies follows from how long a preview takes round the world; [a small model](docs/review/models/candidate_line.py) says about twice that.
 
-**Being the fastest is no threat.** ☐ The fastest leaves beacons as it goes, and everybody who comes to that place holds its own state against them. Those behind it are its baggage: they watch and calculate, and never slow it down. Whoever is slow, drops out or is caught cheating slows nobody either. The gap has a margin at both ends, and whoever breaks it is slashed. What it had done stays in the picture ([`29` §1.0p](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**Being the fastest is no threat.** ☐ The fastest leaves beacons as it goes, and everybody who comes to that place holds its own state against them. Those behind it are its baggage: they watch and calculate, and never slow it down. Whoever is slow, drops out or is caught cheating slows nobody either (measured: with one of four gone, all others have a payment after 32 milliseconds instead of 34). The gap has a margin at both ends, and whoever breaks it is slashed. What it had done stays in the picture ([`29` §1.0p](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
 **The checkpoint locks in the picture.** Where everybody was, and with which state. Whoever is still behind can hold itself against it, and whatever branches off later carries it along. The previews are the rails.
 
@@ -199,11 +199,31 @@ More: [Tokenomics](./Tokenomics.md).
 |---|---|---|
 | make a false result valid, or steal | No | No |
 | write the recent past anew | **Yes** | No |
-| keep out payments of others | **Yes** | For a moment; the next checkpoint covers them |
-| spend the same twice | **Yes** | Not by being many. Only with broken hardware, and only towards somebody who is cut off meanwhile |
+| keep out payments of others | **Yes** | Out of its checkpoints, as long as it holds together. Every honest validator has them and goes on with them, and they come in as they are once one of the majority lets them |
+| spend the same twice | **Yes,** and it is hard to see coming | Only its own payer can, by signing twice. See below |
 | afterwards | The machines are still there | Known by its key, and the stake is gone |
 
+**What is left to many who cheat together, said openly.** None of it makes something false true, takes what its owner has not signed away, or undoes what was shared. All of it shows while it happens, by known keys with stake behind them.
+- *More than half, together with a payer who signs the same money twice:* they decide which of the two payments counts. Whoever accepted the other one while fewer than half had it has been cheated by that payer. Whoever waits until more than half have come past is safe, unless those go against their own signatures, and that is proof against each of them.
+- *More than half, as long as they hold together:* they leave the work of others out of their checkpoints. It stands, but it cannot cross into another lane meanwhile, and those validators count as absent.
+- *More than a third:* they turn the chain's time ahead. ☐ The previews are to harden that.
+
+No model and no test has many who cheat together yet; that comes before any open testnet.
+
 **Votes of governance are no 51% attack.** They settle a rule, not what is true. A bad rule, such as bad code, is a real decision, and against it stand notice and public source code.
+
+**The other dilemmas of blockchains** come from the same place: many have to agree on what is true. Here nobody agrees on it, everybody calculates it.
+
+| | Elsewhere | AEVOR |
+|---|---|---|
+| **Safe, fast, open to many: only two of them** | More safety means more repeating | Safety comes from the proof and from whoever calculates along, speed from everybody working on its own strand. Still to be paid: approved chips, and the whole state at every node. ☐ Today everybody also still calculates everything |
+| **Agreeing among people who may cheat** | Only with more than two thirds honest | Not needed for what is true. Only a new list of who is present needs more than half |
+| **Always there, or the same everywhere** | When connections break, one of them has to give | Payments go on. Only the list waits |
+| **Hiding blocks can pay** | With Proof of Work it does | What nobody has seen was never sent, and there is nothing to win by hiding it |
+| **Why check, if checking earns nothing?** | Skipping it is the cheaper way | Whoever does not calculate cannot go on. ☐ A share of the fees for those who do |
+| **Who settles the order?** | A leader, who can put its own first | What the strands name. ☐ Head to head a value that nobody knows beforehand |
+
+All of them, with sources and with what each costs: [`29` §1.16](docs/review/29_CANONICAL_DESIGN_RECORD.md).
 
 **What this stands on:** everybody goes by the proof and not by numbers; the hardware keeps its key; the accepted code is right. If the second fails at one validator, that is its problem and not the chain's: keys [can be taken out of common chips](https://tee.fail/) by whoever owns the machine, but a forged report does not help, because whoever follows that branch calculates it itself and has another result ([`29` §1.15](docs/review/29_CANONICAL_DESIGN_RECORD.md)). Only for private data does it matter on whose machine they lie.
 
@@ -220,10 +240,10 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | Capability | What it means | |
 |---|---|---|
 | **Hardware proof** | Five TEE platforms (Intel SGX, AMD SEV, ARM TrustZone, RISC-V Keystone, AWS Nitro), checked against the makers' published roots of trust | ☑ checks written, tested with generated evidence ☐ never on a real TEE |
-| **Hardware as the multiplier** | No repeated work, all cores used, validators add up and do not slow each other | ☑ ☐ more work and more fees for faster machines |
+| **Hardware as the multiplier** | Nobody waits for anybody, all cores are used, and a faster machine takes up more work and earns more | ☑ ☐ sections, so that not everybody calculates everything |
 | **A clock of its own** | Time is measured inside the validators' sealed areas and counts once more than a third of the stake has reached it. Nobody can turn it forward, and no outside clock decides anything | ☑ |
 | **No fixed waits** | Checkpoints follow each other as fast as the fastest gets there; nobody waits for confirmations | ☑ |
-| **Objects locked in lanes** | Whoever an object belongs to unlocks it by signing; any validator of the lane carries it out, and none controls it. Until this is built, every account and object is tied to one validator, and every node checks that | ☐ |
+| **Objects locked in lanes** | Whoever an object belongs to unlocks it by signing; any validator of the lane carries it out, and none controls it. You can take what is yours into another lane | ☑ |
 | **Contracts** | Deploy, call, upgrade; calls between contracts; declare single objects or a whole contract | ☑ ☐ holding money |
 | **One proven state** | One tree over objects, accounts and settings. Clients can check every answer themselves, or trust their node and be faster. History lies in files of its own and does not fill the memory | ☑ |
 | **Each has its share** | Only validators known to the network are connected, and none can push out what others send | ☑ |
@@ -234,19 +254,20 @@ For the vision, technology and economics in full, see the **[Whitepaper](./WHITE
 | **Subnets** | Networks of their own with market, fixed, flat or no fees, open or for members only | ☑ ☐ a lowest privacy level |
 | **Other chains** | EVM, Bitcoin, Solana, Cosmos, Polkadot, NEAR and Move chains, with adapters of their own and an open accord for the rest | ☐ |
 
-**The versions.** Version 1 had a fixed pause between checkpoints. Version 2 went without that pause, but counted confirmations and drew whose turn it is. Version 3 is the design described here, and the program is built to it, step by step: calculating along, crossing at checkpoints, the candidate line and governance with 80% are in it. 37 tests fail on purpose until their part is built ([`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
+**The versions.** Version 1 had a fixed pause between checkpoints. Version 2 went without that pause, but counted confirmations and drew whose turn it is. Version 3 is the design described here, and the program is built to it, step by step: calculating along, objects locked in lanes, calls in execution lanes, crossing at checkpoints, the candidate line, one row of checkpoints and governance with 80% are in it. 38 tests wait until their part is built ([`29` §0.3](docs/review/29_CANONICAL_DESIGN_RECORD.md)).
 
-**Measured on one laptop with two cores and the software TEE, partly with version 1 and partly with version 2** ([ledger](docs/review/BENCHMARK_LEDGER.md)). It says how the parts behave, not how fast a network is, and is not a comparison with others:
+**The first numbers of version 3** (2026-12-29; one machine with two cores at 2.1 GHz and the software TEE, each measured once; [ledger](docs/review/BENCHMARK_LEDGER.md)). They say how the parts behave, not how fast a network is, and are no comparison with others:
 
 | | |
 |---|---|
-| Checking a piece of work instead of running it again | 35 times cheaper on one core |
-| Four threads instead of one | 2.2 times as much |
-| One validator, signatures included | about 32,000 payments a second; validators add up |
-| One node's own copy of the whole state | takes in 132,000 to 155,000 payments a second, in one strand or in 32 |
-| Until more than half of four validators have followed a payment, messages taking 30 ms | about 0.2 seconds |
+| One validator makes its strand | 29,136 payments a second, your signatures checked; 230,726 without that check |
+| One node calculates along what all others bring | 21,596 to 26,745 a second, for all of them together |
+| Where that time goes | Four fifths into checking the signatures of users |
+| A second core | 1.9 times as much |
+| Until all four validators have calculated a payment, messages taking 30 ms | 34 ms |
+| The same with one of the four gone | 32 ms |
 
-AEVOR will be measured live, against Sui and others. Older figures are withdrawn and must not be quoted.
+So for now more validators bring more safety and no more payments. What will change that: [`29` §2.0](docs/review/29_CANONICAL_DESIGN_RECORD.md). AEVOR will be measured live, against Sui and others. The figures of versions 1 and 2 do not hold any more and must not be quoted.
 
 ---
 
@@ -301,7 +322,7 @@ AEVOR is a standard Cargo workspace (Rust, edition 2021).
 # Build the whole workspace (use the stable toolchain)
 cargo +stable build
 
-# Run all tests (2,217 on 2026-12-28)
+# Run all tests (2,291 on 2026-12-29; 56 of them wait for something or measure)
 cargo +stable test
 
 # Run the end-to-end suite (stands up a live node and drives
@@ -316,17 +337,19 @@ cargo +stable clippy
 
 ## Project status
 
-**In short (2026-12-28).** The design is finalized and written down in one place; [all insights in one table](docs/review/29_CANONICAL_DESIGN_RECORD.md), `29` §0.4. Built and tested: the proof decides, whoever follows calculates it, everything crosses at the checkpoint. Not built: previews, sections, attention, the finished candidate line, one row of checkpoints when some did not hear the others. **It is sound by reasoning and small models, and new as far as we have found. It is not proven:** nothing has run between separate machines or on real chips, and nobody from outside has reviewed it.
+**In short (2026-12-29).** The design is finalized and written down in one place; [all insights in one table](docs/review/29_CANONICAL_DESIGN_RECORD.md), `29` §0.4. Built: the proof decides, and whoever follows calculates it; objects lie locked in lanes, and only their users move them; calls run in execution lanes; everything crosses between lanes at the checkpoint; the candidate line; one row of checkpoints. Not built: previews, sections, attention, random values, stake lost for a false result. **It is sound by reasoning and small models, and new as far as we have found. It is not proven:** nothing has run between separate machines or on real chips, and nobody from outside has reviewed it.
 
-**Payments per second:** there is no number for version 3. One validator made 32,000 a second in version 2 (one laptop, 2 cores, software TEE). Since then every node calculates the strands of all others, so for now more validators bring no more payments. Sections are meant to bring that back; measuring comes when they are built.
+**Payments per second:** about 21,600 to 26,700 on a small machine with 2 cores, for the whole network together, because every node checks and calculates everything (first numbers of version 3, above). Nothing is known about separate machines. Checking the signatures of users is what takes the time, and that is where more speed has to come from.
+
+**Is version 3 sounder than version 2?** Yes. Version 2 took in a false piece once more than half had confirmed it, believed the report of the chip, tied every account to one validator, and made payments anew when some had not heard the others. None of that is so any more ([the whole list](docs/review/29_CANONICAL_DESIGN_RECORD.md), `29` §0.3). It costs speed: four validators on one machine did 46,831 payments a second in version 2 and 8,244 in version 3, because now all four check and calculate each one.
 
 **AEVOR is real, extensively-tested software — and it is not yet a finished mainnet.** Both are true, and we state them plainly.
 
-**Runs in the node today:** independent strands without a vote, each with its evidence and calculated along by whoever follows; crossing at checkpoints (☐ between validators, not yet between lanes, R-184); checkpoints established by the fastest on the true path, with the others in the trail behind it; when some validators do not hear the others for a while, all go on and no payment is lost (what was shared keeps its place and its fee; ☐ how they then come to one row of checkpoints is still built otherwise than designed, R-181); the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts that call each other; staking, delegation and punishment for two pieces with one number and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; payments between accounts; REST, gRPC, GraphQL and WebSocket with rate limiting, pooled connections and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
+**Runs in the node today:** independent strands without a vote, each with its evidence and calculated along by whoever follows; objects locked in lanes, given to any validator of the lane and passed on there, and taken into another lane by their users; calls that take all they need into one execution lane; a limbo lane for what lay in a lane that was taken off; crossing between lanes at checkpoints; checkpoints established by the fastest on the true path, with the others in the trail behind it; when some validators do not hear the others for a while, all go on, what was shared keeps its place and its fee, and there is one row of checkpoints that they come in to; the chain's own time; no fixed waits; parallel execution with the order fixed beforehand; contracts that call each other; staking, delegation and punishment for two pieces with one number and for vanishing; validators that vanish leave the list and come back by themselves; accepted code and subnet rules on the chain; one proven state, saved so that a power cut loses nothing; payments between accounts; REST, gRPC, GraphQL and WebSocket with rate limiting, pooled connections and optional TLS (☐ the server cannot register API keys yet); the wallet, the command line and a test faucet.
 
 **Written and tested, not used by a running node yet:** hardware acceleration (AES-NI, ARM Crypto, SIMD), erasure-coded data availability, discovery and topology-aware routing, further transports, TEE services, and parts of earlier designs that stay until the step that needs them.
 
-**How it has been tested:** 2,217 automated tests, all passing, among them networks in which connections break at random, restarted all at once, or lied to by one validator, always inside one program. 37 more wait for version 3. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. On 2026-12-27 every test was held against the design: those that demanded something given up, or checked nothing, are gone or corrected; every rule of the design has at least one ([R-164, R-171](docs/review/CHECKLIST.md)).
+**How it has been tested:** with 2,291 automated tests, among them networks in which connections break at random, restarted all at once, or lied to by one validator, always inside one program. 38 of them wait for parts of version 3 that are not built. The last time all of them ran was on 2026-12-28 (2,217 passed). After the path of an object and the one row of checkpoints had been built, those of the node ran on 2026-12-29: 408 passed, 3 failed. Of the three one was wrong itself and one has led to a repair. **One is open:** payments that cross between lanes while others fall silent; something is missing at the end, and why is not known yet. The other crates have not been run since. ☐ Not between separate machines, not on a real TEE, not with a majority that cheats together, and no outside security audit yet. On 2026-12-27 every test was held against the design: those that demanded something given up, or checked nothing, are gone or corrected; every rule of the design has at least one ([R-164, R-171](docs/review/CHECKLIST.md)).
 
 **The software TEE** makes the same kind of report and passes the same checks as hardware, but it proves nothing against whoever runs the machine. So it works on `testnet` only, never on `mainnet`, `devnet` or a subnet, and is for testing among people you trust.
 
@@ -336,8 +359,8 @@ The engineering approach is review-first: the entire codebase has been audited c
 
 1. **The path, in full** ([order](docs/review/CHECKLIST.md)):
    1. ☑ the proof decides, never the number, and whoever follows calculates along; ☐ in sections;
-   2. ☐ the path of an object (R-184): locked in a lane, unlocked by its user, gossiped to the lane; side lanes for calls; the limbo lane. The crossing at the checkpoint is built, but between validators instead of lanes;
-   3. ☑ no "final" any more; the candidate line instead of a drawn turn; ☑ what was shared stands; ☐ after point 2: one row of checkpoints, and who is in for which; signing on a path of its own;
+   2. ☑ the path of an object: locked in a lane, unlocked by its user, gossiped to the lane; side lanes for calls; the limbo lane; crossing between lanes at the checkpoint ☐ the one open test;
+   3. ☑ no "final" any more; the candidate line instead of a drawn turn; what was shared stands; one row of checkpoints, and who is in for which; ☐ signing on a path of its own;
    4. ☑ no fixed number of open pieces; ☐ punishment for false results; showing how much has followed;
    5. validators that are in at the same checkpoint; ☑ governance with 80%, ☐ holding for an epoch; the price by the room of the whole network;
    6. previews in full, neighbourhoods, flags and attention, signing off branches of the tree.

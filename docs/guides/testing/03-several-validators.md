@@ -25,8 +25,9 @@ amount_nano = 100000000000
    peers, and your own key must be in the list. Validators start with no spendable tokens unless
    allocated some.
 3. Delete your data folder, then start. The order and timing don't matter.
-4. Watch the log. `slow round` while validators are away is expected. With `-l debug`
-   you see `empty round converged`. Report any `round failed`.
+4. Watch the log. `checkpoint` stands there for each that has changed something; with `-l debug` you also see `empty checkpoint`.
+   `no checkpoint for a while; this node may not be heard by the others`: look at its connection. Report any
+   `this node cannot take part`, `a lane is false` and `a validator is off the true path`.
 
 ## What to check
 
@@ -38,9 +39,9 @@ amount_nano = 100000000000
 
 ## Validators going offline
 
-Nobody waits for those who are gone. The others go on after a short pause. After 10 seconds without a sign of it (and at least three checkpoints), one
-to two minutes, a validator is taken off the list, and what it did is spread over the others. It comes back by itself: once it
-runs again and has caught up, it asks for its seat.
+Nobody waits for those who are gone, not even for a moment: the others go on with what they have. What users sign meanwhile any other validator of their lane
+enters. After 10 seconds without a sign of it, and at least three checkpoints, a validator is taken off the list. It comes back by itself: whatever it had
+shared stands and is woven in, it catches up, and it is in again with the next checkpoint.
 
 | | |
 |---|---|
@@ -49,14 +50,13 @@ runs again and has caught up, it asks for its seat.
 
 **If more than half vanish at the same moment,** the others go on, but what
 may happen only once (a new list) waits until enough are back (exactly half is enough if the first on the list, by key, is among them). Otherwise two
-groups that do not hear each other could both make a list of their own. Today every account is still tied to one validator, so accounts of those who are gone wait as well; by design none is (`29` §1.4). Taking the silent off the list after 14 epochs in that case
+groups that do not hear each other could both make a list of their own. No account hangs on a validator, so nothing of anybody's waits for those who are gone (`29` §1.4). Whoever is to be paid meanwhile should look how many have the payment: `29` §1.0a says why. Taking the silent off the list after 14 epochs in that case
 (`29` §1.8, rule 6) is not built yet.
 
 Worth testing: stop one of four or more, send transfers, start it again, and compare `status node`.
 
-If a node logs `restart this node and it will rebuild its state`, restart it. It moves its old data into a
-`set-aside-<time>` folder and rebuilds from the others. Please report it; a transaction it had accepted
-may need sending again.
+A node never throws its state away because others have something else (version 2 did). It keeps to its own calculation. If two nodes show different roots at
+the same height for longer than a moment, that is a fault: please report it with both logs.
 
 ## Adding or removing a validator
 
@@ -207,8 +207,9 @@ queries; send transactions to a validator.
 
 - `that validator's ledger differs`: the nodes do not share the same history. Check that the validator
   and allocation lists are identical, then everyone deletes data and restarts.
-- An account is handled by one validator. While that validator is offline its transactions wait, and if a
-  command answers that the node did not admit the transaction, send it to another validator with `-e`.
+- Any validator of the lane in which your account lies takes up what you sign and passes it on to the others; if one does not enter it, the next one does.
+  You can give the same transaction to several (`-e`): it counts once. If a command answers that the node did not take it up, look whether the account has the
+  money for it, with the highest fee you signed for and with everything of yours that still waits.
 - Each node keeps its whole history on disk, in `history/` beside `state.log`. `history_days = 30` (or more) in its config
   file keeps blocks, results, events and decided rounds for that long only. **At least some nodes must keep everything:**
   until a newcomer can start from a checkpoint, it replays all of them from the beginning.

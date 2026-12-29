@@ -348,6 +348,8 @@ The design is locked. The program follows it, not the reverse. Build it in the o
 - **Tests do not make the design.** Neither do their helpers.
 
 - **Time and chance come along with the preview** (§1.8, §1.7a, D47, F-53; the owner, 2026-12-29). There is one time, the one the checkpoint names. Nothing is settled between nodes at the end: all move along the true path towards the checkpoint, and each shows on the way what its clock says and that its part of the next random value is ready. So both are seen and hardened before the checkpoint names them.
+- **Whoever drops out stalls nobody** (§1.0p, §1.8f, D38; the owner, 2026-12-29). It is noted at once, like a cheat. The others work on what they can and do not care. Within the margin it comes in again; beyond it, not for this checkpoint. How long somebody is away is no question for anybody else.
+- **Who signs, and when** (§1.0b, D14; asked by the owner, 2026-12-29). The user signs its object, once for each version. A validator signs its pieces and its beacons, one signature for thousands of payments, and at the checkpoint the state it comes in with. Never payment by payment, and nobody waits for a signature. The user's signature cannot move to a beacon or a checkpoint: it is what unlocks the object.
 
 The register now runs to **D47 and F-53**; the review above speaks of D37 and F-44.
 
@@ -355,35 +357,40 @@ The register now runs to **D47 and F-53**; the review above speaks of D37 and F-
 
 ## B. The three worst gaps of section 5.1
 
-All three are closed in the program (`38d1257`): a node takes in no false lane, whoever confirms it; whoever follows calculates it itself; a lane that charges another price than its checkpoint had is refused. Crossing at the checkpoint (5.3) is built too, but between validators instead of lanes (R-184). ☐ Still open of them: sections (R-167), and apps that check the proof before the number.
+All three are closed in the program (`38d1257`): a node takes in no false lane, whoever confirms it; whoever follows calculates it itself; a lane that charges another price than its checkpoint had is refused. Crossing at the checkpoint (5.3) is built too, between lanes since 2026-12-29 (R-184; one test of it is open). ☐ Still open of them: sections (R-167), and apps that check the proof before the number.
 
 ## C. What was found that this review had not named
 
 - **Tests called version 3 leaned on helpers of version 2.** 45 of 93 network tests waited until more than half had confirmed. The review counted the waiting tests rightly, but nobody had looked at what the others wait for.
-- **After a split the parts came together by what more than half had followed** (`worth`, `go_on`), against section 9, second point. Gone since `838a061`. **What the model put in its place was drift again,** twice: first the path that got further won and lanes were made anew; then two rows of checkpoints were laid together, still chosen by length. There are no two rows (§1.8f). ☑ That shared strands stand is built (R-178) ☐ one row, and who is in for which (R-181).
-- **Every account and object hung on one validator.** The review took that for the design, and so did `29`. It was the model's (R-184).
+- **After a split the parts came together by what more than half had followed** (`worth`, `go_on`), against section 9, second point. Gone since `838a061`. **What the model put in its place was drift again,** twice: first the path that got further won and lanes were made anew; then two rows of checkpoints were laid together, still chosen by length. There are no two rows (§1.8f). ☑ That shared strands stand is built (R-178), and since 2026-12-29 the one row, and who is in for which (R-181).
+- **Every account and object hung on one validator.** The review took that for the design, and so did `29`. It was the model's. ☑ Gone from the program since 2026-12-29 (R-184).
 - **What somebody did who was not heard by all.** Answered by the owner: what is valid stands (§1.8f). A small model says why it matters: of 77,705 payments made in smaller groups meanwhile, 57,279 would have cost another fee or not been possible any more if made anew; taken as they are, none.
 - **Calculating every lane whole on every node costs the adding up of lanes** until there are sections (`29` §0.4).
+- **Sections alone do not bring it back for plain payments** (measured 2026-12-29, `29` §2.0). Four fifths of the work on a payment is checking its user's signature, and that every home does. The number *77 times* in `29` §1.8b counted the calculating only. Which way is taken once more room is needed is for the owner (O-14); until then every home looks at every signature.
+- **What is left to many who cheat together** (`29` §1.0a, written down 2026-12-29). More than half, together with a payer who signs one version twice, decide which of the two counts; they can go silent for it and come back. More than half, as long as they hold together, can keep the work of others out of the row; it stands all the same. More than a third can turn the chain's time ahead. All of it shows, and none of it makes something false true, takes what its owner has not signed, or undoes what was shared. By reasoning and by reading the program; no model has it yet (R-189).
+- **Found with it in the program:** a validator's second confirmation for one height is counted like the first and not punished, although two things signed by one key that contradict each other are the proof (§1.0d). And who was there is told by whoever establishes the checkpoint alone, until the pictures of all are laid together (R-154, R-189).
 
 ## D. The work list of section 11, as it stands
 
 | Step | State |
 |---|---|
 | 1. R-147 (1), R-158, R-162 | ☑ built. ☐ R-167 sections |
-| 2. R-160 | ◌ built between validators instead of lanes. ☐ **Next: R-184,** the path of an object: locked in a lane, the gossip rule, side lanes, the limbo lane |
-| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ (2), R-169 without previews and R-172 built and committed (`838a061`); what was shared stands (R-178). ☐ after R-184: one row of checkpoints and who is in for which (R-181, R-182; R-180 falls away), then R-161, R-148 |
+| 2. R-160, R-184 | ☑ built 2026-12-29: the path of an object, locked in a lane, the gossip rule, calls in execution lanes, the limbo lane, crossing between lanes. ☐ One test of crossings while others are silent fails |
+| 3. R-147 (2), (3), R-169, R-161, R-148; with it R-172 (trail) | ◌ (2), R-169 without previews and R-172 built and committed (`838a061`); what was shared stands (R-178). ☑ 2026-12-29: one row of checkpoints and who is in for which (R-181), the last beacon stays (R-182; R-180 fell away). ☐ R-161, R-148 |
 | 4. R-147 (4) to (7) | ◌ (4) built; ☐ punishments, showing how much has followed |
 | 5. R-150, R-170, R-165, R-166 | ◌ 80%, no highest number of validators and no least number on a platform built; ☐ the rest |
 | 6. R-149, R-151, R-154, R-157, R-152, R-156, R-153; with them R-173 (beacons, gap) and R-176 (side by side) | ☐ |
-| 7. Baselines, first run, weights | ☐ |
+| 7. Baselines, first run, weights | ☐ (first numbers on one machine, 2026-12-29; they are no baselines) |
 
-**R-177 is done:** 2,244 tests and 572 helpers were read. **Before going on with 3** the same once more against the path of an object (R-184) and against §1.8f as it stands now (R-181): documents ☑, then tests and helpers by reading, then the code, then the run.
+**R-177 is done:** 2,244 tests and 572 helpers were read. **The same was done once more** against the path of an object (R-184) and against §1.8f (R-181): documents ☑, tests and helpers by reading ☑, code ☑, run ◌ (the node's own tests once: 408 passed, 3 failed, one of them still open; the other crates not yet).
 
 ## E. The assessment of section 10
 
-It stands. The design has become simpler and more of a piece: what is said about the candidate, the trail, the previews and the checkpoint is now one movement. That is a reason to build it, not a proof. Nothing has run between separate machines or on real chips, and nobody from outside has reviewed it. No speed of version 3 is measured; the numbers of version 2 do not hold for it (`29` §0.4).
+It stands. The design has become simpler and more of a piece: what is said about the candidate, the trail, the previews and the checkpoint is now one movement. That is a reason to build it, not a proof. Nothing has run between separate machines or on real chips, and nobody from outside has reviewed it. The first numbers of version 3 are from one machine and say nothing about a network of several (`29` §0.1); those of version 2 do not hold for it.
 
-## F. The owner's words of 2026-12-28, and where each stands
+**Is version 3 sounder than version 2? Yes** (gone over on 2026-12-29 at the owner's wish). What was wrong in version 2 stands in a table in `29` §0.3, point by point, with whether it is gone. The three things the design rests on are the same as before (§1.0a). While it was being built, every fault that turned up lay in the program or in a sentence of the model, none in what the owner had settled. Where the program chose between two rows of checkpoints it needed one exception after another; with one row they fell away. What it costs: every node calculates everything, so for now more validators bring safety and no more payments.
+
+## F. The owner's words of 2026-12-28 and 29, and where each stands
 
 Shortened, spelling put right. Left the word, in the middle its place in `29`, right the algorithm in [`35`](35_ALGORITHMS.md) that carries it out.
 
@@ -435,3 +442,8 @@ Shortened, spelling put right. Left the word, in the middle its place in `29`, r
 | 44 | A lane is removed while objects are locked in it: the validators hold them in a limbo lane for governance. Their users sign, and they come back in the next checkpoint | §1.7b, D46, F-52 | A51 |
 | 45 | This is all version 3. No going back to old papers, and no stale design as the reason for a correction | [master prompt](../MASTER_PROMPT.md); CHECKLIST, Part F, 107 | – |
 | 46 | (2026-12-29) There is no network split. The one checkpoint, or the true time, goes along with the preview state, as they all move towards the checkpoint. If time or randomness give issues: we have a true path. The preview state can help harden both | §1.8, §1.7a, §1.0c, D47, F-53 | A11, A25, A33 |
+| 47 | (2026-12-29) Somebody dropping its connection does not stall anyone. It is reported at once, instantly, like cheaters. Somebody going in and out can do some; it is not stalling, no one cares, they work on what they can | §1.0p, §1.8f, D38 | A16, A23 |
+| 48 | (2026-12-29) Dropping and rejoining does not stall either, as long as they are within the margin established by rule. If not, they do not come back in, and it is reported just like cheaters | §1.8f, D43 | A16, A23, A24 |
+| 49 | (2026-12-29) With the live preview and beacons: should they sign per payment, or with the beacon, or at the checkpoint, with the state everyone has and comes in with, aligned with the rules? *Answer from the rules:* validators with the beacon and at the checkpoint, never per payment; the user its object | §1.0b, D14 | A1, A11, A21 |
+| 50 | (2026-12-29) Version 2 is stale. It is not run and not tested against any more; this is version 3 | §0.3 | – |
+| 51 | (2026-12-29) We already have the rules for payments and objects that change lanes. *So it is:* the design is settled there; what is open is a fault in the program or in its test | §1.5, §1.17 | A22, A26 |

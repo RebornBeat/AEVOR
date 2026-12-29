@@ -10,7 +10,7 @@
 |---|---|
 | ☑ ◌ ☐ | In the program · in part · design only. `R-…` is the item in the [CHECKLIST](CHECKLIST.md) |
 | **[M]** | The rule leaves open *how*. This is the model's working out: a first form, to be tried in a model and with the baselines before anybody builds on it |
-| W1 to W39 | A number. What it is, whose it is and how it is found: Part 9 |
+| W1 to W40 | A number. What it is, whose it is and how it is found: Part 9 |
 | *Testnet / hardware* | Named only where something differs. All of it together: Part 10 |
 
 **Three words, each with one meaning** (`29` §1.4): a **lane** is an environment that governance has approved; objects are locked in it. A **home** is a validator's own copy of it; a user has none. A **strand** is what a home has done, piece after piece, each signed and naming the one before.
@@ -72,13 +72,13 @@
 ## 1. At home: taking in and calculating
 
 ### A1 How everything enters: the gossip rule
-*Rules:* D7, D14, D19, D44, U1 to U5, L1, X2, §1.3a, §1.4, §1.4a, §1.5, §1.12, F-50. *Who, when:* every home of the lane, as things arrive. *State:* ☐ R-184. ☑ steps 1 to 3 and 7, but only at the one validator that a sender is assigned to.
+*Rules:* D7, D14, D19, D44, U1 to U5, L1, X2, §1.3a, §1.4, §1.4a, §1.5, §1.12, §2.0, F-50. *Who, when:* every home of the lane, as things arrive. *State:* ☑ since 2026-12-29 (R-184; `node/src/engine/taking_up.rs`, `waiting.rs`), ☐ step 8, ☐ a trial run that fills in what is touched (R-104).
 
 A payment, a call, a thing that changes hands, stake, a vote: each is an object that somebody unlocks by signing. All enter in the same way. Whoever signs need not be a validator or run a node.
 
-1. **Signed by its user:** the network · the lane · the object and its version · what is to happen · what may be touched, objects or a whole contract, and apart from these what is only looked at (☐ a trial run fills that in, R-104) · the most it may cost · until when. Its fingerprint is its name.
+1. **Signed by its user:** the network · the lane · the object and its version · what is to happen · what may be touched, objects or a whole contract, and apart from these what is only looked at (☐ a trial run fills that in, R-104) · the most it may cost · until when (W40, if its user says nothing). Its fingerprint is its name.
 2. **It reaches a home** of the lane in which the object is locked, from its user or from another home. If I have that name already, nothing more happens.
-3. **Does it hold?** It names this network, and it is not larger than W26. The signature holds: Ed25519, ML-DSA-65, or both. It is checked **once,** by the accepted code; what comes from anywhere else is checked again. The object lies in this lane, in this version. Its time is not over. What it sends and the highest fee it signed for are there. If one of these fails, it is refused with the reason and not passed on.
+3. **Does it hold?** It names this network, and it is not larger than W26. The signature holds: Ed25519, ML-DSA-65, or both. It is checked **once in each home,** by the accepted code, when it comes in; what comes from anywhere else is checked again. Many are checked side by side, on all cores, and nothing else waits for that. (This is most of what a node has to do for a payment, and whether every home has to look at every one is O-14: `29` §2.0.) The object lies in this lane, in this version. Its time is not over. What it sends and the highest fee it signed for are there. If one of these fails, it is refused with the reason and not passed on.
 4. **One version, one use.** Have I another signature for this version? *No:* it is taken up. *Yes:* I take up no second one, keep both, and pass on both. **[M]** The first one no longer stands in the way once it has shown in no strand and its time has been over for three margins (W23).
 5. **I pass it on in the lane, before anything else** (A35).
 6. **Who enters it?** The home that has it from its user, with its next piece (A4). Every other one: if it shows in no strand within the margin (W23), the next one that is ready does (A31).
@@ -90,7 +90,7 @@ A payment, a call, a thing that changes hands, stake, a vote: each is an object 
 *Beside it:* nothing waits for this. Strands are made from what is on the list.
 
 ### A2 The order, and what runs side by side
-*Rules:* D7, D45, L9, §1.3a (Micro-DAG, execution lane), §1.11, F-1. *Who, when:* the home, before a piece runs; everybody, before calls run in the one order (A49). *State:* ☑ (☐ staking and deployments one after the other; ☐ execution lanes that hold their objects, R-184).
+*Rules:* D7, D45, L9, §1.3a (Micro-DAG, execution lane), §1.11, F-1. *Who, when:* the home, before a piece runs; everybody, before calls run in the one order (A49). *State:* ☑ (☐ staking and deployments one after the other).
 
 1. The order is the one on the waiting list (A1, 7); for what a checkpoint has woven in, the one order (A49). It is fixed before anything runs.
 2. Go through the transactions in that order. Each gets the **earliest wave** in which everything it touches is free: after every earlier one that changes what it reads, and after every earlier one that reads or changes what it changes. A whole contract counts as its whole partition. A payment depends only on its sender.
@@ -113,8 +113,8 @@ A payment, a call, a thing that changes hands, stake, a vote: each is an object 
 ### A4 Making a piece of the strand
 *Rules:* L2 to L7, D6, D9, D14, D41, U5, U7, §1.0b, §1.2, §1.3a, §1.6, §2.5, F-2, F-21. *Who, when:* each home, whenever there is work. *State:* ☑, ☐ signing on a path of its own (R-148).
 
-1. Head: my number (the last one plus one) · the digest of my last piece · the checkpoint I build on, by height and block · **its** time · my strand key · ☐ **what I have taken in of every other strand** (R-184; it went out with R-160).
-2. Take from the list what fits (W26). Run it (A2, A3) on trial, on top of what I have taken in since that checkpoint, my own strand and those of others (☐ today only my own).
+1. Head: my number (the last one plus one) · the digest of my last piece · the checkpoint I build on, by height and block · **its** time · my strand key · **what I have taken in of every other strand.**
+2. Take from the list what fits (W26). Run it (A2, A3) on trial, on top of what I have taken in since that checkpoint, my own strand and those of others.
 3. Write down **changes, never totals:** what was unlocked and by which signature, balances, versions, objects, stake, what goes to other lanes, what is asked of the network (joining, votes, reports).
 4. The enclave signs it: evidence that this code ran on this state with this result, bound to producer, number and network. **It signs each number once.** Started again it has another key, and that key counts only once a checkpoint has taken it in (A24).
 5. Send it (A6) and go straight on with the next one. No number of open pieces stops a home.
@@ -153,7 +153,7 @@ A payment, a call, a thing that changes hands, stake, a vote: each is an object 
 2. What it says it changed is what its evidence binds.
 3. The evidence is genuine: from the maker's root key, which the network has fixed, down to this report. It never brings that root along. The code is approved, the security version is not too low, and there is no debug mode.
 4. It is the platform its validator registered, in the environment the state names behind that enclave key.
-5. It changes only what somebody has unlocked by signing, in the lane in which it is locked, in the version that stands, and what was in the execution lane of a call it ran (☐ today: what is assigned to its validator). It makes no money. Its fees are the ones that gas and price give.
+5. It changes only what somebody has unlocked by signing, in the lane in which it is locked, in the version that stands, and what was in the execution lane of a call it ran. It makes no money. Its fees are the ones that gas and price give.
 6. A second piece of the same enclave for the same number: both go on the chain as proof (A34).
 7. Whoever has the same environment as the maker signs in its enclave what it found: a verdict, as information for those who do not know that platform. **No number of verdicts is a condition for anything.**
 
@@ -164,7 +164,7 @@ A payment, a call, a thing that changes hands, stake, a vote: each is an object 
 
 A splice lies between two joints. A joint is a beacon (A11) or the end of a piece.
 
-1. **The state at its beginning:** that of the checkpoint the piece names, with what it names of its own strand and of others since, as they say it (☐ today only its own, R-184). What happened elsewhere meanwhile does not matter.
+1. **The state at its beginning:** that of the checkpoint the piece names, with what it names of its own strand and of others since, as they say it. What happened elsewhere meanwhile does not matter.
 2. Its fingerprint is that of the first joint. If not, something is missing here, or the splice *before* is false. Both are for whoever calculates that one.
 3. Price, time, lanes and accepted enclaves are those of the checkpoint the piece names.
 4. Run what lies between, in the same order with the same code (A2, A3).
@@ -173,7 +173,8 @@ A splice lies between two joints. A joint is a beacon (A11) or the end of a piec
 
 **No splice waits for another.** Each begins with the state its joint claims. Whether that claim is right is told by whoever has the splice before. If every splice has been calculated by somebody honest, the whole is right.
 
-*A bookmark that is not here* is asked for, with what leads to it. ☐ The last beacon of whoever dropped out stays, so that what it brings can be calculated from there; today a node goes back 64 checkpoints (W29, R-182).
+*A bookmark that is not here* is asked for, with what leads to it. The last beacon of whoever dropped out stays as long as it is away, so that what it brings can be calculated from there ☑ (R-182; W29). For all others a node keeps bookmarks of 64 checkpoints.
+*What still goes by somebody's word:* a place further than W29 from every bookmark, and, after a restart, one older than the newest checkpoint the node had then. There it takes a piece in once one other says it has calculated it, says *by others*, and confirms nothing of it itself ☐ (R-182).
 
 ### A9 What a node knows of a strand
 *Rules:* V1, V2, V5, V6, V9, V10, D13, D16, §1.17, §1.18. *Who, when:* each for itself, for every strand. *State:* ☑, ☐ slashing for a false result (R-147, 5).
@@ -379,7 +380,7 @@ Its enclave signs it, one for each height. **It is established with that,** by t
 4. **Is it a checkpoint for me?** It stands on the state I know, everything in it holds, and none of its pieces is false for me. If one is, it is none for me, however many have come in there (A9).
 5. **Weave it in** (A22) and compare the root.
 6. **Go on at once** with my next piece on it. Whatever I still want to look at runs beside that.
-7. **Sign what I stand for:** *I have come in at this one; these splices I have calculated myself;* and what my clock shows (A25). One for each height, on disk before it leaves. ☐ On a path of its own, so that a slow disk holds up no piece. ☐ About once in W32 with a quantum-safe signature besides. Anybody may put signatures together to save space (BLS), in any order and at any later time: a convenience for light clients, never a condition.
+7. **Sign what I stand for:** *I have come in at this one; these splices I have calculated myself;* and what my clock shows (A25). This is the only signature a checkpoint asks of me: for the state I come in with, never for each payment (`29` §1.0b). One for each height, on disk before it leaves. ☐ On a path of its own, so that a slow disk holds up no piece. ☐ About once in W32 with a quantum-safe signature besides. Anybody may put signatures together to save space (BLS), in any order and at any later time: a convenience for light clients, never a condition.
 8. My own strands and my picture that are not in it go into the next one.
 
 **Nobody is asked for its turn, and none has a position to wait for.** The order in the trail says who goes ahead, not who comes in when. In a model with 100 validators, 400 splices and 8 cores the last one is in after 7 steps if each has 90% already, and after 50 if it has nothing; one validator after the other would take 545 and 5,000 (`models/weaving_in.py`; steps, not time).
@@ -399,7 +400,7 @@ Its enclave signs it, one for each height. **It is established with that,** by t
 What the established checkpoint has woven in counts. What it has not woven in is not on the path, or comes with the next one.
 
 ### A23 Who is in, and the one row
-*Rules:* D17, D42, D43, C9, C14, C16, C18, C19, §1.8, §1.8f, F-47, F-49. *Who, when:* each, for each checkpoint. *State:* ☐ R-181 (the program did it by length until now). ☑ tried in a model.
+*Rules:* D17, D42, D43, C9, C14, C16, C18, C19, §1.8, §1.8f, F-47, F-49. *Who, when:* each, for each checkpoint. *State:* ☑ since 2026-12-29 (R-181; `node/src/network/lanes/row.rs`), ☐ the margin of the gap (R-173). Tried in a model first.
 
 **Out for this checkpoint.** There is a list *out(h)*. It is empty when height *h* begins.
 1. On it comes whoever is off the true path: a piece, beacon or checkpoint of it is false by my own calculation, or it has signed two for one number, or ☐ it has broken the margin.
@@ -434,29 +435,29 @@ repeat
 5. What I had established for myself is no checkpoint. It stays a bookmark.
 6. I go on from there. I sign again from the height on that I have not signed yet, and until then I do not come to the line either.
 
-If I have nothing that is missing there, I come in at once. If I hear none of the others any more, I go on by myself as before. What two signatures for one version have brought about holds up nobody: A26, A49.
+If I have nothing that is missing there, I come in at once. If I hear none of the others any more, I go on by myself as before. ☐ *If the row leaves my strands out again and again,* although it hears me, more than half cheat together: what they can do with that, and what not, is in `29` §1.0a. No model has that yet (R-189). What two signatures for one version have brought about holds up nobody: A26, A49.
 
-**Tried** (`models/one_row.py`): 2,000 random networks of 3 to 9 in which some do not hear the others for a while. *By this rule* there was one row again after 2 moments in the middle case and 26 at most (a message takes 1 to 3). In 1,323 of them more than half were there, and in none did they have to go over. Nothing that somebody had ever went away, and all that was shared was woven in at the end. Three who were there were taken off the list: silent for 80 moments, where 60 are allowed. *By length,* as the program does it, more than half had to go over to fewer in 83 networks, somebody was taken off who was there in 196, and something went away for a moment in 1,014. *By this rule, but coming in at once,* something went away in 977. Two lists side by side: never. Not modelled: cheats, two homes that write the same thing, the time a calculation takes.
+**Tried** (`models/one_row.py`): 2,000 random networks of 3 to 9 in which some do not hear the others for a while. *By this rule* there was one row again after 2 moments in the middle case and 26 at most (a message takes 1 to 3). In 1,323 of them more than half were there, and in none did they have to go over. Nothing that somebody had ever went away, and all that was shared was woven in at the end. Three who were there were taken off the list: silent for 80 moments, where 60 are allowed. *By length,* as the program did it until then, more than half had to go over to fewer in 83 networks, somebody was taken off who was there in 196, and something went away for a moment in 1,014. *By this rule, but coming in at once,* something went away in 977. Two lists side by side: never. Not modelled: cheats, so nothing about many who cheat together (R-189); two homes that write the same thing; the time a calculation takes.
 
 ### A24 What may happen only once
 *Rules:* D13, C9, R3, S4, §1.0e, §1.6, §1.8 rules 2 to 8. *Who, when:* with the checkpoints. *State:* ☑, ☐ rule 6 (R-181).
 
-Only two things need a number: a new list of those present, and a new enclave key. (Until 2026-12-28 a third was named: a partition that moves to another validator. There is none, A31.)
+Only one thing needs a number: a new list of those present. (Until 2026-12-28 this named two more. A partition that moves to another validator: there is none, A31. A new enclave key: it needs none since no piece waits for its checkers, `29` §1.8.) A new enclave key only has to happen in an order, step 6.
 
 1. **Noted** in a checkpoint, with a mark that something of the kind is under way.
 2. **It counts** once more than half of the list before (or exactly half, with the first on it) have come in at that checkpoint **and** at the next one that names them. While it is under way both lists have to agree, the old and the new.
 3. Whoever has seen one followed like this helps no other row on which it did not happen, unless something later has been followed there.
-4. **Vanished:** no sign for W11 → noted → off the list. Nothing hangs on it: what it shared the lane holds, and what it had not shared its users give to others (A31).
+4. **Vanished:** no sign for W11 → noted → off the list. ☐ Whether there was a sign, whoever establishes the checkpoint says today, as it has heard it; by design the pictures of all are laid together (A13; R-154, R-189). Nothing hangs on it: what it shared the lane holds, and what it had not shared its users give to others (A31).
 5. **Back:** it has caught up and says so, signed; it is on the list with the next checkpoint.
-6. **A new enclave key** takes two checkpoints: the first closes the old one, the second lets the new one begin after the last piece that is known.
-7. **More than half are gone at once:** the others go on. Only these two things wait. ☐ After 14 epochs of silence the silent no longer count, if a third of the list before signs that it has waited so long.
+6. **A new enclave key** takes two checkpoints: the first closes the old one and announces the new one, the second lets that begin after the last piece that is known. Nobody counts for it.
+7. **More than half are gone at once:** the others go on. Only a new list waits. ☐ After 14 epochs of silence the silent no longer count, if a third of the list before signs that it has waited so long.
 
 ### A25 The chain's time
 *Rules:* T1, T3, D47, C17, §1.8, §1.18, F-53. *Who, when:* with each checkpoint that names more than half. *State:* ☑, ☐ step 7 (R-149).
 
 1. Every enclave has a clock of its own. It is told the chain's time once and then measures by itself. No clock from outside decides anything.
 2. With coming in, each signs what its clock shows (A21, 7).
-3. The checkpoint's time is **the latest that validators with more than a third of the whole stake have reached,** and never earlier than before. One of them at least is honest. So the time can be late and never early.
+3. The checkpoint's time is **the latest that validators with more than a third of the whole stake have reached,** and never earlier than before. As long as no more than a third cheat together, one of them at least is honest. So the time can be late and never early. (More than a third can turn it ahead: `29` §1.0a ☐ step 7, R-189.)
 4. Fewer than half have come in: the time stands still and catches up later. Stake is bound longer then, never shorter.
 5. **A piece goes by the time of the checkpoint it names,** and never by one before that of its home's last piece.
 6. Order is the number of the checkpoint and nothing else. Durations (loans, epochs, notice) go by this time.
@@ -471,7 +472,7 @@ Only two things need a number: a new list of those present, and a new enclave ke
 *It lies locked in a lane → its user unlocks it by signing → it is gossiped to that lane (A1) → a home that is ready calculates and enters it (A31, A4) → the lane has it, and it is locked again (A6) → everybody sees with whom it is shared (A29) → the checkpoint weaves it in (A22, A49) → it lies in the same lane, or in the one it switched to.* The same for everything (`29` §1.4). What follows is what differs from kind to kind.
 
 ### A26 A payment
-*Rules:* D7, D32, D34, D40, D44, X3 to X8, U1 to U9, §1.4, §1.4a, §1.5, §1.17 step 2, F-38, F-47, F-50. *State:* ☐ R-184. ☑ the same steps between validators instead of lanes.
+*Rules:* D7, D32, D34, D40, D44, X3 to X8, U1 to U9, §1.4, §1.4a, §1.5, §1.17 step 2, F-38, F-47, F-50. *State:* ☑ since 2026-12-29 (R-184), ☐ seen in the preview (R-149). ☐ One test fails, of crossings while others are silent; its cause is not known yet.
 
 Money is an object. It is locked in a lane, and its user moves it. No validator holds it.
 
@@ -485,7 +486,7 @@ Money is an object. It is locked in a lane, and its user moves it. No validator 
 *Signed once and sent to many:* it has one name and counts once. *Two signatures for one version:* everybody in the lane sees both (A1, 4), the one order picks one of them (A49), and what the established checkpoint has woven in counts. The other one never was. It holds up nothing else in its piece.
 
 ### A27 A call: out into an execution lane, and back
-*Rules:* D7, D9, D34, D45, X4, X5, X7, X10, X11, U4, U6, U9, §1.3a, §1.4a, §1.5, F-5, F-38, F-51. *State:* ☐ R-184. ☑ between validators, lending object by object. ☐ value in a call (step 8 of the plan).
+*Rules:* D7, D9, D34, D45, X4, X5, X7, X10, X11, U4, U6, U9, §1.3a, §1.4a, §1.5, F-5, F-38, F-51. *State:* ☑ since 2026-12-29 (R-184; `node/src/engine/calls.rs`), ☐ value in a call (step 8 of the plan).
 
 1. **Unlocked** (A1): what the caller gives, that is the fee limit, money and things. The contract is unlocked by its own rules for whoever may call it.
 2. **Out:** everything the call needs goes into one execution lane, from whatever lane, all at once, at its place in the order (A49). So no call holds one thing and waits for another, and no two calls can wait for each other.
@@ -539,11 +540,11 @@ Money is an object. It is locked in a lane, and its user moves it. No validator 
 **A new node, or one that was away:** follows the checkpoints from genesis or from one it trusts, fetches the state of the newest one from several others, each piece proven against the root, then the strands since. It counts from the place where it began, and says where that was.
 
 ### A31 Who takes up what
-*Rules:* D6, D7, L1, U2, U5, §1.4, §1.4a, §2.6, F-17, F-50. *State:* ☐ R-184. Today every account hangs on one validator, chosen by a hash (`node/src/engine/homes.rs`).
+*Rules:* D6, D7, L1, U2, U5, §1.4, §1.4a, §2.6, F-17, F-50. *State:* ☑ since 2026-12-29 (R-184; `node/src/engine/taking_up.rs`).
 
 1. What users have signed lies in the lane. Every home there has it (A1).
 2. **The home that has it from its user enters it.** It goes first because it is nearest, not because it has a right to it.
-3. **What shows in no strand within the margin** (W23) is taken up by the next home that is ready **[M]:** each that has room takes what has waited longest. If two take the same, it counts once, and whoever comes first in the one order earns the fee (A49).
+3. **What shows in no strand within the margin** (W23) is taken up by the next home that is ready **[M]:** one more with every margin that goes by, in an order that is another for each transaction, so that not all take it at once. If two take the same, it counts once, and whoever comes first in the one order earns the fee (A49).
 4. **Faster machines do more by themselves:** whoever has work left over leaves it lying in the lane, whoever has none takes it up. Nobody is given a share, and nobody can take one away.
 5. **A validator that vanishes** leaves nothing behind that waits for it.
 
@@ -588,6 +589,7 @@ Money is an object. It is locked in a lane, and its user moves it. No validator 
 | A false result, at the front | The piece itself: calculate it | 10% | ☐ |
 | Competing though it knew of the candidate | Its own signed preview and its checkpoint | 10% **[M]** | ☐ |
 | Two pieces for one number | Both pieces | 5%, and out until a newly approved environment (☐ today for good) | ☑ |
+| Two checkpoints for one height, established or come in at | Both signatures (step 1). Whoever establishes two is dropped for that height ☑ | ☐ not written down yet; the model's proposal: as for two pieces **[M]** | ☐ R-189 |
 | Signing off something false | Its signature and the calculation | 1% | ☐ |
 | Vanishing for the third time in 14 epochs, or for more than one epoch | The checkpoints without it | 1% for each absence | ☑ |
 | Breaking the margin | Its place and the checkpoint, both signed | Behind: as vanishing. Ahead: as at the front | ☐ |
@@ -644,7 +646,7 @@ A tree over the 65,536 partitions, each with its own tree by key in which empty 
 *Added when each section of `29` was held against this document, and not only each numbered rule. None of these makes a path of its own: all of it goes the path of an object, crosses at the checkpoint and is calculated along like everything else. Numbered on from A40, so that no number above changes.*
 
 ### A41 An object: who may do what with it
-*Rules:* D7, L1, X1, M4, §1.4, §1.12. *Who, when:* the home that enters it; everybody who calculates it along. *State:* ☑ (R-106); ☐ step 7 (R-184).
+*Rules:* D7, L1, X1, M4, §1.4, §1.12. *Who, when:* the home that enters it; everybody who calculates it along. *State:* ☑ (R-106; step 7 since 2026-12-29, R-184: `aevor lane switch`).
 
 1. It has an owner, a kind, data, a privacy level, a version, and a **maker:** the contract that created it.
 2. **A new one:** only the network gives out its id, from maker, signer, number and a counter. The id begins like its maker's address, so an object lies beside its maker in the state, and a person's object beside that person. It is locked in the lane in which it was made. Size: W26.
@@ -652,9 +654,9 @@ A tree over the 65,536 partitions, each with its own tree by key in which empty 
 4. **Handing it over, deleting it:** the owner, unless the maker has locked it; or the maker's code under the same condition. That changes the owner and not the lane.
 5. **Deleted** is a mark, and the id is never used again.
 6. **Conditions:** a transaction may insist on the version or the fingerprint its sender has seen. That is judged when its turn comes. If it does not hold, the transaction fails, never the piece.
-7. ☐ **Switching lanes:** its owner signs: from this lane into that one. It is declared, locked, looked at, and lies there with the checkpoint (A22, 3). Never in two lanes, never in none.
-7. **Contract code** can be handed over, and the right to upgrade it with it. No program changes or deletes it.
-8. People do all this without a contract by a transaction with an empty program.
+7. **Switching lanes:** its owner signs: from this lane into that one. It is declared, locked, looked at, and lies there with the checkpoint (A22, 3). Never in two lanes, never in none.
+8. **Contract code** can be handed over, and the right to upgrade it with it. No program changes or deletes it.
+9. People do all this without a contract by a transaction with an empty program.
 
 ### A42 Money in any asset, and contracts that hold it
 *Rules:* L3, X4, §5.2, F-9. *State:* ☐ P-16, step 8. Until then a value in a call is refused.
@@ -737,7 +739,7 @@ One way for all of it: TEE services, the oracle, access for other chains, AEVOR 
 4. Whoever makes a piece reads what it does not hold from keepers, with a proof against the root. To check a piece's evidence takes no state.
 
 ### A49 The one order
-*Rules:* D23, D44, L8, U6 to U9, §1.0i, §1.3a, §1.4a, §1.7a, F-29, F-50. *Who, when:* everybody, at each checkpoint; ahead of it for the preview. *State:* ☐ R-184. ☑ tried in a model.
+*Rules:* D23, D44, L8, U6 to U9, §1.0i, §1.3a, §1.4a, §1.7a, F-29, F-50. *Who, when:* everybody, at each checkpoint; ahead of it for the preview. *State:* ☑ since 2026-12-29 (R-184), ☐ the random value (R-142): until then the fingerprint of the checkpoint picks. Tried in a model first.
 
 Only for what many may use does the order make a difference. It is worked out from what is there, by everybody alike:
 
@@ -757,7 +759,7 @@ go through what is signed in them, in that order
 
 1. **What had been seen comes before.** A piece names what its home had taken in when it made it. So nobody can put something before what it had already seen.
 2. **Two that had not seen each other are head to head,** and the random value picks. Nobody knows it before the checkpoint is established (A33), so nobody can aim at a place. If there is none, because fewer than half are there, the fingerprint of the checkpoint takes its place: nothing waits.
-3. **In step** (U7): a piece is taken in for this checkpoint if it came within the margin (W23) and names everything that has been in the lane for longer than that. If not, it comes in with the next one. That is no punishment; the margin of A16 is another and a much longer one. *Whoever was away judges nothing yet:* a piece is always judged from the checkpoint it names (A8, 1), so whoever has not come in there does that first (A23).
+3. **In step** (U7): a piece is taken in for this checkpoint if it came within the margin (W23) and names everything that has been in the lane for longer than its home can have needed to get it, and this to get here (first value: two margins). If not, it comes in with the next one. That is no punishment; the margin of A16 is another and a much longer one. *Whoever was away judges nothing yet:* a piece is always judged from the checkpoint it names (A8, 1), so whoever has not come in there does that first (A23).
 4. The same pieces and the same value give the same order, however they arrived. Execution lanes that have nothing in common are run side by side (A2).
 5. **In the preview** a fixed number stands for the random value. Where nobody is head to head, the preview shows what will come out. Where somebody is, it says so.
 6. **Settled:** what belongs to one person, after three margins with no second signature in sight, or with the checkpoint. What many may use, with the checkpoint.
@@ -765,7 +767,7 @@ go through what is signed in them, in that order
 **Tried** (`models/object_path.py`; `29` §1.4a): 1,000 random networks, with users and validators that cheat together and lanes that are taken off. One state for all at every checkpoint, no version used twice, no call twice, no money made or lost. By the order of arrival instead there were two states in 452 of 500 networks. After three margins with no second signature in sight nobody who was to be paid was ever wrong (13,859 pairs); after one margin 53 times.
 
 ### A50 Side lanes: out and back
-*Rules:* D34, D45, X4, X5, X10, X11, X12, U4, §1.3a, §1.5, §6.2a, F-22, F-38, F-51. *Who, when:* everybody alike, with the checkpoints. *State:* ☐ R-184, P-19. ☑ the locks and the answer that comes back, between validators.
+*Rules:* D34, D45, X4, X5, X10, X11, X12, U4, §1.3a, §1.5, §6.2a, F-22, F-38, F-51. *Who, when:* everybody alike, with the checkpoints. *State:* ☑ calls and loans since 2026-12-29 (R-184), ☐ private lanes (P-19).
 
 One mechanism for calls (A27), loans, and private work (A28):
 
@@ -783,7 +785,7 @@ One mechanism for calls (A27), loans, and private work (A28):
 | Private lane | As its owner has named it, or as such work is estimated to take |
 
 ### A51 The limbo lane
-*Rules:* D46, E4, E9, E10, X13, §1.7b, F-52. *Who, when:* all validators, for governance, with the checkpoint on with which a removal holds. *State:* ☐ R-184. ☑ tried in a model.
+*Rules:* D46, E4, E9, E10, X13, §1.7b, F-52. *Who, when:* all validators, for governance, with the checkpoint on with which a removal holds. *State:* ☑ since 2026-12-29 (R-184; `node/src/engine/approved.rs`), ☐ step 6 (P-19). Tried in a model first.
 
 1. Governance takes a lane off (A32). With the checkpoint from which on that holds, everything that was locked there lies in the limbo lane, as the last checkpoint that wove it in has it. All validators store it.
 2. **It gets a new version with that.** What had been signed for the old lane can never turn up again, and what its user signs now is no second signature for one version.
@@ -844,13 +846,13 @@ Every number carries: which commit, which machine, how often, median and spread,
 | W20 | Epoch · stake bound · notice | A30, A32 | 86,400 s (devnet 100) · 14 epochs · 7 for a setting, 14 for code, 1 on a subnet | O and M | governance |
 | W21 | Price: step · target · lowest · first · room | A5 | 1.25% a second at most · 50% · 100 · 1,000 nano · 30 million gas a second ☐ to grow | M | one machine |
 | W22 | Share of the fees for calculating along | A36 | 10% | M | baselines, first run |
-| W23 | The margin in the lane: how long until a strand has to name what is there, and until the next home enters what shows nowhere | A1, A31, A49 | 3 times as long as a message takes at the longest | M | model `object_path.py`, then many nodes |
+| W23 | The margin in the lane: how long until a strand has to name what is there, and until the next home enters what shows nowhere | A1, A31, A49 | 3 times as long as a message takes at the longest. *Of these:* in step within 2, one more home enters with each, settled after 3 | M | model `object_path.py`, then many nodes |
 | W24 | Pieces run again on another platform | A10, Part 10 | 1% | M, accepted | governance |
 | W25 | Levels shown to users | A29 | 2, 10, 33, 67% | O | fixed |
 | W26 | A transaction · transactions of a piece · an object · waiting for one sender · waiting in all | A1, A4, A41 | 256 KB · 4 MB · 16 KB · 100 · 20,000 | M | baselines |
 | W27 | Gas: each instruction, each byte kept | A3, A36, A41 | 200 for 8 bytes kept; the rest never measured ☐ | M | one machine |
 | W28 | Privacy: prices · parts of a key | A28, A43 | 1, 2, 4, 8, 16 · 16 parts, 11 needed, 2 platforms | M | when it is built |
-| W29 | How far back a splice can begin | A8 | 64 checkpoints ☐ and the last beacon of whoever dropped out | M | baselines |
+| W29 | How far back a splice can begin; longest way calculated at once | A8 | 64 checkpoints, and the last beacon of whoever dropped out for as long as it is away · 1,024 checkpoints | M | baselines |
 | W30 | History a node keeps at least | A38 | 30 days; default: all | O | each node |
 | W31 | Reserve for validators | A36 | 40% of the supply, half of what is left every 4 years | O (40%), M (4 years) | owner, before mainnet |
 | W32 | Quantum-safe signature on checkpoints | A21 | about once a minute | M | governance |
@@ -861,6 +863,7 @@ Every number carries: which commit, which machine, how often, median and spread,
 | W37 | Names: changes of records included in a year | A47 | 12 | M | when it is built |
 | W38 | Splitting the state: parts · keepers for each | A48 | 256 · 64 | M | only if needed |
 | W39 | Drawn, but silent: how much left out · in how long | A10 | more than half · 20 seconds | M | first run |
+| W40 | How long a signature counts, if its user says nothing | A1 | 5 minutes of the chain's time | M | first run |
 
 ---
 
@@ -1238,6 +1241,7 @@ Every rule of `29` (§1.9, §1.7b and the register of §1.19), every decision (�
 | §1.14 | A3 |
 | §1.17 | A8, A9, A26, A40 |
 | §1.18 | A9, A25 |
+| §2.0 | A1 |
 | §2.2 | A48 |
 | §2.5 | A4 |
 | §2.6 | A31 |

@@ -52,5 +52,18 @@ accounts in `genesis_allocations` hold tokens ([3](03-several-validators.md)).
 
 The command talks to `127.0.0.1:26658`. For another port add `-e 127.0.0.1:<port>`.
 
+## Which lane your things lie in
+
+A **lane** is an environment that the network has approved: a TEE platform with its accepted code. Your account and every object of yours lie locked in exactly one, and only you can move them. On a network with one platform there is one lane, and you need nothing of this.
+
+```bash
+$A lane list                         # the approved lanes, with their numbers
+$A lane of <address>                 # where an account lies, and which version is signed next
+$A lane switch --to <number> --key-file ~/aevor-test/key.json                                  # your account, with money and stake
+$A lane switch --to <number> --object <id> --only-objects --key-file ~/aevor-test/key.json     # only this object
+```
+
+What switches is there with the next checkpoint. If the network takes a lane off, what lay in it waits in the *limbo lane*, untouched, until you take it out with `lane switch`.
+
 To save typing, store your defaults once: `aevor config set network testnet` and
 `aevor config set endpoint 127.0.0.1:26658` (kept in `~/.aevor/cli.toml`).

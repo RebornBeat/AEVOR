@@ -229,7 +229,7 @@ That is not the length of a checkpoint: with four validators and nothing else to
 | 26 | **Who signs, and when.** The user signs its object, once for each version. Validators sign with the piece and the beacon, and at the checkpoint the state they come in with. Never payment by payment, and nobody waits for a signature | owner, 12-26, 12-29 | 1.0b | ☑ pieces, checkpoints; ☐ beacons as others see them (R-149, R-173), signing on a path of its own (R-148) |
 | 27 | **What limits the speed now is the check of the users' signatures:** four fifths of the work on a plain payment. Not the order, not the proof, not the checkpoints | measured, 12-29 | 2.0 | ☐ the way on is for the owner, O-14 |
 
-**Is it a breakthrough? What can be said today.** *Sound* by reasoning, under the three assumptions of §1.0a: everybody goes by the proof, the hardware keeps its key, the accepted code is right. *Tried* with small models, and for what is built with tests inside one program. *New,* as far as we have found, in the combination: proof by hardware instead of agreement, objects that are locked in lanes and moved by their users alone, previews as rails, the candidate line and its trail, coming in side by side, trust that only tightens (§1.0i, §1.16; not searched exhaustively). *Not shown:* that it holds between separate machines, on real chips, or before reviewers from outside. **So: a design that holds together and has not been refuted, not yet a proven breakthrough.** That it holds together shows in small things too: when the program was made to choose between two rows of checkpoints, it needed one exception after another. The design has one true path and needs none of them (§1.8f). Since 2026-12-29 the program does it that way, and the exceptions are gone. The way there is in §1.15: baselines, a first run, real chips, an outside review.
+**Is it a breakthrough? What can be said today.** *Sound* by reasoning, under the three assumptions of §1.0a: everybody goes by the proof, the hardware keeps its key, the accepted code is right. *Tried* with small models, and for what is built with tests inside one program. *New,* as far as we have found, in the combination: proof by hardware instead of agreement, objects that are locked in lanes and moved by their users alone, previews as rails, the candidate line and its trail, coming in side by side, trust that only tightens (§1.0i, §1.16; not searched exhaustively). *Not shown:* that it holds between separate machines, on real chips, against many who cheat together (§1.0a), or before reviewers from outside. **So: a design that holds together and has not been refuted, not yet a proven breakthrough.** That it holds together shows in small things too: when the program was made to choose between two rows of checkpoints, it needed one exception after another. The design has one true path and needs none of them (§1.8f). Since 2026-12-29 the program does it that way, and the exceptions are gone. The way there is in §1.15: baselines, a first run, real chips, an outside review.
 
 **How many payments a second?** The first numbers of version 3 (2026-12-29; one machine with 2 cores at 2.1 GHz, software TEE; [ledger](BENCHMARK_LEDGER.md)):
 
@@ -275,7 +275,7 @@ That is not the length of a checkpoint: with four validators and nothing else to
 | **Who can be hurt** | Only somebody who trusted before anybody true had checked. So everything that shows a result shows how many have confirmed it, and at the very front it says so plainly |
 | **What it costs** | Stake. **Whoever was at the front is punished more heavily** than one who followed, because the front is where a wrong path does harm |
 
-**Why a majority does not help an attacker.** Stake and numbers do not make anything true (§0). With 51% of either, nobody can turn a wrong result into a right one, take money or rewrite the past: the true validators, however few, go on along the true path.
+**Why a majority does not help an attacker.** Stake and numbers do not make anything true (§0). With 51% of either, nobody can turn a wrong result into a right one, take money or undo what is shared: the true validators, however few, go on along the true path. (What a majority that cheats together can do all the same stands in full in §1.0a.)
 
 **What else can be tried, and what answers it.** These are not limits of the design. Each has its answer in it; ☐ marks an answer that is not built yet.
 
@@ -283,7 +283,7 @@ That is not the length of a checkpoint: with four validators and nothing else to
 |---|---|
 | A false proof | Does not match. Every true validator sees it at once and refuses it |
 | A genuine proof from broken hardware, which looks right to all who have the same hardware | Whoever follows that branch calculates it itself and has another result (§1.15); a random 1% is run again on another platform besides (§1.7); governance can remove a broken platform at once (§7) ☐ |
-| Many staying silent, or leaving things out | They cannot stop or falsify anything. Strands go on; only what may happen once in the whole network waits until enough are back (§1.0e). The silent leave the list (§1.8), and what one validator holds back another one of the lane takes up (§1.4a, U5) |
+| Many staying silent, or leaving things out | They cannot stop or falsify anything. Strands go on; only what may happen once in the whole network waits until enough are back (§1.0e). The silent leave the list (§1.8), and what one validator holds back another one of the lane takes up (§1.4a, U5). How far more than half together get with it: §1.0a |
 | Using one object twice: signing one version twice and giving the two to different validators, or working together with one that holds the second one back | One version, one use. Everybody in the lane passes on what it has, so everybody sees both. One order for all picks one, and the other never was (§1.4a) |
 | Breaking connections, so that some do not hear the others | It halts nobody and makes no second network: *"there is no network split"* (owner, 2026-12-28). Everybody goes on along the one true path, with what is there. There is one row of checkpoints. Whoever is not heard is baggage, not waited for, and comes in again by the rules (§1.8f). What it shared stands; what it shared with nobody was never transmitted (§1.4). What may happen only once, a new list, takes more than half of the list before it, so it cannot happen twice (§1.8, rules 2 and 5) |
 | An operator who controls the machine | Real hardware keeps it out. AEVOR's software TEE cannot, and is for testnet only (§3.6) |
@@ -329,14 +329,23 @@ Weighed 2026-12-26, by reasoning, at the owner's request. **Yes, the design is s
 | Takes somebody's money | **No,** not by being many. It takes the owner's signature, and the accepted code to have run on it. Whoever forges a report for its own strand is seen by those who calculate that branch along (§1.15) |
 | Makes money | **No.** Every node adds up for itself |
 | Signs two pieces for one number, both calculated correctly, and so spends the same money twice | **Not by being many.** An enclave signs a number once, so it takes broken hardware first. Then only the piece counts that the established checkpoint has woven in, and the other is seen in the previews and slashed (§1.8c). It could only deceive somebody who is cut off meanwhile; what was handed out twice is put right forward (§1.18) |
-| Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
+| Goes silent together, on purpose, and comes back | **This is left to it** (written down 2026-12-29; it follows from §1.8f). It takes no broken chip: an operator can pull its own cable. More than half were together, so theirs is the row, and the others come in. What the others had shared stands all the same and is woven in. But if a *payer* works together with them and signs one version of its money twice, once here and once there, theirs is the one that counts. Whoever relied on the other one has been cheated by that payer. A payment of an honest payer is not touched by it, unless it was made out of that very money |
+| Rewrites what has been | **No.** The chain is only added to, and whoever has it, keeps it. Which of two payments counts that one payer has signed twice is another matter (the row above). Once more than half have come in at a checkpoint they can change that only by going on along another one for the same height. That is two things signed by one key which contradict each other, and so the proof for slashing (§1.0d) ☐ today the program counts both signatures and punishes neither (R-189). Somebody who comes back after more than 14 epochs compares the network's fingerprint (§1.8) |
 | Stops the others | **No.** They go on |
 | Is slow to confirm, or stays silent | It delays how quickly trust grows, and what may happen only once (§1.0e). Not whether something is true |
-| Leaves strands of others out of its own checkpoints | For a while. Anybody may publish one that covers them, and they are proven without it |
-| Has a say in when absent ones are taken off the list | Yes, that is what agreement is for (§1.8, rule 5). A false result does not come of it |
+| Leaves strands of others out of its own checkpoints | **As long as it holds together, this is left to it** (put right 2026-12-29; it said *for a while*). Anybody may establish one that has them in it. But if more than half do not come in there, theirs is the row (§1.8f). *Nothing becomes false or is undone:* the strands stand, every honest home has them, has calculated them, goes on with them and shows how many have them. *What waits* is what happens at the checkpoint only: crossing into another lane, and the order for what many use, where the majority is first then. *It shows:* those left out name the pieces of the others, and the others never name theirs, though they have been in the lane for longer than the margin (U7). *It ends* as soon as one of them lets a strand in: then all of it is woven in as it is |
+| Has a say in when absent ones are taken off the list | Yes, that is what agreement is for (§1.8, rule 5). So whoever is left out as above counts as absent although it is there: it has no income meanwhile, and the third time it loses 1% of its stake. A false result does not come of it |
+| Turns its clocks ahead | **For this more than a third are enough,** and there is no limit to how far. The chain's time is the latest that more than a third have reached, and it never goes back (§1.8). What is measured in time could end too early: bound stake, the notice before a rule counts, exclusion, loans, deadlines in contracts. What is true and whose something is does not change by it, unless a contract goes by the time. *Against it:* chips with a clock that their operator cannot turn; with the software TEE every operator can. And the time goes along with the preview, so that it shows before the checkpoint (owner, 2026-12-29; §1.8) ☐ R-149, R-189 |
+| Puts its parts of the random value together early | More than half of the parts, out of broken chips; with the software TEE it is enough to work together. Then it knows beforehand who will be first where two are head to head, and what a bet will bring. It can foresee and not choose (§1.7a) ☐ R-142. Until that is built whoever establishes a checkpoint can try |
 | 80% of the votes: decide on new accepted code | Yes, openly and with 14 epochs of notice, in which everybody can leave (§1.8d, §7). This is governance on the same path and not an attack on it: it settles which rule holds from now on, and never what is true. It is why (c) is watched so closely |
 
-**So a number never decides what is true.** It counts in two places only: the votes of governance on a rule (§1.8d), and when absent validators leave the list (§1.8, rule 5). It follows that nobody, node or app, may ever take the number of confirmations for the proof. First the proof, then how many have seen it.
+**So the exact answer to the 51% is this. A majority decides nothing about what is true, about whose something is, or about how much money there is.** It is *not* that it can do nothing. A majority that cheats together can, as long as it holds together, decide which of two payments counts that one payer has signed twice, and keep the work of others out of the row. More than a third can turn the time ahead. All of it shows, and is done with keys that are known and have stake. (Gone over again on 2026-12-29 by reasoning and by reading the program. The model had first written, and told the owner, that only one thing is left; wall of shame 125. **No model and no test has many who cheat together yet:** R-189.)
+
+**What stands against going silent: it shows while it happens.** In Bitcoin one can only guess, from blocks that come more slowly, that most of the power is working on a row of its own. Here everybody sees at once that more than half of the list is silent, and with each payment how many have it (§1.10). Whoever waits until more than half have come past it cannot be cheated by a silence any more; it would take them going against their own signatures. And two signatures for one version show who did it.
+
+**One alone can do a little of it, as long as it is always the fastest.** Whoever establishes a checkpoint says in it which strands it weaves in, and who was there, as it has heard it. So it could leave somebody out for as long as nobody else is the first. The next one that somebody else establishes puts that right, and a note that somebody has vanished falls with it (§1.8f). By design it does not hang on one at all: the pictures of all are laid together, so what one leaves out another brings (§1.0j, §1.0o) ☐ R-154, R-156, R-189.
+
+**So a number never decides what is true.** It counts in two places only: the votes of governance on a rule (§1.8d), and who is on the list, which tells who was there (§1.8, rule 5; §1.8f). (Two more things are *made* by many together and need enough of them, without anybody deciding anything: the chain's time, from more than a third, and the random value, from more than half; §1.8, §1.7a.) It follows that nobody, node or app, may ever take the number of confirmations for the proof. First the proof, then how many have seen it.
 
 **What would really hurt, and what stands against it:** a fault in the accepted code. All would run it, all would match, and the proof would be genuine. No blockchain finds that by agreeing. Against it: public source code, 14 epochs of notice, reviews from outside, and that a version can be withdrawn at once (§7). Broken hardware of one maker: the 1% on another platform.
 
@@ -1147,7 +1156,7 @@ attestation.
 **Checked with models.** `models/object_path.py` tries the rules of today (§1.4a). `models/lane_order.py` (1,500 random networks with cheating producers) showed on 2026-12-23 why rule 3 is needed: when nodes judged by the balance they saw, they differed in 343 networks; with the rule of refusing stale reads, in 1,158.
 
 #### From lane to lane: declared, locked, looked at, arrived
-**Canonical (owner, 2026-12-26;** what this record called a *home* in it is the lane: *"when I say home, I meant the lane they are locked in"*, owner, 2026-12-28). One way for everything that crosses: payments, objects, calls, and private work going out and coming back (§6.2a). ☑ Built between lanes 2026-12-29 (`node/src/engine/lanes.rs`, `calls.rs`; R-184) ☐ one test, of crossings while others are silent, fails: something is lost on its way, cause not known yet ☐ looking at it in the preview (R-149) ☐ private work (P-19) ☐ clients ask for the four words (`word_of` in the engine).
+**Canonical (owner, 2026-12-26;** what this record called a *home* in it is the lane: *"when I say home, I meant the lane they are locked in"*, owner, 2026-12-28). One way for everything that crosses: payments, objects, calls, and private work going out and coming back (§6.2a). ☑ Built between lanes 2026-12-29 (`node/src/engine/lanes.rs`, `calls.rs`; R-184) ☐ one test, of crossings while others are silent, fails: something is missing at the end; whether it is lost or only late, and why, is not known yet ☐ looking at it in the preview (R-149) ☐ private work (P-19) ☐ clients ask for the four words (`word_of` in the engine).
 
 *Within a lane it is there as soon as the lane has it. Between lanes it crosses at the checkpoint.*
 
@@ -1366,7 +1375,7 @@ Therefore a contract does not ask for "a random number now". It asks for the val
 | **How long something takes** | The chain's own time. Each validator's enclave measures with its processor how much time has passed since it learned the chain's time, and signs that with its confirmation | Epochs, bound stake, notice, absence, loans, deadlines in contracts |
 | **The date** | UTC, worked out from the chain's time and its start | Only shown to people. No outside clock decides anything (whitepaper of June 2025: time comes from the chain) |
 
-- **What counts:** a checkpoint carries the readings of more than half of the list. The chain's time becomes the latest that validators with **more than a third of the whole stake** have reached. It never goes back. One of them at least is honest, so time can be late, never early. The middle reading would not do: whoever publishes a checkpoint chooses which readings it carries. Simulated (`models/chain_clock.py`, 60 validators): with 30% liars the middle puts the chain a year ahead, this rule less than a second. With clocks set from outside it could be 34 minutes ahead.
+- **What counts:** a checkpoint carries the readings of more than half of the list. The chain's time becomes the latest that validators with **more than a third of the whole stake** have reached. It never goes back. As long as no more than a third cheat together, one of them at least is honest, so time can be late, never early. (More than a third can turn it ahead, as far as they like: §1.0a ☐ R-149, R-189.) The middle reading would not do: whoever publishes a checkpoint chooses which readings it carries. Simulated (`models/chain_clock.py`, 60 validators): with 30% liars the middle puts the chain a year ahead, this rule less than a second. With clocks set from outside it could be 34 minutes ahead.
 - **The chips differ.** AMD SEV-SNP can keep its timer from the operator (Secure TSC), ARM TrustZone has a secure one, Intel SGX has had none since 2020; AWS Nitro and RISC-V Keystone are to be checked when there are machines. So the rule above holds for all, and a chip's own timer makes lying harder where there is one.
 - **While fewer than half follow, time stands still,** and catches up when it does again. Stake is bound longer meanwhile, never shorter.
 - **There is one time, the one the checkpoint names, and it goes along with the preview** (owner, 2026-12-29). ☐ With previews (R-149).
@@ -1385,14 +1394,14 @@ A person sees a transaction by its strand and position, and which checkpoint cov
 **Who is heard, and when** (built 2026-12-26 after the owner's remark that only accepted validators work here):
 - *At the door:* only validators that stand in the state, or that the operator has listed, are connected, encrypted and with proof of who they are. **Each has a share of its own** for what waits to be read. Whoever sends too much pushes out only its own messages. This is what stops flooding.
 - *Between checkpoints:* pieces, at any time, because the Macro-DAG has to have them when a checkpoint covers them, and validators with the same environment check them meanwhile. A piece counts only with its evidence, in the order of its producer, one for each number.
-- *At a checkpoint* (today; with §1.0g everybody signs off branches as it goes instead ☐): one checkpoint and one confirmation of each validator; a second is kept as proof of cheating. A checkpoint may name only validators of the state. Strands are merged there and nowhere else (§1.3a).
+- *At a checkpoint* (today; with §1.0g everybody signs off branches as it goes instead ☐): one checkpoint and one confirmation of each validator; a second is kept as proof of cheating. (☐ Whoever establishes two for one height is dropped for it. A second *confirmation* is kept and counted like the first, and neither is punished yet; found by reading, 2026-12-29, R-189.) A checkpoint may name only validators of the state. Strands are merged there and nowhere else (§1.3a).
 - *Not waiting for the checkpoint with pieces* is on purpose: if they were sent only then, all of them would have to travel while everybody waits.
 
 Each checkpoint names the root of the state after the one before. A "height" in the code and the API is the number of a checkpoint. `aevor status node` shows the newest checkpoint, the epoch, and how many of its heights are done.
 **Built 2026-12-24 (R-115, R-10, R-86):**
 - **Who confirms** is part of the state: each validator's key, address and stake. Confirmations count by stake. **Validators do not change with the epoch; whoever is registered and accepted is in at that same checkpoint (§1.8a; ☐ today from the next epoch on).** **Whatever lasts is counted in epochs, not in days (owner, 2026-12-26);** only short waits, such as those for an absent validator or a loan, are seconds of the chain's time. How long an epoch is, each network sets in seconds of the chain's time: 86,400, on devnet 100. The state that takes in a change is signed by those who were there before. **Only the punished node loses stake; whoever delegated to it does not** (owner, 2026-12-25). Whoever is punished with exclusion or jail (`aevor-consensus`, slashing) loses its vote at once, for good or for that many epochs.
 - **Accepted TEE code, platforms, vendor keys and lowest versions** are part of the state from genesis (built 2026-12-25, R-73). Clients prove them like anything else. They change as the rules do: next point.
-- **The rules have versions** (designed with the owner, built 2026-12-25): fees and members of a subnet, its validators, accepted TEE code. A change is a transaction of the validators, so newcomers learn it from the chain. 80% of the validators decide on a subnet (a first value, §1.8d; a subnet may settle another), with one epoch of notice; on public networks 80% of all stake, seven epochs, and only TEE code (the rest: P-20). History, balances, ownership and the chain id never change; each height goes by the version of its time; a mistake is corrected by another version. **What to change is up to those who decide.** The node refuses only what would stop the network: no validators, or validators left without accepted TEE code. All decided changes are checked together.
+- **The rules have versions** (designed with the owner, built 2026-12-25): fees and members of a subnet, its validators, accepted TEE code. A change is a transaction of the validators, so newcomers learn it from the chain. 80% of the validators decide on a subnet (a first value, §1.8d; a subnet may settle another), with one epoch of notice; on public networks 80% of all stake, seven epochs, and only TEE code (the rest: P-20; ☐ for new code the design has 14 epochs, §7, and the program still seven for everything). History, balances, ownership and the chain id never change; each height goes by the version of its time; a mistake is corrected by another version. **What to change is up to those who decide.** The node refuses only what would stop the network: no validators, or validators left without accepted TEE code. All decided changes are checked together.
 - **Commitments.** An account can commit to the present version until a height. Each change says whether earlier commitments hold until then or end, so that whoever wants one commits again (owner). A committed account never pays more than the others. A transaction signed where nothing cost anything is dropped when fees begin. Who was a member or validator, or used the subnet while it was open to all, can always take money and objects out.
 - **Joining** is a transaction with stake, TEE platform and address, and holds with the checkpoint that takes it in (§1.8a); leaving is unstaking. Running nodes connect to newcomers and cut off those who left, without a restart. Stake stays bound for 14 epochs, so nobody has a vote and nothing to lose.
 - **Clients check every answer by default** (owner: checking is the client's option, so there is also a fast mode that takes the node's word). Provable: objects, accounts, blocks, results with their notes and events, and that something does not exist. All blocks before the newest stand in the state in a few hashes, so an old one is proven as quickly as a new one. What no checkpoint covers yet is proven by its strand (§1.13).
@@ -1409,7 +1418,7 @@ Each checkpoint names the root of the state after the one before. A "height" in 
    ☐ **When the fastest does not wait (R-147):** more than half have often not confirmed the last checkpoint yet when it publishes the next. So a checkpoint names the newest earlier one that more than half have confirmed, however many lie between. For that one, with all before it, the condition is met once more than half have also confirmed the checkpoint that names it. It is the same rule of two, only no longer tied to neighbours. To be tried with the model before it is built.
    **Confirmations add up.** Verifiers sign as they come in, and the share is shown (§1.10). A confirmation also covers every checkpoint before it.
 3. **The next one starts as soon as this one is proven,** whoever has confirmed it by then. A validator that is done goes on to the next; whoever is late can still confirm older ones. No checkpoint, piece or checker holds up another.
-4. **Each checkpoint lists who is there: who is in is settled checkpoint by checkpoint** (owner, 2026-12-28; §1.8f). Whoever is missing, breaks the margin or leaves the true path is out for this one, so work and checks are given only to those present. It stays registered (§1.8a). It can be in again with the next, as long as it keeps to the margin and the rules, and comes back by saying so. Whoever is there again before its removal counts stays on the list.
+4. **Each checkpoint lists who is there: who is in is settled checkpoint by checkpoint** (owner, 2026-12-28; §1.8f). Whoever is missing, breaks the margin or leaves the true path is out for this one, so work and checks are given only to those present. It stays registered (§1.8a). It can be in again with the next, as long as it keeps to the margin and the rules, and comes back by saying so. Whoever is there again before its removal counts stays on the list. ☐ Who was there is told today by whoever establishes the checkpoint, as it has heard it; by design the pictures of all are laid together (§1.0j, §1.0o; R-154, R-189).
    *A new list counts from the first checkpoint from which it is certain that more than half have followed the change itself (rule 2). For the next one both lists have to agree, the old and the new.* (2026-12-25)
 5. **Only what may happen once in the whole network needs a number:** a new list. It takes more than half of the stake on the **previous** list, or exactly half with the first on that list. So the number needed falls with the list, down to one validator, and two groups that do not hear each other can never both do it.
 6. **More than half vanish at once:** all others go on; only the list waits. After 14 epochs of silence (the time stake stays bound) the silent no longer count, **if at least a third of the previous list signs that it has waited so long,** each by its own clock. Otherwise one operator could set the clock of its machine ahead and go on alone, with genuine evidence, to deceive a client that is cut off. Below a third only the list goes on waiting. Clients show such a step ("continued with 41% of the list"). (This said that a split which lasts longer can end as two networks. There is no network split, owner, 2026-12-28. ☐ Rule 6 is not built; how it keeps to §1.8f is gone over before that, R-181.)
@@ -1678,7 +1687,7 @@ D1–D11 are quoted by checklist items; D12–D33 are the owner's of 2026-12-26;
 | D3 | Security levels (Minimal 2%, Basic 10%, Strong 33%, Full 67%) are **information for dapps and wallets**: how much of the stake has confirmed a transaction, so a client can decide how long to wait. They never decide what is valid or produced. | Owner's decision, 2026-12-23; `LAUNCH_GUIDE.md` line 91; `15` §4 |
 | D4 | No level is raised, lowered or enforced by consensus. The whitepaper and guides 02.04, 02.05 and 02.02c said otherwise; this supersedes them. | Owner's decision, 2026-12-23 |
 | D5 | "Valid until proven corrupted": the frontier advances only with attested work, is audited, corruption names its producer and is slashed, what is true is not taken back (the one exception: §1.11). | §1.11; guides 02.04, 02.08 |
-| D6 | No leader. Validators work side by side, each on its own strand, and what they make adds up. | `WHITEPAPER` §4.3, §4.5; §2.1; `15` §2 |
+| D6 | No leader. Validators work side by side, each on its own strand, and what they make adds up. | `WHITEPAPER`, sections 4.3 and 4.5; §2.1; `15` §2 |
 | D7 | Everything is an object, locked in one lane, in one version. Whoever it belongs to unlocks it by signing. No validator holds, locks or controls it. Conflicts are settled before execution: ordered, never refused. (Until 2026-12-28 this said *one home lane*: the model's.) | §1.4, §1.4a, §1.11 |
 | D8 | Looking is spread and live. Every section is calculated along by several, drawn from all validators whatever their TEE; all sections together cover the strand. Nobody waits for them; whoever does not answer is replaced. | §1.7, §1.8b |
 | D9 | Pipelining: the pieces of a validator's strand follow each other without waiting. | §2.5; §17.232 |
@@ -1899,7 +1908,7 @@ Nothing waits for a vote any more. ☐ **Still to come:** balances and stake are
 |---|---|
 | follows the number and not the proof | It breaks the rule of its lane, shows, and is slashed (§1.0l) |
 | goes first with something wrong | Nobody true follows; slashed (§1.0, §1.0d) |
-| has more than half | Decides nothing about what is true, nor which checkpoint counts (§1.0a, §1.8c) |
+| has more than half | Decides nothing about what is true, and as long as all hear each other nothing about which checkpoint counts (§1.8c). Where they go their own way together, theirs is the row (§1.8f). What that lets them do, and what not: §1.0a |
 | has broken hardware | Out until it is repaired and approved again (§1.0l) |
 | has taken the key out of its own machine and forges reports | Whoever calculates that branch along has another result. Seen in the preview, not woven in, slashed (below) |
 | signs two pieces for one number | Slashed at once; back only with a newly approved environment |
@@ -1955,7 +1964,9 @@ So the thief of its own key has gained the possibility of being a cheater, like 
 | Nothing can be touched without the signature of whoever it belongs to | Every node checks it (§1.7) |
 | Two pieces for one number | Seen, slashed |
 
-The second and third row are what most of a node's time goes into (§2.0). They are also what makes the answer to the 51% hold without any "but": even if all chips of all others were broken, nobody could move what its owner has not signed. Whoever wants to save here gives up a part of that (O-14).
+The second and third row are what most of a node's time goes into (§2.0). They are also why the answer to the 51% holds without any "but" for what belongs to somebody: even if all chips of all others were broken, nobody could move what its owner has not signed. Whoever wants to save here gives up a part of that (O-14).
+
+**Whoever does not calculate, such as a wallet or an app,** has only the evidence and what others say. The evidence alone is as good as the chip of its maker; a forged one deceives no validator, but it could deceive a wallet that asks nobody else. So three things are shown apart (§1.10, V5): *proven by its evidence · calculated by so many others · covered by a checkpoint.* ◌ The client library shows the first and the third; ☐ the second comes with the levels.
 
 **What it rests on, and has to be built so:** that somebody honest does calculate each public branch along. **One is enough.** The rules see to it: where few watch, more are drawn, and a share is always by lot (§1.0g, §1.0n). If a third were false, only 1 branch in 59,000 would meet nobody honest among 10 that are drawn. ☑ Since 2026-12-28 every node calculates every strand it follows (R-158); there is no switch for it any more. ☐ In sections, with some drawn (R-167).
 
@@ -1992,7 +2003,7 @@ The second and third row are what most of a node's time goes into (§2.0). They 
 
 | The dilemma | Elsewhere | Here | What it costs, and what stays |
 |---|---|---|---|
-| **The majority: 51%** | The most computing power, or two thirds of the money, decides which history is true | Nobody asks the majority. One honest node is as right as a thousand (§1.0a) | Somebody honest has to calculate everything. Today everybody does. ☐ With sections a majority far beyond half gets a small chance (§1.8b) |
+| **The majority: 51%** | The most computing power, or two thirds of the money, decides which history is true | Nobody asks the majority. One honest node is as right as a thousand (§1.0a) | Somebody honest has to calculate everything. Today everybody does. ☐ With sections a majority far beyond half gets a small chance (§1.8b). Many who cheat together, and as long as they hold together, can still decide which of two payments counts that one payer signed twice, and keep the work of others out of the row; more than a third can turn the time ahead. It shows, and it makes nothing false true (§1.0a) |
 | **Spending twice** | Wait for blocks on top, or for votes | Each version of an object is used once. Whoever sees two signatures for one version shows both. What the established checkpoint has woven in counts (§1.4a) | Whoever is cut off and relies on a payer that cheats can be shown the wrong one for a while. It is told with whom a payment is shared |
 | **Safe, fast, open to many: only two of them** (*trilemma*) | Everybody repeats the same work; more safety means more repeating | Safety comes from the proof and from somebody honest calculating along, speed from everybody working on its own strand (§1.0o) | Approved chips and trust in their makers; the whole state at every node. **Today everybody still repeats everything,** so room does not grow with the validators yet (§2.0) |
 | **Traitors among the generals** | By messages alone, agreement works only if more than two thirds are loyal ([Lamport, Shostak, Pease](https://www.microsoft.com/en-us/research/publication/byzantine-generals-problem/)) | There is nothing to agree on. Any number of cheats makes nothing false true | Only a new list needs more than half of those before, honest and reachable |
@@ -2004,7 +2015,9 @@ The second and third row are what most of a node's time goes into (§2.0). They 
 | **Who settles the order?** | A leader or proposer, who can put its own first | What the strands name; head to head a value that nobody knows beforehand (§1.4a, U6) | ☐ Until that value is built a fingerprint stands in for it, and whoever establishes the checkpoint could try for a place |
 | **Writing the past anew, long afterwards** | Whoever has sold its stake can sign another history for nothing | An enclave signs a number once, and two are proof against it. Stake stays bound for 14 epochs (§1.8) | Whoever was away for longer compares the network's fingerprint with somebody it trusts |
 | **Energy** | Spent on puzzles that are good for nothing else | Spent on the payments themselves | Today as many times as there are nodes. ☐ Sections bring the calculating down to about 13 times; the signatures of users stay with everybody (§2.0) |
-| **Time and chance** | From outside, or chosen by whoever makes the block | Time is measured in the enclaves, and no fewer than a third of the stake can move it. ☐ Chance is made by all enclaves together. Both come along with the preview (§1.8, §1.7a) | While fewer than half follow, time stands still |
+| **Time and chance** | From outside, or chosen by whoever makes the block | Time is measured in the enclaves, and it takes more than a third of the stake to turn it ahead. ☐ Chance is made by all enclaves together. Both come along with the preview (§1.8, §1.7a) | While fewer than half follow, time stands still |
+
+**Published work that points the same way.** Guerraoui and others showed in 2019 that preventing double spending needs no agreement among all, as long as each account has one owner; an account that several people draw on needs agreement among those ([The consensus number of a cryptocurrency](https://arxiv.org/abs/1906.05574)). That is the line AEVOR draws as well: what belongs to one person is settled within the lane, and for what many use the checkpoint fixes an order (§1.4a, U9). It is their result for their model. It proves nothing about this program.
 
 **What AEVOR has instead of these dilemmas are two of its own.** *Attention:* everybody should be seen by as many as possible, and nobody can look at everything (§1.0n, §1.0p). *The accepted code:* everybody runs the same, so what is wrong in it is wrong for all (§1.0a, c). The first is settled by rules, the second only by a second program and by people from outside.
 
@@ -2016,7 +2029,7 @@ The second and third row are what most of a node's time goes into (§2.0). They 
 | **What more than half can do** | Write the recent past anew, spend the same money twice, keep out payments of others. It costs energy, and nobody can be held to it: the machines are still there afterwards | Nothing by itself: it has more say in governance, and when absent ones leave the list. It cannot make a false result true, take money, make money or replace the past. Whoever cheats is known by its key and loses stake |
 | **What protects against spending twice** | The work of the honest majority, and waiting for some blocks | Each version of an object is used once, and every home of the lane sees every signature (§1.4a); an enclave signs a number once; one candidate for each checkpoint, known to all before it is reached (§1.8c) |
 | **What has to be trusted** | That more than half of the work is honest | That the hardware keeps its key, *or* that receivers are not cut off for longer than the candidate line is ahead: one of the two is enough against spending twice. And that the accepted code is right |
-| A majority, seen in practice | Can write the recent past anew. Monero saw 18 blocks replaced in September 2025, more than 100 payments fell out; who did it is not established ([report](https://www.theblock.co/post/370628)) | Cannot make a false result true, and cannot replace what others have |
+| A majority, seen in practice | Can write the recent past anew. Monero saw 18 blocks replaced in September 2025, more than 100 payments fell out; who did it is not established ([report](https://www.theblock.co/post/370628)) | Cannot make a false result true, and cannot replace what others have. It can keep others out of its row as long as it holds together (§1.0a) |
 | More hardware | A larger share of the same number of blocks | More work done by all together |
 | **Where Bitcoin is stronger** | **It trusts no maker of chips.** Anybody can take part without being admitted. It has run in the open since 2009. Its rules are so simple that a fault is unlikely | Needs approved chips, conditions of governance and much more code, and has not run in the open for a day |
 
@@ -2295,13 +2308,71 @@ These are written first and have to fail on the present program, as with the att
 
 The measured figures are in §0.1 and the ledger. Older ones from one core (11,500 a second made, 1.05 million checked, projections to 100 million) are withdrawn (R-41): do not quote them.
 
+### 2.0 What limits the speed now, and what lifts it
+**Put together 2026-12-29** from the first measurements of version 3 and from the rules that stand. *Measured* and *calculated* are said each time.
+
+**Where a node's time goes for one plain payment** (measured: 2 cores at 2.1 GHz, both working, 32,000 payments in one strand):
+
+| | Microseconds | Do sections share it out? |
+|---|---|---|
+| Check its user's signature | **28** | No. Every home does it (§1.4a, U3) |
+| Calculate it | 3 | Yes |
+| Take what it changes into the state, with the root and the checkpoint | 3 | No, as long as every node keeps the whole state (§2.2) |
+| The evidence of the piece, and handing it to the disk | 1 | No |
+| **Together** | **35,** that is 28,400 a second | |
+
+**So today what one node can do is what the whole network can do,** because every node does all of this for every payment. Neither the order nor the proof nor the checkpoints are the limit. The signatures of users are. That is new: in version 2 only the validator that entered a payment looked at its signature, and the others believed the chip.
+
+**What lifts it,** by what it brings and what it costs:
+
+| | Way | What it brings | State, and what speaks against it |
+|---|---|---|---|
+| 1 | **More cores.** Signatures have nothing to do with each other, and they arrive before the piece does, so the work is spread over the time | Nearly as many times as cores: 1.9 times with two (measured) | ☑ Side by side, beside everything else. Costs no safety |
+| 2 | **One signature for several payments of the same user** (wages, an exchange, a shop) | The 28 are paid once for all of them | ☐ A kind of transaction for it (`Batch`) is there and refused until it works (R-107). Costs no safety: its owner has signed every one |
+| 3 | **Machines made for it:** graphics processors, special chips | Much; not measured | ☐ Interface only (R-12). Whoever has none must get the same answer |
+| 4 | **Checking many at once** | About twice as fast, by [what its authors have published](https://ed25519.cr.yp.to/) | ☐ Only in a form in which one alone and many at once always give the same answer ([why that is not so by itself](https://eprint.iacr.org/2020/1244)). The earlier one, with random numbers, let two honest nodes differ (R-110). It would change a rule and bring a library: for the owner |
+| 5 | **Sections** (§1.8b) | For programs that calculate for long, up to 77 times with 1,000 validators (calculated). For plain payments a tenth, as long as everybody looks at every signature | ☐ R-167 |
+| 6 | **Sharing out the signatures too** | With 1,000 validators nearly 8 times on the measured machine (calculated). Then taking in is the limit | ☐ O-14, for the owner; the three ways are below |
+| 7 | **Naming instead of sending twice.** A payment reaches every home twice today: as its user signed it, and again in the piece of whoever entered it, about 500 bytes each time. The piece could name it by its fingerprint of 32 bytes; whoever lacks it asks for it | Nearly half of what goes through the cable | ☐ R-186, with P-17 |
+| 8 | **A faster checkpoint** (§4.1) | Moves the limit that comes after 6 | ☐ R-136 |
+| 9 | **Splitting the state by lanes** (§2.2) | Lanes add up: each home keeps, checks and takes in what is locked in its lane | ☐ The last limit. Only once it is needed |
+| 10 | **Neighbourhoods** (§1.0f) | Takes away *everybody sends to everybody,* which ends at some 65 validators | ☐ R-151 |
+
+**The three ways for the signatures (O-14).** They differ only where a chip has been broken: a sound enclave lets nothing in that its user has not signed.
+
+| | | Room | Safety |
+|---|---|---|---|
+| **A** | The signature goes with the section and the beacon. Whoever is drawn for a section looks at it, all others take it as *calculated by others* | Most | That of sections: 0.0035% ever with a third cheating, 17% with two thirds (§1.8b) |
+| **B** | **As it stands (U3).** Every home looks at every signature; faster by 1 to 4 only | Grows with the machine, not with the network | Full. Nobody can ever move what its owner has not signed, whoever cheats |
+| **C** *(the model's proposal)* | As in A, and beside it every home goes on looking for itself: always at those it builds on, and at as many others by lot as it has room for. Each draws its own lot, so nobody knows beforehand who will look at what | Nearly as much as A | Nearly that of B: see below |
+
+*Why C comes so close to B.* A signature that does not hold is the cheapest proof there is. Anybody can check it in 56 microseconds, without any state, and nobody has to believe whoever found it. **So one honest home that happens to look is enough for all.** The more homes there are, the surer it is that one does. Calculated for this machine (not measured, and no speed to be quoted):
+
+| 1,000 validators; the lane carries so many times what one home can do today | Each home still looks at | No honest home has looked at a given one, if a third cheats | if two thirds cheat |
+|---|---|---|---|
+| 2 times | 47% of all | never | never |
+| 4 times | 15% | never | never |
+| 5 times | 9% | never | never |
+| 6 times | 5% | never | 1 in 20 million |
+| 7 times | 2% | 1 in 300,000 | 1 in 600 |
+
+(*Never:* less than once in a million million tries.) With 100 validators it carries twice as much with 1 in a million at two thirds; three times as much is too much for so few. **So with C the room grows with the number of validators, and it grows safely only as long as they have time left to look.** That could be a rule for the room (§5.1): it follows from how much the homes can still look at.
+
+**Until the owner has decided, B holds,** and nothing in the program changes. Before any code comes a small model (R-186), then the owner's word.
+
+**The owner's question was the right one:** *should they sign per payment, or with the beacon, or at the checkpoint?* Validators do it with the beacon and at the checkpoint already (§1.0b). In A and C the beacon says one thing more, without another signature: *up to here I have looked at these signatures myself.*
+
+**What must never be done to be faster:** believing the chip's report alone (version 2) · counting confirmations · dropping the user's signature · checking many at once with random numbers of one's own · letting a validator hold accounts.
+
+**Signatures of validators limit nothing:** one for a whole piece, one for a beacon, one for a checkpoint. They can be put together into one (BLS, §2.1), because all sign the same. Those of users cannot: each signs something else.
+
 ### 2.1 The governing equation
 ```
 network throughput ≈ strands that grow side by side × what each makes
 ```
-**Validators add up.** Each runs what has come to it, waits for nobody, and is not slowed by further strands. So the network makes as much as all validators together. (Older documents say *lanes × rate per lane* and mean these strands.)
+**Making strands adds up.** Each validator runs what has come to it, waits for nobody, and is not slowed by further strands. (Older documents say *lanes × rate per lane* and mean these strands.)
 
-**How far it goes is given by each node's own copy of the state,** as long as every node keeps all of it: 132,000 to 155,000 payments a second on a laptop, whether they come in one strand or in 32 (2026-12-26). The checkpoint takes about 60% of that. The way out is a faster checkpoint (R-136), then §2.2.
+**How far it goes is given by what one node can check, calculate along and take in.** As built, every node does that for all strands: 21,596 to 26,745 payments a second on the measured machine, in 32 strands or in one (2026-12-29). So for now more validators bring more safety and no more payments; §2.0 says what changes that. (*Before:* 132,000 to 155,000 a second on a laptop with version 2, which only checked the report of the chip.)
 **What limits one validator with many cores** is the part of making a piece that runs on one core: about 180,000 payments a second with today's code (calculated, R-138).
 
 BLS signatures are only a convenience for light clients and viewers (C-40). They never decide what is valid and are not needed to produce or apply a piece.
@@ -2315,14 +2386,16 @@ A producer reads what it does not hold from keepers, with a proof. Checkers of a
 **The sharded mode stays (owner, 2026-12-25;** this said it goes). A node that keeps only its part of the state uses `ShardingMode`, and pieces store through it already (`apply_owned_delta`). What goes are the functions that checked whole rounds with it (R-47): there are no rounds any more.
 
 ### 2.3 Where a node's time goes
-Measured 2026-12-26 on one laptop, 32,000 payments in 1 and in 32 strands:
+32,000 payments of others, in milliseconds. **Version 3** (2026-12-29; 2 cores at 2.1 GHz) beside version 2 (2026-12-26; a laptop, so not to be compared line by line):
 
-| Part of taking in the strands of others | Milliseconds | |
-|---|---|---|
-| Checking them, side by side | 22 to 26 | With 32 strands half as long as one after the other |
-| Merging them into the state | 25 | In the order of the Macro-DAG, each on all cores |
-| The checkpoint: applying them once more in the fixed order, state root, results | 127 to 137 | 270 to 307 before the change of the same day. Older figures (510 to 594) also counted writing to disk, for which a running node does not wait |
-| Handing the one before to the disk | 33 to 58 | Mostly waiting until the disk has the one before that, since here they follow each other at once |
+| Part of taking in the strands of others | Version 3, one strand | 32 strands | Version 2 | |
+|---|---|---|---|---|
+| Checking their evidence, side by side | 22 | 26 | 22 to 26 | |
+| **Calculating them along, signatures included** | **995** | **1,209** | not done; merging them took 25 | In the order of the Macro-DAG, each on all cores. In one strand nine tenths of it are the signatures |
+| The checkpoint: the fixed order, state root, results | 105 | 129 | 127 to 137 | |
+| Handing the one before to the disk | 4 | 4 | 33 to 58 | In version 2 mostly waiting until the disk had the one before that |
+
+What follows from it: §2.0.
 
 ### 2.4 One root per checkpoint
 See §4.1. It is what lets every node keep up with many strands. It is put together from the roots of the branches (§1.0g).
@@ -2338,22 +2411,22 @@ so no node ever has to undo another's piece. Going ahead of the others holds for
 ---
 
 ### 2.6 Hardware makes it faster; consensus must not cap it
-The **TEE** replaces re-execution, which is what lets strands add up. **Cores and accelerators** make each of them faster.
+The **TEE** makes a result proven at once, so that nobody waits for anybody. **Sections** (☐ §1.8b) will let strands add up. **Cores and accelerators** make each node faster. (This said that the TEE replaces calculating again. Since 2026-12-26 whoever follows calculates along; §1.15.)
 
 | Hardware | Should give | Today |
 |---|---|---|
-| TEE | No re-execution | Live; never run on real hardware |
-| More cores | Faster strands | Signatures, independent programs, payments of different senders and the strands of others are worked on by all cores. Measured on 2 cores: 1.9 times with two threads, 2.2 times with four |
-| Faster validator | More work and more fees; it goes ahead and is never held back (§1.0) | Neither strands nor checkpoints wait for others, and no number of open pieces stops a home. ☐ Whoever is ready takes up what lies in the lane (R-184); today the shares are equal |
+| TEE | Proven at once, without asking anybody | Live; never run on real hardware |
+| More cores | Everything faster, the signatures of users first of all | Signatures, independent programs, payments of different senders and the strands of others are worked on by all cores. Measured on 2 cores: 1.9 times with two threads (version 3); 2.2 times with four (version 2) |
+| Faster validator | More work and more fees; it goes ahead and is never held back (§1.0) | Neither strands nor checkpoints wait for others, and no number of open pieces stops a home. ☑ Since 2026-12-29 whoever is ready takes up what lies in the lane (R-184) |
 | GPU | Batches of signature checks, hashing | Interface only (R-12) |
 | CPU crypto instructions | Faster encryption and hashing | The wallet uses them; the node's detection code is not called |
 
 | Other lever | Today |
 |---|---|
-| Many strands at once | Built. Validators work side by side and are not slowed by each other. Each node's own copy of the state takes 132,000 to 155,000 payments a second on a laptop, whether they come in one strand or in 32; that copy is what to make faster (R-136), then §2.2 |
+| Many strands at once | Built. Validators work side by side and are not slowed by each other. What one node can check and calculate along is the limit, whether it comes in one strand or in 32 (§2.0) |
 | Evidence instead of execution | The evidence says at once that a piece is proven. Whoever follows it calculates it along all the same (§1.0, §1.17); since 2026-12-28 every node does so for all strands, ☐ later in sections (R-167) |
 | Next piece before the last is certified | Live: the pieces of a validator's strand follow each other without waiting. `node/src/pipeline` is the earlier form, kept (owner, 2026-12-25) |
-| Each validator checks only some strands | Live: those of producers with its own environment |
+| Each validator follows only some strands | ☐ With sections (R-167). Today every node calculates all of them. The *evidence* is checked by those with the same environment (§3.6) |
 | Size of a piece: about 2,000–10,000 transactions | Not tuned; limited to 4 MiB |
 
 **Share of work (owner, 2026-12-26: from whoever has work left over to whoever has none).** With the path of an object (§1.4) this needs no rule of its own: what is to be done lies in the lane, and whoever is ready takes it up (§1.4a, U5). A faster machine takes up more, does more and earns more. Nobody is given a share and nobody can take one away.
@@ -2363,7 +2436,7 @@ The **TEE** replaces re-execution, which is what lets strands add up. **Cores an
 
 ### 2.7 How things travel (O-5)
 **First what users have signed** (§1.4a, U3): small, whole, and passed on before anybody works on it, to the lane in which the object is locked. **Then the strands:** the producer cuts a piece of its strand into parts with the existing Reed-Solomon code, one per receiver, and each receiver passes its part to the others; a third of the parts is enough. The producer sends about three times the piece's size however many validators there are, not once per validator. Small pieces are sent whole. The checkers get the full piece, everyone else the
-changes and the certificate (P-17). **Who passes it to whom follows from the neighbourhoods (§1.0f; owner, 2026-12-26).** This said: up to 500 validators everybody is connected to everybody, above that through groups. No fixed groups and no fixed number. Missing parts are asked for by hash. Shares are per validator, in bytes (R-87).
+changes and the certificate (P-17). (☐ To be gone over with O-14: that was written when only the checkers looked at the users' signatures. Since every home has what users have signed anyway, a piece can name it instead of carrying it; §2.0, 7.) **Who passes it to whom follows from the neighbourhoods (§1.0f; owner, 2026-12-26).** This said: up to 500 validators everybody is connected to everybody, above that through groups. No fixed groups and no fixed number. Missing parts are asked for by hash. Shares are per validator, in bytes (R-87).
 
 ---
 
@@ -2641,7 +2714,7 @@ Five levels for the user need only **three mechanisms**:
 
 ### 6.5 When
 A level is offered once its mechanism works; until then it is refused (`90e201e`). That is a guard, not the design.
-Needed first: objects locked in lanes (R-184), enclave keys (step 4), checkpoints that can move keys (step 6), balances per asset (step 8). So: **step 8b** Private, Protected, hybrid contracts, and Confidential with its contents protected; **step 13** disguised use and secret-shared objects.
+Needed first: objects locked in lanes (☑ R-184), enclave keys (step 4), checkpoints that can move keys (step 6), balances per asset (step 8). So: **step 8b** Private, Protected, hybrid contracts, and Confidential with its contents protected; **step 13** disguised use and secret-shared objects.
 
 ---
 
@@ -2785,6 +2858,7 @@ enclave. Checkers check that evidence and do not repeat the work, so an answer n
 | O-11 | Quantum computers | Confirmations of checkpoints signed twice (§1.8). Vendors' signatures stay outside our control |
 | O-12 | Keys of the log out of memory | ☐ Open, found later (§4.2) |
 | O-13 | Private balances that are safe against quantum computers | ☐ Open, found later (§6.3) |
+| O-14 | Does every home have to look at every user's signature, if one lane is to carry more than one machine can check? | **It stands as it is: every home does** (§1.4a, U3). ☐ Whether that is to stay is for the owner, once more room is needed; three ways, and the model's proposal, in §2.0. Found by measuring, 2026-12-29 |
 
 ### 9.2 Where this review overruled an earlier decision without saying so
 Found 2026-12-23. All of them have been weighed against the earlier text and settled since.

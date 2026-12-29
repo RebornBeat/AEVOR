@@ -22,7 +22,7 @@ Absolute throughput on a shared or virtualized container reflects **container lo
 
 ---
 
-## The four (now five) mistakes, and what each one teaches
+## The mistakes so far, and what each one teaches
 
 1. **A benchmark drop can be a false alarm.** A ~15% apparent regression, investigated rather than accepted, turned out to be container contention — re-running the identical code three times reproduced the original range. *Lesson: investigate before concluding, and re-running unchanged code is the cheapest way to find out whether a change caused something.*
 
@@ -36,12 +36,18 @@ Absolute throughput on a shared or virtualized container reflects **container lo
 
 6. **A "not found" claim is only as good as the corpus actually searched.** A figure ("160M+ tx/s") was searched for across every conversation transcript, found nowhere, and reported as not corresponding to any real result in the project. It was sitting in the actual repository the whole time — a properly-labeled *model* (not a raw measurement) in a committed analysis document, one step past that document's own last printed row on the same disclosed linear formula. The transcripts capture what was *run*; the repository captures what was *written and kept* — they are different corpora, and a negative result in one says nothing about the other. *Lesson: before reporting "not found," name which corpus was searched, and search the actual current repository content, not only historical conversation logs, before concluding something doesn't exist.*
 
+7. **A benchmark is a test as well: it has to look whether the work it times was carried out** (2026-12-29). One measurement of version 3 timed programs that write to an object. Their signatures named no version, so the node refused every one of them, rightly. The measurement did not look, and printed a number for work that had not been done. *Lesson: every measurement ends by checking that what it timed has taken effect, and fails if it has not (`CHECKLIST.md` R-187).*
+
+8. **A number about a whole network is taken through every step a node does for one payment** (2026-12-29). *77 times the work of one machine* stood in the design record for two days. It counted the calculating and left out that every node also checks every user's signature, which is four fifths of the work. For plain payments it is a tenth more, not 77 times. *Lesson: write down all steps with their times first, then say which of them are shared out (`29` §2.0).*
+
 ---
 
 ## What this means in practice
 
 - **Every session that quotes a benchmark figure runs it N≥5** (or states explicitly why fewer runs were used — e.g., a benchmark whose own internal sweep already produces many data points may use N≥3 for practical time cost, but this must be stated, not silently substituted).
 - **Report the median, the min–max range, and the exact configuration** the figure applies to (lane count, shard count, validator count — whatever the benchmark varies). "630k–976k tx/s" without saying at what lane count is not a usable number.
+- **What has been measured only once says so beside the number.** The first numbers of version 3 (2026-12-29) are of that kind: they show where the time goes, and are no baselines.
+- **Numbers of one version are never quoted for another.** Versions 1 and 2 did other work for a payment than version 3 does.
 - **A number that "looks similar" to a past session is not verification of anything** unless both numbers came from a real multi-run median at the same configuration.
 - **Absolute throughput is never compared across sessions as if it were a fixed property of the system.** It is session- and container-load-relative. The only reliable comparison is a within-session, same-code ratio (as used for the standing lane-independence check).
 - **See `docs/review/BENCHMARK_LEDGER.md`** for the running, append-only record of every benchmark's real median-of-N figures, so this doc's rule has somewhere concrete to be applied and checked.
